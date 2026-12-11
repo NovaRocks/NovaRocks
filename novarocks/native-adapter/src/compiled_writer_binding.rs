@@ -38,6 +38,8 @@ use std::sync::Arc;
 
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::ConnectorWriteRecipe;
+use novarocks_connector_api::connector::ConnectorStopView;
+use novarocks_connector_api::connector::write_stack::validate_writer_handle_bytes;
 use novarocks_execution::exec::node::table_finish::TableFinishRuntimeBinding;
 use novarocks_execution::exec::node::table_writer::{
     TableWriterPhysicalContextTemplate, TableWriterRuntimeBinding,
@@ -45,8 +47,6 @@ use novarocks_execution::exec::node::table_writer::{
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution::runtime::task::CompiledWriterBindings;
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
-use novarocks_connector_api::connector::ConnectorStopView;
-use novarocks_connector_api::connector::write_stack::validate_writer_handle_bytes;
 use novarocks_worker::TypedScanRuntime;
 use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
 

@@ -21,7 +21,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_mv::persistence::schema::MvPartitionContract;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorExactPartitionSliceVolume, ConnectorExactSourcePartitionSlice,
     ConnectorMvTargetPartitionSelection, ConnectorPreparedSourceRead,
@@ -30,6 +29,7 @@ use novarocks_connector_api::connector::read_stack::{
 use novarocks_connector_api::connector::{
     ConnectorChangePartitionValue, ConnectorChangeWindowFacts, ConnectorRequestContext,
 };
+use novarocks_mv::persistence::schema::MvPartitionContract;
 use novarocks_sql::planning::mv::{
     SqlMvRelationOccurrenceId, first_refresh::SqlMvPartitionSourceBinding,
 };

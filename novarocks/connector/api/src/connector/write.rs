@@ -25,12 +25,8 @@ use novarocks_connector_types::{ConnectorWriteFieldRequest, ConnectorWriteOperat
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 
-use arrow_schema::Field;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
-
-pub use novarocks_connector_types::ConnectorWriteFieldToken;
-use uuid::Uuid;
 
 use super::{
     CatalogProperties, ConnectorCommittedVersion, ConnectorControlRuntimeId, ConnectorError,
@@ -2200,7 +2196,7 @@ mod tests {
     use arrow_schema::{DataType, Field};
 
     use super::*;
-    use crate::connector::{ConnectorInstanceId, ProviderBindingEpoch};
+    use crate::connector::ConnectorInstanceId;
 
     fn key() -> ConnectorProviderBindingKey {
         ConnectorProviderBindingKey {
@@ -2461,6 +2457,7 @@ mod tests {
 
     #[test]
     fn preparation_rejects_foreign_or_duplicate_field_tokens() {
+        use novarocks_connector_types::ConnectorWriteFieldToken;
         let owner = key();
         let foreign_table = ConnectorTableHandle::try_new(
             ConnectorInstanceId::parse("foreign").expect("foreign instance"),
@@ -2602,14 +2599,26 @@ mod tests {
 
     #[test]
     fn receipt_attachment_preserves_identity_and_checks_generation() {
-        let owner = ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), "catalog", [1; 16], "binding")
-            .unwrap()
-            .binding_key()
-            .clone();
-        let foreign = ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), "catalog", [2; 16], "binding")
-            .unwrap()
-            .binding_key()
-            .clone();
+        let owner = ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                .expect("valid static provider identity"),
+            "catalog",
+            [1; 16],
+            "binding",
+        )
+        .unwrap()
+        .binding_key()
+        .clone();
+        let foreign = ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                .expect("valid static provider identity"),
+            "catalog",
+            [2; 16],
+            "binding",
+        )
+        .unwrap()
+        .binding_key()
+        .clone();
         let plain = ConnectorWriteReceipt::try_new(Bytes::from_static(b"bounded facts")).unwrap();
         let content = Arc::new(vec![7u64]);
         let attached = plain

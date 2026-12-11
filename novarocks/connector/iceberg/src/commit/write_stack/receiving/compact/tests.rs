@@ -33,8 +33,14 @@ use crate::commit::write_stack::runtime::build_write_adapter;
 use crate::commit::write_stack::test_support::staged_table_metadata;
 use crate::delete_file::IcebergFileFormat;
 use crate::write_descriptor::IcebergPartitionDescriptor;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
-use novarocks_connector_api::connector::{ConnectorPayloadByteBudget, ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder};
+use novarocks_connector_api::connector::{
+    ConnectorPayloadByteBudget, ConnectorWriteFragmentWireDecoder,
+    ConnectorWriteFragmentWireEncoder,
+};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderId,
+};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 

@@ -113,7 +113,9 @@ impl WriterAppendBatch {
 
     pub(crate) fn with_position_shard_source(
         mut self,
-        source: Option<novarocks_connector_api::connector::write_stack::ConnectorPositionShardSource>,
+        source: Option<
+            novarocks_connector_api::connector::write_stack::ConnectorPositionShardSource,
+        >,
     ) -> Self {
         self.position_shard_source = source;
         self
@@ -2137,8 +2139,11 @@ pub(crate) mod tests {
         ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
         ConnectorWriteExecution,
     };
+    use novarocks_connector_api::connector::{
+        ConnectorExecutionResources, ConnectorReservationBackend, ConnectorResourceCheckpoint,
+        ConnectorResourceClass, ConnectorResourceLedger,
+    };
     use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind};
-    use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceClass, ConnectorResourceLedger};
 
     use super::*;
     use crate::exec::operators::table_writer::tests::{
@@ -2410,9 +2415,10 @@ pub(crate) mod tests {
             handle: writer_handle(),
             target: target(0),
             expected_schema: Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)])),
-            physical: novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext::new(
-                [1; 16], 2, [3; 16], 0, 0,
-            ),
+            physical:
+                novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext::new(
+                    [1; 16], 2, [3; 16], 0, 0,
+                ),
             context: request_context(),
         }
     }
@@ -2951,12 +2957,12 @@ pub(crate) mod tests {
 
     #[test]
     fn task_writer_checks_original_pooled_backing_before_provider_seals() {
+        use novarocks_connector_api::connector::write_stack::ConnectorPreparedWriterFinish;
         use novarocks_failure_types::FailureProjection;
         use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
         use novarocks_memory::{
             AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
         };
-        use novarocks_connector_api::connector::write_stack::ConnectorPreparedWriterFinish;
         use std::alloc::{GlobalAlloc, Layout, System};
         use std::ptr::NonNull;
         use std::sync::atomic::AtomicU64;
@@ -5776,8 +5782,10 @@ pub(crate) mod tests {
     fn real_fragment_encoder_map_call_and_owned_retirement_preserve_their_actual_roles_and_funding()
     {
         use crate::exec::node::table_write_relation::ConnectorCommitFragmentEncoder;
+        use novarocks_connector_api::connector::write_stack::{
+            ProviderWriteRuntime, WriteRuntimeAdapter,
+        };
         use novarocks_connector_types::{ConnectorInstanceDescriptor, WriteTargetOrdinal};
-        use novarocks_connector_api::connector::write_stack::{ProviderWriteRuntime, WriteRuntimeAdapter};
         #[derive(Clone, Copy, Eq, PartialEq)]
         enum Mode {
             KnownCall,

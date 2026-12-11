@@ -20,13 +20,13 @@
 
 use std::sync::{Arc, Mutex};
 
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorPreparationControl, ConnectorPreparationExit, ConnectorPreparationProgress,
+};
+use novarocks_connector_types::ConnectorError;
 use novarocks_fs::{
     BoundFile, FileCancellation, FileIoJob, FileRangeBinding, FileRangeClass, FileRangeControl,
     FileRangeStart, FileReadContext, FileReadRange, PreparedFileInput,
-};
-use novarocks_connector_types::ConnectorError;
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorPreparationControl, ConnectorPreparationExit, ConnectorPreparationProgress,
 };
 use tokio::sync::Notify;
 
@@ -1077,11 +1077,11 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::time::{Duration, Instant};
 
+    use novarocks_connector_types::StorageAccessDomainId;
     use novarocks_fs::{
         FileIdentity, FileIoRuntime, FileIoSpawner, FileRangeScope, FileRangeService,
         FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
     };
-    use novarocks_connector_types::StorageAccessDomainId;
 
     use super::*;
 

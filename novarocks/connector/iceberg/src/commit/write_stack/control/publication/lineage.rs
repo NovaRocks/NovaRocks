@@ -25,10 +25,18 @@ use std::time::{Duration, Instant};
 use arrow::array::Int64Array;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use novarocks_connector_api::connector::write_stack::{ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriteQueryIdentity, ConnectorWriterPhysicalContext};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriteQueryIdentity,
+    ConnectorWriterPhysicalContext,
+};
+use novarocks_connector_api::connector::{
+    ConnectorRequestContext, ConnectorStopOwner, ConnectorWriteAdmissionPurpose,
+};
 use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner, ConnectorWriteAdmissionPurpose};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceDescriptor,
+    ConnectorInstanceId, ConnectorProviderId,
+};
 
 use crate::commit::dependency::ValidationInputs;
 use crate::commit::model::{

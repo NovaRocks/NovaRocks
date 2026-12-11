@@ -35,7 +35,10 @@ fn nonempty_properties() -> novarocks_connector_types::CatalogProperties {
         catalog_handle(),
         novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
         1,
-        vec![novarocks_connector_types::CatalogProperty::new("uri", "http://127.0.0.1:12345").unwrap()],
+        vec![
+            novarocks_connector_types::CatalogProperty::new("uri", "http://127.0.0.1:12345")
+                .unwrap(),
+        ],
         vec![
             novarocks_connector_types::CatalogCredentialBinding::try_new(
                 novarocks_connector_types::CatalogCredentialPurpose::ObjectStoreData,

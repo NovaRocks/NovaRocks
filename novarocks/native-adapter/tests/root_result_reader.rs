@@ -2326,13 +2326,15 @@ async fn unary_last_data_slice_outlives_body_and_participation_seal() {
     assert_eq!(data.len(), framed_bytes);
     send_snapshot().live_alias(data.as_ptr(), data.len());
     let message = unary_message(&data);
-    let RootReadResponse::Reply(decoded) = novarocks_rpc_codec::root_result::transport::decode_response(
-        message,
-        &fixture.request(Some(1), 0, 1),
-        0,
-        novarocks_rpc_codec::FieldPath::root("root_reply"),
-    )
-    .unwrap() else {
+    let RootReadResponse::Reply(decoded) =
+        novarocks_rpc_codec::root_result::transport::decode_response(
+            message,
+            &fixture.request(Some(1), 0, 1),
+            0,
+            novarocks_rpc_codec::FieldPath::root("root_reply"),
+        )
+        .unwrap()
+    else {
         panic!("expected an actual ACK receipt");
     };
     let RootReadOutcome::Data(payload) = decoded.outcome else {
@@ -2662,13 +2664,15 @@ async fn unary_count_only_end_uses_the_same_frozen_codec_without_row_payload() {
     send_snapshot().live_alias(data.as_ptr(), data.len());
     let message = unary_message(&data);
     drop(data);
-    let RootReadResponse::Reply(reply) = novarocks_rpc_codec::root_result::transport::decode_response(
-        message,
-        &read,
-        0,
-        novarocks_rpc_codec::FieldPath::root("root_reply"),
-    )
-    .unwrap() else {
+    let RootReadResponse::Reply(reply) =
+        novarocks_rpc_codec::root_result::transport::decode_response(
+            message,
+            &read,
+            0,
+            novarocks_rpc_codec::FieldPath::root("root_reply"),
+        )
+        .unwrap()
+    else {
         panic!("expected an actual ACK receipt");
     };
     let RootReadOutcome::End(end) = reply.outcome else {
@@ -2708,13 +2712,15 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     assert!(data.len() < SEGMENT / 1024);
     assert_eq!(before.live_alias(data.as_ptr(), 1), allocation);
     let message = unary_message(&data);
-    let RootReadResponse::Reply(decoded) = novarocks_rpc_codec::root_result::transport::decode_response(
-        message,
-        &fixture.request(Some(1), 0, 1),
-        0,
-        novarocks_rpc_codec::FieldPath::root("root_reply"),
-    )
-    .unwrap() else {
+    let RootReadResponse::Reply(decoded) =
+        novarocks_rpc_codec::root_result::transport::decode_response(
+            message,
+            &fixture.request(Some(1), 0, 1),
+            0,
+            novarocks_rpc_codec::FieldPath::root("root_reply"),
+        )
+        .unwrap()
+    else {
         panic!("expected an actual ACK receipt");
     };
     let RootReadOutcome::Data(payload) = decoded.outcome else {

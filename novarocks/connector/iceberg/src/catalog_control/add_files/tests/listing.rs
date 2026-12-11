@@ -22,14 +22,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use novarocks_connector_api::connector::{
+    ConnectorAddFilesRecursion, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard,
+    ConnectorRequestContext, ConnectorStopOwner,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureProjection, connector_reason};
 use novarocks_fs::{
     FsAccessResolver, ObjectStoreConfig, SecretValue, TokioFileIoRuntime, TokioFileIoSpawner,
     TokioRefreshExecutor,
 };
 use novarocks_scalar_types::owned_resources::layout::arc_layout;
-use novarocks_connector_api::connector::{ConnectorAddFilesRecursion, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorStopOwner};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog::listing_admission::ListingAdmission;

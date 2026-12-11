@@ -176,7 +176,10 @@ pub(super) fn evidence_to_base_statistics(
     use crate::optimizer::stats_input::{
         BaseColumnStatistics, BaseTableStatistics, StatValue, StatsMissingReason, StatsSource,
     };
-    use novarocks_connector_types::{StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature};
+    use novarocks_connector_types::{
+        StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource,
+        StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
+    };
 
     fn metric_source(source: &StatisticsMetricSource) -> StatsSource {
         match source {
@@ -1274,7 +1277,8 @@ pub struct DmlChangeStreamRoute {
     /// output occurrence. SQL validates these ordinals against the completed
     /// producer; it never recovers them from display names.
     pub input_ordinals: Vec<novarocks_connector_api::connector::ConnectorMutationRouteInput>,
-    pub requirements: novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements,
+    pub requirements:
+        novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements,
 
     pub sink: DmlWritePlanInput,
 }
@@ -3438,7 +3442,12 @@ mod tests {
     use crate::compiler::SessionOptimizerSettings;
     use crate::optimizer::statistics::Confidence;
     use crate::optimizer::stats_input::StatsSource;
-    use novarocks_connector_types::{StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage};
+    use novarocks_connector_types::{
+        StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence,
+        StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
+        StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
+        StatisticsNumericNature, StatisticsRowCoverage,
+    };
 
     fn mor_match_producer() -> crate::optimizer::OptimizedOperatorNode {
         use crate::optimizer::operator::{Operator, ValuesOp};
@@ -4146,8 +4155,8 @@ mod tests {
 
     #[test]
     fn statistics_provider_need_preserves_uuid_and_physical_fixed16_identity() {
-        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         use novarocks_connector_types::ConnectorValueType;
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         for (value_type, connector_type) in [
             (
                 FunctionValueType::new(arrow::datatypes::DataType::FixedSizeBinary(16), true),
@@ -4172,9 +4181,11 @@ mod tests {
 
     #[test]
     fn statistics_pinned_scan_rejects_equal_carrier_with_different_root_domain() {
+        use novarocks_connector_api::connector::{
+            StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+        };
+        use novarocks_connector_types::StatisticsScanColumn;
         use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
-        use novarocks_connector_types::{StatisticsScanColumn};
-        use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
         let source = FunctionValueType::try_with_logical_type(
             arrow::datatypes::DataType::FixedSizeBinary(16),
             true,
@@ -4213,13 +4224,17 @@ mod tests {
     }
 
     pub(super) fn statistics_final_context() -> super::DmlFinalPlanContext {
+        use novarocks_connector_types::ConnectorReadBinding;
+        use novarocks_connector_types::ConnectorValueType;
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+            ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+            ConnectorProviderId, ConnectorReadRelationPayload,
+        };
         use novarocks_physical_plan::{
             ExactInputVersion, PipelineDopDomain, PlanVersionId, ProviderColumnReference,
             ProviderReadReference, ValueType,
         };
-        use novarocks_connector_types::ConnectorReadBinding;
-        use novarocks_connector_types::ConnectorValueType;
-        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload};
 
         let sql_binding = crate::binding::SqlTableBindingId::new_for_test(1);
         let need = crate::compiler::ProviderReadNeed::exact_projection_for_test(
@@ -4271,10 +4286,8 @@ mod tests {
                 crate::compiler::ProviderReadRelationNeed::Metadata { .. }
             )
             .then(|| {
-                novarocks_connector_types::ConnectorReadMetadataKind::try_new(
-                    "$fixture-metadata",
-                )
-                .expect("fixture metadata kind")
+                novarocks_connector_types::ConnectorReadMetadataKind::try_new("$fixture-metadata")
+                    .expect("fixture metadata kind")
             }),
             selection_digest: [8; 32],
             schema: Box::from([crate::compiler::ProviderReadColumnFact::new(
@@ -4310,8 +4323,12 @@ mod tests {
     fn frozen_cohort_gathers_distributed_scans_into_one_streaming_writer() {
         use super::*;
         use arrow::datatypes::{DataType, Field, Schema};
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+            ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+            ConnectorWriteFieldToken,
+        };
         use novarocks_physical_plan::{Distribution, NodeKind, StagePlacementPolicy};
-        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken};
         use std::sync::Arc;
         let binding = crate::binding::SqlTableBindingId::new_for_test(1);
         let source = crate::planning::query_execution::build_frozen_connector_scan_plan(
@@ -4346,8 +4363,7 @@ mod tests {
             ConnectorWriteInputBinding::RootOutputByOrdinal,
         )
         .unwrap();
-        let ordinal =
-            novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap();
+        let ordinal = novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap();
         let handle = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
                 ConnectorProviderId::parse("iceberg").unwrap(),
@@ -4416,8 +4432,10 @@ mod tests {
 
     #[test]
     fn analyze_statistics_authors_mappings_just_below_the_constant_boundary() {
-        use novarocks_connector_types::{StatisticsScanColumn};
-        use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
+        use novarocks_connector_api::connector::{
+            StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+        };
+        use novarocks_connector_types::StatisticsScanColumn;
 
         let label = "x".repeat(65_520);
         let scan_column = StatisticsScanColumn::try_new(
@@ -4483,9 +4501,11 @@ mod tests {
 
     #[test]
     fn analyze_statistics_uses_ordinary_two_phase_aggregate_unpivot_and_result_sink() {
+        use novarocks_connector_api::connector::{
+            StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+        };
+        use novarocks_connector_types::StatisticsScanColumn;
         use novarocks_physical_plan::{AggregatePhase, FragmentSink, NodeKind};
-        use novarocks_connector_types::{StatisticsScanColumn};
-        use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 
         let functions = crate::functions::test_installed_blob_aggregate_catalog();
         let requirement = StatisticsRequiredAggregation::try_new(
@@ -5104,9 +5124,8 @@ mod tests {
 
     fn empty_statistics_target(target: u32) -> DmlChangeStreamStatisticsTarget {
         DmlChangeStreamStatisticsTarget {
-            write_target_ordinal:
-                novarocks_connector_types::WriteTargetOrdinal::try_new(target)
-                    .expect("bounded target"),
+            write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal::try_new(target)
+                .expect("bounded target"),
             requirements: Vec::new(),
         }
     }
@@ -5189,9 +5208,11 @@ mod tests {
 
     #[test]
     fn change_stream_statistics_production_helper_plans_nonempty_requirements() {
+        use novarocks_connector_api::connector::{
+            StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+        };
+        use novarocks_connector_types::StatisticsScanColumn;
         use novarocks_functions::{AggregateOverloadMetadata, FunctionVisibility};
-        use novarocks_connector_types::{StatisticsScanColumn};
-        use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 
         let functions = crate::functions::test_exact_aggregate_catalog(
             "$test_change_stream_blob",
@@ -5230,15 +5251,13 @@ mod tests {
             &[statistics_route(0), statistics_route(1)],
             vec![
                 DmlChangeStreamStatisticsTarget {
-                    write_target_ordinal:
-                        novarocks_connector_types::WriteTargetOrdinal::try_new(0)
-                            .expect("target"),
+                    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal::try_new(0)
+                        .expect("target"),
                     requirements: vec![requirement(0)],
                 },
                 DmlChangeStreamStatisticsTarget {
-                    write_target_ordinal:
-                        novarocks_connector_types::WriteTargetOrdinal::try_new(1)
-                            .expect("target"),
+                    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal::try_new(1)
+                        .expect("target"),
                     requirements: vec![requirement(1)],
                 },
             ],

@@ -27,8 +27,11 @@ use crate::document_storage::refresh_state;
 use crate::iceberg::spec::{Operation, Snapshot, TableMetadata};
 use crate::iceberg::{Error, ErrorKind, Result, TableUpdate};
 use async_trait::async_trait;
+use novarocks_connector_api::connector::{
+    ConnectorSnapshotRecord, KeyedDocumentReadError, KeyedSlotChange, MV_RESULT_DOCUMENT_OWNER,
+    MV_STORAGE_RESET_RECORD_NAME,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorSnapshotRecord, KeyedDocumentReadError, KeyedSlotChange, MV_RESULT_DOCUMENT_OWNER, MV_STORAGE_RESET_RECORD_NAME};
 use std::collections::{BTreeSet, HashMap};
 
 pub(crate) fn document_error(error: impl std::error::Error + Send + Sync + 'static) -> Error {

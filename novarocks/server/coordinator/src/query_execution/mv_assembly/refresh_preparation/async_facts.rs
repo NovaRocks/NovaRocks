@@ -23,7 +23,9 @@ use crate::mv::domain::refresh::target_binding::MvTargetBinding;
 use crate::mv::domain::storage_observation::{MvRefreshBaseObservation, MvSourceSchemaObservation};
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::*;
-use novarocks_connector_types::{ConnectorCanonicalReadPoint, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision};
+use novarocks_connector_types::{
+    ConnectorCanonicalReadPoint, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
+};
 
 /// Pure/domain failures keep their original category. Provider and repository
 /// failures retain the actual typed cause through the same preparation result.
@@ -172,12 +174,12 @@ impl MvRefreshPreparationIo {
         use crate::catalog_application::query_catalog::relation::{
             NamedViewStorage, observe_public_view_storage_for_operation,
         };
+        use novarocks_connector_api::connector::ConnectorViewRequest;
+        use novarocks_connector_types::ConnectorViewIdentity;
         use novarocks_mv::management::PublicMvMutationKey;
         use novarocks_mv::persistence::keyed_documents::{
             resolve_current_view_documents_with_history, resolve_rebuild_view_documents,
         };
-        use novarocks_connector_types::ConnectorViewIdentity;
-        use novarocks_connector_api::connector::ConnectorViewRequest;
         let planning =
             crate::connector::metadata_binding_typed(source.connector_control(), &target.catalog)?;
         let identity = ConnectorViewIdentity {

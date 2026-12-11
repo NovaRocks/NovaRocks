@@ -20,13 +20,21 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use novarocks_connector_api::connector::read_stack::adapter::{ProviderReadRuntime, ReadRuntimeAdapter};
+use novarocks_connector_api::connector::read_stack::adapter::{
+    ProviderReadRuntime, ReadRuntimeAdapter,
+};
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadColumnHandle, ConnectorReadRelation, ConnectorReadSplit, ConnectorReadSplitFacts,
     ConnectorReadTransactionHandle,
 };
-use novarocks_connector_types::{ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath, ConnectorReadRelationPayload, ConnectorReadSplitCategory, ConnectorReadSplitPayload};
-use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorReadWireDecoder, ConnectorReadWireEncoder};
+use novarocks_connector_api::connector::{
+    ConnectorDecodeContext, ConnectorReadWireDecoder, ConnectorReadWireEncoder,
+};
+use novarocks_connector_types::{
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
+    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath,
+    ConnectorReadRelationPayload, ConnectorReadSplitCategory, ConnectorReadSplitPayload,
+};
 
 use crate::provider_types::{IcebergReadTypes, IcebergReadView};
 use crate::typed_read::runtime::IcebergReadExecution;

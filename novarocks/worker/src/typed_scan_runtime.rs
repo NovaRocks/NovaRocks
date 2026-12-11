@@ -21,15 +21,19 @@ use novarocks_execution_types::QueryExecutionId;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use novarocks_execution::connector::SplitQueues;
-use novarocks_execution::runtime::mem_tracker::MemTracker;
-use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
 use novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadDynamicFilter, ConnectorReadRelation, ConnectorSession,
 };
+use novarocks_connector_api::connector::{
+    ConnectorExecutionReadBinding, ConnectorExecutionResources, ConnectorExecutionWriteBinding,
+    ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceClass,
+    ConnectorResourceLedger, ConnectorStorageResolver,
+};
 use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorExecutionReadBinding, ConnectorExecutionResources, ConnectorExecutionWriteBinding, ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceClass, ConnectorResourceLedger, ConnectorStorageResolver};
+use novarocks_execution::connector::SplitQueues;
+use novarocks_execution::runtime::mem_tracker::MemTracker;
+use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
 
 use crate::read_attempt::{ReceivedReadSplit, TaskReadBindingRegistry};
 
@@ -536,9 +540,9 @@ impl TypedScanRuntime {
 #[cfg(test)]
 mod tests {
     use super::WorkerConnectorResourceLedger;
-    use novarocks_execution::runtime::mem_tracker::MemTracker;
-    use novarocks_connector_types::ConnectorErrorKind;
     use novarocks_connector_api::connector::{ConnectorResourceClass, ConnectorResourceLedger};
+    use novarocks_connector_types::ConnectorErrorKind;
+    use novarocks_execution::runtime::mem_tracker::MemTracker;
 
     #[test]
     fn connector_ledger_rejects_reservation_before_fragment_admission() {

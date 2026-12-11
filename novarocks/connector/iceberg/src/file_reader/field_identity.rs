@@ -20,8 +20,8 @@
 use std::collections::HashSet;
 
 use arrow::datatypes::{DataType, Field, SchemaRef};
-use novarocks_fs::{ParquetInterpretationPolicy, ParquetMetadataInspection};
 use novarocks_connector_types::ConnectorError;
+use novarocks_fs::{ParquetInterpretationPolicy, ParquetMetadataInspection};
 
 use crate::iceberg::spec::NameMapping;
 use crate::typed_read::FileFieldIdCoverage;

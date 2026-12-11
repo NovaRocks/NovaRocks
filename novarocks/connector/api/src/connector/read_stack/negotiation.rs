@@ -30,7 +30,6 @@
 //! a new kind of pushdown later adds a variant rather than a call shape or a
 //! new point in the pipeline where providers are consulted.
 
-use novarocks_connector_types::{ConnectorReadBinding};
 use crate::connector::ConnectorError;
 
 use super::runtime::{ConnectorReadAssignment, ConnectorReadConstraint, ConnectorReadTableHandle};

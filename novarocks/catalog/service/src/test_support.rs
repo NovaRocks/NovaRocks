@@ -19,8 +19,17 @@
 
 use std::sync::Arc;
 
-use novarocks_connector_api::connector::{ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorControlWriteBinding, ConnectorExecutionDistribution, ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningRequest, ConnectorTableMetadata, ConnectorTableRequest};
-use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{
+    ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorControlWriteBinding,
+    ConnectorExecutionDistribution, ConnectorListTablesRequest, ConnectorMetadata,
+    ConnectorNamespaceRequest, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningRequest,
+    ConnectorTableMetadata, ConnectorTableRequest,
+};
+use novarocks_connector_types::{
+    ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
+    ConnectorInstanceId, ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle,
+    ConnectorTableHandle, ProviderBindingEpoch,
+};
 
 use crate::ConnectorWriteStackPin;
 
@@ -55,7 +64,9 @@ impl ConnectorMetadata for TestControl {
     fn load_table(
         &self,
         _request: ConnectorTableRequest,
-        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -81,7 +92,8 @@ impl ConnectorScanPlanning for TestControl {
         &self,
         _scan: &ConnectorScanHandle,
         _request: ConnectorSplitPlanningRequest,
-    ) -> Result<novarocks_connector_api::connector::ConnectorSplitPlanningResult, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::ConnectorSplitPlanningResult, ConnectorError>
+    {
         Err(unsupported())
     }
 }
@@ -91,7 +103,9 @@ impl ConnectorExecutionDistribution for TestControl {
         &self,
         _context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<ConnectorProviderBinding, ConnectorError> {
-        ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), 
+        ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                .expect("valid static provider identity"),
             self.instance_id.as_str(),
             self.incarnation.to_bytes(),
             "default",

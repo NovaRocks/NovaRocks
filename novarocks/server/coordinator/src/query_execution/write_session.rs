@@ -35,14 +35,22 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorWriteBeginRequest, ConnectorWriteFinishPublication, ConnectorWriteQueryIdentity,
+    ConnectorWriteRowChange, ConnectorWriteSessionAbortRequest, ConnectorWriteSessionFlavor,
+    ConnectorWriteSessionPlan, ConnectorWriteSessionReconcileRequest, ConnectorWriteTargetPlan,
+    UniqueWriterHandleLedger, WriteRowCountAccumulator,
+};
+use novarocks_connector_api::connector::{
+    ConnectorDocumentPublicationDeclaration, ConnectorRequestContext, ConnectorStorageResolver,
+    ConnectorWriteAbortOutcome, ExternalMutationEvidence, KeyedPublicationIntent,
+};
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_proto::connector_write as write_dto;
 use novarocks_rpc_codec::connector_write::{
     ConnectorWriteFragmentDecoder, ConnectorWriteHandleEncoder,
 };
-use novarocks_connector_api::connector::write_stack::{ConnectorWriteBeginRequest, ConnectorWriteFinishPublication, ConnectorWriteQueryIdentity, ConnectorWriteRowChange, ConnectorWriteSessionAbortRequest, ConnectorWriteSessionFlavor, ConnectorWriteSessionPlan, ConnectorWriteSessionReconcileRequest, ConnectorWriteTargetPlan, UniqueWriterHandleLedger, WriteRowCountAccumulator};
-use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_connector_api::connector::{ConnectorDocumentPublicationDeclaration, ConnectorRequestContext, ConnectorStorageResolver, ConnectorWriteAbortOutcome, ExternalMutationEvidence, KeyedPublicationIntent};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 #[cfg(test)]
 use crate::query_execution::write_result::DecodedPreparedWriteSet;
@@ -322,8 +330,10 @@ impl ConnectorWriteSession {
 
     pub(crate) fn cleanup_responsibility(
         &self,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility,
+        ConnectorError,
+    > {
         let provider = self
             .write_stack_pin
             .session()
@@ -361,8 +371,10 @@ impl ConnectorWriteSession {
 
     fn abort_production(
         &self,
-    ) -> Result<novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction,
+        ConnectorError,
+    > {
         use novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction as P;
         if self.production_fully_received()? {
             return Ok(P::CompleteReceived);
@@ -625,7 +637,8 @@ impl ConnectorWriteSession {
     pub(crate) fn statistics_requirements(
         &self,
         target: WriteTargetOrdinal,
-    ) -> Result<&[novarocks_connector_api::connector::StatisticsRequiredAggregation], ConnectorError> {
+    ) -> Result<&[novarocks_connector_api::connector::StatisticsRequiredAggregation], ConnectorError>
+    {
         self.plan
             .targets()
             .iter()

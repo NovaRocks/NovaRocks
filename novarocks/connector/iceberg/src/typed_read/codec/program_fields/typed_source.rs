@@ -19,13 +19,13 @@
 
 use super::*;
 use crate::iceberg::spec::{PrimitiveType, Type};
+use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_connector_types::{
     ConnectorErrorKind, ConnectorReadExecutionSchema, ConnectorSourceFieldFacts,
     ConnectorSourceInitialDefault, ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape,
     MAX_CONNECTOR_SOURCE_FIELD_PATH_DEPTH,
 };
 use novarocks_scalar_types::{TemporalType, ValueKind, ValueLayout, ValueTypeRef};
-use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use std::{alloc::Layout, collections::HashMap};
 
 use crate::typed_read::schema_binding::mutation_partition;

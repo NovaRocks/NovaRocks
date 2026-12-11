@@ -61,7 +61,12 @@ use arrow::datatypes::DataType;
 use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
 
-use novarocks_connector_api::connector::write_stack::{RootRowKind, RootWriteResultRowShape, WriteRowCountAccumulator, WriterRowKind, row_count_from_wire, row_count_to_wire, target_ordinal_from_wire, target_ordinal_to_wire, validate_artifact_draft_nested_values, validate_root_write_result_row, validate_writer_multiplex_row};
+use novarocks_connector_api::connector::write_stack::{
+    RootRowKind, RootWriteResultRowShape, WriteRowCountAccumulator, WriterRowKind,
+    row_count_from_wire, row_count_to_wire, target_ordinal_from_wire, target_ordinal_to_wire,
+    validate_artifact_draft_nested_values, validate_root_write_result_row,
+    validate_writer_multiplex_row,
+};
 use novarocks_connector_types::WriteTargetOrdinal;
 
 use crate::exec::chunk::Chunk;
@@ -296,8 +301,10 @@ impl TableFinishOperatorFactory {
         root_schema: RootSchemaPreparation,
         binding: &TableFinishRuntimeBinding,
     ) -> ExecutionResult<Self> {
-        novarocks_connector_api::connector::write_stack::validate_query_target_ordinals(&expected_targets)
-            .map_err(finish_connector)?;
+        novarocks_connector_api::connector::write_stack::validate_query_target_ordinals(
+            &expected_targets,
+        )
+        .map_err(finish_connector)?;
         let name = if node_id >= 0 {
             format!("TABLE_FINISH (id={node_id})")
         } else {

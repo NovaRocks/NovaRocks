@@ -165,7 +165,6 @@ mod tests {
         ExternalDispatchKind, StatementEffectTracker, TopologyRetryClosure, TopologyRetryPermit,
         TopologyRetryPermitError,
     };
-    use novarocks_connector_types::LakePublicationId;
 
     #[test]
     fn mutating_permit_carries_the_first_publication_identity() {

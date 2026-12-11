@@ -67,11 +67,12 @@ impl DiscoveryWork {
             self.allocation.request(layout)
         };
         let mut work = |_| control();
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            Arc::clone(&self.allocation).retention(),
-            &mut request,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                Arc::clone(&self.allocation).retention(),
+                &mut request,
+                &mut work,
+            );
         self.result = Some(
             match preparation {
                 DiscoveryPreparation::Table(preparation) => self.provider.discover_prepared_table(
@@ -238,7 +239,9 @@ impl IcebergMetadataCpuOriginal {
             )),
         )
     }
-    pub(crate) fn view_listing_context(&self) -> novarocks_connector_api::connector::ConnectorRequestContext {
+    pub(crate) fn view_listing_context(
+        &self,
+    ) -> novarocks_connector_api::connector::ConnectorRequestContext {
         let original = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let CpuBody::ViewListing(work) = &original.as_ref().expect("same listing source").body
         else {
@@ -292,8 +295,12 @@ impl IcebergMetadataCpuOriginal {
     }
     pub(crate) fn compaction_received_result(
         &self,
-    ) -> Option<Result<novarocks_connector_api::connector::ConnectorMaxCompactableDataFiles, ConnectorError>>
-    {
+    ) -> Option<
+        Result<
+            novarocks_connector_api::connector::ConnectorMaxCompactableDataFiles,
+            ConnectorError,
+        >,
+    > {
         let mut loan = BodyLoan::take(self);
         let CpuBody::Compaction(work) = &mut loan.body.as_mut().unwrap().body else {
             panic!("same compaction source");
@@ -393,7 +400,8 @@ impl IcebergMetadataCpuOriginal {
     }
     pub(crate) fn take_binding_result(
         &self,
-    ) -> Result<novarocks_connector_api::connector::ConnectorTableObjectBinding, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::ConnectorTableObjectBinding, ConnectorError>
+    {
         self.take_binding_with_snapshot_result()
             .map(|(binding, _)| binding)
     }
@@ -777,9 +785,8 @@ pub(crate) async fn run_provider_metadata(
     cpu: &Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
     source: &Arc<IcebergMetadataCpuOriginal>,
 ) -> Result<(), ConnectorError> {
-    let mut input = Some(novarocks_connector_api::connector::ProviderMetadataCpuInput(
-        source.clone(),
-    ));
+    let mut input =
+        Some(novarocks_connector_api::connector::ProviderMetadataCpuInput(source.clone()));
     cpu.submit_metadata_in(&mut input)?;
     std::future::poll_fn(|cx| cpu.poll_finished(cx)).await
 }

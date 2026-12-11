@@ -27,6 +27,7 @@ use crate::query_execution::{
     contract::{DistributedQueryError, DistributedQueryErrorKind, ResolvedQueryOptions},
     lifecycle_plan::{AttemptCredentialStorage, AttemptTerminalCredentialResolver},
 };
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_coordination_types::RecoveryMode;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_query::api::{
@@ -34,7 +35,6 @@ use novarocks_query::api::{
     ReservedExecutionIdentity,
 };
 use novarocks_query::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
-use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_workload_control::WorkOwner;
 use std::sync::{Arc, Mutex};
 
@@ -610,13 +610,15 @@ impl PreparedLogicalComputation {
 #[cfg(test)]
 mod initial_reservation_tests {
     use super::*;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_connector_types::{
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    };
     use novarocks_execution_types::{AttemptId, QueryProcessNamespace};
     use novarocks_query::{
         api::{LogicalBackendOpenRequest, LogicalExecutionBackendPort},
         coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     };
-    use novarocks_connector_api::connector::ConnectorStopOwner;
-    use novarocks_connector_types::{MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
     use std::{
         num::{NonZeroU32, NonZeroUsize},
         time::{Duration, Instant},

@@ -26,9 +26,9 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
-use novarocks_failure_types::SharedFailureCause;
 use novarocks_connector_api::connector::read_stack::ConnectorWorkObservation;
 use novarocks_connector_types::{CatalogHandle, StaticCredentialReference, StorageAccessDomainId};
+use novarocks_failure_types::SharedFailureCause;
 use opendal::layers::{ConcurrentLimitLayer, RetryLayer, TimeoutLayer};
 use opendal::raw::{
     Layer, OpCopy, OpCreateDir, OpDelete, OpList, OpPresign, OpRead, OpRename, OpStat, OpWrite,
@@ -292,7 +292,8 @@ impl FsAccessHandle {
         mut self,
         bytes: Option<&novarocks_connector_api::connector::ConnectorIoBytes>,
     ) -> Self {
-        self.physical_read_bytes = bytes.map(novarocks_connector_api::connector::ConnectorIoBytes::recorder);
+        self.physical_read_bytes =
+            bytes.map(novarocks_connector_api::connector::ConnectorIoBytes::recorder);
         self
     }
 
@@ -3291,7 +3292,9 @@ mod tests {
     use std::sync::Barrier;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageCredentialScopePrefix};
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageCredentialScopePrefix,
+    };
 
     use super::*;
     use crate::storage_authority::{

@@ -17,6 +17,14 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorDocumentManagementAdmission,
+    ConnectorDocumentStorage, ConnectorDocumentVersion, ConnectorMvStorageResetBase,
+    ConnectorMvStorageResetDefinition, ConnectorPreparedMvStorageReset, ConnectorRequestContext,
+    ConnectorStagedMvStorageProperties, ConnectorTableMetadata, KeyedMutation, KeyedMutationIntent,
+    KeyedMvStorageReset, MvStorageObservationPort,
+};
+use novarocks_connector_types::DdlPropertyValue;
 use novarocks_mv::persistence::{
     aggregate_state::AggregateStateBinding,
     codec::{ConfigurationDocument, DefinitionDocument},
@@ -24,8 +32,6 @@ use novarocks_mv::persistence::{
     keyed_documents::{MvKeyedObservedCurrentDocuments, keyed_view_reset_document_set},
     storage_mapping::{build_storage_mapping, storage_mapping_requests},
 };
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorDocumentManagementAdmission, ConnectorDocumentStorage, ConnectorDocumentVersion, ConnectorMvStorageResetBase, ConnectorMvStorageResetDefinition, ConnectorPreparedMvStorageReset, ConnectorRequestContext, ConnectorStagedMvStorageProperties, ConnectorTableMetadata, KeyedMutation, KeyedMutationIntent, KeyedMvStorageReset, MvStorageObservationPort};
-use novarocks_connector_types::DdlPropertyValue;
 
 use crate::mv::domain::{
     application::{MvApplicationError, MvApplicationErrorKind},
@@ -53,8 +59,14 @@ pub(crate) async fn purge_exact_aggregate_storage(
     context: ConnectorRequestContext,
     receiving: &novarocks_connector_api::connector::ConnectorCatalogMutationReceiving,
 ) -> Result<(), novarocks_connector_types::ConnectorError> {
-    use novarocks_connector_api::connector::{AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT, ConnectorMvTablePurgeCondition, ConnectorSlotName, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome, KeyedDocumentReadError};
-    use novarocks_connector_types::{ConnectorErrorKind, ConnectorTableObjectBindingFailure, ConnectorTableObjectId};
+    use novarocks_connector_api::connector::{
+        AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT, ConnectorMvTablePurgeCondition,
+        ConnectorSlotName, ExternalMutationEffect, ExternalMutationFinalization,
+        ExternalMutationOutcome, KeyedDocumentReadError,
+    };
+    use novarocks_connector_types::{
+        ConnectorErrorKind, ConnectorTableObjectBindingFailure, ConnectorTableObjectId,
+    };
     let table = state.state_table(result);
     let object = ConnectorTableObjectId::try_new(bytes::Bytes::from(state.table_uuid.to_string()))?;
     let observed = match documents
@@ -83,7 +95,8 @@ pub(crate) async fn purge_exact_aggregate_storage(
     };
     let owner_slot =
         ConnectorSlotName::try_new(AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT)?;
-    let exact_owner = novarocks_connector_api::connector::aggregate_state_storage_owner(&observed.slots)?;
+    let exact_owner =
+        novarocks_connector_api::connector::aggregate_state_storage_owner(&observed.slots)?;
     let slot = observed
         .slots
         .get(&owner_slot)
@@ -265,7 +278,9 @@ pub(crate) fn prepare_result_storage_reset(
         .view
         .markers
         .iter()
-        .filter(|(key, _)| key.owner == novarocks_connector_api::connector::MV_RESULT_DOCUMENT_OWNER)
+        .filter(|(key, _)| {
+            key.owner == novarocks_connector_api::connector::MV_RESULT_DOCUMENT_OWNER
+        })
         .map(|(key, marker)| (key.clone(), marker.digest(key)))
         .collect();
     Ok(ConnectorCatalogMutationOperation::KeyedDocuments {

@@ -41,6 +41,13 @@ use arrow::array::{
     TimestampNanosecondArray, UInt64Array,
 };
 use arrow::datatypes::{Field, Schema as ArrowSchema};
+use novarocks_connector_api::connector::read_stack::DynamicFilter;
+use novarocks_connector_api::connector::read_stack::{
+    BoundsMatch, ColumnValueBounds, ConnectorPreparationControl, ConnectorPreparationProgress,
+    ConnectorSplit, ConnectorTurn, PageSourceFileMetrics, PageSourceMetrics, SourcePage,
+};
+use novarocks_connector_types::{Bound, ConnectorValue, ConnectorValueType, Domain, TupleDomain};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageAccessDomainId};
 use novarocks_fs::{
     FileIdentity, FileProjection, FileReadContext, FileReadRange, FileReadRequest,
     FileReaderOptions, FsAccessHandle, MinMaxPredicateOp, MinMaxPredicateValue,
@@ -48,10 +55,6 @@ use novarocks_fs::{
     ParquetStatisticsValue, PhysicalPruning, PreparedFileInput, ReaderSizing, ScanPredicate,
     ScanPredicateDomain, ScanPredicateSource, inspect_parquet_metadata, plan_parquet_input_ranges,
 };
-use novarocks_connector_api::connector::read_stack::DynamicFilter;
-use novarocks_connector_types::{Bound, ConnectorValue, ConnectorValueType, Domain, TupleDomain};
-use novarocks_connector_api::connector::read_stack::{BoundsMatch, ColumnValueBounds, ConnectorPreparationControl, ConnectorPreparationProgress, ConnectorSplit, ConnectorTurn, PageSourceFileMetrics, PageSourceMetrics, SourcePage};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageAccessDomainId};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::file_reader::map_file_error;
@@ -937,7 +940,8 @@ pub(super) struct TableChangesPageSourceRequest<'a> {
 pub(super) fn create_table_changes_page_stream(
     request: TableChangesPageSourceRequest<'_>,
     turn: &ConnectorTurn,
-) -> Result<novarocks_connector_api::connector::read_stack::OwnedConnectorPageStream, ConnectorError> {
+) -> Result<novarocks_connector_api::connector::read_stack::OwnedConnectorPageStream, ConnectorError>
+{
     let split = request.split;
     if request.handle.read_identity() != split.read_identity() {
         return Err(invalid(
@@ -2524,13 +2528,14 @@ impl IcebergParquetPageSource {
                     && let Some(reader_batch_rows) = reader_batch_rows
                     && batch.batch.num_rows() > 0
                 {
-                    self.first_file_batch =
-                        Some(novarocks_connector_api::connector::read_stack::FileReaderFirstBatch {
+                    self.first_file_batch = Some(
+                        novarocks_connector_api::connector::read_stack::FileReaderFirstBatch {
                             max_read_rows: self.budget.max_read_rows.get(),
                             max_read_bytes: self.budget.max_read_bytes,
                             reader_batch_rows,
                             decoded_rows: batch.batch.num_rows(),
-                        });
+                        },
+                    );
                 }
                 return Ok(Some(batch));
             }

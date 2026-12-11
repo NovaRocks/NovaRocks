@@ -39,6 +39,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 use novarocks_cluster_types::UniqueId;
+use novarocks_connector_types::CatalogHandle;
 use novarocks_execution::exec::fragment::program::FragmentNodeId;
 use novarocks_execution::exec::fragment::sink::DataStreamPartitionType;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
@@ -49,9 +50,8 @@ use novarocks_execution::task_execution::{
 };
 use novarocks_execution_types::task_execution::descriptor::InboundExchangeIndex;
 use novarocks_proto::novarocks as proto;
-use novarocks_rpc_codec::lifecycle::ScanRangeParams;
-use novarocks_connector_types::CatalogHandle;
 use novarocks_rpc_codec::creation::{create_task_operation_encoded_len, encode_creation_metadata};
+use novarocks_rpc_codec::lifecycle::ScanRangeParams;
 use prost::Message;
 
 use super::error::TaskExecutionError;
@@ -781,12 +781,11 @@ impl PricedTaskCreation {
         let fragment = seed.fragment();
         let metadata = novarocks_attempt::start::FrozenCreation {
             resource,
-            queued_bytes:
-                novarocks_rpc_codec::creation::default_create_task_operation_encoded_len(
-                    fragment.content().len(),
-                    sizing.lengths.metadata,
-                )
-                .saturating_add(OPERATION_FIXED_BYTES),
+            queued_bytes: novarocks_rpc_codec::creation::default_create_task_operation_encoded_len(
+                fragment.content().len(),
+                sizing.lengths.metadata,
+            )
+            .saturating_add(OPERATION_FIXED_BYTES),
         };
         Ok((metadata, Self { seed, sizing }))
     }

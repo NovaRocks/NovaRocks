@@ -25,11 +25,14 @@
 
 use std::alloc::Layout;
 
-use novarocks_connector_types::PureProviderCompileError;
-use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_connector_api::connector::{
+    ConnectorMetadata, ConnectorOperationControl, ConnectorOperationControlView,
+    ConnectorRequestContext, ConnectorTableMetadata, ConnectorTableRequest,
+};
+use novarocks_connector_types::PureProviderCompileError;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorMetadata, ConnectorOperationControl, ConnectorOperationControlView, ConnectorRequestContext, ConnectorTableMetadata, ConnectorTableRequest};
+use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
 
 pub(crate) fn with_schema_creation<T>(
     context: &ConnectorRequestContext,
@@ -119,7 +122,12 @@ async fn prepare_coordinator_table<F>(
     prepare: impl FnOnce() -> F,
 ) -> Result<ConnectorTableMetadata, ConnectorError>
 where
-    F: Future<Output = Result<novarocks_connector_api::connector::ConnectorTablePreparation, ConnectorError>>,
+    F: Future<
+        Output = Result<
+            novarocks_connector_api::connector::ConnectorTablePreparation,
+            ConnectorError,
+        >,
+    >,
 {
     observe_schema_control(&control).map_err(ConnectorError::compile_interruption)?;
     let preparation = prepare().await?;
@@ -286,7 +294,8 @@ mod tests {
         fn list_tables(
             &self,
             _: novarocks_connector_api::connector::ConnectorListTablesRequest,
-        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError> {
+        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError>
+        {
             unreachable!("not used by table load")
         }
         fn load_table(
@@ -304,10 +313,12 @@ mod tests {
                 self.prepared
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 self.release.notified().await;
-                Ok(novarocks_connector_api::connector::ConnectorTablePreparation::new(
-                    self.owner.clone(),
-                    request.table,
-                ))
+                Ok(
+                    novarocks_connector_api::connector::ConnectorTablePreparation::new(
+                        self.owner.clone(),
+                        request.table,
+                    ),
+                )
             })
         }
         fn create_prepared_table(
@@ -357,7 +368,8 @@ mod tests {
         };
         let request = ConnectorTableRequest {
             table: identity.clone(),
-            resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
+            resolution:
+                novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
             context: crate::connector::connector_request_context(ConnectorStopOwner::new().view())
                 .unwrap(),
         };

@@ -85,12 +85,14 @@ mod tests {
 
     use arrow::datatypes::{DataType, Field, Schema};
     use novarocks_catalog_types::schema::{ColumnDef, SqlType};
+    use novarocks_connector_api::connector::{
+        StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+    };
+    use novarocks_connector_types::StatisticsScanColumn;
+    use novarocks_connector_types::WriteTargetOrdinal;
     use novarocks_functions::EngineFunctionCatalogBuilder;
     use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration};
     use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, ValueLogicalType};
-    use novarocks_connector_types::WriteTargetOrdinal;
-    use novarocks_connector_types::{StatisticsScanColumn};
-    use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 
     use super::target_schema_from_sql_write_plan_input;
     use crate::compiler::SqlFunctionCatalog;

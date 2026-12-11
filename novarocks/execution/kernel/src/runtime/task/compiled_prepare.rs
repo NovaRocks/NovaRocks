@@ -112,7 +112,9 @@ impl CompiledWriterBindings {
     pub fn bind_write_layout(
         &mut self,
         node: ProgramNodeId,
-        evaluator: Arc<dyn novarocks_connector_api::connector::binding::ConnectorPartitionKeyEvaluator>,
+        evaluator: Arc<
+            dyn novarocks_connector_api::connector::binding::ConnectorPartitionKeyEvaluator,
+        >,
     ) -> crate::runtime::task::ExecutionResult<()> {
         if self.layouts.insert(node, evaluator).is_some() {
             return Err(crate::exec::fragment::error::program_binding_failure(
@@ -146,7 +148,9 @@ impl CompiledWriterBindings {
     pub(crate) fn bind_component_layout(
         &mut self,
         node: ProgramNodeId,
-        evaluator: Arc<dyn novarocks_connector_api::connector::binding::ConnectorPartitionKeyEvaluator>,
+        evaluator: Arc<
+            dyn novarocks_connector_api::connector::binding::ConnectorPartitionKeyEvaluator,
+        >,
         assignment: &crate::runtime::task::instance::TaskSinkAssignment,
     ) -> crate::runtime::task::ExecutionResult<()> {
         self.bind_write_layout(node, evaluator)?;

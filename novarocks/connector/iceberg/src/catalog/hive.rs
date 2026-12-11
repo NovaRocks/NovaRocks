@@ -22,8 +22,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::ConnectorListingPageSize;
+use novarocks_connector_types::ConnectorError;
 
 use super::admission::{CatalogAdmissionTarget, CatalogOperation};
 use super::delegate::CatalogDelegate;

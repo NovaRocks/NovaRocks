@@ -24,8 +24,8 @@
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 
-use novarocks_connector_types::TupleDomain;
 use novarocks_connector_types::ConnectorValue;
+use novarocks_connector_types::TupleDomain;
 
 /// What one column's statistics say about a row group, page, or file.
 ///

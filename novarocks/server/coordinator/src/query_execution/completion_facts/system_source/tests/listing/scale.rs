@@ -135,10 +135,13 @@ fn receive_and_run(
     let model =
         novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel::try_new(control)
             .unwrap();
-    let providers = novarocks_connector_api::PureProviderProgramCatalog::<
-        std::convert::Infallible,
-    >::try_new(&[], vec![], control)
-    .unwrap();
+    let providers =
+        novarocks_connector_api::PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
+            &[],
+            vec![],
+            control,
+        )
+        .unwrap();
     let compiler = CompiledPackageInterpreter::new(
         model,
         PackageDecodeLimits::FROZEN,

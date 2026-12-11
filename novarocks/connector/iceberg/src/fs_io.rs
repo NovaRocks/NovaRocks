@@ -30,9 +30,9 @@ use bytes::Bytes;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
-use novarocks_fs::{FsAccessHandle, FsAccessResolver, FsScheme};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_fs::{FsAccessHandle, FsAccessResolver, FsScheme};
 
 use novarocks_connector_api::connector::ConnectorIoBytesRecorder;
 
@@ -918,12 +918,13 @@ impl Drop for IcebergFsFileWrite {
         if self.stream.is_some() {
             if let Some(writer) = self.writer.take() {
                 let permit = self.permit.take();
-                let mut cleanup: Option<novarocks_connector_api::connector::ConnectorIoCleanupFuture> =
-                    Some(Box::pin(governed_writer_abort(
-                        writer,
-                        permit,
-                        self._phase.as_ref().unwrap().weak_phase(),
-                    )));
+                let mut cleanup: Option<
+                    novarocks_connector_api::connector::ConnectorIoCleanupFuture,
+                > = Some(Box::pin(governed_writer_abort(
+                    writer,
+                    permit,
+                    self._phase.as_ref().unwrap().weak_phase(),
+                )));
                 let stream = self.stream.take().unwrap();
                 if let Err((stream, error)) = stream.install_cleanup_in(&mut cleanup) {
                     // Whole concrete refusal retains all original custody in
@@ -1307,9 +1308,12 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
     use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_connector_types::{
+        ConnectorError, ConnectorErrorKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    };
+    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     use super::{
         build_file_io_for_location, format_resolved_location, resolve_access_for_location,
@@ -1668,7 +1672,8 @@ mod tests {
             events.reported_size.store(reported, Ordering::SeqCst);
             let source = Arc::new(AbortErrorReceiver::default());
             let request = novarocks_connector_api::connector::ConnectorIoRequest::from_original(
-                source.clone() as Arc<dyn novarocks_connector_api::connector::ConnectorIoRequestSource>,
+                source.clone()
+                    as Arc<dyn novarocks_connector_api::connector::ConnectorIoRequestSource>,
             );
             let phase = request.admitted().await.unwrap();
             writer.stream = Some(phase.begin_stream().unwrap());
@@ -1806,9 +1811,10 @@ mod tests {
             let writer = wrapper.writer.take().unwrap();
             let permit = wrapper.permit.take();
             drop(wrapper);
-            let request =
-                novarocks_connector_api::connector::ConnectorIoRequest::from_original(Arc::clone(&source)
-                    as Arc<dyn novarocks_connector_api::connector::ConnectorIoRequestSource>);
+            let request = novarocks_connector_api::connector::ConnectorIoRequest::from_original(
+                Arc::clone(&source)
+                    as Arc<dyn novarocks_connector_api::connector::ConnectorIoRequestSource>,
+            );
             let phase = request.admitted().await.unwrap();
             let result = super::governed_writer_abort(writer, permit, phase.weak_phase()).await;
             assert!(result.is_err());

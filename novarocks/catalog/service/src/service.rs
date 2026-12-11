@@ -42,8 +42,11 @@ use crate::{
     CatalogDesiredStateSourceMode, CatalogDropCommand, CatalogLogicalConfig,
     CatalogRuntimeObservation, CatalogRuntimePublisherSink,
 };
+use novarocks_connector_api::connector::{
+    ConnectorControlResolver, ConnectorMaterializationRetryDisposition, MaterializationContext,
+    NormalizedCatalogProperties,
+};
 use novarocks_connector_types::{CatalogHandle, ConnectorInstanceId, ConnectorProviderId};
-use novarocks_connector_api::connector::{ConnectorControlResolver, ConnectorMaterializationRetryDisposition, MaterializationContext, NormalizedCatalogProperties};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use uuid::Uuid;
 
@@ -1190,7 +1193,10 @@ impl CatalogApplicationPort for CatalogApplicationService {
 
     fn catalog_activity_sources(
         &self,
-    ) -> Result<Vec<novarocks_connector_api::connector::CatalogActivitySource>, CatalogApplicationError> {
+    ) -> Result<
+        Vec<novarocks_connector_api::connector::CatalogActivitySource>,
+        CatalogApplicationError,
+    > {
         let mut owners = self.catalog_materializers.lock().map_err(|_| {
             CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Internal,
@@ -1203,19 +1209,22 @@ impl CatalogApplicationPort for CatalogApplicationService {
         let mut sources = owners
             .current
             .values()
-            .map(|owner| novarocks_connector_api::connector::CatalogActivitySource {
-                identity: owner.identity.clone(),
-                current: true,
-                reader: owner.reader.clone(),
-            })
+            .map(
+                |owner| novarocks_connector_api::connector::CatalogActivitySource {
+                    identity: owner.identity.clone(),
+                    current: true,
+                    reader: owner.reader.clone(),
+                },
+            )
             .collect::<Vec<_>>();
         sources.extend(owners.draining.iter().filter_map(|(identity, weak)| {
-            weak.upgrade()
-                .map(|reader| novarocks_connector_api::connector::CatalogActivitySource {
+            weak.upgrade().map(
+                |reader| novarocks_connector_api::connector::CatalogActivitySource {
                     identity: identity.clone(),
                     current: false,
                     reader: Some(reader),
-                })
+                },
+            )
         }));
         Ok(sources)
     }
@@ -1494,8 +1503,11 @@ fn materialization_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_connector_types::{
+        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, ConnectorError,
+        ConnectorErrorKind, CredentialConsumerRole, StaticCredentialReference,
+    };
     use novarocks_iceberg::access_binding::{IcebergCredentialResolver, IcebergRestAuthMaterial};
-    use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, ConnectorError, ConnectorErrorKind, CredentialConsumerRole, StaticCredentialReference};
 
     #[tokio::test]
     async fn reserved_system_catalog_rejection_precedes_source_and_property_admission() {
@@ -1547,8 +1559,8 @@ mod tests {
 
     #[test]
     fn catalog_boundary_retains_connector_author_facts_and_occurrence() {
-        use novarocks_failure_types::FailureProjection;
         use novarocks_connector_types::{ConnectorError, ConnectorIdentityError};
+        use novarocks_failure_types::FailureProjection;
         let raw = ConnectorIdentityError::InvalidWriteTargetOrdinal;
         let expected = raw.failure_fact();
         let connector = ConnectorError::from(raw);
@@ -1725,7 +1737,9 @@ mod tests {
         calls: Arc<AtomicUsize>,
     }
 
-    impl novarocks_connector_api::connector::ConnectorControlRoleBindingFactory for CountingRoleFactory {
+    impl novarocks_connector_api::connector::ConnectorControlRoleBindingFactory
+        for CountingRoleFactory
+    {
         fn provider_id(&self) -> novarocks_connector_types::ConnectorProviderId {
             novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                 .expect("static provider ID")
@@ -1958,8 +1972,10 @@ mod tests {
         fn resolve_object_store_static(
             &self,
             _: &StaticCredentialReference,
-        ) -> Result<novarocks_fs::ObjectStoreSecretMaterial, novarocks_connector_types::ConnectorError>
-        {
+        ) -> Result<
+            novarocks_fs::ObjectStoreSecretMaterial,
+            novarocks_connector_types::ConnectorError,
+        > {
             Err(novarocks_connector_types::ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "test owns only catalog-control identity",
@@ -2003,11 +2019,11 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn activity_draining_scope_survives_wrapper_deadline_until_actual_worker_exit() {
+        use novarocks_connector_api::connector::CatalogActivityPhase as P;
         use novarocks_iceberg::{
             IcebergControlRoleBindingFactory, access_binding::IcebergReadBinding,
             resources::IcebergMetadataResources,
         };
-        use novarocks_connector_api::connector::CatalogActivityPhase as P;
         use std::sync::atomic::Ordering::SeqCst;
         let resolver = Arc::new(DrainingControlResolver {
             entered: tokio::sync::Notify::new(),
@@ -2374,12 +2390,21 @@ mod tests {
 
     mod generation_expiry_ref {
         use super::*;
+        use novarocks_connector_api::connector::{
+            CatalogActivityPhase, ConnectorCatalogMutationOperation,
+            ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession,
+            ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceOperation,
+            ConnectorMetadataMaintenanceResolver, ConnectorMutationFailureKind, ConnectorRefAction,
+            ConnectorRequestContext, ConnectorStopOwner, ExternalMutationEffect,
+            ExternalMutationOutcome,
+        };
+        use novarocks_connector_types::{
+            ConnectorError, ConnectorTableHandle, ConnectorTableIdentity,
+        };
+        use novarocks_connector_types::{ConnectorRefKind, CreateOrReplacePolicy};
         use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
         use novarocks_iceberg::access_binding::IcebergReadBinding;
         use novarocks_iceberg::{IcebergControlRoleBindingFactory, iceberg};
-        use novarocks_connector_api::connector::{CatalogActivityPhase, ConnectorCatalogMutationOperation, ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession, ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceOperation, ConnectorMetadataMaintenanceResolver, ConnectorMutationFailureKind, ConnectorRefAction, ConnectorRequestContext, ConnectorStopOwner, ExternalMutationEffect, ExternalMutationOutcome};
-        use novarocks_connector_types::{ConnectorRefKind, CreateOrReplacePolicy};
-        use novarocks_connector_types::{ConnectorError, ConnectorMutationOperationId, ConnectorTableHandle, ConnectorTableIdentity};
         use serde_json::{Value, json};
         use std::io::{Read, Write};
         use std::net::{TcpListener, TcpStream};
@@ -2658,7 +2683,9 @@ mod tests {
             name: &str,
             context: ConnectorRequestContext,
         ) -> impl FnOnce() -> Result<
-            ExternalMutationOutcome<novarocks_connector_api::connector::ConnectorCatalogMutationReceipt>,
+            ExternalMutationOutcome<
+                novarocks_connector_api::connector::ConnectorCatalogMutationReceipt,
+            >,
             ConnectorError,
         > + Send
         + 'static {
@@ -2686,7 +2713,9 @@ mod tests {
         }
         fn assert_stopped(
             outcome: Result<
-                ExternalMutationOutcome<novarocks_connector_api::connector::ConnectorCatalogMutationReceipt>,
+                ExternalMutationOutcome<
+                    novarocks_connector_api::connector::ConnectorCatalogMutationReceipt,
+                >,
                 ConnectorError,
             >,
             expected: ConnectorMutationFailureKind,

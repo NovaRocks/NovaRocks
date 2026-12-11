@@ -32,10 +32,29 @@ use std::time::Instant;
 
 use arrow::datatypes::{Field, Schema, SchemaRef};
 use bytes::Bytes;
-use novarocks_connector_types::ConnectorProviderBindingKey;
 use novarocks_connector_api::connector::read_stack::ConnectorReadRegistrationPin;
-use novarocks_connector_api::connector::{ConnectorBeginScanRequest, ConnectorListNamespacesRequest, ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest, ConnectorOperationControl, ConnectorReadNamedReference, ConnectorReadPurpose, ConnectorReadReferenceFacts, ConnectorReadReferenceFactsRequest, ConnectorReadReferenceKind, ConnectorReadSnapshotLogEntry, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningMetrics, ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult, ConnectorTableMetadata, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest, ConnectorTableObjectRebindRequest, ConnectorTableRequest, ConnectorTableResolution};
-use novarocks_connector_types::{ConnectorCanonicalReadPoint, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorNamespaceIdentity, ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorReadSelector, ConnectorScalarType, ConnectorScalarValue, ConnectorScanHandle, ConnectorScanSelection, ConnectorSplit, ConnectorStaticComparisonOp, ConnectorStaticPredicate, ConnectorStaticPredicateKind, ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity, ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ConnectorTableObjectSelector, ConnectorTablePlanningFacts, ProviderBindingEpoch, validate_static_predicates};
+use novarocks_connector_api::connector::{
+    ConnectorBeginScanRequest, ConnectorListNamespacesRequest, ConnectorListTablesRequest,
+    ConnectorMetadata, ConnectorNamespaceRequest, ConnectorOperationControl,
+    ConnectorReadNamedReference, ConnectorReadPurpose, ConnectorReadReferenceFacts,
+    ConnectorReadReferenceFactsRequest, ConnectorReadReferenceKind, ConnectorReadSnapshotLogEntry,
+    ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningMetrics,
+    ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult, ConnectorTableMetadata,
+    ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
+    ConnectorTableObjectRebindRequest, ConnectorTableRequest, ConnectorTableResolution,
+};
+use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_types::{
+    ConnectorCanonicalReadPoint, ConnectorError, ConnectorErrorKind,
+    ConnectorExactSemanticRevision, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorMutationOperationId, ConnectorNamespaceIdentity, ConnectorPredicateDisposition,
+    ConnectorPredicateDispositionKind, ConnectorReadSelector, ConnectorScalarType,
+    ConnectorScalarValue, ConnectorScanHandle, ConnectorScanSelection, ConnectorSplit,
+    ConnectorStaticComparisonOp, ConnectorStaticPredicate, ConnectorStaticPredicateKind,
+    ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity,
+    ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ConnectorTableObjectSelector,
+    ConnectorTablePlanningFacts, ProviderBindingEpoch, validate_static_predicates,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::file_reader::execution_payload::{
@@ -59,7 +78,10 @@ use crate::scan_model::{
 };
 use crate::schema_facts::{iceberg_schema_def, row_lineage_enabled};
 
-use novarocks_connector_types::{CONNECTOR_MV_APPLY_KEY_COLUMN_PROPERTY as APPLY_KEY_COLUMN_PROPERTY, CONNECTOR_MV_HIDDEN_COLUMNS_PROPERTY as HIDDEN_COLUMNS_PROPERTY};
+use novarocks_connector_types::{
+    CONNECTOR_MV_APPLY_KEY_COLUMN_PROPERTY as APPLY_KEY_COLUMN_PROPERTY,
+    CONNECTOR_MV_HIDDEN_COLUMNS_PROPERTY as HIDDEN_COLUMNS_PROPERTY,
+};
 
 /// Owns the coordinator-local read registration for one Iceberg generation.
 ///
@@ -225,11 +247,12 @@ impl IcebergMetadata {
         // original stop/deadline checks, with no memory grant or byte quota.
         let mut request_observer = |_: std::alloc::Layout| pure_catalog_control(&context);
         let mut work_observer = |_: usize| pure_catalog_control(&context);
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut request_observer,
-            &mut work_observer,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                &mut request_observer,
+                &mut work_observer,
+            );
         let metadata = self
             .load_table(
                 ConnectorTableRequest {
@@ -279,11 +302,12 @@ impl IcebergMetadata {
             .await?;
         let mut request_observer = |_: std::alloc::Layout| pure_catalog_control(&context);
         let mut work_observer = |_: usize| pure_catalog_control(&context);
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut request_observer,
-            &mut work_observer,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                &mut request_observer,
+                &mut work_observer,
+            );
         let metadata = self
             .create_prepared_table(preparation, &mut creation)
             .map_err(metadata_creation_error)?;
@@ -373,7 +397,9 @@ impl ConnectorMetadata for IcebergMetadata {
     ) -> Result<Option<novarocks_connector_api::connector::KeyedDocumentView>, ConnectorError> {
         use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
         use crate::document_storage::{keyed, observation};
-        use novarocks_connector_api::connector::{ConnectorSlotName, KeyedDocumentObservationRequest};
+        use novarocks_connector_api::connector::{
+            ConnectorSlotName, KeyedDocumentObservationRequest,
+        };
 
         self.ensure_owner(&table.identity.instance_id)?;
         self.validate_context(context)?;
@@ -560,8 +586,10 @@ impl ConnectorMetadata for IcebergMetadata {
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<bool, ConnectorError> {
         use crate::change_planning::{ChangeWindowPlan, prepare_change_window};
+        use novarocks_connector_api::connector::{
+            ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis,
+        };
         use novarocks_connector_types::ConnectorCanonicalReadPoint;
-        use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis};
         self.validate_context(context)?;
         if from.object_identity() != to.object_identity()
             || &self.exact_semantic_revision(&original.table, ConnectorReadSelector::Current)? != to
@@ -594,8 +622,10 @@ impl ConnectorMetadata for IcebergMetadata {
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<novarocks_connector_api::connector::ConnectorMvSourceWindow, ConnectorError> {
         use crate::snapshot_history::{SnapshotDataEffect, SnapshotHistory};
+        use novarocks_connector_api::connector::{
+            ConnectorMvSourceWindow, ConnectorOperationControl,
+        };
         use novarocks_connector_types::ConnectorCanonicalReadPoint;
-        use novarocks_connector_api::connector::{ConnectorMvSourceWindow, ConnectorOperationControl};
 
         self.validate_context(context)?;
         if from.object_identity() != to.object_identity()
@@ -860,7 +890,9 @@ impl ConnectorMetadata for IcebergMetadata {
             tables
                 .map_err(classified_control_error)?
                 .into_iter()
-                .filter(|table| !novarocks_connector_api::connector::is_private_mv_table_name(table))
+                .filter(|table| {
+                    !novarocks_connector_api::connector::is_private_mv_table_name(table)
+                })
                 .map(|table| {
                     self.validate_context(&request.context)?;
                     Ok(ConnectorTableIdentity {
@@ -1047,9 +1079,8 @@ impl ConnectorMetadata for IcebergMetadata {
                 .into_facts::<IcebergPreparedTableFacts>(&self.descriptor.instance_id)?;
             self.validate_metadata_binding_generation(&facts)?;
             let source = crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal::metadata_binding(self.clone(), facts, None);
-            let mut input = Some(novarocks_connector_api::connector::ProviderMetadataCpuInput(
-                source.clone(),
-            ));
+            let mut input =
+                Some(novarocks_connector_api::connector::ProviderMetadataCpuInput(source.clone()));
             cpu.submit_metadata_in(&mut input)?;
             std::future::poll_fn(|cx| cpu.poll_finished(cx)).await?;
             source.take_binding_with_snapshot_result()
@@ -1085,13 +1116,15 @@ impl ConnectorMetadata for IcebergMetadata {
         let source = crate::catalog_control::statistics::scoped_cpu::scoped_capture::MetadataCaptureOriginal::new(
             self.clone(), request, Arc::clone(cpu),
         );
-        *owner = Some(novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
-            ConnectorProviderBindingKey {
-                instance_id: self.descriptor.instance_id.clone(),
-                incarnation: self.incarnation,
-            },
-            Arc::clone(&source),
-        ));
+        *owner = Some(
+            novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
+                ConnectorProviderBindingKey {
+                    instance_id: self.descriptor.instance_id.clone(),
+                    incarnation: self.incarnation,
+                },
+                Arc::clone(&source),
+            ),
+        );
         Box::pin(async move { source.drive().await })
     }
 
@@ -1258,7 +1291,9 @@ impl ConnectorMetadata for IcebergMetadata {
         original: &ConnectorTableMetadata,
         snapshot_id: i64,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -1269,7 +1304,9 @@ impl ConnectorMetadata for IcebergMetadata {
     fn create_prepared_table(
         &self,
         preparation: novarocks_connector_api::connector::ConnectorTablePreparation,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -1293,7 +1330,9 @@ impl ConnectorMetadata for IcebergMetadata {
     fn load_table(
         &self,
         request: ConnectorTableRequest,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -1402,7 +1441,9 @@ impl IcebergMetadata {
         &self,
         preparation: novarocks_connector_api::connector::ConnectorViewPreparation,
         projection: novarocks_connector_api::connector::DiscoveryProjection,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         novarocks_connector_api::connector::DiscoveredRelation,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -1422,7 +1463,9 @@ impl IcebergMetadata {
     pub(crate) fn create_prepared_view_metadata(
         &self,
         preparation: novarocks_connector_api::connector::ConnectorViewPreparation,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         novarocks_connector_types::ConnectorViewMetadataValue,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -1525,7 +1568,9 @@ impl IcebergMetadata {
         &self,
         preparation: novarocks_connector_api::connector::ConnectorTablePreparation,
         projection: novarocks_connector_api::connector::DiscoveryProjection,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         novarocks_connector_api::connector::DiscoveredRelation,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -1624,18 +1669,20 @@ impl IcebergMetadata {
                 snapshots,
             )
             .await?;
-        Ok(novarocks_connector_api::connector::ConnectorTablePreparation::new(
-            self.descriptor.instance_id.clone(),
-            IcebergPreparedTableFacts {
-                request,
-                loaded,
-                table_name,
-                metadata_table_type,
-                snapshots,
-                incarnation: self.incarnation,
-                generation_owner: Arc::clone(&self.generation_owner),
-            },
-        ))
+        Ok(
+            novarocks_connector_api::connector::ConnectorTablePreparation::new(
+                self.descriptor.instance_id.clone(),
+                IcebergPreparedTableFacts {
+                    request,
+                    loaded,
+                    table_name,
+                    metadata_table_type,
+                    snapshots,
+                    incarnation: self.incarnation,
+                    generation_owner: Arc::clone(&self.generation_owner),
+                },
+            ),
+        )
     }
     /// Summary ancestry needs complete snapshot metadata from this same original
     /// observation; ordinary catalog projection may request refs only.
@@ -1678,7 +1725,9 @@ impl IcebergMetadata {
     pub(crate) fn create_rewrite_table_borrowed(
         &self,
         facts: &IcebergPreparedTableFacts,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -1710,7 +1759,9 @@ impl IcebergMetadata {
     fn create_table_from_observation(
         &self,
         facts: IcebergPreparedTableFacts,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -2080,9 +2131,7 @@ impl From<novarocks_scalar_types::ValueTypeError> for CatalogTemporalLayoutError
 }
 
 impl CatalogTemporalLayoutError {
-    fn into_failure(
-        self,
-    ) -> novarocks_connector_types::PureProviderCompileError<ConnectorError> {
+    fn into_failure(self) -> novarocks_connector_types::PureProviderCompileError<ConnectorError> {
         match self {
             Self::Creation(cause) => cause,
             Self::Layout(cause) => {
@@ -2614,11 +2663,12 @@ fn projected_metadata_schema(
             Ok(())
         }
     };
-    let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-        &mut request,
-        &mut work,
-    );
+    let mut creation =
+        novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+            &mut request,
+            &mut work,
+        );
     let metadata_table_type = table.metadata_table_type.ok_or_else(|| {
         ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
@@ -3211,9 +3261,11 @@ mod plan_splits_pruning_tests {
     use std::num::NonZeroUsize;
     use std::time::Duration;
 
-    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
+    use novarocks_connector_api::connector::{
+        ConnectorRequestContext, ConnectorSplitPlanningMetrics,
+    };
     use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorSplitPlanningMetrics};
+    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     use super::*;
     use crate::access_binding::IcebergReadBinding;
@@ -4497,11 +4549,12 @@ mod plan_splits_pruning_tests {
         assert!(!warehouse.path().exists());
         let mut request = |_: std::alloc::Layout| Ok(());
         let mut work = |_: usize| Ok(());
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut request,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                &mut request,
+                &mut work,
+            );
         assert!(
             other_generation
                 .create_prepared_table(foreign, &mut creation)
@@ -4521,7 +4574,9 @@ mod plan_splits_pruning_tests {
 
     #[test]
     fn table_job_admission_uses_the_exact_owner_without_any_external_io() {
-        use novarocks_connector_api::connector::{ConnectorTableJobAdmissionRequest, ConnectorTableJobKind};
+        use novarocks_connector_api::connector::{
+            ConnectorTableJobAdmissionRequest, ConnectorTableJobKind,
+        };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap().to_string();
@@ -4869,7 +4924,12 @@ mod plan_splits_pruning_tests {
     mod prepared_source_phase_support {
         use super::*;
         use crate::iceberg::spec::{DataContentType, DataFileFormat, Struct};
-        use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoProgressSource, ConnectorIoRequest, ConnectorIoRequestSource, ConnectorOriginalResultScopeCheck, ConnectorPayloadRetentionGuard, OriginalResultCheckError, ProviderMetadataCpuInput, ProviderMetadataCpuPort};
+        use novarocks_connector_api::connector::{
+            ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoProgressSource,
+            ConnectorIoRequest, ConnectorIoRequestSource, ConnectorOriginalResultScopeCheck,
+            ConnectorPayloadRetentionGuard, OriginalResultCheckError, ProviderMetadataCpuInput,
+            ProviderMetadataCpuPort,
+        };
         use novarocks_resource_api::SharedDependency;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::task::{Context, Poll, Waker};
@@ -5258,14 +5318,15 @@ mod plan_splits_pruning_tests {
                 ));
                 let read = prepared_source_fixture_control(&provider, &request_context);
                 let metadata = read.metadata();
-                let session = novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
-                    "q",
-                    "u",
-                    "UTC",
-                    "en_US",
-                    std::time::SystemTime::UNIX_EPOCH,
-                )
-                .unwrap();
+                let session =
+                    novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
+                        "q",
+                        "u",
+                        "UTC",
+                        "en_US",
+                        std::time::SystemTime::UNIX_EPOCH,
+                    )
+                    .unwrap();
                 let port = Arc::new(LoadedPhasePort {
                     path: warehouse.path().to_path_buf(),
                     descriptor: provider.descriptor.clone(),
@@ -5352,7 +5413,13 @@ mod plan_splits_pruning_tests {
         use crate::catalog::{
             CatalogNamespaceName, catalog_request::CatalogPublicationRequest, error::CatalogOutcome,
         };
-        use novarocks_connector_api::connector::{ConnectorCatalogMutation, ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowPartitionImpact, ConnectorChangeWindowVolume, ConnectorOriginalResultScope, ExternalMutationEffect, ExternalMutationOutcome, ProviderMetadataCpuPort};
+        use novarocks_connector_api::connector::{
+            ConnectorCatalogMutation, ConnectorCatalogMutationOperation,
+            ConnectorCatalogMutationRequest, ConnectorChangeWindowFacts,
+            ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowPartitionImpact,
+            ConnectorChangeWindowVolume, ConnectorOriginalResultScope, ExternalMutationEffect,
+            ExternalMutationOutcome, ProviderMetadataCpuPort,
+        };
         use novarocks_connector_types::{ConnectorColumnPath, ConnectorSchemaChange};
         use prepared_source_phase_support::{IoFixture, OriginalScope, PhasePort, written};
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -6042,11 +6109,12 @@ pub(crate) fn with_pure_schema_creation<T>(
 ) -> Result<T, ConnectorError> {
     let mut request = |_: std::alloc::Layout| pure_catalog_control(context);
     let mut work = |_: usize| pure_catalog_control(context);
-    let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-        &mut request,
-        &mut work,
-    );
+    let mut creation =
+        novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+            &mut request,
+            &mut work,
+        );
     creation.work(0).map_err(metadata_creation_error)?;
     let result = operation(&mut creation)?;
     creation.work(0).map_err(metadata_creation_error)?;

@@ -54,8 +54,10 @@ use crate::iceberg::{
     spec::{DataFileBuilder, FormatVersion, ManifestEntry, ManifestStatus, ManifestWriterBuilder},
 };
 use crate::manifest::source::ManifestSource;
+use novarocks_connector_api::connector::{
+    ConnectorManifestRewriteMetrics, ConnectorRequestContext,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorManifestRewriteMetrics, ConnectorRequestContext};
 
 fn finalize_snapshot_summary(
     mut properties: HashMap<String, String>,

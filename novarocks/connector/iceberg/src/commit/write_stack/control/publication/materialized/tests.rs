@@ -37,10 +37,12 @@ use crate::commit::write_stack::tests::dv_session;
 use crate::delete_file::IcebergFileFormat;
 use crate::iceberg::spec::{DataFileBuilder, DataFileFormat, FormatVersion, Struct};
 
-use novarocks_connector_api::connector::write_stack::{ConnectorWriteProductionProof, ConnectorWriteQueryIdentity, ConnectorWriterPhysicalContext};
-use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::ConnectorMutationFailure;
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorWriteProductionProof, ConnectorWriteQueryIdentity, ConnectorWriterPhysicalContext,
+};
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_types::WriteTargetOrdinal;
 use sha2::{Digest, Sha256};
 
 const TARGET: &str = "s3://b/data.parquet";

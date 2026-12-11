@@ -261,7 +261,7 @@ impl ProviderReadSplitManager for Provider {
         _: &'a Table,
         _: &'a [read::Assignment<Column>],
         _: &'a BTreeSet<Column>,
-        _: &'a read::Constraint<Column>,
+        _: &'a novarocks_connector_types::Constraint<Column>,
     ) -> futures::future::BoxFuture<
         'a,
         Result<Box<dyn ProviderReadSplitSource<Self>>, novarocks_connector_types::ConnectorError>,
@@ -276,20 +276,22 @@ impl ProviderReadMetadata for Provider {
         &'a self,
         _: &'a read::ConnectorSession,
         _: &'a read::ConnectorReadRelationPreparationRequest,
-    ) -> futures::future::BoxFuture<'a, Result<Option<()>, novarocks_connector_types::ConnectorError>> {
+    ) -> futures::future::BoxFuture<'a, Result<Option<()>, novarocks_connector_types::ConnectorError>>
+    {
         Box::pin(async { Err(unused()) })
     }
     fn create_prepared_relation(
         &self,
         _: (),
-    ) -> Result<Option<ProviderReadOpenedRelation<Table>>, novarocks_connector_types::ConnectorError> {
+    ) -> Result<Option<ProviderReadOpenedRelation<Table>>, novarocks_connector_types::ConnectorError>
+    {
         Err(unused())
     }
     fn get_table_handle(
         &self,
         _: &read::ConnectorSession,
         _: &read::SchemaTableName,
-        _: read::ConnectorReadRelationVersion,
+        _: novarocks_connector_types::ConnectorReadRelationVersion,
         _: Option<&str>,
     ) -> Result<Option<Table>, novarocks_connector_types::ConnectorError> {
         Err(unused())
@@ -306,14 +308,15 @@ impl ProviderReadMetadata for Provider {
         &self,
         _: &read::ConnectorSession,
         _: &Table,
-    ) -> Result<Vec<ProviderReadColumnBinding<Column>>, novarocks_connector_types::ConnectorError> {
+    ) -> Result<Vec<ProviderReadColumnBinding<Column>>, novarocks_connector_types::ConnectorError>
+    {
         Err(unused())
     }
     fn apply_filter(
         &self,
         _: &read::ConnectorSession,
         _: &Table,
-        _: &read::Constraint<Column>,
+        _: &novarocks_connector_types::Constraint<Column>,
     ) -> ProviderReadFilterResult<Table, Column> {
         Err(unused())
     }
@@ -330,14 +333,18 @@ impl ProviderReadMetadata for Provider {
         _: &read::ConnectorSession,
         _: &Table,
         _: u64,
-    ) -> Result<Option<ProviderReadLimitApplication<Table>>, novarocks_connector_types::ConnectorError> {
+    ) -> Result<
+        Option<ProviderReadLimitApplication<Table>>,
+        novarocks_connector_types::ConnectorError,
+    > {
         Err(unused())
     }
     fn get_system_table_plan(
         &self,
         _: &read::ConnectorSession,
         _: &read::SchemaTableName,
-    ) -> Result<Option<ProviderReadSystemTablePlan<Table>>, novarocks_connector_types::ConnectorError> {
+    ) -> Result<Option<ProviderReadSystemTablePlan<Table>>, novarocks_connector_types::ConnectorError>
+    {
         Err(unused())
     }
     fn get_change_window_plan(
@@ -352,7 +359,10 @@ impl ProviderReadMetadata for Provider {
 impl spi::ConnectorMetadata for Provider {
     fn provider_metadata_cpu_author(
         &self,
-    ) -> Option<(novarocks_connector_types::ConnectorProviderBindingKey, std::any::TypeId)> {
+    ) -> Option<(
+        novarocks_connector_types::ConnectorProviderBindingKey,
+        std::any::TypeId,
+    )> {
         Some((
             novarocks_connector_types::ConnectorProviderBindingKey {
                 instance_id: self.descriptor.instance_id.clone(),
@@ -370,13 +380,19 @@ impl spi::ConnectorMetadata for Provider {
     ) -> Result<bool, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }
-    fn table_exists(&self, _: spi::ConnectorTableRequest) -> Result<bool, novarocks_connector_types::ConnectorError> {
+    fn table_exists(
+        &self,
+        _: spi::ConnectorTableRequest,
+    ) -> Result<bool, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }
     fn list_tables(
         &self,
         _: spi::ConnectorListTablesRequest,
-    ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, novarocks_connector_types::ConnectorError> {
+    ) -> Result<
+        Vec<novarocks_connector_types::ConnectorTableIdentity>,
+        novarocks_connector_types::ConnectorError,
+    > {
         Err(unused())
     }
     fn load_table(
@@ -385,7 +401,9 @@ impl spi::ConnectorMetadata for Provider {
         _: &mut read::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         spi::ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<novarocks_connector_types::ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<
+            novarocks_connector_types::ConnectorError,
+        >,
     > {
         Err(unused().into())
     }
@@ -399,14 +417,18 @@ impl read::ConnectorReadAttemptAccessSealer for Sealer {
         &self,
         _: &read::ConnectorReadTableHandle,
         mint: read::ConnectorReadAttemptAccessMint,
-    ) -> Result<read::ConnectorReadAttemptAccessSource, novarocks_connector_types::ConnectorError> {
+    ) -> Result<read::ConnectorReadAttemptAccessSource, novarocks_connector_types::ConnectorError>
+    {
         Ok(mint.seal(Arc::new(Reacquirer(self.0.clone(), self.1.clone()))))
     }
 
     fn rewritten_target_fact(
         &self,
         frozen: &read::ConnectorReadTableHandle,
-    ) -> Result<read::runtime::ConnectorRewrittenTargetFact, novarocks_connector_types::ConnectorError> {
+    ) -> Result<
+        read::runtime::ConnectorRewrittenTargetFact,
+        novarocks_connector_types::ConnectorError,
+    > {
         self.0.table(frozen)?;
         Ok(spi::ConnectorProcessLocalPayload::new(
             novarocks_connector_types::ConnectorProviderBindingKey {
@@ -447,25 +469,37 @@ impl spi::ConnectorReadWireEncoder for Encoder {
     fn encode_relation_payload(
         &self,
         _: &read::ConnectorReadRelation,
-    ) -> Result<novarocks_connector_types::ConnectorReadRelationPayload, novarocks_connector_types::ConnectorCodecError> {
+    ) -> Result<
+        novarocks_connector_types::ConnectorReadRelationPayload,
+        novarocks_connector_types::ConnectorCodecError,
+    > {
         panic!("no dispatch before initialization")
     }
     fn encode_column_payload(
         &self,
         _: &read::ConnectorReadColumnHandle,
-    ) -> Result<novarocks_connector_types::ConnectorEncodedPayload, novarocks_connector_types::ConnectorCodecError> {
+    ) -> Result<
+        novarocks_connector_types::ConnectorEncodedPayload,
+        novarocks_connector_types::ConnectorCodecError,
+    > {
         panic!("no dispatch")
     }
     fn encode_transaction_payload(
         &self,
         _: &read::ConnectorReadTransactionHandle,
-    ) -> Result<novarocks_connector_types::ConnectorEncodedPayload, novarocks_connector_types::ConnectorCodecError> {
+    ) -> Result<
+        novarocks_connector_types::ConnectorEncodedPayload,
+        novarocks_connector_types::ConnectorCodecError,
+    > {
         panic!("no dispatch")
     }
     fn encode_split_payload(
         &self,
         _: &read::ConnectorReadSplit,
-    ) -> Result<novarocks_connector_types::ConnectorReadSplitPayload, novarocks_connector_types::ConnectorCodecError> {
+    ) -> Result<
+        novarocks_connector_types::ConnectorReadSplitPayload,
+        novarocks_connector_types::ConnectorCodecError,
+    > {
         panic!("cancelled attempt must not dispatch")
     }
 }
@@ -827,7 +861,9 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         .unwrap();
     assert_eq!(carried, &original_cause);
     assert!(std::ptr::eq(
-        carried.downcast_ref::<novarocks_connector_types::ConnectorError>().unwrap(),
+        carried
+            .downcast_ref::<novarocks_connector_types::ConnectorError>()
+            .unwrap(),
         original_cause
             .downcast_ref::<novarocks_connector_types::ConnectorError>()
             .unwrap(),
@@ -874,7 +910,9 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         .unwrap();
     assert_eq!(domain, &original_cause);
     assert!(std::ptr::eq(
-        domain.downcast_ref::<novarocks_connector_types::ConnectorError>().unwrap(),
+        domain
+            .downcast_ref::<novarocks_connector_types::ConnectorError>()
+            .unwrap(),
         original_cause
             .downcast_ref::<novarocks_connector_types::ConnectorError>()
             .unwrap(),

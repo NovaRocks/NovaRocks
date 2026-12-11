@@ -74,6 +74,13 @@ use crate::mv::domain::storage_observation::{
 };
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_connector_api::connector::ConnectorControlRegistry;
+use novarocks_connector_api::connector::MvStorageObservationPort;
+#[cfg(test)]
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{
+    ConnectorProviderBindingKey, ConnectorTableObjectId, DdlPropertyValue,
+};
 use novarocks_mv::persistence::codec::{ApplyKeyKind, BindingOccurrence};
 use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
 use novarocks_mv::persistence::dependency::CreateMvDependencyRequest;
@@ -82,11 +89,6 @@ use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
 use novarocks_mv::persistence::schema as mv_schema;
 #[cfg(test)]
 use novarocks_mv::product::{MvIncrementalJoinMode, MvIncrementalWriteMode};
-use novarocks_connector_api::connector::MvStorageObservationPort;
-use novarocks_connector_api::connector::ConnectorControlRegistry;
-use novarocks_connector_types::{ConnectorProviderBindingKey, ConnectorTableObjectId, DdlPropertyValue};
-#[cfg(test)]
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 #[cfg(test)]
 use novarocks_sql::planning::mv::MV_GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME as GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME;
@@ -830,8 +832,14 @@ mod tests {
             novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete,
             novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace,
         ];
-        assert!(effects.contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete));
-        assert!(effects.contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace));
+        assert!(
+            effects
+                .contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete)
+        );
+        assert!(
+            effects
+                .contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace)
+        );
     }
 
     /// D's own effective SQL, not the order the caller happens to pass base

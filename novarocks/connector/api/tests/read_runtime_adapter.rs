@@ -28,10 +28,15 @@ use novarocks_connector_api::connector::read_stack::adapter::{
 use novarocks_connector_api::connector::read_stack::negotiation::{
     ReadNegotiation, ReadPushdownDisposition, ReadPushdownOp,
 };
-use novarocks_connector_api::connector::read_stack::{Assignment, ColumnHandle, ConnectorReadMetadata, ConnectorSession, SchemaTableName};
+use novarocks_connector_api::connector::read_stack::{
+    Assignment, ColumnHandle, ConnectorReadMetadata, ConnectorSession, SchemaTableName,
+};
 use novarocks_connector_types::ConnectorReadRelationVersion;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceDescriptor,
+    ConnectorInstanceId, ConnectorPinnedFileSet, ConnectorProviderId,
+};
 use novarocks_connector_types::{Constraint, TupleDomain};
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorPinnedFileSet, ConnectorProviderId};
 
 #[derive(Clone, Debug)]
 struct AlphaTable;
@@ -178,7 +183,9 @@ where
         prepared: Self::PreparedRelation,
     ) -> Result<
         Option<
-            novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation<Self::Table>,
+            novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation<
+                Self::Table,
+            >,
         >,
         novarocks_connector_types::ConnectorError,
     > {
@@ -270,7 +277,9 @@ where
         _name: &SchemaTableName,
     ) -> Result<
         Option<
-            novarocks_connector_api::connector::read_stack::adapter::ProviderReadSystemTablePlan<Self::Table>,
+            novarocks_connector_api::connector::read_stack::adapter::ProviderReadSystemTablePlan<
+                Self::Table,
+            >,
         >,
         ConnectorError,
     > {
@@ -515,11 +524,15 @@ fn statistics_can_be_asked_about_a_negotiated_read() {
 /// A statistics request for the fixture table, optionally about a negotiated
 /// read rather than about the table itself.
 fn statistics_request(
-    narrowed_read: Option<novarocks_connector_api::connector::read_stack::runtime::ConnectorReadTableHandle>,
+    narrowed_read: Option<
+        novarocks_connector_api::connector::read_stack::runtime::ConnectorReadTableHandle,
+    >,
 ) -> novarocks_connector_api::connector::StatisticsReadRequest {
     use novarocks_connector_api::connector::ConnectorRequestContext;
-    use novarocks_connector_types::{StatisticsDataVersion, StatisticsMetric, StatisticsMetricRequest};
     use novarocks_connector_types::{ConnectorTableHandle, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES};
+    use novarocks_connector_types::{
+        StatisticsDataVersion, StatisticsMetric, StatisticsMetricRequest,
+    };
 
     let owner =
         novarocks_connector_types::ConnectorInstanceId::parse("lake.catalog").expect("instance id");
@@ -552,8 +565,8 @@ fn statistics_request(
 /// unreachable until that has been established.
 #[test]
 fn frozen_facts_are_unreachable_until_they_are_shown_to_answer_the_request() {
-    use novarocks_connector_types::ConnectorReadRelationKind;
     use novarocks_connector_api::connector::read_stack::negotiation::ReadFreezeRequest;
+    use novarocks_connector_types::ConnectorReadRelationKind;
 
     let provider = Arc::new(FakeProvider::new(AlphaTable, AlphaColumn(1)));
     let adapter = ReadRuntimeAdapter::new(provider);
@@ -623,11 +636,12 @@ fn a_provider_without_a_public_field_author_refuses_explicitly() {
         steps.push(units);
         Ok(())
     };
-    let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-        &mut request,
-        &mut work,
-    );
+    let mut creation =
+        novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+            &mut request,
+            &mut work,
+        );
     let error = metadata
         .read_public_schema(&session(), &table, &[column], &mut creation)
         .expect_err("the owner default refuses");

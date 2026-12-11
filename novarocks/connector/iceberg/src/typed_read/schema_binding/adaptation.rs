@@ -26,8 +26,8 @@ use arrow::array::{
 };
 use arrow::buffer::NullBuffer;
 use arrow::datatypes::{DataType, Field, FieldRef, Fields};
-use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
 use novarocks_connector_types::ConnectorError;
+use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
 
 use crate::default_value::materialize_initial_default;
 use crate::iceberg::spec::{NestedField, Schema};

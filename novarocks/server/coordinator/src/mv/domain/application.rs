@@ -19,10 +19,10 @@
 
 use std::{fmt, sync::Arc};
 
+use novarocks_connector_types::{ConnectorProviderBindingKey, DdlPropertyChange, DdlPropertyValue};
 use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
 use novarocks_mv::persistence::dependency::CreateMvDependencyRequest;
 use novarocks_mv::repository::InitialMvRefreshConfiguration;
-use novarocks_connector_types::{ConnectorProviderBindingKey, DdlPropertyChange, DdlPropertyValue};
 use novarocks_sql_parser::ast::Query;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -399,8 +399,8 @@ mod compile_error_tests {
 
     #[test]
     fn connector_projection_keeps_original_shared_cause_and_caller_kind() {
-        use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+        use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         let error = ConnectorError::from_domain(
             ConnectorErrorKind::ResourceExhausted,
             novarocks_workload_control::WorkError::Capacity("refresh pin source refusal"),

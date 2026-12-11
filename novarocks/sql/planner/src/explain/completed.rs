@@ -1690,18 +1690,10 @@ fn connector_relation_kind(
 ) -> &'static str {
     match kind {
         novarocks_connector_types::ConnectorReadRelationKind::Table => "table",
-        novarocks_connector_types::ConnectorReadRelationKind::TableFunction => {
-            "table-function"
-        }
-        novarocks_connector_types::ConnectorReadRelationKind::ChangeWindow => {
-            "change-window"
-        }
-        novarocks_connector_types::ConnectorReadRelationKind::SystemTable => {
-            "system-table"
-        }
-        novarocks_connector_types::ConnectorReadRelationKind::MergeTable => {
-            "merge-table"
-        }
+        novarocks_connector_types::ConnectorReadRelationKind::TableFunction => "table-function",
+        novarocks_connector_types::ConnectorReadRelationKind::ChangeWindow => "change-window",
+        novarocks_connector_types::ConnectorReadRelationKind::SystemTable => "system-table",
+        novarocks_connector_types::ConnectorReadRelationKind::MergeTable => "merge-table",
     }
 }
 
@@ -3984,12 +3976,16 @@ mod tests {
     }
 
     use arrow::datatypes::DataType;
+    use novarocks_connector_types::ConnectorReadBinding;
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId, ConnectorReadRelationPayload,
+    };
     use novarocks_physical_plan::{
         ExactInputVersion, PipelineDopDomain, PlanVersionId, PredicateGuaranteeKind,
         ProviderColumnReference, ProviderReadReference,
     };
-    use novarocks_connector_types::ConnectorReadBinding;
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload};
 
     use super::*;
     use crate::binding::SqlTableBindingId;
@@ -4422,10 +4418,8 @@ mod tests {
                 crate::compiler::ProviderReadRelationNeed::Metadata { .. }
             )
             .then(|| {
-                novarocks_connector_types::ConnectorReadMetadataKind::try_new(
-                    "$fixture-metadata",
-                )
-                .expect("fixture metadata kind")
+                novarocks_connector_types::ConnectorReadMetadataKind::try_new("$fixture-metadata")
+                    .expect("fixture metadata kind")
             }),
             selection_digest: [8; 32],
             schema: need

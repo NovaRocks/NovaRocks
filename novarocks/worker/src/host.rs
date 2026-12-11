@@ -229,8 +229,8 @@ pub(crate) fn run_connector_memory_step(
     scope: &novarocks_memory::MemoryScope,
     step: &mut dyn FnMut() -> bool,
 ) -> Result<(), novarocks_connector_types::ConnectorError> {
-    use novarocks_execution::runtime::task::ExecutionFailure;
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_execution::runtime::task::ExecutionFailure;
 
     if scope.run(step).map_err(|cause| {
         ConnectorError::from_domain(
@@ -276,9 +276,11 @@ impl TaskScanSourceIssuer {
         novarocks_connector_api::connector::ConnectorScanBinding,
         novarocks_connector_types::ConnectorError,
     > {
-        use novarocks_connector_types::ConnectorRangeScope;
         use novarocks_connector_api::connector::ConnectorScanBinding;
-        use novarocks_connector_api::connector::read_stack::{ConnectorWorkDelivery, ConnectorWorkObservation};
+        use novarocks_connector_api::connector::read_stack::{
+            ConnectorWorkDelivery, ConnectorWorkObservation,
+        };
+        use novarocks_connector_types::ConnectorRangeScope;
 
         let range = ConnectorRangeScope::admitted(
             self.execution.query_id().high(),

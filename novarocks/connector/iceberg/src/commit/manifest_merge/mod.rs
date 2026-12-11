@@ -18,8 +18,8 @@
 use std::alloc::Layout;
 use std::sync::Arc;
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::iceberg::spec::{
     FormatVersion, ManifestContentType, ManifestFile, ManifestStatus, TableMetadata,

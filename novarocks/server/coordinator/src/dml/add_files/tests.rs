@@ -25,10 +25,10 @@ use crate::query_execution::dml::add_files::{
     AddFilesArguments, AddFilesEvidence, AddFilesPrepared,
 };
 use novarocks_cluster_types::ClusterRole;
+use novarocks_connector_api::connector::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion};
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
 use novarocks_query::api::WorkerTopologySnapshot;
 use novarocks_query::cancellation::QueryCancellationSource;
-use novarocks_connector_api::connector::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion};
 
 struct TestPrepared;
 
@@ -200,8 +200,8 @@ fn add_files_receipts_use_the_same_root_and_release_when_backing_exits() {
 
 #[test]
 fn add_files_original_cause_survives_plan_refusal_and_dispatch_verdicts() {
-    use novarocks_failure_types::{FailureClass, FailureProjection};
     use novarocks_connector_types::LakePublicationDisposition;
+    use novarocks_failure_types::{FailureClass, FailureProjection};
 
     let failure = AddFilesFailure::from_connector(ConnectorError::new(
         ConnectorErrorKind::ResourceExhausted,

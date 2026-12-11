@@ -46,8 +46,8 @@ pub use novarocks_coordination_types::{
 
 /// The connector explicitly approved its bounded diagnostic for protocol use.
 pub fn has_explicit_connector_detail(error: &crate::session_error::QueryServiceError) -> bool {
-    use novarocks_connector_types::ConnectorError;
     use novarocks_connector_api::connector::ConnectorMutationFailure;
+    use novarocks_connector_types::ConnectorError;
     let Some(cause) = error.failure_cause() else {
         return false;
     };
@@ -67,9 +67,9 @@ pub fn has_explicit_connector_detail(error: &crate::session_error::QueryServiceE
 pub fn prefixed_connector_failure_detail(
     error: &crate::session_error::QueryServiceError,
 ) -> Option<&str> {
-    use novarocks_failure_types::SharedFailureCause;
-    use novarocks_connector_types::ConnectorError;
     use novarocks_connector_api::connector::ConnectorMutationFailure;
+    use novarocks_connector_types::ConnectorError;
+    use novarocks_failure_types::SharedFailureCause;
 
     let selected = error.execution_failure()?.fact();
     let cause = error

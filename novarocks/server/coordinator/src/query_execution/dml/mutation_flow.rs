@@ -42,9 +42,10 @@ use novarocks_sql_parser::{SYNTHETIC, ast, build};
     dead_code,
     reason = "Retained for staged query-execution DML recovery and connector wiring."
 )]
-fn deletion_vector_input_request() -> novarocks_connector_api::connector::ConnectorWriteInputRequest {
-    use novarocks_connector_types::ConnectorWriteFieldRequest;
+fn deletion_vector_input_request() -> novarocks_connector_api::connector::ConnectorWriteInputRequest
+{
     use novarocks_connector_api::connector::ConnectorWriteInputRequest;
+    use novarocks_connector_types::ConnectorWriteFieldRequest;
 
     ConnectorWriteInputRequest::DeletionVector {
         identity_fields: vec![
@@ -168,12 +169,12 @@ fn mor_change_stream_input_request(
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
     signed: &novarocks_connector_api::connector::ConnectorMutationMatchContract,
 ) -> Result<novarocks_connector_api::connector::ConnectorWriteInputRequest, String> {
+    use novarocks_connector_api::connector::ConnectorWriteInputRequest;
+    use novarocks_connector_types::ConnectorWriteFieldRequest;
     use novarocks_execution::exec::row_position::{
         ICEBERG_FILE_PATH_COL, ICEBERG_LAST_UPDATED_SEQ_COL, ICEBERG_ROW_ID_COL,
         ICEBERG_ROW_POS_COL,
     };
-    use novarocks_connector_types::ConnectorWriteFieldRequest;
-    use novarocks_connector_api::connector::ConnectorWriteInputRequest;
 
     use novarocks_scalar_types::FunctionValueType;
     let field =
@@ -613,7 +614,8 @@ fn finish_update_mutation_preparation(
     )?;
     // UPDATE consumes the Provider's signed merge-on-read route.
     let mode = match strategy_preparation.strategy() {
-        strategy @ novarocks_connector_api::connector::ConnectorRowMutationStrategy::MergeOnRead => strategy,
+        strategy
+        @ novarocks_connector_api::connector::ConnectorRowMutationStrategy::MergeOnRead => strategy,
         other => {
             return Err(
                 format!("UPDATE cannot be served by row-mutation strategy {other:?}").into(),
@@ -717,7 +719,8 @@ fn finish_merge_mutation_preparation(
     )?;
     // MERGE consumes the same signed merge-on-read route as UPDATE.
     let table_write_mode = match preparations.preparation.strategy() {
-        strategy @ novarocks_connector_api::connector::ConnectorRowMutationStrategy::MergeOnRead => strategy,
+        strategy
+        @ novarocks_connector_api::connector::ConnectorRowMutationStrategy::MergeOnRead => strategy,
         other => {
             return Err(
                 format!("MERGE cannot be served by row-mutation strategy {other:?}").into(),

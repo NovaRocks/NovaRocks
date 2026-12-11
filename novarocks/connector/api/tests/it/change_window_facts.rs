@@ -21,7 +21,15 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use novarocks_connector_api::connector::read_stack::ConnectorReadSourceProjection as Projection;
-use novarocks_connector_api::connector::{ConnectorChangePartition, ConnectorChangePartitionField, ConnectorChangePartitionTransform, ConnectorChangePartitionValue, ConnectorChangeWindowFacts as Facts, ConnectorChangeWindowNegativeWeight as Negative, ConnectorChangeWindowNetZeroBasis as Zero, ConnectorChangeWindowNotIncrementalReason as Reason, ConnectorChangeWindowPartitionImpact as Impact, ConnectorChangeWindowPartitionImpactBuilder as ImpactBuilder, ConnectorChangeWindowVolume as Volume, ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_api::connector::{
+    ConnectorChangePartition, ConnectorChangePartitionField, ConnectorChangePartitionTransform,
+    ConnectorChangePartitionValue, ConnectorChangeWindowFacts as Facts,
+    ConnectorChangeWindowNegativeWeight as Negative, ConnectorChangeWindowNetZeroBasis as Zero,
+    ConnectorChangeWindowNotIncrementalReason as Reason,
+    ConnectorChangeWindowPartitionImpact as Impact,
+    ConnectorChangeWindowPartitionImpactBuilder as ImpactBuilder,
+    ConnectorChangeWindowVolume as Volume, ConnectorRequestContext, ConnectorStopOwner,
+};
 use novarocks_connector_types::ConnectorErrorKind;
 
 fn context(max_bytes: usize) -> ConnectorRequestContext {

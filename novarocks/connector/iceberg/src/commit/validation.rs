@@ -314,7 +314,9 @@ pub fn row_mutation_strategy_from_metadata(
     intent: &novarocks_connector_api::connector::ConnectorRowMutationIntent,
     table: &str,
 ) -> Result<novarocks_connector_api::connector::ConnectorRowMutationStrategy, ConnectorError> {
-    use novarocks_connector_api::connector::{ConnectorRowMutationIntent, ConnectorRowMutationStrategy};
+    use novarocks_connector_api::connector::{
+        ConnectorRowMutationIntent, ConnectorRowMutationStrategy,
+    };
 
     let invalid = |message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message);
     ensure_iceberg_write_supported_from_metadata(metadata).map_err(invalid)?;
@@ -787,7 +789,9 @@ mod tests {
     #[test]
     fn spi5h_delete_strategy_is_keyed_on_format_version_alone() {
         use crate::iceberg::spec::FormatVersion;
-        use novarocks_connector_api::connector::{ConnectorRowMutationIntent, ConnectorRowMutationStrategy};
+        use novarocks_connector_api::connector::{
+            ConnectorRowMutationIntent, ConnectorRowMutationStrategy,
+        };
 
         assert_eq!(
             row_mutation_strategy_from_metadata(
@@ -826,7 +830,9 @@ mod tests {
 
     #[test]
     fn update_strategy_is_merge_on_read_regardless_of_properties_and_requires_v3() {
-        use novarocks_connector_api::connector::{ConnectorRowMutationIntent, ConnectorRowMutationStrategy};
+        use novarocks_connector_api::connector::{
+            ConnectorRowMutationIntent, ConnectorRowMutationStrategy,
+        };
 
         for properties in [
             vec![],

@@ -44,13 +44,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::wire::dto;
-use novarocks_rpc_codec::connector_read::{
-    MAX_DELETES_PER_SPLIT, MAX_JSON_BYTES, MAX_SCAN_ASSIGNMENTS,
-};
 use novarocks_connector_api::connector::read_stack::{
     ConnectorSplit, ConnectorTableFunctionHandle, HostAddress, SchemaTableName, SplitWeight,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_rpc_codec::connector_read::{
+    MAX_DELETES_PER_SPLIT, MAX_JSON_BYTES, MAX_SCAN_ASSIGNMENTS,
+};
 
 use crate::iceberg::spec::{NestedField, PartitionSpec, PrimitiveType, Schema, Type};
 

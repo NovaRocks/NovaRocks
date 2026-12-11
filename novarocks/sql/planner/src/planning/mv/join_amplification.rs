@@ -145,7 +145,11 @@ mod tests {
 
     use arrow::datatypes::{DataType, Field};
     use bytes::Bytes;
-    use novarocks_connector_types::{StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature};
+    use novarocks_connector_types::{
+        StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidenceRevision,
+        StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource,
+        StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
+    };
 
     use super::*;
     use crate::compiler::{

@@ -27,11 +27,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::wire::dto;
-use novarocks_rpc_codec::connector_read::{MAX_JSON_BYTES, MAX_PATH_BYTES};
-use novarocks_connector_types::{ConnectorExpression, ConnectorValueType, Constraint, Domain, TupleDomain};
-use novarocks_connector_api::connector::read_stack::{ConnectorTableHandle, ConnectorTransactionHandle, ConstraintApplicationResult, LimitApplicationResult, OrderedAssignments, ProjectionApplicationResult, SchemaTableName};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorTableHandle, ConnectorTransactionHandle, ConstraintApplicationResult,
+    LimitApplicationResult, OrderedAssignments, ProjectionApplicationResult, SchemaTableName,
+};
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{
+    ConnectorExpression, ConnectorValueType, Constraint, Domain, TupleDomain,
+};
+use novarocks_rpc_codec::connector_read::{MAX_JSON_BYTES, MAX_PATH_BYTES};
 
 use crate::iceberg::spec::{PartitionSpec, Schema, Transform, Type};
 use crate::read_snapshot::PreparedReadManifestList;
@@ -1544,10 +1549,8 @@ pub(super) mod tests {
         let handle = partitioned_handle();
         let amount = IcebergColumnHandle::base_column_of(&schema, 3).expect("amount");
         let expression = ConnectorExpression::Call {
-            function: novarocks_connector_types::ConnectorFunctionName::try_new(
-                "starts_with",
-            )
-            .expect("function"),
+            function: novarocks_connector_types::ConnectorFunctionName::try_new("starts_with")
+                .expect("function"),
             value_type: ConnectorValueType::Boolean,
             arguments: vec![ConnectorExpression::Variable {
                 name: StdArc::from("v0"),
@@ -1905,9 +1908,7 @@ pub(super) mod tests {
                 vec![
                     Range::try_new(
                         ConnectorValueType::BigInt,
-                        novarocks_connector_types::Bound::Inclusive(
-                            ConnectorValue::BigInt(10),
-                        ),
+                        novarocks_connector_types::Bound::Inclusive(ConnectorValue::BigInt(10)),
                         novarocks_connector_types::Bound::Unbounded,
                     )
                     .expect("range"),
@@ -1934,10 +1935,10 @@ pub(super) mod tests {
 
     #[test]
     fn split_pruning_combines_the_negotiated_and_original_temporal_bounds() {
+        use novarocks_connector_types::Bound;
         use novarocks_scalar_types::{
             TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
         };
-        use novarocks_connector_types::Bound;
 
         let schema = Schema::builder()
             .with_fields(vec![StdArc::new(NestedField::optional(

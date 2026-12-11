@@ -783,9 +783,9 @@ mod tests {
         let failure = inventory
             .finish(|| Err(ReadFailure::Original(original.clone().into())))
             .unwrap_err();
-        let ReadFailure::Original(novarocks_connector_api::connector::ConnectorScopedBeginCause::Provider(
-            actual,
-        )) = failure
+        let ReadFailure::Original(
+            novarocks_connector_api::connector::ConnectorScopedBeginCause::Provider(actual),
+        ) = failure
         else {
             panic!("same original connector interruption");
         };

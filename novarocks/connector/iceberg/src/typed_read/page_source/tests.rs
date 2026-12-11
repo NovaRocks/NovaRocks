@@ -23,14 +23,16 @@ use std::time::{Duration, Instant};
 
 use arrow::array::{StringArray, StringViewArray};
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
+use novarocks_connector_api::connector::read_stack::testkit::ConnectorTurnTestControl;
+use novarocks_connector_api::connector::read_stack::{
+    DynamicFilter, OwnedConnectorPageStream, SplitWeight,
+};
+use novarocks_connector_types::ConnectorErrorKind;
+use novarocks_connector_types::TupleDomain;
 use novarocks_fs::{
     FileCancellation, FileIoRuntime, FileIoSpawner, FileRangeScope, FileRangeService,
     FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
 };
-use novarocks_connector_types::ConnectorErrorKind;
-use novarocks_connector_api::connector::read_stack::testkit::ConnectorTurnTestControl;
-use novarocks_connector_api::connector::read_stack::{DynamicFilter, OwnedConnectorPageStream, SplitWeight};
-use novarocks_connector_types::TupleDomain;
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 use parquet::file::properties::WriterProperties;
@@ -179,11 +181,8 @@ fn typed_bigint_lower_bound_becomes_a_physical_file_predicate() {
     )
     .expect("lower bound");
     let domain = Domain::new(
-        novarocks_connector_types::ValueSet::of_ranges(
-            ConnectorValueType::BigInt,
-            vec![range],
-        )
-        .expect("value set"),
+        novarocks_connector_types::ValueSet::of_ranges(ConnectorValueType::BigInt, vec![range])
+            .expect("value set"),
         false,
     );
     let predicate = TupleDomain::with_column_domains([(column, domain)].into_iter().collect())
@@ -413,10 +412,11 @@ fn table_handle(schema: &IcebergSchema, partitioned: bool) -> IcebergTableHandle
         serde_json::to_string(&spec).expect("serialize partition spec"),
     );
     IcebergTableHandle::try_new(IcebergTableHandleParams {
-        schema_table_name: novarocks_connector_api::connector::read_stack::SchemaTableName::try_new(
-            "sales", "orders",
-        )
-        .expect("schema table name"),
+        schema_table_name:
+            novarocks_connector_api::connector::read_stack::SchemaTableName::try_new(
+                "sales", "orders",
+            )
+            .expect("schema table name"),
         snapshot_id: Some(11),
         read_domain: Some(crate::delete_semantics::test_read_domain(
             schema,

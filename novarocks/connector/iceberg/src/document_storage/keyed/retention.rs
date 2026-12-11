@@ -18,8 +18,8 @@
 //! Pure document reachability for an exact, caller-selected expiry base.
 
 use super::view::reference_closure;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::{DocumentIdentity, FullKeyedDocumentView};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::collections::BTreeSet;
 
 /// Select property identities only. The lifecycle owner chooses snapshots and

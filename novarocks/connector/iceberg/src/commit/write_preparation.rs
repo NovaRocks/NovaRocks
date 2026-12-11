@@ -24,8 +24,16 @@
 
 use arrow::datatypes::{DataType, Field};
 use bytes::Bytes;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ConnectorTableHandle, ConnectorWriteFieldBinding, ConnectorWriteFieldRequest, ConnectorWriteFieldToken, ConnectorWriteInputShape};
-use novarocks_connector_api::connector::{ConnectorWriteAdmissionPurpose, ConnectorWriteBaseVersion, ConnectorWriteInputRequest, ConnectorWriteIntent, ConnectorWritePreparation, ConnectorWritePreparationOutcome, ConnectorWritePreparationRequest};
+use novarocks_connector_api::connector::{
+    ConnectorWriteAdmissionPurpose, ConnectorWriteBaseVersion, ConnectorWriteInputRequest,
+    ConnectorWriteIntent, ConnectorWritePreparation, ConnectorWritePreparationOutcome,
+    ConnectorWritePreparationRequest,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ConnectorTableHandle,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldRequest, ConnectorWriteFieldToken,
+    ConnectorWriteInputShape,
+};
 use sha2::{Digest, Sha256};
 
 use crate::commit::validation::{
@@ -912,8 +920,8 @@ mod tests {
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
-    use novarocks_connector_types::{ConnectorInstanceId, ProviderBindingEpoch};
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorWriteTargetRef};
+    use novarocks_connector_types::{ConnectorInstanceId, ProviderBindingEpoch};
 
     use crate::iceberg::spec::{
         FormatVersion, NestedField, PartitionSpec, PrimitiveType, Schema, SortOrder,

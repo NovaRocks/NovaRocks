@@ -18,11 +18,11 @@
 //! Snapshot data inside the original planning CPU body. This is retained input,
 //! not a task owner: the existing CPU source owns execution, close and health.
 use super::source::{MaterializedSystemTableBatch, SystemTableRow, SystemValue, SystemValueRef};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_query::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::{compiler::SqlCompileControl, system_table::SystemTableDeclaration};
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias, WorkError, WorkScope};
 use std::{alloc::Layout, fmt, sync::Arc};

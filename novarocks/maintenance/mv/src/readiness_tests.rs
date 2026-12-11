@@ -21,8 +21,8 @@ use crate::persistence::test_support::{
     KeyedProjectionFixture, observed_current_keyed, sample_keyed_projection,
 };
 use crate::state_store_repository::StateStoreMvRepository;
-use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId};
 use novarocks_connector_api::connector::ConnectorStopOwner;
+use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId};
 use std::time::{Duration, Instant};
 
 fn target() -> MvTarget {
@@ -608,8 +608,10 @@ async fn dependency_guard_uses_catalog_and_exact_object_not_locator_name() {
 
     let replacement = MvDependencyObjectIdentity::new(
         occurrence.catalog_at_binding.clone(),
-        novarocks_connector_types::ConnectorTableObjectId::try_new(bytes::Bytes::from_static(&[99]))
-            .unwrap(),
+        novarocks_connector_types::ConnectorTableObjectId::try_new(bytes::Bytes::from_static(&[
+            99,
+        ]))
+        .unwrap(),
     );
     service
         .ensure_no_ready_downstream_dependencies(&replacement)

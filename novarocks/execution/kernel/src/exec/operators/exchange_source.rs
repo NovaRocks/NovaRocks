@@ -23,10 +23,10 @@ use crate::runtime::task::ExecutionResult;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitSequence;
 use novarocks_execution_types::{ExchangeSource, ExchangeStreamIdentity};
 use novarocks_scalar_types::ValueTypeStorageLifetime;
-use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 
 use crate::exec::chunk::{
     Chunk,

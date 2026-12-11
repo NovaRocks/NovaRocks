@@ -3068,11 +3068,9 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
     install_heartbeat_fixture(
         &runtime,
         &loopback,
-        novarocks_rpc_codec::membership::WorkerProcessDescriptor::from_contract(
-            descriptor.clone(),
-        )
-        .as_proto()
-        .clone(),
+        novarocks_rpc_codec::membership::WorkerProcessDescriptor::from_contract(descriptor.clone())
+            .as_proto()
+            .clone(),
     );
     let generation = super::super::data_runtime::HeartbeatChannelGeneration::new();
     let address = loopback.control_endpoint.rpc_endpoint().clone();
@@ -3140,8 +3138,8 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
         CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
     };
     use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
-    use novarocks_rpc_codec::membership::WorkerProcessDescriptor as WireDescriptor;
     use novarocks_query::api::HeartbeatOutcome;
+    use novarocks_rpc_codec::membership::WorkerProcessDescriptor as WireDescriptor;
 
     let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut loopback = Loopback::start().await;

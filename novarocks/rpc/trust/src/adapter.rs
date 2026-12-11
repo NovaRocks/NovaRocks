@@ -19,9 +19,7 @@ use tokio::{net::TcpStream, sync::Semaphore};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tower::Service;
 
-use novarocks_resource_api::{
-    DependencyFactError, NetworkServiceScheme, SelectedNetworkOrigin,
-};
+use novarocks_resource_api::{DependencyFactError, NetworkServiceScheme, SelectedNetworkOrigin};
 use novarocks_transport_io::BoxedIo;
 
 use crate::{

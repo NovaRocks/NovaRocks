@@ -22,12 +22,12 @@ use std::{error::Error, fmt};
 use crate::commit::commit_failure::{CommitFailureKind, commit_failure};
 use crate::commit::model::CommitOperation;
 
+use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection,
     connector_reason::{ICEBERG_COMMIT_ERROR, ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA},
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
 
 #[derive(Debug)]
 struct InvalidMetadata(String);

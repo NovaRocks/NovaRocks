@@ -18,15 +18,21 @@
 use super::*;
 use crate::commit::conflict_scope::tests::{metadata, preparation};
 use crate::iceberg::spec::{PrimitiveType, Type};
-use novarocks_connector_types::TupleDomain;
 use novarocks_connector_api::connector::ConnectorProcessLocalPayload;
 use novarocks_connector_types::ConnectorProviderBinding;
+use novarocks_connector_types::TupleDomain;
 
 pub(super) fn owner(instance: &str, incarnation: [u8; 16]) -> ConnectorProviderBindingKey {
-    ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), instance, incarnation, "receiving")
-        .unwrap()
-        .binding_key()
-        .clone()
+    ConnectorProviderBinding::try_new(
+        novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+            .expect("valid static provider identity"),
+        instance,
+        incarnation,
+        "receiving",
+    )
+    .unwrap()
+    .binding_key()
+    .clone()
 }
 
 pub(super) fn sealed(

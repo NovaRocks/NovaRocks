@@ -31,8 +31,14 @@ use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementOperation, ConnectorDocumentStorageBinding,
     ConnectorDocumentStorageManagement,
 };
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorStopOwner};
-use novarocks_connector_types::{ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId, LakePublicationId, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorStopOwner,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId,
+    ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId, LakePublicationId,
+    ProviderBindingEpoch,
+};
 
 fn catalog_properties(
     instance_id: &ConnectorInstanceId,

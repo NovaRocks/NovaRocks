@@ -22,7 +22,10 @@ use std::collections::BTreeMap;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorExactPartitionSliceVolume, ConnectorExactSourcePartitionSlice,
 };
-use novarocks_connector_api::connector::{ConnectorChangePartitionTransform, ConnectorChangePartitionValue, ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_api::connector::{
+    ConnectorChangePartitionTransform, ConnectorChangePartitionValue, ConnectorOperationControl,
+    ConnectorRequestContext,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::iceberg::spec::{PartitionSpec, TableMetadata, Transform};

@@ -1822,8 +1822,8 @@ mod recovery_tests {
     use super::*;
     use crate::commit::model::{ArtifactKind, Dependency};
     use crate::iceberg::spec::FormatVersion;
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
     use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 

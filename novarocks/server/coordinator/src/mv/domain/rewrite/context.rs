@@ -25,6 +25,11 @@ use crate::query_execution::mv_assembly::refresh_preparation::captured_sources::
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use bytes::Bytes;
 use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_connector_api::connector::ConnectorChangeWindowFacts;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadChangeWindow, ConnectorReadSourceSelection,
+};
+use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorTableObjectId};
 use novarocks_mv::persistence::{
     codec::{
         BindingDocument, InterpretationDocument, SourceFieldReference, StateRole,
@@ -38,11 +43,6 @@ use novarocks_mv::persistence::{
         reconstruct_keyed_runtime_bindings, reconstruct_runtime_bindings,
     },
 };
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadChangeWindow, ConnectorReadSourceSelection,
-};
-use novarocks_connector_api::connector::ConnectorChangeWindowFacts;
-use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorTableObjectId};
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_sql::compiler::{
@@ -1124,7 +1124,9 @@ fn provider_type_node(
     depth: usize,
 ) -> Result<DataType, String> {
     use arrow::datatypes::Field;
-    use novarocks_connector_types::{IcebergSourcePrimitive as Primitive, IcebergSourceTypeNode as Node};
+    use novarocks_connector_types::{
+        IcebergSourcePrimitive as Primitive, IcebergSourceTypeNode as Node,
+    };
     if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(novarocks_scalar_types::ValueTypeError::TooDeep.to_string());
     }

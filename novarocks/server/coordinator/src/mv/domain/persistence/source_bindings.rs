@@ -30,6 +30,16 @@ use crate::catalog_application::query_bindings::{
 use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
 use crate::mv::domain::storage_observation as storage;
 use bytes::Bytes;
+use novarocks_connector_api::connector::{
+    ConnectorMvSourceName, ConnectorRequestContext, MvSourceEndpointVisibility,
+    MvSourceFieldCoordinate, MvSourceFieldKind, MvSourceFieldPath, MvSourceObjectKind,
+    MvSourceSchemaObservation, MvStorageObservationPort,
+};
+use novarocks_connector_types::ConnectorIcebergViewVersion;
+use novarocks_connector_types::{
+    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorReadSelector,
+    ConnectorTableObjectId,
+};
 use novarocks_mv::persistence::{
     aggregate_bindings::{MvCreateRelationObservation, MvCreateSourceFieldObservation},
     codec::{
@@ -42,9 +52,6 @@ use novarocks_mv::persistence::{
     identity::{FieldIdentity, ObjectIdentity},
 };
 use novarocks_scalar_types::CanonicalFactWriter;
-use novarocks_connector_types::{ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorReadSelector, ConnectorTableObjectId};
-use novarocks_connector_types::ConnectorIcebergViewVersion;
-use novarocks_connector_api::connector::{ConnectorMvSourceName, ConnectorRequestContext, MvSourceEndpointVisibility, MvSourceFieldCoordinate, MvSourceFieldKind, MvSourceFieldPath, MvSourceObjectKind, MvSourceSchemaObservation, MvStorageObservationPort};
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::mv::{
     SqlMvCreatePersistenceFacts, SqlMvPersistenceRelationOccurrenceFacts, SqlMvReadSelection,
@@ -671,8 +678,12 @@ mod tests {
 
     use super::validate_same_generation;
     use bytes::Bytes;
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, MvObservedSourceField, MvSourceSchemaObservation};
+    use novarocks_connector_api::connector::{
+        ConnectorRequestContext, MvObservedSourceField, MvSourceSchemaObservation,
+    };
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
+    };
 
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(

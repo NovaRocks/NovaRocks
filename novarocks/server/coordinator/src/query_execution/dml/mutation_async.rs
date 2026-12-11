@@ -25,9 +25,12 @@ use crate::query_execution::dml::mutation_match_read::{
     bind_mutation_match_read, load_row_mutation_target, mutation_match_select,
 };
 use crate::query_execution::write_session::WriteBeginReceiving;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationPreparation, ConnectorRowMutationStrategy};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationPreparation,
+    ConnectorRowMutationStrategy,
+};
 use novarocks_connector_types::ConnectorWriteOperationId;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::column_value_type::ColumnValueType;
 
 type DmlError = crate::dml::error::DmlExecutionError;
@@ -711,7 +714,10 @@ mod typed_assignment_tests {
     use arrow::datatypes::DataType;
     use novarocks_scalar_types::FunctionValueType;
     fn route(width: i32) -> DmlChangeStreamRoute {
-        use novarocks_connector_api::connector::write_stack::{ConnectorWriteColocation, ConnectorWriteLayoutPreference, ConnectorWriteRouteRequirements};
+        use novarocks_connector_api::connector::write_stack::{
+            ConnectorWriteColocation, ConnectorWriteLayoutPreference,
+            ConnectorWriteRouteRequirements,
+        };
         use novarocks_connector_types::WriteTargetOrdinal;
         use novarocks_sql::planning::dml::{
             ConnectorWriteInputBinding, DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget,
@@ -750,9 +756,13 @@ mod typed_assignment_tests {
         )
         .unwrap();
         DmlChangeStreamRoute {
-            route_id: novarocks_connector_api::connector::ConnectorWriteRouteId::from_bytes([1; 32]),
+            route_id: novarocks_connector_api::connector::ConnectorWriteRouteId::from_bytes(
+                [1; 32],
+            ),
             write_target_ordinal: WriteTargetOrdinal::try_new(1).unwrap(),
-            accepted_effects: vec![novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace],
+            accepted_effects: vec![
+                novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace,
+            ],
             input_ordinals: Vec::new(),
             requirements: ConnectorWriteRouteRequirements {
                 colocation: ConnectorWriteColocation::None,

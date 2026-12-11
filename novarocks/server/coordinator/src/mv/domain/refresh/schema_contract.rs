@@ -149,10 +149,15 @@ mod tests {
     use super::*;
     use crate::mv::domain::test_admission::KeyedProjectionFixture as ProjectionFixture;
     use bytes::Bytes;
-    use novarocks_mv::product::MvTarget;
+    use novarocks_connector_api::connector::{
+        ConnectorRequestContext, MvObservedSourceField,
+        MvSchemaValidationObservation as SpiObservation,
+    };
     use novarocks_connector_types::ConnectorCommittedVersion;
-    use novarocks_connector_api::connector::{ConnectorRequestContext, MvObservedSourceField, MvSchemaValidationObservation as SpiObservation};
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId};
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
+    };
+    use novarocks_mv::product::MvTarget;
 
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(

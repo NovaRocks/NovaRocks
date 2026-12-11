@@ -25,9 +25,14 @@ use crate::persistence::exact_revision::{
     persist_exact_connector_revision, restore_exact_query_revision, restore_persisted_object,
 };
 use crate::persistence::identity::PublicationIdentity;
+use novarocks_connector_api::connector::{
+    ConnectorMvRefreshState, ConnectorMvSourceName, ConnectorMvSourceState,
+};
+use novarocks_connector_types::{
+    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorProviderId,
+    LakePublicationId,
+};
 use novarocks_scalar_types::CanonicalFactWriter;
-use novarocks_connector_types::{ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorProviderId, LakePublicationId};
-use novarocks_connector_api::connector::{ConnectorMvRefreshState, ConnectorMvSourceName, ConnectorMvSourceState};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 

@@ -25,7 +25,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_connector_types::{ConnectorProviderBindingKey, ConnectorTableHandle, ConnectorWriteOperationId};
+use novarocks_connector_types::{
+    ConnectorProviderBindingKey, ConnectorTableHandle, ConnectorWriteOperationId,
+};
 
 use crate::mv::domain::rewrite::context::{MvRewriteAnalysisFacts, MvRewriteSourceSnapshot};
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;

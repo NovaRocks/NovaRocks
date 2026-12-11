@@ -40,12 +40,18 @@
 //!   branch when it repacks position deletes.
 
 use crate::commit::model::EntryIdentity;
-use novarocks_connector_types::ConnectorWriteBinding;
 use novarocks_connector_api::connector::write_stack::ConnectorManagedPublicationShape;
 use novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference;
 use novarocks_connector_api::connector::write_stack::session::ConnectorWriteRouteFacts;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape};
-use novarocks_connector_api::connector::{ConnectorManagedPublicationTechnique, ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId};
+use novarocks_connector_api::connector::{
+    ConnectorManagedPublicationTechnique, ConnectorMutationRouteInput, ConnectorRowMutationEffect,
+    ConnectorWriteRouteId,
+};
+use novarocks_connector_types::ConnectorWriteBinding;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    ConnectorWriteInputShape,
+};
 use sha2::{Digest, Sha256};
 
 use crate::commit::write_stack::domain::{

@@ -19,7 +19,9 @@ use crate::execution_error::ExecutionFailurePresentation;
 
 use std::{error::Error, fmt, future::Future, pin::Pin, sync::Arc};
 
-use novarocks_connector_api::connector::{ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorRequestContext};
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorRequestContext,
+};
 use novarocks_connector_types::{ConnectorNamespaceIdentity, ConnectorTableIdentity};
 use novarocks_sql::semantic::{CatalogSqlCommand, StatisticsSqlCommand};
 use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError, WorkScope};

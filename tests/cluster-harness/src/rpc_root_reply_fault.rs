@@ -28,13 +28,13 @@ use novarocks_execution_types::{
     root_result::{RootReadOutcome, RootReadResponse, RootResultRead},
 };
 use novarocks_proto::{novarocks as wire, result as result_wire};
-use novarocks_rpc_codec::FieldPath;
 use novarocks_result_types::{
     ClientRowProfile, ClientRowStreamCursor, RootOutputKind, RootProfileId, RootProfileV1,
 };
-use novarocks_rpc_trust::{RpcCallerSubject, RpcProcessIdentity, RpcServerAdmission};
+use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::operation::decode_revision_status_subscription;
 use novarocks_rpc_codec::root_result::transport::{decode_read, decode_response};
+use novarocks_rpc_trust::{RpcCallerSubject, RpcProcessIdentity, RpcServerAdmission};
 use prost::Message;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -4355,9 +4355,9 @@ mod tests {
     use super::*;
     use novarocks_execution_types::root_result::{RootReadOutcome, RootResultReply};
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_rpc_codec::root_result::transport::encode_reply;
     use novarocks_rpc_trust::{DeploymentId, RpcTransportMode, RpcTrust, ValidatedSharedSecret};
     use novarocks_secret::SecretValue;
-    use novarocks_rpc_codec::root_result::transport::encode_reply;
     use std::num::NonZeroU64;
 
     #[test]
@@ -5317,12 +5317,14 @@ mod tests {
         use novarocks_execution_types::root_result::{RootReadDeferral, RootReadDeferred};
         assert_actual_transparent_response(
             |expected| {
-                Ok(novarocks_rpc_codec::root_result::transport::encode_response(
-                    &RootReadResponse::Deferred(RootReadDeferred::for_request(
-                        expected,
-                        RootReadDeferral::Preparing,
-                    )),
-                )?)
+                Ok(
+                    novarocks_rpc_codec::root_result::transport::encode_response(
+                        &RootReadResponse::Deferred(RootReadDeferred::for_request(
+                            expected,
+                            RootReadDeferral::Preparing,
+                        )),
+                    )?,
+                )
             },
             false,
             "component Deferred deadline",
@@ -5340,19 +5342,21 @@ mod tests {
         };
         assert_actual_transparent_response(
             |expected| {
-                Ok(novarocks_rpc_codec::root_result::transport::encode_response(
-                    &RootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
-                        expected,
-                        FailureFact::new(
-                            FailureClass::Data,
-                            FailureReason::new(
-                                std::num::NonZeroU16::MAX,
-                                std::num::NonZeroU16::new(1).unwrap(),
+                Ok(
+                    novarocks_rpc_codec::root_result::transport::encode_response(
+                        &RootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
+                            expected,
+                            FailureFact::new(
+                                FailureClass::Data,
+                                FailureReason::new(
+                                    std::num::NonZeroU16::MAX,
+                                    std::num::NonZeroU16::new(1).unwrap(),
+                                ),
                             ),
-                        ),
-                        SafeDetail::truncating("component root read domain refusal"),
-                    ))),
-                )?)
+                            SafeDetail::truncating("component root read domain refusal"),
+                        ))),
+                    )?,
+                )
             },
             false,
             "component Refused deadline",

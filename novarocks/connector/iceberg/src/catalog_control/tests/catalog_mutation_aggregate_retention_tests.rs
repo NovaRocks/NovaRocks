@@ -37,7 +37,12 @@ const NS: &str = "aggregate_retention";
 
 #[test]
 fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication() {
-    use novarocks_connector_api::connector::{CommitConclusion, CommitProof, ConnectorMvStorageResetBase, ConnectorMvStorageResetDefinition, ConnectorStagedMvStorageProperties, KeyedCreate, KeyedMutationIntent, KeyedMvStorageReset, MV_RESULT_DOCUMENT_OWNER as OWNER, MV_STORAGE_RESET_RECORD_NAME, mv_storage_table_name};
+    use novarocks_connector_api::connector::{
+        CommitConclusion, CommitProof, ConnectorMvStorageResetBase,
+        ConnectorMvStorageResetDefinition, ConnectorStagedMvStorageProperties, KeyedCreate,
+        KeyedMutationIntent, KeyedMvStorageReset, MV_RESULT_DOCUMENT_OWNER as OWNER,
+        MV_STORAGE_RESET_RECORD_NAME, mv_storage_table_name,
+    };
     use novarocks_connector_types::DdlPropertyValue;
 
     let (_executor, _warehouse, provider) = document_provider();

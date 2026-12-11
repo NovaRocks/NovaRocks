@@ -21,8 +21,17 @@
 //! assert that the perturbation is what fails.
 
 use arrow::datatypes::{DataType, Field};
-use novarocks_connector_types::{ConnectorError, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape, ProviderBindingEpoch, CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId};
-use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceClass, ConnectorResourceLedger, ConnectorWriteBaseVersion};
+use novarocks_connector_api::connector::{
+    ConnectorExecutionResources, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard,
+    ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceClass,
+    ConnectorResourceLedger, ConnectorWriteBaseVersion,
+};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceDescriptor,
+    ConnectorInstanceId, ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    ProviderBindingEpoch,
+};
 
 use crate::commit::write_stack::domain::{
     IcebergArtifactMetrics, IcebergArtifactPartition, IcebergContentRange, IcebergDataBranchRecipe,
@@ -35,7 +44,10 @@ use crate::commit::write_stack::planning::{IcebergDataBranchPlan, IcebergDeleteB
 use crate::delete_file::IcebergFileFormat;
 use crate::write_descriptor::IcebergPartitionDescriptor;
 
-use novarocks_connector_api::connector::write_stack::{ConnectorCommitFragment, ConnectorWriteCommitSession, ConnectorWriteControl, ConnectorWriteProductionProof, ConnectorWriteQueryIdentity, ConnectorWriterPhysicalContext};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorCommitFragment, ConnectorWriteCommitSession, ConnectorWriteControl,
+    ConnectorWriteProductionProof, ConnectorWriteQueryIdentity, ConnectorWriterPhysicalContext,
+};
 use novarocks_connector_types::WriteTargetOrdinal;
 use std::sync::{
     Arc,
@@ -144,7 +156,9 @@ pub(crate) fn seal_staged_files_with_statistics(
     session_id: [u8; 16],
     owner: &novarocks_connector_types::ConnectorProviderBindingKey,
 ) -> Result<novarocks_connector_api::connector::ConnectorWriteReceipt, ConnectorError> {
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorProviderId};
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorProviderId,
+    };
 
     use super::codec::CompactFragmentCodec;
     use super::domain::{IcebergCommitFragment, IcebergDataFileArtifact};
@@ -370,7 +384,7 @@ pub(crate) fn admitted_document_publication_declaration(
     empty_input: novarocks_connector_api::connector::ConnectorManagedPublicationEmptyInputDisposition,
 ) -> novarocks_connector_api::connector::ConnectorDocumentPublicationDeclaration {
     use novarocks_connector_api::connector::*;
-    use novarocks_connector_types::{CatalogProperties, ConnectorMutationOperationId, ConnectorTableIdentity, ConnectorTableObjectId};
+    use novarocks_connector_types::{CatalogProperties, ConnectorMutationOperationId};
     use std::sync::Arc;
     let descriptor = ConnectorInstanceDescriptor {
         provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
@@ -565,7 +579,10 @@ pub(crate) fn merge_on_read_input_shape() -> ConnectorWriteInputShape {
 /// branch structure is what changes.
 pub(crate) fn session_material(input: ConnectorWriteInputShape) -> IcebergSessionMaterial {
     use novarocks_connector_types::ConnectorWriteBinding;
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId,
+    };
     let data = data_branch_plan();
     let instance_id = ConnectorInstanceId::parse("unit").unwrap();
     let write_binding = ConnectorWriteBinding::new(

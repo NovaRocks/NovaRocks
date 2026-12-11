@@ -28,8 +28,8 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use futures::Stream;
 use futures::future::BoxFuture;
-use novarocks_local_program::SlotId;
 use novarocks_connector_api::connector::read_stack::{ConnectorTurn, Cooperate};
+use novarocks_local_program::SlotId;
 
 use super::*;
 use crate::exec::chunk::ChunkSchema;
@@ -61,6 +61,7 @@ fn value_of(chunk: &Chunk) -> i32 {
 }
 
 /// What the scripted stream does, shared with the test.
+#[derive(Default)]
 struct StreamControl {
     chunks: Mutex<VecDeque<Chunk>>,
     error: Mutex<Option<crate::runtime::task::ExecutionFailure>>,
@@ -81,29 +82,6 @@ struct StreamControl {
     requires_close_body: AtomicBool,
     exit: crate::exec::node::scan::TestScanExit,
     terminations: AtomicUsize,
-}
-
-impl Default for StreamControl {
-    fn default() -> Self {
-        Self {
-            chunks: Default::default(),
-            error: Default::default(),
-            close_check: Default::default(),
-            observation_check: Default::default(),
-            termination_check: Default::default(),
-            backpressure_release_check: Default::default(),
-            ended: Default::default(),
-            waker: Default::default(),
-            wake_inside_poll: Default::default(),
-            staged: Default::default(),
-            polls: Default::default(),
-            close_requested: Default::default(),
-            close_finished: Default::default(),
-            requires_close_body: Default::default(),
-            exit: Default::default(),
-            terminations: Default::default(),
-        }
-    }
 }
 
 impl StreamControl {

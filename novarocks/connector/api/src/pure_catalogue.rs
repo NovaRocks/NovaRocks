@@ -18,12 +18,14 @@
 //! Installed pure preparation ports, independent of runtime provider bindings.
 
 use crate::{
-    ConnectorReadProgramCompileError,
-    ConnectorReadProgramCompiler, ConnectorReadProgramRecipe, ConnectorWriteLayoutRecipe,
-    ConnectorWriteLayoutRecipeCompiler, ConnectorWriteRecipe,
+    ConnectorReadProgramCompileError, ConnectorReadProgramCompiler, ConnectorReadProgramRecipe,
+    ConnectorWriteLayoutRecipe, ConnectorWriteLayoutRecipeCompiler, ConnectorWriteRecipe,
     ConnectorWriteRecipeCompileError, ConnectorWriteRecipeCompiler,
 };
-use novarocks_connector_types::{ConnectorError, ConnectorProviderId, ConnectorWriteLayoutRecipeDraft, ConnectorWriteRecipeDraft, FrozenConnectorRead};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorProviderId, ConnectorWriteLayoutRecipeDraft,
+    ConnectorWriteRecipeDraft, FrozenConnectorRead,
+};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };

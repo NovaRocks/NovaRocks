@@ -22,9 +22,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_connector_api::connector::{ConnectorControlRegistry, ConnectorRequestContext, MvExactPartitionField, MvExactPartitionTransform};
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorMvPartitionValue, ConnectorMvTargetPartitionSelection,
+    ConnectorReadSourceProjection as Projection, MAX_MV_TARGET_PARTITION_KEYS,
+    MAX_MV_TARGET_PARTITION_VALUE_BYTES,
+};
+use novarocks_connector_api::connector::{
+    ConnectorControlRegistry, ConnectorRequestContext, MvExactPartitionField,
+    MvExactPartitionTransform,
+};
 use novarocks_connector_types::ConnectorReadSelector;
-use novarocks_connector_api::connector::read_stack::{ConnectorMvPartitionValue, ConnectorMvTargetPartitionSelection, ConnectorReadSourceProjection as Projection, MAX_MV_TARGET_PARTITION_KEYS, MAX_MV_TARGET_PARTITION_VALUE_BYTES};
 
 use crate::catalog_application::query_bindings::{
     MvTargetReadAdmission, QueryScanMaterialization, QueryTableBinding, QueryTableBindingKey,
@@ -212,8 +219,8 @@ pub(crate) fn bind_private_aggregate_content_target(
     stored: &novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
     schema: &novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
 ) -> Result<novarocks_sql::compiler::SqlMvContentApplyTarget, String> {
-    use novarocks_mv::persistence::codec::MappingPushdownClass;
     use novarocks_connector_types::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
+    use novarocks_mv::persistence::codec::MappingPushdownClass;
 
     let identity = target.identity();
     let table = TableIdentity::new(

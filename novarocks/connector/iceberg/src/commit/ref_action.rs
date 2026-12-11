@@ -74,8 +74,8 @@ pub fn lower_ref_action(
     table: &str,
     catalog: &str,
 ) -> Result<RefActionPlan, novarocks_connector_types::ConnectorError> {
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_connector_api::connector::ConnectorRefAction;
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_connector_types::{ConnectorRefKind, CreateOrReplacePolicy, DropPolicy};
 
     fn assert_kind(

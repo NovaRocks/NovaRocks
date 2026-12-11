@@ -37,10 +37,14 @@ use crate::commit::publication_descriptor::{
 use crate::commit::staging::StagingBase;
 use crate::iceberg::{Error, ErrorKind, Result};
 use async_trait::async_trait;
+use novarocks_connector_api::connector::{
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorOperationControl,
+    ConnectorProcessLocalPayload, ConnectorRequestContext, ExternalMutationEffect,
+    ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
+};
 #[cfg(test)]
 use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
-use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorOperationControl, ConnectorProcessLocalPayload, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
 use std::collections::BTreeMap;
 #[cfg(test)]
 use std::collections::BTreeSet;
@@ -134,7 +138,9 @@ impl<R: Clone> PublicationReceipts<R> {
     }
     fn for_effect(&self, effect: novarocks_connector_api::connector::ExternalMutationEffect) -> R {
         match effect {
-            novarocks_connector_api::connector::ExternalMutationEffect::Applied => self.applied.clone(),
+            novarocks_connector_api::connector::ExternalMutationEffect::Applied => {
+                self.applied.clone()
+            }
             novarocks_connector_api::connector::ExternalMutationEffect::NoOp => self.no_op.clone(),
         }
     }
@@ -618,7 +624,8 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         let entry = state.entries.get(&entry.0)?;
         match &entry.phase {
             EntryPhase::Concluded(DispatchEvidence::Applied { proof })
-                if proof.effect == novarocks_connector_api::connector::ExternalMutationEffect::Applied =>
+                if proof.effect
+                    == novarocks_connector_api::connector::ExternalMutationEffect::Applied =>
             {
                 scope
                     .matches_targets(&entry.checked.descriptor.targets)
@@ -1880,8 +1887,11 @@ mod tests {
     use crate::commit::staging::PreparedChange;
     use crate::iceberg::spec::{FormatVersion, TableMetadata};
     use bytes::Bytes;
-    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ProviderBindingEpoch};
     use novarocks_connector_api::connector::ExternalMutationEffect;
+    use novarocks_connector_types::{
+        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId,
+        ConnectorProviderId, ProviderBindingEpoch,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Clone, Copy)]
@@ -3017,8 +3027,10 @@ mod tests {
     #[tokio::test]
     async fn keyed_slot_d14_settles_only_original_owned_cleanup() {
         use crate::commit::model::{ArtifactKind, ArtifactWriter};
-        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorTableIdentity, ConnectorTableObjectId};
         use novarocks_connector_api::connector::KeyedDocumentObservationRequest;
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorTableIdentity, ConnectorTableObjectId,
+        };
         for committed in [true, false] {
             let fixture = Fixture::new();
             let operation = &fixture.operation;

@@ -60,11 +60,11 @@ use novarocks_execution_types::QueryId;
 #[cfg(test)]
 use novarocks_local_program::SlotId;
 use novarocks_proto::novarocks;
-use novarocks_rpc_codec::catalog::CatalogSet;
-use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
 #[cfg(test)]
 use novarocks_query::api::{QueryResult, ResultField as QueryResultColumn};
+use novarocks_rpc_codec::catalog::CatalogSet;
+use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 pub type FragmentId = u32;
 
@@ -666,7 +666,9 @@ impl PreparedDistributedQuery {
     pub(crate) fn rewritten_target_fact(
         &self,
     ) -> Result<
-        Option<&novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact>,
+        Option<
+            &novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact,
+        >,
         String,
     > {
         self.attempt_access.rewritten_target_fact()
@@ -1988,7 +1990,10 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
+        ConnectorProviderId,
+    };
 
     use super::{
         PreparedDistributedAttemptAffinity, PreparedDistributedTemplateIdentity,

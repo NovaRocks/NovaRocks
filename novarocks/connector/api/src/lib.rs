@@ -37,13 +37,19 @@ pub use pure_catalogue::{
     PureProviderProgramDefinition, PureProviderProgramError,
 };
 pub use read_recipe::{
-    ConnectorReadRecipeSplit, ConnectorReadRelationRecipe,
-    ConnectorReadRelationRecipeCompileError, ConnectorReadRelationRecipeCompiler,
+    ConnectorReadRecipeSplit, ConnectorReadRelationRecipe, ConnectorReadRelationRecipeCompileError,
+    ConnectorReadRelationRecipeCompiler,
 };
-pub type StaticConnectorScan = novarocks_connector_types::ConnectorScan<ConnectorReadRelationRecipe>;
-pub use read_program::{ConnectorReadProgramCompileError, ConnectorReadProgramCompiler, ConnectorReadProgramRecipe};
+/// Provider-validated input consumed by a local program.
+pub type StaticConnectorScan =
+    novarocks_connector_types::ConnectorScan<ConnectorReadRelationRecipe>;
+pub use read_program::{
+    ConnectorReadProgramCompileError, ConnectorReadProgramCompiler, ConnectorReadProgramRecipe,
+};
 pub use write_layout::{ConnectorWriteLayoutRecipe, ConnectorWriteLayoutRecipeCompiler};
-pub use write_recipe::{ConnectorWriteRecipe, ConnectorWriteRecipeCompileError, ConnectorWriteRecipeCompiler};
+pub use write_recipe::{
+    ConnectorWriteRecipe, ConnectorWriteRecipeCompileError, ConnectorWriteRecipeCompiler,
+};
 
 #[cfg(test)]
 mod provider_compile_tests;

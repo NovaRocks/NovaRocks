@@ -25,13 +25,15 @@ use std::time::{Duration, Instant};
 
 use arrow::array::{ArrayRef, RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
+use novarocks_connector_api::connector::read_stack::{
+    CompleteAllDynamicFilter, ConnectorTurn, OwnedConnectorPageStream, SchemaTableName, SplitWeight,
+};
+use novarocks_connector_types::TupleDomain;
 use novarocks_fs::{
     FileCancellation, FileReadContext, FileReaderOptions, FsAccessResolver,
     ParquetInterpretationPolicy, ReaderSizing, TokioFileIoRuntime, TokioFileIoSpawner,
     TokioRefreshExecutor,
 };
-use novarocks_connector_api::connector::read_stack::{CompleteAllDynamicFilter, ConnectorTurn, OwnedConnectorPageStream, SchemaTableName, SplitWeight};
-use novarocks_connector_types::TupleDomain;
 use parquet::arrow::{ArrowWriter, PARQUET_FIELD_ID_META_KEY};
 use parquet::file::properties::WriterProperties;
 

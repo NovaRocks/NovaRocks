@@ -18,8 +18,8 @@
 //! Registration preview uses the same field identities and physical binding as the scan.
 
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_fs::{ParquetMetadataInspection, ParquetPhysicalType};
 use novarocks_connector_types::ConnectorError;
+use novarocks_fs::{ParquetMetadataInspection, ParquetPhysicalType};
 
 use crate::file_reader::field_identity::{
     FieldIdentityError, ResolvedParquetFields, resolve_parquet_fields,

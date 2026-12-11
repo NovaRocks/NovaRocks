@@ -54,6 +54,14 @@ impl StatisticsReadService {
 }
 
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, ConnectorOperationControlView, ConnectorOriginalResultScope,
+    ConnectorOriginalResultScopeCheck, ConnectorRequestContext, ConnectorStatisticsSession,
+    ConnectorTableRequest, ConnectorTableResolution, OriginalResultCheckClass as Class,
+    OriginalResultCheckError as ScopeFailure, StatisticsCpuPort, StatisticsSummaryReadOriginal,
+};
+use novarocks_connector_types::TableStatisticsSummary;
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
 use novarocks_failure_types::FailureProjection;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
@@ -64,9 +72,6 @@ use novarocks_query::{
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorOperationControlView, ConnectorOriginalResultScope, ConnectorOriginalResultScopeCheck, ConnectorRequestContext, ConnectorStatisticsSession, ConnectorTableRequest, ConnectorTableResolution, OriginalResultCheckClass as Class, OriginalResultCheckError as ScopeFailure, StatisticsCpuPort, StatisticsSummaryReadOriginal};
-use novarocks_connector_types::TableStatisticsSummary;
 use novarocks_workload_control::{ResultWindowAlias, WorkError};
 use std::task::{Context, Poll};
 

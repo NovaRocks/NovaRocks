@@ -29,12 +29,14 @@ use std::sync::{Arc, Mutex};
 
 use super::query_catalog::{CatalogResolutionError, CatalogResolutionResult};
 use crate::connector::backend::ResolvedTableStatisticsPin;
-use novarocks_query::api::ExactBindingReceiptStore;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorPreparedSourceRead, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
 };
-use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorControlPlanningPin, ConnectorTableMetadata};
+use novarocks_connector_api::connector::{
+    ConnectorChangeWindowFacts, ConnectorControlPlanningPin, ConnectorTableMetadata,
+};
 use novarocks_connector_types::{ConnectorReadSelector, ConnectorTableHandle};
+use novarocks_query::api::ExactBindingReceiptStore;
 use novarocks_sql::binding::{SqlTableBindingAllocator, SqlTableBindingId, SqlTableBindingScopeId};
 use novarocks_sql::planning::catalog::{
     self, MetadataTableKind as SqlMetadataTableKind, ResolvedAnalyzerTable,
@@ -1770,7 +1772,10 @@ mod tests {
 
     #[test]
     fn mv_rewrite_snapshot_keeps_the_same_name_current_binding_independent() {
-        use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId};
+        use novarocks_connector_types::{
+            ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorTableIdentity,
+            ConnectorTableObjectId,
+        };
 
         let store = QueryTableBindingStore::try_new().expect("store");
         let table = ConnectorTableIdentity {

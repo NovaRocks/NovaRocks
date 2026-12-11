@@ -34,13 +34,16 @@ use crate::mv::domain::storage_observation::{
     MvSchemaValidationObservation, MvSourceSchemaObservation,
 };
 use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_connector_api::connector::MvStorageObservationPort;
+use novarocks_connector_api::connector::{
+    ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
+    ConnectorChangeWindowNotIncrementalReason, ConnectorControlRegistry, ConnectorRequestContext,
+};
+use novarocks_connector_types::ConnectorExactSemanticRevision;
 use novarocks_mv::persistence::keyed_documents::{
     MvStrictRecoveryPublication, StoredKeyedMvProjection,
 };
 use novarocks_mv::persistence::runtime_bindings::MvRuntimeBindings;
-use novarocks_connector_api::connector::MvStorageObservationPort;
-use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowNotIncrementalReason, ConnectorControlRegistry, ConnectorRequestContext};
-use novarocks_connector_types::ConnectorExactSemanticRevision;
 use novarocks_sql::planning::mv::SqlMvAggregateCalls;
 use novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregatePhysicalLayout;
 
@@ -343,7 +346,9 @@ pub(crate) fn project_prepared_change_window_for_table_original(
     let from = from_revision.canonical_read_point();
     if from
         != Some(
-            novarocks_connector_types::ConnectorCanonicalReadPoint::Snapshot(Some(from_snapshot_id)),
+            novarocks_connector_types::ConnectorCanonicalReadPoint::Snapshot(Some(
+                from_snapshot_id,
+            )),
         )
     {
         return Err("MV window From differs from its exact revision".into());

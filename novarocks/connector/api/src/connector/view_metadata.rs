@@ -15,7 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::{ConnectorClassifiedViewPage, ConnectorCurrentView, ConnectorMvInventoryTablePage, ConnectorMvStorageReferenceSearch, ConnectorNamespaceOccupancy, ConnectorObjectKind, ConnectorStorageTableIdentifier, ConnectorViewCapabilities, ConnectorViewListPage, ConnectorViewMetadataValue};
+use novarocks_connector_types::{
+    ConnectorClassifiedViewPage, ConnectorCurrentView, ConnectorMvInventoryTablePage,
+    ConnectorMvStorageReferenceSearch, ConnectorNamespaceOccupancy, ConnectorObjectKind,
+    ConnectorStorageTableIdentifier, ConnectorViewCapabilities, ConnectorViewListPage,
+    ConnectorViewMetadataValue,
+};
 use std::sync::Arc;
 
 use super::{
@@ -91,7 +96,6 @@ pub struct ConnectorMvInventoryTablePageRequest {
     pub listing: super::ConnectorListTablesRequest,
     pub page_token: Option<Arc<str>>,
 }
-
 
 #[derive(Clone)]
 pub struct ConnectorMvStorageReferenceRequest {

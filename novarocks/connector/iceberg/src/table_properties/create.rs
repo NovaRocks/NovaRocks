@@ -22,10 +22,10 @@
 
 use super::{ExtraPropertyWrite, project_raw_table_property_set};
 use crate::iceberg::spec::FormatVersion;
-use novarocks_failure_types::{FailureFact, FailureProjection};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, DdlPropertyValue};
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_connector_types::ConnectorPropertyChange;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, DdlPropertyValue};
+use novarocks_failure_types::{FailureFact, FailureProjection};
 use std::{
     collections::{BTreeMap, HashSet},
     error::Error,

@@ -31,8 +31,19 @@ use sha2::{Digest, Sha256};
 
 #[cfg(test)]
 use novarocks_connector_api::connector::ExternalMutationEffect;
-use novarocks_connector_api::connector::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutation, ConnectorDataMutationExecuteRequest, ConnectorDataMutationOperation, ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary, ConnectorDataMutationPlanningRequest, ConnectorDataMutationReceipt, ConnectorDataMutationReconcileRequest, ConnectorDeleteCondition, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorOperationControl, ConnectorProcessLocalPayload, ConnectorRequestContext, DELETE_KIND, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId, ConnectorProviderBindingKey};
+use novarocks_connector_api::connector::{
+    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutation,
+    ConnectorDataMutationExecuteRequest, ConnectorDataMutationOperation, ConnectorDataMutationPlan,
+    ConnectorDataMutationPlanSummary, ConnectorDataMutationPlanningRequest,
+    ConnectorDataMutationReceipt, ConnectorDataMutationReconcileRequest, ConnectorDeleteCondition,
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorOperationControl,
+    ConnectorProcessLocalPayload, ConnectorRequestContext, DELETE_KIND, ExternalMutationEvidence,
+    ExternalMutationFinalization, ExternalMutationOutcome,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId,
+    ConnectorProviderBindingKey,
+};
 
 use super::add_files::procedure_error;
 use crate::catalog::CatalogTableName;

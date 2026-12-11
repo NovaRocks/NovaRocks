@@ -18,8 +18,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use novarocks_connector_types::{CatalogHandle, ConnectorTableIdentity, ConnectorTableObjectId};
 use novarocks_connector_api::connector::ConnectorDocumentManagementOperation;
+use novarocks_connector_types::{CatalogHandle, ConnectorTableIdentity, ConnectorTableObjectId};
 
 use super::{
     DeploymentOwner, EffectDisposition, EffectIdentity, EffectScope, ManagementClock,

@@ -20,8 +20,13 @@ use novarocks_sql_parser::{ast, build};
 use std::collections::HashMap;
 
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_connector_types::{CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorError, ConnectorReadSelector, ConnectorTableColumnRole, ConnectorTablePlanningFacts};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRowMutationPreparation, ConnectorTableMetadata};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRowMutationPreparation, ConnectorTableMetadata,
+};
+use novarocks_connector_types::{
+    CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorError, ConnectorReadSelector,
+    ConnectorTableColumnRole, ConnectorTablePlanningFacts,
+};
 use novarocks_sql::planning::catalog::{ConnectorReadTableFacts, materialize_connector_read_table};
 
 use crate::catalog_application::query_bindings::{
@@ -56,7 +61,8 @@ pub(super) async fn load_row_mutation_target(
         planning_pin.binding().metadata().as_ref(),
         novarocks_connector_api::connector::ConnectorTableRequest {
             table: identity.clone(),
-            resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
+            resolution:
+                novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
             context,
         },
     )

@@ -27,8 +27,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use novarocks_catalog_types::naming::normalize_identifier;
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, ConnectorRequestContext,
+    ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedS3CredentialLeaseRefresher,
+    CredentialRenewalPath, MaterializationContext, VendedS3CredentialLeaseContribution,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext, ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedS3CredentialLeaseRefresher, CredentialRenewalPath, MaterializationContext, VendedS3CredentialLeaseContribution};
 
 use crate::catalog_control::IcebergCatalogControlState;
 use crate::iceberg::{NamespaceIdent, TableIdent};
@@ -515,11 +519,11 @@ impl IcebergMetadataContext {
         let selected =
             novarocks_resource_api::SelectedThriftServiceOrigin::from_selected_address(address)
                 .map_err(|_| {
-                ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "HMS selected service address exceeds the dependency contract",
-                )
-            })?;
+                    ConnectorError::new(
+                        ConnectorErrorKind::InvalidRequest,
+                        "HMS selected service address exceeds the dependency contract",
+                    )
+                })?;
         Ok(vec![novarocks_resource_api::SharedDependency::Thrift(
             selected.into_owned(),
         )])
@@ -788,7 +792,9 @@ impl IcebergMetadataContext {
             .catalog_runtime()
             .block_on(async move {
                 let _waiting = activity.as_ref().map(|owner| {
-                    owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::TableCoordination)
+                    owner.enter(
+                        novarocks_connector_api::connector::CatalogActivityPhase::TableCoordination,
+                    )
                 });
                 coordination.acquire(uuid, &wait_request).await
             })
@@ -841,7 +847,9 @@ impl IcebergMetadataContext {
         let uuid = observed.table.metadata().uuid();
         let guard = {
             let _waiting = self.resources.catalog_runtime().activity().map(|owner| {
-                owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::TableCoordination)
+                owner.enter(
+                    novarocks_connector_api::connector::CatalogActivityPhase::TableCoordination,
+                )
             });
             self.table_coordination.acquire(uuid, request).await?
         };
@@ -1400,7 +1408,9 @@ impl IcebergMetadataContext {
         request_context: Option<&ConnectorRequestContext>,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
         if let Some(request_context) = request_context {
-            novarocks_connector_api::connector::ConnectorOperationControl::check_active(request_context)?;
+            novarocks_connector_api::connector::ConnectorOperationControl::check_active(
+                request_context,
+            )?;
         }
         let loaded = self.load_table_original_unbound(
             namespace,
@@ -1409,7 +1419,9 @@ impl IcebergMetadataContext {
             request_context,
         );
         if let Some(request_context) = request_context {
-            novarocks_connector_api::connector::ConnectorOperationControl::check_active(request_context)?;
+            novarocks_connector_api::connector::ConnectorOperationControl::check_active(
+                request_context,
+            )?;
         }
         let loaded = loaded?;
         let Some(request_context) = request_context else {
@@ -1856,7 +1868,10 @@ impl IcebergMetadataContext {
         seed: IcebergVendedCredentialLeaseSeed,
         table: TableIdent,
         expected_table_uuid: uuid::Uuid,
-    ) -> Result<novarocks_connector_api::connector::VendedS3CredentialLeaseContribution, ConnectorError> {
+    ) -> Result<
+        novarocks_connector_api::connector::VendedS3CredentialLeaseContribution,
+        ConnectorError,
+    > {
         let renewal = seed.renewal_capability();
         let contribution = seed.into_vended_s3_credential_lease_contribution()?;
         let catalog = self
@@ -1980,7 +1995,10 @@ impl IcebergMetadataContext {
         request: &ConnectorRequestContext,
     ) -> Result<bool, novarocks_connector_types::ConnectorError> {
         let namespace = NamespaceIdent::new(normalize_identifier(namespace).map_err(|error| {
-            novarocks_connector_types::ConnectorError::new(ConnectorErrorKind::InvalidRequest, error)
+            novarocks_connector_types::ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                error,
+            )
         })?);
         let owner = Arc::clone(self.novarocks_catalog());
         let target = crate::catalog::CatalogNamespaceName::new(namespace.to_url_string());
@@ -2141,8 +2159,8 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
 
-    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
     use novarocks_connector_api::connector::ConnectorRequestScope;
+    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
     use serde::{Deserialize, Serialize};
 
     use crate::iceberg::io::{FileIOBuilder, Storage, StorageConfig, StorageFactory};

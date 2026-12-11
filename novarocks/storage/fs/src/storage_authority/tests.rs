@@ -1827,10 +1827,10 @@ fn authority_controls_reject_missing_or_conflicting_predeclared_intent_before_ac
 
 #[test]
 fn acquisition_reasons_survive_borrowed_and_owned_file_conversion() {
+    use novarocks_connector_types::ConnectorError;
     use novarocks_failure_types::{
         FailureClass, FailureEvidence, FailureProjection, SharedFailureCause,
     };
-    use novarocks_connector_types::ConnectorError;
     use std::error::Error;
 
     fn originating_cause(error: &ConnectorError) -> &SharedFailureCause {
@@ -1886,8 +1886,8 @@ fn acquisition_reasons_survive_borrowed_and_owned_file_conversion() {
 
 #[test]
 fn ordinary_file_failures_do_not_acquire_an_authority_reason() {
-    use novarocks_failure_types::FailureProjection;
     use novarocks_connector_types::ConnectorError;
+    use novarocks_failure_types::FailureProjection;
 
     for (kind, code) in [
         (FileErrorKind::Permission, 3),
@@ -1993,7 +1993,9 @@ fn seed_grant_copies_reuse_but_new_authorization_does_not_reuse_expired_authorit
 
 #[test]
 fn original_acquisition_owner_path_and_full_scope_are_all_registry_key_facts() {
-    use novarocks_connector_types::CredentialAcquisitionOwnerId;
+    use novarocks_connector_api::connector::{
+        CredentialRenewalPath, VendedS3InProcessAcquisitionIdentity,
+    };
     let owner = novarocks_connector_types::testkit::credential_acquisition_owner_id();
     let other_owner = novarocks_connector_types::testkit::credential_acquisition_owner_id();
     let a = prefix("s3://warehouse/a/");

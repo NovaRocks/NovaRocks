@@ -19,9 +19,31 @@ use std::sync::Arc;
 
 use super::ConnectorControlHost;
 use bytes::Bytes;
-use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBinding, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorBeginScanRequest, ConnectorCatalogMutation, ConnectorCatalogMutationReceipt, ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest, ConnectorCatalogMutationResolver, ConnectorCleanupMaintenance, ConnectorControlBinding, ConnectorControlResolver, ConnectorDataMutation, ConnectorDataMutationExecuteRequest, ConnectorDataMutationPlan, ConnectorDataMutationPlanningRequest, ConnectorDataMutationReceipt, ConnectorDataMutationReconcileRequest, ConnectorDistributedRewrite, ConnectorDistributedRewritePlan, ConnectorDistributedRewritePlanningRequest, ConnectorDistributedRewriteReceipt, ConnectorExecutionDistribution, ConnectorListTablesRequest, ConnectorMetadata, ConnectorMetadataMaintenance, ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenancePlan, ConnectorMetadataMaintenancePlanningRequest, ConnectorNamespaceRequest, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningRequest, ConnectorStatistics, ConnectorStatisticsResolver, ConnectorTableMetadata, ConnectorTableRequest, ConnectorWriteControl, ConnectorWriteReceipt, ExternalMutationOutcome, StatisticsReadRequest, StatisticsReader};
-use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsRowCoverage};
+use novarocks_connector_api::connector::{
+    ConnectorBeginScanRequest, ConnectorCatalogMutation, ConnectorCatalogMutationReceipt,
+    ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
+    ConnectorCatalogMutationResolver, ConnectorCleanupMaintenance, ConnectorControlBinding,
+    ConnectorControlResolver, ConnectorDataMutation, ConnectorDataMutationExecuteRequest,
+    ConnectorDataMutationPlan, ConnectorDataMutationPlanningRequest, ConnectorDataMutationReceipt,
+    ConnectorDataMutationReconcileRequest, ConnectorDistributedRewrite,
+    ConnectorDistributedRewritePlan, ConnectorDistributedRewritePlanningRequest,
+    ConnectorDistributedRewriteReceipt, ConnectorExecutionDistribution, ConnectorListTablesRequest,
+    ConnectorMetadata, ConnectorMetadataMaintenance, ConnectorMetadataMaintenanceExecuteRequest,
+    ConnectorMetadataMaintenancePlan, ConnectorMetadataMaintenancePlanningRequest,
+    ConnectorNamespaceRequest, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningRequest,
+    ConnectorStatistics, ConnectorStatisticsResolver, ConnectorTableMetadata,
+    ConnectorTableRequest, ConnectorWriteControl, ConnectorWriteReceipt, ExternalMutationOutcome,
+    StatisticsReadRequest, StatisticsReader,
+};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorControlRuntimeId,
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderBinding, ConnectorProviderBindingKey, ConnectorProviderId,
+    ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch,
+};
+use novarocks_connector_types::{
+    StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsRowCoverage,
+};
 
 struct TestControl {
     instance_id: ConnectorInstanceId,
@@ -54,7 +76,9 @@ impl ConnectorMetadata for TestControl {
     fn load_table(
         &self,
         _request: ConnectorTableRequest,
-        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -80,7 +104,8 @@ impl ConnectorScanPlanning for TestControl {
         &self,
         _scan: &ConnectorScanHandle,
         _request: ConnectorSplitPlanningRequest,
-    ) -> Result<novarocks_connector_api::connector::ConnectorSplitPlanningResult, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::ConnectorSplitPlanningResult, ConnectorError>
+    {
         Err(unsupported())
     }
 }
@@ -90,7 +115,9 @@ impl ConnectorExecutionDistribution for TestControl {
         &self,
         _context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<ConnectorProviderBinding, ConnectorError> {
-        ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), 
+        ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                .expect("valid static provider identity"),
             self.instance_id.as_str(),
             self.incarnation.to_bytes(),
             "default",
@@ -316,8 +343,10 @@ impl ConnectorMetadataMaintenance for TestMetadataMaintenance {
     fn begin_execute(
         &self,
         _request: ConnectorMetadataMaintenanceExecuteRequest,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceExecution, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceExecution,
+        ConnectorError,
+    > {
         Err(unsupported())
     }
 }
@@ -367,7 +396,9 @@ impl ConnectorDistributedRewrite for TestDistributedRewrite {
     fn plan_rewrite(
         &self,
         _request: ConnectorDistributedRewritePlanningRequest,
-        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorDistributedRewritePlan,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,

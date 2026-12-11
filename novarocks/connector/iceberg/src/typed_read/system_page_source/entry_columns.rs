@@ -392,8 +392,8 @@ fn float_scalar(value: &Datum) -> Option<Scalar<'_>> {
 }
 
 fn kernel_failure(error: novarocks_functions::KernelFailure) -> ConnectorError {
-    use novarocks_functions::KernelFailure;
     use novarocks_connector_types::ConnectorErrorKind;
+    use novarocks_functions::KernelFailure;
     let kind = match error {
         KernelFailure::Cancelled => ConnectorErrorKind::Cancelled,
         KernelFailure::DeadlineExceeded => ConnectorErrorKind::DeadlineExceeded,

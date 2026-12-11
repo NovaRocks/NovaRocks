@@ -23,6 +23,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Schema};
+use novarocks_connector_api::connector::read_stack::adapter::{
+    ProviderReadRuntime, ReadRuntimeAdapter,
+};
+use novarocks_connector_api::connector::read_stack::{
+    Assignment, ColumnHandle, ConnectorReadConstraint, ConnectorReadPublicSchema, ConnectorSplit,
+};
+use novarocks_connector_types::ConnectorValueType;
 use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
@@ -31,6 +38,7 @@ use novarocks_connector_types::{
     ConnectorReadRelationKind, ConnectorReadRelationPayload, ConnectorReadStaticFacts,
     ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape, TupleDomain,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_physical_plan::{
     DataRelation, Distribution, FragmentBuilder, FragmentId, FragmentSink, NodeKind, PhysicalPlan,
     PhysicalProperties, PipelineDopDomain, PlanBuilder, PlanVersionId, ProviderColumnReference,
@@ -39,10 +47,6 @@ use novarocks_physical_plan::{
 };
 use novarocks_query::api::RuntimeSplitPlacement;
 use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
-use novarocks_connector_api::connector::read_stack::adapter::{ProviderReadRuntime, ReadRuntimeAdapter};
-use novarocks_connector_api::connector::read_stack::{Assignment, ColumnHandle, ConnectorReadConstraint, ConnectorReadPublicSchema, ConnectorSplit};
-use novarocks_connector_types::ConnectorValueType;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::compiler::SqlCompileControl;
 
 use super::author_frozen_reads;

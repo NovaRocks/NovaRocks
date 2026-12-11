@@ -30,13 +30,15 @@ use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoAdmission, ConnectorBlockingIoResponsibility, ConnectorOperationJob,
 };
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
+use novarocks_connector_types::{
+    ConnectorMutationOperationId, LakePublicationFamily, LakePublicationId, LakePublicationTarget,
+};
 use novarocks_query::api::{StatementBackendHealthFailure, StatementExternalEffectDisposition};
 use novarocks_query::session_control::{
     GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
     StatementActionValue, StatementCommandCompletion,
 };
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
-use novarocks_connector_types::{ConnectorMutationOperationId, LakePublicationFamily, LakePublicationId, LakePublicationTarget};
 use std::task::{Context, Poll, ready};
 
 type ChoiceResult = Result<(ConnectorWriteTargetBinding, DeletePath), QueryServiceError>;

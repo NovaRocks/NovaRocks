@@ -26,8 +26,8 @@ pub(crate) use absorption::{DeletePath, select_delete_path};
 use std::sync::Arc;
 
 use crate::query_execution::kernels::DmlExecutionKernel;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 
 /// The authored WHERE and target facts retained by the original DELETE action.
 #[derive(Clone, Debug)]
@@ -243,7 +243,8 @@ async fn load_equality_delete_target_async(
                 namespace: Arc::from(target.namespace.as_str()),
                 table: Arc::from(target.table.as_str()),
             },
-            resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
+            resolution:
+                novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
             context,
         },
     )
@@ -349,8 +350,8 @@ impl DeleteEngine for DmlExecutionKernel {
         input: DeleteDescriptionInput,
     ) -> Result<PreparedDeleteDescription, crate::dml::error::DmlExecutionError> {
         use crate::dml::error::DmlExecutionError;
-        use novarocks_query::session_error::QueryServiceError;
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+        use novarocks_query::session_error::QueryServiceError;
         use novarocks_sql::analyze_error::AnalyzeError;
 
         let session = input.request.session();

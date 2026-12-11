@@ -27,12 +27,21 @@ use novarocks_catalog::{
     CatalogDropCommand, CatalogMutationReceipt, CatalogRuntimeObservation,
     CatalogRuntimePublisherSink, ConnectorControlHost,
 };
+use novarocks_connector_api::connector::{
+    ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorControlResolver,
+    ConnectorExecutionDistribution, ConnectorListTablesRequest, ConnectorMetadata,
+    ConnectorNamespaceRequest, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningRequest,
+    ConnectorTableMetadata, ConnectorTableRequest,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle,
+    ProviderBindingEpoch,
+};
 use novarocks_mv::dependency::{
     MvDependencyObjectRef, MvDependencyObjectType, MvDependencyStorageEngine,
 };
 use novarocks_mv::state_store_repository::key::{dependency_by_upstream_key, target_lookup_key};
-use novarocks_connector_api::connector::{ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorControlResolver, ConnectorExecutionDistribution, ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningRequest, ConnectorTableMetadata, ConnectorTableRequest};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch};
 use novarocks_state_store::{CommitOutcome, Key, Precondition, StateStore};
 use novarocks_state_store_testkit::testing::InMemoryStateStore;
 
@@ -78,7 +87,9 @@ impl ConnectorMetadata for TestControl {
     fn load_table(
         &self,
         _request: ConnectorTableRequest,
-        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -104,7 +115,8 @@ impl ConnectorScanPlanning for TestControl {
         &self,
         _scan: &ConnectorScanHandle,
         _request: ConnectorSplitPlanningRequest,
-    ) -> Result<novarocks_connector_api::connector::ConnectorSplitPlanningResult, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::ConnectorSplitPlanningResult, ConnectorError>
+    {
         Err(unsupported())
     }
 }
@@ -114,7 +126,9 @@ impl ConnectorExecutionDistribution for TestControl {
         &self,
         _context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<ConnectorProviderBinding, ConnectorError> {
-        ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), 
+        ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                .expect("valid static provider identity"),
             self.instance_id.as_str(),
             self.incarnation.to_bytes(),
             "default",

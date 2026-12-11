@@ -81,8 +81,6 @@ impl ConnectorProviderBinding {
     pub fn local_binding(&self) -> &str {
         &self.local_binding
     }
-
-
 }
 
 impl From<&ConnectorProviderBinding> for ConnectorProviderBindingKey {

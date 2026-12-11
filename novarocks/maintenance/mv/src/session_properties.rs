@@ -17,12 +17,12 @@
 
 //! Catalog session property declarations owned by MV refresh planning.
 
+use novarocks_connector_api::connector::{ConnectorSessionDefault, ConnectorSessionDefaultValue};
+use novarocks_connector_types::ConnectorProviderBindingKey;
 use novarocks_query::sql::session::registry::{
     PropertyDeclaration, SessionPropertyError, SessionPropertyInputs, SessionPropertyType,
     SessionPropertyValue,
 };
-use novarocks_connector_types::ConnectorProviderBindingKey;
-use novarocks_connector_api::connector::{ConnectorSessionDefault, ConnectorSessionDefaultValue};
 
 pub const INCREMENTAL_REFRESH_ENABLED: &str = "incremental_refresh_enabled";
 const DEFAULT_INCREMENTAL_REFRESH_ENABLED: bool = true;

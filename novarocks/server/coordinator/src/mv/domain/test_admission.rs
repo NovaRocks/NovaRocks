@@ -33,7 +33,11 @@ use novarocks_connector_api::connector::document_storage::{
     KeyedSnapshotObservation,
 };
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
-use novarocks_connector_types::{ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId, LakePublicationId, ProviderBindingEpoch};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId,
+    ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId, LakePublicationId,
+    ProviderBindingEpoch,
+};
 
 pub(super) fn catalog_properties(
     instance_id: &ConnectorInstanceId,

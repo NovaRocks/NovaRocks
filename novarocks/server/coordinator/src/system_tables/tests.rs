@@ -24,6 +24,11 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use async_trait::async_trait;
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+};
 use novarocks_mv::freshness::{MvSourceObservation, MvSourceState};
 use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence, PublicationInput};
 use novarocks_mv::persistence::identity::{NativeDataVersion, ObjectIdentity};
@@ -35,8 +40,6 @@ use novarocks_query::{
     view::{LocalViewSnapshot, QueryViewService, ViewService},
 };
 use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
 use novarocks_sql::system_table::{
     SystemTableBinding, SystemTableDeclaration, SystemTableKeyConstraint, SystemTableKeyValues,
 };
@@ -129,8 +132,11 @@ impl StatementSystemTableSource for Source {
         schema: &str,
         name: &str,
     ) -> Result<Option<novarocks_connector_types::ConnectorCurrentView>, SystemTableError> {
-        use novarocks_connector_types::{ConnectorCurrentView, ConnectorIcebergViewVersion, ConnectorObjectKind, ConnectorStorageTableIdentifier, ConnectorViewIdentity};
         use novarocks_connector_types::ConnectorInstanceId;
+        use novarocks_connector_types::{
+            ConnectorCurrentView, ConnectorIcebergViewVersion, ConnectorObjectKind,
+            ConnectorStorageTableIdentifier, ConnectorViewIdentity,
+        };
         self.call(format!("load-view:{name}"));
         let unavailable =
             || ConnectorError::new(ConnectorErrorKind::CorruptData, "malformed fixture view");
@@ -169,7 +175,8 @@ impl StatementSystemTableSource for Source {
         _: &str,
         _: Option<novarocks_connector_api::connector::DiscoveryRelationKind>,
         _: novarocks_connector_api::connector::DiscoveryProjection,
-    ) -> Result<Option<novarocks_connector_api::connector::DiscoveredRelation>, SystemTableError> {
+    ) -> Result<Option<novarocks_connector_api::connector::DiscoveredRelation>, SystemTableError>
+    {
         Ok(None)
     }
     async fn schema_names(

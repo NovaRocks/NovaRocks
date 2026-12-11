@@ -24,8 +24,11 @@
 
 use crate::persistence::identity::{NativeDataVersion, ObjectIdentity as MvObjectIdentity};
 use bytes::Bytes;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorProviderId,
+    MAX_CONNECTOR_SEMANTIC_FACT_FORMAT_BYTES, MAX_CONNECTOR_SEMANTIC_FACT_VALUE_BYTES,
+};
 use novarocks_query::api::{DataVersion, ObjectIdentity, ProviderFactFormat};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorProviderId, MAX_CONNECTOR_SEMANTIC_FACT_FORMAT_BYTES, MAX_CONNECTOR_SEMANTIC_FACT_VALUE_BYTES};
 
 const FACT_ENVELOPE_MAGIC: &[u8; 8] = b"NRMVFCT1";
 

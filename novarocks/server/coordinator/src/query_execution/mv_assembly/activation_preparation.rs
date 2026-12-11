@@ -50,8 +50,8 @@ use crate::{
         write_session::ConnectorWriteSession,
     },
 };
-use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
+use novarocks_query::admitted_query_context::QueryExecutionContext;
 use std::sync::Arc;
 
 /// The prepared refresh is move-only and belongs to this original reader.
@@ -599,8 +599,8 @@ fn seal_analysis_write_targets(session: &ConnectorWriteSession) -> Result<(), Mv
 #[cfg(test)]
 mod original_failure_tests {
     use super::*;
-    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
 
     #[test]
     fn actual_session_seal_refusal_keeps_its_connector_fact_and_one_received_cause() {

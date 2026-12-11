@@ -26,6 +26,7 @@ use super::FragmentId;
 use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
 use novarocks_cluster_types::UniqueId;
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_connector_types::CatalogHandle;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::AdmissionEpochCapability;
 use novarocks_execution_types::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
@@ -34,7 +35,6 @@ use novarocks_query::api::{BackendScanWork, PlanScanIdentity};
 use novarocks_query::coordination::{
     AttemptSchedule, ScheduledFrozenUnits, ScheduledScanAssignment,
 };
-use novarocks_connector_types::CatalogHandle;
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};

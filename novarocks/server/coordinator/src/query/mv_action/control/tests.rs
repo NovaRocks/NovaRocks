@@ -18,12 +18,12 @@
 use super::*;
 use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
 use crate::state_store::executor::StateStoreExecutor;
+use novarocks_connector_api::connector::{
+    ConnectorIoAdmissionPort, ConnectorRequestContext, ConnectorStopOwner,
+};
 use novarocks_mv::{
     process_runtime::ProcessRuntime,
     readiness::{MvDropReadiness, MvKeyedProjectionInstallOutcome, MvKeyedReadinessService},
-};
-use novarocks_connector_api::connector::{
-    ConnectorIoAdmissionPort, ConnectorRequestContext, ConnectorStopOwner,
 };
 use novarocks_state_store::{
     StateStoreExecutionRequests, StateStoreOpenRequest, StateStoreProviderFactory,

@@ -326,7 +326,9 @@ pub(crate) async fn ensure_session_in(
         let properties = Arc::clone(properties);
         async move {
             let _initializer = owner.activity().map(|owner| {
-                owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::SessionInitializer)
+                owner.enter(
+                    novarocks_connector_api::connector::CatalogActivityPhase::SessionInitializer,
+                )
             });
             tokio::time::timeout(
                 crate::catalog_runtime::REST_READ_TIMEOUT,

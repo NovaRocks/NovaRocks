@@ -24,8 +24,8 @@ use std::sync::Arc;
 
 use arrow::array::{Array, Int8Array, Int64Array};
 use arrow::record_batch::RecordBatch;
-use novarocks_local_program::StaticLayout;
 use novarocks_connector_api::connector::binding::ConnectorPartitionKeyEvaluator;
+use novarocks_local_program::StaticLayout;
 
 use crate::exec::chunk::{Chunk, ChunkSchemaRef, record_batch_bytes};
 use crate::exec::pipeline::driver_step::DriverStep;

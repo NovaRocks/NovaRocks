@@ -20,11 +20,15 @@
 use arrow::datatypes::DataType;
 use arrow::datatypes::{Field, Schema};
 use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_connector_types::ConnectorReadBinding;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorReadRelationPayload, ConnectorReadSelector, ConnectorTablePlanningFacts,
+};
 use novarocks_physical_plan::{
     ExactInputVersion, PredicateGuaranteeKind, ProviderColumnReference, ProviderReadReference,
 };
-use novarocks_connector_types::ConnectorReadBinding;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload, ConnectorReadSelector, ConnectorTablePlanningFacts};
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
     CatalogRelationFact, ProviderReadColumnFact, ProviderReadFact, ProviderReadLimitFact,
@@ -328,10 +332,8 @@ fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract {
             novarocks_sql::compiler::ProviderReadRelationNeed::Metadata { .. }
         )
         .then(|| {
-            novarocks_connector_types::ConnectorReadMetadataKind::try_new(
-                "$fixture-metadata",
-            )
-            .expect("fixture metadata kind")
+            novarocks_connector_types::ConnectorReadMetadataKind::try_new("$fixture-metadata")
+                .expect("fixture metadata kind")
         }),
         selection_digest: [8; 32],
         schema: need

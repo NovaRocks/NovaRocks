@@ -216,15 +216,14 @@ impl novarocks_connector_api::connector::ConnectorControlResolver for TestConnec
                     ),
                 )
             })?;
-        Ok(novarocks_connector_api::connector::ConnectorControlPlanningPin::new(
-            binding,
-            || {},
-        ))
+        Ok(novarocks_connector_api::connector::ConnectorControlPlanningPin::new(binding, || {}))
     }
 }
 
 #[cfg(test)]
-impl novarocks_connector_api::connector::ConnectorCatalogMutationResolver for TestConnectorControlRegistry {
+impl novarocks_connector_api::connector::ConnectorCatalogMutationResolver
+    for TestConnectorControlRegistry
+{
     fn acquire_current_mutation(
         &self,
         instance_id: &novarocks_connector_types::ConnectorInstanceId,
@@ -309,7 +308,9 @@ impl novarocks_connector_api::connector::ConnectorCatalogMutationResolver for Te
 }
 
 #[cfg(test)]
-impl novarocks_connector_api::connector::ConnectorDataMutationResolver for TestConnectorControlRegistry {
+impl novarocks_connector_api::connector::ConnectorDataMutationResolver
+    for TestConnectorControlRegistry
+{
     fn acquire_current_data_mutation(
         &self,
         instance_id: &novarocks_connector_types::ConnectorInstanceId,
@@ -659,7 +660,10 @@ fn test_distributed_rewrite_lease(
         binding.descriptor().clone(),
         binding.control_runtime_id(),
         binding.incarnation(),
-        novarocks_connector_api::connector::ConnectorControlPlanningPin::new(binding.clone(), || {}),
+        novarocks_connector_api::connector::ConnectorControlPlanningPin::new(
+            binding.clone(),
+            || {},
+        ),
         Arc::clone(binding.metadata()),
         Arc::clone(binding.planning()),
         rewrite,
@@ -670,7 +674,9 @@ fn test_distributed_rewrite_lease(
 }
 
 #[cfg(test)]
-impl novarocks_connector_api::connector::ConnectorStatisticsResolver for TestConnectorControlRegistry {
+impl novarocks_connector_api::connector::ConnectorStatisticsResolver
+    for TestConnectorControlRegistry
+{
     fn acquire_current_statistics(
         &self,
         instance_id: &novarocks_connector_types::ConnectorInstanceId,

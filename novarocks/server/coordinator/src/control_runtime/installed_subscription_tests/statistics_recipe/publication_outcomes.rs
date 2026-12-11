@@ -21,10 +21,20 @@
 use super::*;
 use crate::statistics::attempt_executor::publication_fixture::OriginalStatisticsPublication;
 use crate::statistics::publication::StatisticsPublicationOutcome;
+use novarocks_connector_api::connector::{
+    AsyncStatisticsCollectionSession, ConnectorMutationFailure, ConnectorRequestContext,
+    ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
+    ExternalMutationOutcome, StatisticsArtifactDraft, StatisticsPublicationClose,
+    StatisticsPublicationReady, StatisticsSessionFuture,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId,
+    ConnectorProviderId, ProviderBindingEpoch,
+};
+use novarocks_connector_types::{
+    StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt,
+};
 use novarocks_failure_types::FailureProjection;
-use novarocks_connector_api::connector::{AsyncStatisticsCollectionSession, ConnectorMutationFailure, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome, StatisticsArtifactDraft, StatisticsPublicationClose, StatisticsPublicationReady, StatisticsSessionFuture};
-use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId, ConnectorProviderId, ProviderBindingEpoch};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

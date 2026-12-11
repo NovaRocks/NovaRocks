@@ -20,9 +20,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
 use arrow::array::{Array, ArrayRef, Int64Array};
 use arrow::datatypes::Field;
-use novarocks_local_program::SlotId;
+use novarocks_connector_api::connector::{
+    ConnectorExecutionResources, ConnectorReservationBackend, ConnectorResourceCheckpoint,
+    ConnectorResourceClass, ConnectorResourceLedger,
+};
 use novarocks_connector_types::ConnectorError;
-use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceClass, ConnectorResourceLedger};
+use novarocks_local_program::SlotId;
 
 use super::*;
 use crate::runtime::mem_tracker::MemTracker;
@@ -482,8 +485,8 @@ fn frozen_zero_channel_scan_preserves_count_and_output_contract() {
 
 #[test]
 fn shared_page_backing_survives_early_page_and_source_exit() {
-    use novarocks_scalar_types::ValueTypeStorageLifetime;
     use novarocks_connector_api::connector::read_stack::PageOutputCustody;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
 
     let retained = Arc::new(AtomicU64::new(0));
     let resources = ConnectorExecutionResources::from_admitted_ledger(Arc::new(OutputLedger {

@@ -541,6 +541,10 @@ mod tests {
     fn rewrite_requires_the_exact_original_view_declaration() {
         use super::freeze_mv_rewrite_selection;
         use crate::mv::domain::persistence::source_bindings::view_binding_dependency;
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorExactSemanticRevision, ConnectorInstanceId,
+            ConnectorProviderId,
+        };
         use novarocks_mv::freshness::mv_read_binding_matches;
         use novarocks_mv::persistence::codec::{SourceEndpointVisibility, ViewBindingFacts};
         use novarocks_mv::persistence::keyed_documents::resolve_current_keyed_documents;
@@ -551,7 +555,6 @@ mod tests {
             },
             product::MvTarget,
         };
-        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorExactSemanticRevision, ConnectorInstanceId, ConnectorProviderId};
         use novarocks_sql::planning::catalog::{
             SqlMvViewDependency, SqlViewColumn, SqlViewDefinition, SqlViewDialect, SqlViewOrigin,
         };
@@ -793,9 +796,9 @@ mod tests {
 
     #[test]
     fn rewrite_observation_preserves_statement_failures() {
-        use novarocks_mv::persistence::documents::MvDocumentError;
-        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_connector_api::connector::KeyedDocumentReadError;
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+        use novarocks_mv::persistence::documents::MvDocumentError;
         use novarocks_sql::compiler::SqlCompileError;
 
         for (kind, expected) in [

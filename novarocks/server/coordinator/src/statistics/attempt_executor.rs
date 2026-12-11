@@ -33,8 +33,11 @@ use super::publication::{
 use crate::statistics::application::{
     StatisticsApplicationError, StatisticsAttemptRequest, StatisticsColumnIntent,
 };
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, ConnectorRequestContext, ExternalMutationFinalization,
+    ExternalMutationOutcome, StatisticsCollectionStartRequest,
+};
 use novarocks_connector_types::ConnectorMutationOperationId;
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext, ExternalMutationFinalization, ExternalMutationOutcome, StatisticsCollectionStartRequest};
 use novarocks_connector_types::StatisticsColumnSelection;
 
 /// Exact Coordinator composition leaves retained by the original ANALYZE action.
@@ -145,6 +148,12 @@ use crate::query_execution::{
         StatisticsPreparationOutcome, prepare_statistics_computation_in,
     },
 };
+use novarocks_connector_api::connector::{
+    AsyncStatisticsCollectionSession, ConnectorControlPlanningPin, ConnectorStatisticsSession,
+    StatisticsArtifactDraft, StatisticsCpuPort, StatisticsPublicationClose,
+    StatisticsPublicationReady,
+};
+use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::StatementBackendHealthFailure,
@@ -152,8 +161,6 @@ use novarocks_query::{
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_connector_api::connector::{AsyncStatisticsCollectionSession, ConnectorControlPlanningPin, ConnectorStatisticsSession, StatisticsArtifactDraft, StatisticsCpuPort, StatisticsPublicationClose, StatisticsPublicationReady};
-use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     future::Future,
@@ -982,17 +989,24 @@ pub(crate) use tests::StatisticsLateSupervisionProbes;
 pub(super) mod tests {
     use super::*;
     use bytes::Bytes;
-    use novarocks_failure_types::FailureProjection;
-    use novarocks_connector_types::{ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
+    use novarocks_connector_api::connector::StatisticsArtifactIdentity;
     use novarocks_connector_api::connector::{ExternalMutationEffect, StatisticsSessionFuture};
-    use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt};
-    use novarocks_connector_api::connector::{StatisticsArtifactIdentity};
+    use novarocks_connector_types::{
+        ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+        ProviderBindingEpoch,
+    };
+    use novarocks_connector_types::{
+        StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt,
+    };
+    use novarocks_failure_types::FailureProjection;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn uncommitted_statistics_keeps_original_publication_and_cleanup_causes() {
+        use novarocks_connector_api::connector::{
+            ConnectorMutationFailure, ConnectorMutationFailureKind,
+        };
         use novarocks_failure_types::FailureProjection;
-        use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
         let cause = ConnectorMutationFailure::from_connector(ConnectorError::compile_interruption(
             novarocks_scalar_types::CompileControlError::ResourceExhausted,
         ));
@@ -1027,10 +1041,10 @@ pub(super) mod tests {
 
     #[test]
     fn unknown_statistics_preserves_original_cause_and_never_claims_finalization() {
-        use novarocks_failure_types::FailureProjection;
         use novarocks_connector_api::connector::{
             ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationEvidence,
         };
+        use novarocks_failure_types::FailureProjection;
         let cause = ConnectorMutationFailure::new(
             ConnectorMutationFailureKind::Unavailable,
             "private catalog response",

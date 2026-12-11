@@ -350,7 +350,8 @@ pub(crate) async fn observe_partition_removal(
         let fixed_bytes = std::mem::size_of::<PartitionRemovalBacking>()
             + std::mem::size_of::<PartitionRemovalProof>()
             + std::mem::size_of::<ConnectorMvTargetPartitionSelection>()
-            + std::mem::size_of::<novarocks_connector_api::connector::ConnectorProcessLocalPayload>()
+            + std::mem::size_of::<novarocks_connector_api::connector::ConnectorProcessLocalPayload>(
+            )
             + std::mem::size_of::<u64>();
         let bytes = selection
             .keys()

@@ -33,6 +33,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::connector::ConnectorStopView;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_compiler::{
     FragmentCreationError, LocalCompileOptions, ProviderPreparationError,
@@ -50,7 +51,6 @@ use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
 };
-use novarocks_connector_api::connector::ConnectorStopView;
 
 pub use crate::type_construction::TypeConstructionError;
 
@@ -754,13 +754,15 @@ mod metadata_host_tests;
 mod capability_tests {
     use super::*;
     use crate::worker_test_support::find_source;
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderId};
     use novarocks_connector_api::{PureProviderCatalogError, PureProviderProgramError};
+    use novarocks_connector_types::{
+        ConnectorCodecError, ConnectorCodecErrorKind, ConnectorFieldPath,
+    };
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderId};
     use novarocks_execution::runtime::mem_tracker::{MemTracker, MemTrackerLimitExceeded};
     use novarocks_execution_types::failure::{FailureClass, RepresentationBoundary, domain};
     use novarocks_physical_plan::NodeId;
     use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
-    use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind, ConnectorFieldPath};
 
     fn provider(error: PureProviderProgramError<ConnectorCodecError>) -> CompiledPackageError {
         provider_preparation_failure(ProviderPreparationError::Read {

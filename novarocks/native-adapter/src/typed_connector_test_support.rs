@@ -23,11 +23,11 @@
 /// decoder tests assert what the decoder does with exactly that carrier.
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod test_support {
+    use novarocks_connector_api::connector::ConnectorExecutionReadBinding;
+    use novarocks_connector_types::ConnectorValueType;
     use novarocks_proto::connector_read as dto;
     use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
     use novarocks_rpc_codec::connector_read::{ConnectorReadDecoder, encode_value_type};
-    use novarocks_connector_api::connector::ConnectorExecutionReadBinding;
-    use novarocks_connector_types::ConnectorValueType;
     use novarocks_worker::read_attempt::TaskReadBindingRegistry;
 
     pub fn encoded_payload(
@@ -39,8 +39,10 @@ pub mod test_support {
                 novarocks_connector_types::ConnectorProviderId::parse("fixture")
                     .expect("provider id"),
                 novarocks_connector_types::CatalogHandle::new(
-                    novarocks_connector_types::ConnectorInstanceId::try_from_canonical("test.typed")
-                        .expect("instance id"),
+                    novarocks_connector_types::ConnectorInstanceId::try_from_canonical(
+                        "test.typed",
+                    )
+                    .expect("instance id"),
                     novarocks_connector_types::CatalogVersion::from_bytes([1; 32]),
                 ),
                 category,
@@ -127,7 +129,9 @@ pub mod test_support {
         }
     }
 
-    impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadRuntime for FixtureRuntime {
+    impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadRuntime
+        for FixtureRuntime
+    {
         type Table = FixtureTable;
         type Execution = ();
         type Column = FixtureColumn;
@@ -145,14 +149,17 @@ pub mod test_support {
 
     #[derive(Clone)]
     struct FixtureCodec {
-        adapter: novarocks_connector_api::connector::read_stack::adapter::ReadRuntimeAdapter<FixtureRuntime>,
+        adapter: novarocks_connector_api::connector::read_stack::adapter::ReadRuntimeAdapter<
+            FixtureRuntime,
+        >,
     }
 
     fn fixture_codec() -> FixtureCodec {
         FixtureCodec {
-            adapter: novarocks_connector_api::connector::read_stack::adapter::ReadRuntimeAdapter::new(
-                std::sync::Arc::new(FixtureRuntime::new()),
-            ),
+            adapter:
+                novarocks_connector_api::connector::read_stack::adapter::ReadRuntimeAdapter::new(
+                    std::sync::Arc::new(FixtureRuntime::new()),
+                ),
         }
     }
 
@@ -209,8 +216,7 @@ pub mod test_support {
             &self,
             _binding: &novarocks_connector_types::ConnectorReadBinding,
             draft: &novarocks_connector_types::ConnectorReadRecipeSplitDraft,
-        ) -> Result<novarocks_connector_types::ConnectorReadRecipeSplitDraft, Self::Error>
-        {
+        ) -> Result<novarocks_connector_types::ConnectorReadRecipeSplitDraft, Self::Error> {
             Ok(draft.clone())
         }
     }
@@ -266,7 +272,9 @@ pub mod test_support {
     }
 
     struct InertPageProvider;
-    impl novarocks_connector_api::connector::read_stack::ConnectorReadPageSourceProvider for InertPageProvider {
+    impl novarocks_connector_api::connector::read_stack::ConnectorReadPageSourceProvider
+        for InertPageProvider
+    {
         fn create_page_stream(
             &self,
             _: &novarocks_connector_api::connector::read_stack::ConnectorSession,
@@ -276,7 +284,9 @@ pub mod test_support {
             _: &[novarocks_connector_api::connector::read_stack::Assignment<
                 novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle,
             >],
-            _: &std::sync::Arc<novarocks_connector_api::connector::read_stack::ConnectorReadDynamicFilter>,
+            _: &std::sync::Arc<
+                novarocks_connector_api::connector::read_stack::ConnectorReadDynamicFilter,
+            >,
             _: &novarocks_connector_api::connector::read_stack::ConnectorTurn,
         ) -> Result<
             novarocks_connector_api::connector::read_stack::OwnedConnectorPageStream,
@@ -296,7 +306,9 @@ pub mod test_support {
             >,
         >,
     }
-    impl novarocks_connector_api::connector::read_stack::ConnectorAdmittedReadProviderFactory for FixtureFactory {
+    impl novarocks_connector_api::connector::read_stack::ConnectorAdmittedReadProviderFactory
+        for FixtureFactory
+    {
         fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
             &self.binding
         }
@@ -375,7 +387,9 @@ pub mod test_support {
             _: &[novarocks_connector_api::connector::read_stack::Assignment<
                 novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle,
             >],
-            _: &std::sync::Arc<novarocks_connector_api::connector::read_stack::ConnectorReadDynamicFilter>,
+            _: &std::sync::Arc<
+                novarocks_connector_api::connector::read_stack::ConnectorReadDynamicFilter,
+            >,
             _: &novarocks_connector_api::connector::read_stack::ConnectorTurn,
         ) -> Result<
             novarocks_connector_api::connector::read_stack::OwnedConnectorPageStream,
@@ -544,18 +558,26 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime};
     use tokio_stream::Stream;
 
-    use novarocks_execution::connector::SplitQueues;
-    use novarocks_execution::exec::node::scan::{BoundScanRanges, ScanOp, ScanSource};
-    use novarocks_execution::runtime::profile::RuntimeProfile;
     use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_api::connector::read_stack::{
         CompleteAllDynamicFilter, ConnectorSession, PageSourceFileMetrics,
     };
+    use novarocks_execution::connector::SplitQueues;
+    use novarocks_execution::exec::node::scan::{BoundScanRanges, ScanOp, ScanSource};
+    use novarocks_execution::runtime::profile::RuntimeProfile;
     use novarocks_worker::typed_page_source::flush_page_source_file_metrics;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use arrow::array::{ArrayRef, Int64Array};
     use novarocks_cluster_types::UniqueId;
+    use novarocks_connector_api::connector::read_stack::{
+        ConnectorPageStream, ConnectorPreparationControl, ConnectorPreparationProgress,
+        ConnectorPreparationStart, ConnectorPreparedPageSource, ConnectorReadDynamicFilter,
+        ConnectorReadPageSourceProvider, ConnectorTurn, OwnedConnectorPageStream,
+        PageSourceMetrics, SourcePage,
+    };
+    use novarocks_connector_api::connector::{ConnectorStopOwner, ConnectorStopView};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_execution::connector::{SplitQueueConfig, SplitQueueKey, SplitQueueRegistry};
     use novarocks_execution::exec::pipeline::driver_step::ConnectorTurnControl;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
@@ -564,14 +586,6 @@ mod tests {
     use novarocks_rpc_codec::FieldPath;
     use novarocks_rpc_codec::connector_read::ConnectorReadDecoder;
     use novarocks_rpc_codec::connector_read::ConnectorTableScanSource;
-    use novarocks_connector_api::connector::read_stack::{
-        ConnectorPageStream, ConnectorPreparationControl, ConnectorPreparationProgress,
-        ConnectorPreparationStart, ConnectorPreparedPageSource, ConnectorReadDynamicFilter,
-        ConnectorReadPageSourceProvider, ConnectorTurn, OwnedConnectorPageStream,
-        PageSourceMetrics, SourcePage,
-    };
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-    use novarocks_connector_api::connector::{ConnectorStopOwner, ConnectorStopView};
     use novarocks_worker::RuntimeFilterSessionResolver;
     use novarocks_worker::TypedConnectorReadDescriptor;
     use novarocks_worker::read_attempt::ReceivedReadSplit;
@@ -709,7 +723,7 @@ mod tests {
                     + Send
                     + '_,
             >,
-        > {
+        >{
             Box::pin(async move {
                 loop {
                     let changed = self.changed.notified();
@@ -878,10 +892,12 @@ mod tests {
             1 << 22,
         )
         .expect("request context")
-        .with_execution_source(novarocks_connector_api::connector::ConnectorScanBinding::for_test(
-            novarocks_connector_types::ConnectorRangeScope::for_test(1, 2, 1, 3, 4, NODE)
-                .expect("fixture execution scope"),
-        ))
+        .with_execution_source(
+            novarocks_connector_api::connector::ConnectorScanBinding::for_test(
+                novarocks_connector_types::ConnectorRangeScope::for_test(1, 2, 1, 3, 4, NODE)
+                    .expect("fixture execution scope"),
+            ),
+        )
     }
 
     fn session() -> ConnectorSession {

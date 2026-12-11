@@ -20,9 +20,14 @@ use std::{collections::HashSet, sync::Arc};
 use super::{IcebergMetadata, ensure_request};
 use crate::iceberg::NamespaceIdent;
 use crate::rest_protocol::http::RequestContext;
+use novarocks_connector_api::connector::{
+    ConnectorListingPageSize, ConnectorMvInventoryTablePageRequest,
+    ConnectorMvStorageReferenceRequest, ConnectorOperationControl, ConnectorRequestContext,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableIdentity};
-use novarocks_connector_types::{ConnectorIcebergViewVersion, ConnectorMvInventoryTablePage, ConnectorMvStorageReferenceSearch};
-use novarocks_connector_api::connector::{ConnectorListingPageSize, ConnectorMvInventoryTablePageRequest, ConnectorMvStorageReferenceRequest, ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::{
+    ConnectorIcebergViewVersion, ConnectorMvInventoryTablePage, ConnectorMvStorageReferenceSearch,
+};
 
 struct Continuation {
     current: Option<String>,
@@ -161,7 +166,9 @@ pub(super) async fn observe_table_id(
     request: novarocks_connector_api::connector::ConnectorTableRequest,
 ) -> Result<novarocks_connector_types::ConnectorTableObjectId, ConnectorError> {
     ensure_request(provider, &request.table.instance_id, &request.context)?;
-    if request.resolution != novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable {
+    if request.resolution
+        != novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable
+    {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
             "MV inventory identity requires an exact base table",

@@ -20,7 +20,10 @@ use super::*;
 use crate::catalog_control::statistics::scoped_cpu::{
     IcebergMetadataCpuOriginal, run_provider_metadata,
 };
-use novarocks_connector_api::connector::{ConnectorListingCollector, ConnectorRequestContext, ProviderMetadataCpuPort, is_private_mv_table_name};
+use novarocks_connector_api::connector::{
+    ConnectorListingCollector, ConnectorRequestContext, ProviderMetadataCpuPort,
+    is_private_mv_table_name,
+};
 use novarocks_connector_types::ConnectorNamespaceOccupancy;
 use std::collections::HashSet;
 

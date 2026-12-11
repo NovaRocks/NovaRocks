@@ -17,9 +17,15 @@
 
 use std::sync::Arc;
 
-use novarocks_connector_api::connector::write_stack::{ConnectorCommitFragment, ConnectorWriteQueryIdentity, ProviderWriteRuntime, WriteRuntimeAdapter, validate_write_fragment_targets};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorCommitFragment, ConnectorWriteQueryIdentity, ProviderWriteRuntime,
+    WriteRuntimeAdapter, validate_write_fragment_targets,
+};
 use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor,
+    ConnectorInstanceId, ConnectorProviderId,
+};
 
 struct TestProvider {
     descriptor: ConnectorInstanceDescriptor,

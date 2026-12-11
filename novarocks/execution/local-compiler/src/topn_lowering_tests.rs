@@ -823,8 +823,11 @@ mod scan_split {
     };
     use arrow_schema::{DataType, Field, Schema};
     use bytes::Bytes;
-    use novarocks_connector_api::{ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
-use novarocks_connector_types::*;
+    use novarocks_connector_api::{
+        ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
+        PureProviderProgramDefinition,
+    };
+    use novarocks_connector_types::*;
     use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
     use novarocks_local_program::{
         KernelAbiVersion, LocalProgram, LocalSortMode, ProgramNodeKind, StaticSinkProgram,

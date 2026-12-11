@@ -353,8 +353,7 @@ mod tests {
                 9,
                 vec![novarocks_local_program::SlotId::new(2)],
                 ProgramOutputRole::ProviderRoute {
-                    target: novarocks_connector_types::WriteTargetOrdinal::try_new(0)
-                        .unwrap(),
+                    target: novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap(),
                 },
             )],
             &[],

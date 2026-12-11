@@ -25,6 +25,16 @@ use crate::catalog_application::statement::{ColumnPath, connector_schema_path};
 use crate::connector::metadata_maintenance::MetadataMaintenanceIntent;
 use crate::mv::domain::ref_flow::{self, PreparedRefMutation, TrinoTagAction};
 use crate::table_maintenance::{ParsedMaintenanceAction, ParsedMaintenanceStatement};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorExpireSnapshotsExecute, ConnectorRequestContext,
+};
+use novarocks_connector_types::{
+    ConnectorColumnPosition, ConnectorPropertyChange, ConnectorSchemaChange,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMaintenanceDuration,
+    ConnectorMaintenanceRetention, ConnectorProviderBindingKey, DdlPropertyValue,
+};
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::CommandErrorKind,
@@ -44,9 +54,6 @@ use novarocks_query::{
 };
 use novarocks_result_types::ClientPresentationFamily;
 use novarocks_scalar_types::PureCompileControl;
-use novarocks_connector_types::{ConnectorColumnPosition, ConnectorPropertyChange, ConnectorSchemaChange};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorExpireSnapshotsExecute, ConnectorRequestContext};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMaintenanceDuration, ConnectorMaintenanceRetention, ConnectorProviderBindingKey, DdlPropertyValue};
 use novarocks_sql_parser::{Span, ast::TrinoTableExecute};
 use novarocks_table_maintenance::MaintenanceTarget;
 

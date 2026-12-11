@@ -447,7 +447,9 @@ fn checked_writer_prefix_without_end_keeps_actual_record_and_refuses_cleanup_com
         assert!(matches!(
             outcome,
             ConnectorWriteAbortOutcome::KnownUncommitted {
-                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Failed(_)
+                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Failed(
+                    _
+                )
             }
         ));
         assert_eq!(owner.pending_records().unwrap(), 2);

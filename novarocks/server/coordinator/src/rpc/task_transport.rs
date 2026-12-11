@@ -56,9 +56,6 @@ use novarocks_execution::task_execution::{
 use novarocks_execution_types::WorkerProcessDescriptor;
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::FieldPath;
-#[cfg(test)]
-use novarocks_rpc_codec::rpc::RpcEndpointDomain;
-use novarocks_rpc_codec::rpc::RpcMethod;
 use novarocks_rpc_codec::domain::{stored_credential, stored_message};
 use novarocks_rpc_codec::operation as codec;
 use novarocks_rpc_codec::operation::{
@@ -69,6 +66,9 @@ use novarocks_rpc_codec::operation::{
     encode_establish_participation, encode_operation_batch_with_response_limit,
     encode_release_participation, encode_renew_lease, encode_update_task,
 };
+#[cfg(test)]
+use novarocks_rpc_codec::rpc::RpcEndpointDomain;
+use novarocks_rpc_codec::rpc::RpcMethod;
 use novarocks_rpc_codec::{TransportBudget, domain as codec_domain};
 
 use novarocks_execution::task_execution::operation::ParticipationReceipt;

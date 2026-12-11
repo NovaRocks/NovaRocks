@@ -25,8 +25,10 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::Instant;
 
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorPreparationControl, ConnectorPreparationExit,
+};
 use novarocks_memory::LaneShards;
-use novarocks_connector_api::connector::read_stack::{ConnectorPreparationControl, ConnectorPreparationExit};
 
 use crate::ScanPreparationConfig;
 

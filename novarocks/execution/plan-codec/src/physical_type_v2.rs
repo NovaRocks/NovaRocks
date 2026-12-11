@@ -1303,9 +1303,7 @@ pub struct WriterTypeSource<'source> {
     value_ids: Option<&'source [u32]>,
 }
 impl<'source> WriterTypeSource<'source> {
-    pub(crate) fn recipe(
-        &self,
-    ) -> &'source novarocks_connector_types::ConnectorWriteRecipeDraft {
+    pub(crate) fn recipe(&self) -> &'source novarocks_connector_types::ConnectorWriteRecipeDraft {
         self.recipe
     }
     pub(crate) fn field_ids(&self) -> &'source [u32] {

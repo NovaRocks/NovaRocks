@@ -25,9 +25,11 @@ use crate::query_execution::kernels::DmlExecutionKernel;
 use crate::query_execution::planning::write_sink::{
     admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
 };
-use novarocks_query::admitted_query_context::QueryExecutionContext;
-use novarocks_connector_api::connector::{ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent};
+use novarocks_connector_api::connector::{
+    ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent,
+};
 use novarocks_connector_types::ConnectorWriteFieldRequest;
+use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_sql::literal::{parse_date_string_to_days, parse_datetime_string_to_micros};
 use novarocks_sql::planning::dml::DmlWriteSinkMode;
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
@@ -53,6 +55,7 @@ impl PreparedEqualityDelete {
         bound: novarocks_query::sql::table_procedure::BoundTableProcedure<'_>,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, novarocks_query::session_error::QueryServiceError> {
+        use novarocks_connector_types::DdlPropertyValue;
         use novarocks_query::{
             session_error::{QueryServiceError, QueryServiceErrorKind},
             sql::table_procedure::{
@@ -61,7 +64,6 @@ impl PreparedEqualityDelete {
             },
         };
         use novarocks_scalar_types::CompilePhase;
-        use novarocks_connector_types::DdlPropertyValue;
 
         let invariant = || {
             QueryServiceError::new(
@@ -947,8 +949,13 @@ pub(in crate::query_execution) mod tests {
 
     use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
     use bytes::Bytes;
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility, ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity, ConnectorTablePlanningFacts};
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorTableMetadata};
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
+        ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
+        ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity,
+        ConnectorTablePlanningFacts,
+    };
 
     use novarocks_sql::semantic::Literal;
 
@@ -1415,8 +1422,8 @@ pub(in crate::query_execution) mod tests {
         statement: &Arc<novarocks_sql_parser::ast::TrinoTableExecute>,
         prepared: &super::PreparedEqualityDelete,
     ) {
-        use novarocks_scalar_types::FunctionValueType;
         use novarocks_connector_types::ConnectorWriteFieldRequest;
+        use novarocks_scalar_types::FunctionValueType;
         use novarocks_sql_parser::ast::{Expr, LiteralKind, SelectItem, SetExpr, SyntaxEq};
 
         assert!(Arc::ptr_eq(&prepared.statement, statement));
@@ -1541,8 +1548,8 @@ pub(in crate::query_execution) mod tests {
     #[test]
     fn equality_input_uses_signed_text_view_but_retains_fixed_storage_domain() {
         use novarocks_connector_types::ConnectorReadExecutionSchema;
-        use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
         use novarocks_connector_types::ConnectorWriteFieldRequest;
+        use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 
         for (storage, read, write, expected, literal) in [
             (

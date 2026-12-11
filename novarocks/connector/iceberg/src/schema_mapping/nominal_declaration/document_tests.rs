@@ -255,8 +255,8 @@ fn tiny_small_remain_top_level_and_document_limits_are_resource_errors() {
 
 #[test]
 fn planning_semantic_kind_follows_external_rename_by_source_id() {
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableColumnSemanticKind};
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableColumnSemanticKind};
     let mut raw = serde_json::to_value(metadata()).unwrap();
     raw["schemas"][0]["fields"][0]["name"] = serde_json::json!("renamed_hll");
     raw["schemas"][0]["fields"][1]["name"] = serde_json::json!("renamed_bitmap");

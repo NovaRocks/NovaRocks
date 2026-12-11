@@ -28,7 +28,9 @@ use novarocks_connector_api::connector::ExternalMutationFinalization;
 /// Preparation has never entered a mutation interval. Preserve its typed
 /// refusal independently of an SDK error kind or a later transport fact.
 #[derive(Debug)]
-pub(crate) struct PreparationFailure(pub novarocks_connector_api::connector::ConnectorMutationFailure);
+pub(crate) struct PreparationFailure(
+    pub novarocks_connector_api::connector::ConnectorMutationFailure,
+);
 pub(crate) type PreparationResult<T> = std::result::Result<T, PreparationFailure>;
 impl From<crate::iceberg::Error> for PreparationFailure {
     fn from(error: crate::iceberg::Error) -> Self {
@@ -157,13 +159,17 @@ impl EvidenceContext {
 #[cfg(test)]
 mod tests {
     use crate::catalog::publication::CatalogEvidencePolicy;
+    use novarocks_connector_api::connector::{
+        ConnectorOperationControl, ConnectorRequestContext, ConnectorStopOwner,
+    };
     use novarocks_connector_types::{ConnectorErrorKind, ConnectorRangeScope};
-    use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext, ConnectorStopOwner};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     struct OriginalCredentialSink;
-    impl novarocks_connector_api::connector::ConnectorVendedCredentialLeaseSink for OriginalCredentialSink {
+    impl novarocks_connector_api::connector::ConnectorVendedCredentialLeaseSink
+        for OriginalCredentialSink
+    {
         fn offer_vended_s3_credential_lease(
             &self,
             _: &novarocks_connector_types::CatalogProperties,
@@ -184,9 +190,11 @@ mod tests {
         )
         .unwrap()
         .with_vended_credential_lease_sink(Arc::new(OriginalCredentialSink))
-        .with_execution_source(novarocks_connector_api::connector::ConnectorScanBinding::for_test(
-            ConnectorRangeScope::for_test(1, 2, 3, 4, 5, 6).unwrap(),
-        ));
+        .with_execution_source(
+            novarocks_connector_api::connector::ConnectorScanBinding::for_test(
+                ConnectorRangeScope::for_test(1, 2, 3, 4, 5, 6).unwrap(),
+            ),
+        );
         let marker = original.request_scope_extension_or_insert_with(|| 42_u64);
         let policy = CatalogEvidencePolicy::default();
         let grant = policy.begin_finalization().unwrap();

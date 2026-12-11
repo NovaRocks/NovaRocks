@@ -32,8 +32,20 @@ use arrow::array::{Array, BinaryArray, Int8Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRecipeDraft, PureProviderCompileError};
-use novarocks_connector_api::{ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
+    ConnectorWriteExecution, root_write_result_schema, writer_output_schema,
+};
+use novarocks_connector_api::{
+    ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
+    PureProviderProgramDefinition,
+};
+use novarocks_connector_types::{CatalogHandle, ConnectorErrorKind};
+use novarocks_connector_types::{
+    ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    ConnectorWriteRecipeDraft, PureProviderCompileError,
+};
 use novarocks_expression_types::RootScope;
 use novarocks_functions::ConstantValidation;
 use novarocks_local_compiler::{
@@ -53,11 +65,6 @@ use novarocks_physical_plan::{
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
 };
-use novarocks_connector_api::connector::write_stack::{
-    ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
-    ConnectorWriteExecution, root_write_result_schema, writer_output_schema,
-};
-use novarocks_connector_types::{CatalogHandle, ConnectorErrorKind};
 
 use crate::exec::chunk::Chunk;
 use crate::exec::fragment::program::FragmentNodeId;
@@ -1436,6 +1443,11 @@ mod statistics {
     use std::time::Instant;
 
     use arrow::array::{ArrayRef, Int32Array, ListArray, MapArray, StructArray};
+    use novarocks_connector_api::connector::write_stack::{
+        ROOT_WRITE_RESULT_BLOB_TYPE_INDEX, ROOT_WRITE_RESULT_BODY_INDEX,
+        ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX, ROOT_WRITE_RESULT_PROPERTIES_INDEX,
+        WriterAuxiliaryChannel, WriterMultiplexSchema, WriterRowKind,
+    };
     use novarocks_expression_types::{BoundFunction, PhysicalCallRequest};
     use novarocks_functions::{
         AggregateStateFormatIdentity, EngineFunctionCatalogBuilder, FunctionBindingRequest,
@@ -1453,11 +1465,6 @@ mod statistics {
         WriterAggregateCall, WriterGroupedUnpivotMapping, WriterGroupedUnpivotSpec,
     };
     use novarocks_scalar_types::SemanticParameters;
-    use novarocks_connector_api::connector::write_stack::{
-        ROOT_WRITE_RESULT_BLOB_TYPE_INDEX, ROOT_WRITE_RESULT_BODY_INDEX,
-        ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX, ROOT_WRITE_RESULT_PROPERTIES_INDEX,
-        WriterAuxiliaryChannel, WriterMultiplexSchema, WriterRowKind,
-    };
 
     use crate::exec::chunk::ChunkSchema;
     use crate::exec::node::table_write_relation::WriterMultiplexRelationSchema;
@@ -2937,7 +2944,8 @@ mod statistics {
                 .unwrap();
             for row in 0..chunk.len() {
                 if kinds.value(row)
-                    != novarocks_connector_api::connector::write_stack::RootRowKind::ArtifactDraft.to_wire()
+                    != novarocks_connector_api::connector::write_stack::RootRowKind::ArtifactDraft
+                        .to_wire()
                 {
                     continue;
                 }

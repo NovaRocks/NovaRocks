@@ -21,8 +21,20 @@ use crate::connector::schema_creation::CoordinatorSchemaLoad;
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_connector_api::connector::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutationExecuteRequest, ConnectorDataMutationOperation, ConnectorDataMutationReceipt, ConnectorDataMutationReconcileRequest, ConnectorDataMutationResolver, ConnectorDataMutationSession, ConnectorDeleteCondition, ConnectorMutationFailure, ConnectorPayloadRetentionGuard, ConnectorProcessLocalPayload, ConnectorRequestContext, ConnectorTableRequest, ConnectorTableResolution, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome, REGISTER_EXISTING_FILES_KIND};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorTableHandle, ConnectorTableIdentity};
+use novarocks_connector_api::connector::{
+    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutationExecuteRequest,
+    ConnectorDataMutationOperation, ConnectorDataMutationReceipt,
+    ConnectorDataMutationReconcileRequest, ConnectorDataMutationResolver,
+    ConnectorDataMutationSession, ConnectorDeleteCondition, ConnectorMutationFailure,
+    ConnectorPayloadRetentionGuard, ConnectorProcessLocalPayload, ConnectorRequestContext,
+    ConnectorTableRequest, ConnectorTableResolution, ExternalMutationEffect,
+    ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
+    REGISTER_EXISTING_FILES_KIND,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMutationOperationId,
+    ConnectorTableHandle, ConnectorTableIdentity,
+};
 
 /// The statement-level operation before its provider-owned table handle is
 /// loaded through the exact-generation metadata capability.
@@ -504,14 +516,23 @@ mod tests {
 
     use arrow::datatypes::Schema;
     use bytes::Bytes;
-    use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorInstanceDescriptor, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTablePlanningFacts, ProviderBindingEpoch};
-    use novarocks_connector_api::connector::{ConnectorDataMutation, ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary, ConnectorDataMutationPlanningRequest, ConnectorListTablesRequest, ConnectorMetadata, ConnectorMutationFailureKind, ConnectorNamespaceRequest, ConnectorTableMetadata};
+    use novarocks_connector_api::connector::{
+        ConnectorDataMutation, ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary,
+        ConnectorDataMutationPlanningRequest, ConnectorListTablesRequest, ConnectorMetadata,
+        ConnectorMutationFailureKind, ConnectorNamespaceRequest, ConnectorTableMetadata,
+    };
+    use novarocks_connector_types::{
+        ConnectorControlRuntimeId, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
+        ConnectorProviderId, ConnectorTablePlanningFacts, ProviderBindingEpoch,
+    };
 
     use super::*;
 
     fn empty_table_metadata(
         header: novarocks_connector_api::connector::ConnectorTableMetadataHeader,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -745,7 +766,8 @@ mod tests {
                         ConnectorMutationFailureKind::Conflict,
                         "base state changed",
                     ),
-                    cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
+                    cleanup:
+                        novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
                 });
             }
             self.events.lock().expect("events").push("provider");

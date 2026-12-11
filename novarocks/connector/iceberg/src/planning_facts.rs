@@ -21,8 +21,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
-use novarocks_connector_types::{CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorColumnDefault, ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorRetiredReadField, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity, ConnectorTablePlanningFacts, ConnectorTableUniqueConstraint};
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::{
+    CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorColumnDefault, ConnectorError, ConnectorErrorKind,
+    ConnectorInstanceId, ConnectorRetiredReadField, ConnectorTableColumnPlanningFact,
+    ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
+    ConnectorTableForeignKeyConstraint, ConnectorTableIdentity, ConnectorTablePlanningFacts,
+    ConnectorTableUniqueConstraint,
+};
 
 use crate::scan_model::{IcebergDataFileInfo, IcebergDeleteFileContent, IcebergTableInfo};
 
@@ -588,7 +594,10 @@ mod tests {
 
     use arrow::datatypes::{DataType, Field, Schema};
     use novarocks_connector_api::connector::ConnectorRequestContext;
-    use novarocks_connector_types::{ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
+    use novarocks_connector_types::{
+        ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    };
 
     use super::*;
     use crate::scan_model::{

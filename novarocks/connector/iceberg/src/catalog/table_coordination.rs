@@ -24,8 +24,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 

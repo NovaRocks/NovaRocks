@@ -15,10 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{ConnectorReadRelationRecipe, ConnectorReadRelationRecipeCompiler, StaticConnectorScan};
+use crate::{
+    ConnectorReadRelationRecipe, ConnectorReadRelationRecipeCompiler, StaticConnectorScan,
+};
+use bytes::Bytes;
 use novarocks_connector_types::*;
 use std::sync::Arc;
-use bytes::Bytes;
 
 struct IdentityCompiler;
 

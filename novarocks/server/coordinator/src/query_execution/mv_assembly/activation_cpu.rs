@@ -29,9 +29,9 @@ use crate::query_execution::{
     provider_read_facts::FrozenProviderRead,
     write_session::ConnectorWriteSession,
 };
-use novarocks_query::preparation::{CompletedPhysicalPlanCandidate, FinalPlanRuntimeAccess};
 use novarocks_connector_api::connector::StatisticsRequiredAggregation;
 use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_query::preparation::{CompletedPhysicalPlanCandidate, FinalPlanRuntimeAccess};
 use novarocks_sql::{
     compiler::{
         ProviderReadFact, ProviderReadNeed, SessionOptimizerSettings, SqlCapturedCatalog,
@@ -132,7 +132,8 @@ pub(crate) enum AggregateDeltaAnalysis {
     StatePartition {
         source_slices: Vec<SqlMvPartitionSourceBinding>,
         group_key_ordinals: Vec<usize>,
-        affected: novarocks_connector_api::connector::read_stack::ConnectorExactSourcePartitionSlice,
+        affected:
+            novarocks_connector_api::connector::read_stack::ConnectorExactSourcePartitionSlice,
     },
 }
 

@@ -21,12 +21,8 @@
 //! adapter validates the public envelope first, then gives the private payload
 //! and this bounded context to the exact registered provider codec.
 
-use std::sync::Arc;
-
 use bytes::Bytes;
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
-};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use super::read_stack::{
     ConnectorReadColumnHandle, ConnectorReadRelation, ConnectorReadSplit, ConnectorReadSplitFacts,
@@ -34,7 +30,10 @@ use super::read_stack::{
 };
 use super::write_stack::{ConnectorCommitFragment, ConnectorWriterHandle};
 
-use novarocks_connector_types::{ConnectorDecodeLedger, ConnectorEnvelopeHeader, ConnectorCodecError, ConnectorReadSplitPayload, ConnectorEncodedPayload, ConnectorReadRelationPayload};
+use novarocks_connector_types::{
+    ConnectorCodecError, ConnectorDecodeLedger, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
+    ConnectorReadRelationPayload, ConnectorReadSplitPayload,
+};
 
 /// Immutable binding facts plus the caller-owned structural budget available
 /// to one provider-private decoder. It exposes no request, credential, I/O or
@@ -221,13 +220,13 @@ pub trait ConnectorWriteFragmentWireDecoder: Send + Sync {
 
 #[cfg(test)]
 mod tests {
-    use std::{error::Error, fmt};
-    use novarocks_scalar_types::CompileControlError;
-    use novarocks_connector_types::*;
     use super::*;
     use crate::connector::{
         CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
     };
+    use novarocks_connector_types::*;
+    use novarocks_scalar_types::CompileControlError;
+    use std::error::Error;
 
     fn header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
         ConnectorEnvelopeHeader::new(
@@ -424,8 +423,6 @@ mod tests {
         assert!(error.detail().len() <= MAX_CONNECTOR_CODEC_ERROR_DETAIL_BYTES);
     }
 
-
-
     #[test]
     fn codec_projection_preserves_control_contract_and_unknown_provider_quantities() {
         use novarocks_failure_types::{FailureClass, FailureEvidence, FailureProjection};
@@ -528,8 +525,6 @@ mod tests {
             );
         }
     }
-
-
 
     #[test]
     fn compile_decode_entry_refuses_each_control_cause_before_work() {

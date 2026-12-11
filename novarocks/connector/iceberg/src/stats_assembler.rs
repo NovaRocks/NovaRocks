@@ -546,9 +546,9 @@ pub(crate) fn carried_statistics_registration(
 #[cfg(test)]
 mod scoped_refusal_tests {
     use super::*;
-    use novarocks_failure_types::{FailureFact, FailureProjection};
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_connector_api::connector::ConnectorMutationFailureKind;
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_failure_types::{FailureFact, FailureProjection};
 
     #[derive(Debug)]
     struct OriginalRefusal(ConnectorErrorKind);

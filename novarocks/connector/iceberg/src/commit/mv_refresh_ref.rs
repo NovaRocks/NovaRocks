@@ -72,7 +72,9 @@ impl MvRefreshPublishPlan {
         crate::commit::staging::PreparedChange,
         novarocks_connector_api::connector::ConnectorMutationFailure,
     > {
-        use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
+        use novarocks_connector_api::connector::{
+            ConnectorMutationFailure, ConnectorMutationFailureKind,
+        };
         let invalid = |message| {
             ConnectorMutationFailure::new(ConnectorMutationFailureKind::InvalidRequest, message)
         };

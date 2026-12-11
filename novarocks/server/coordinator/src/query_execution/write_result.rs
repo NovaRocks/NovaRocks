@@ -51,9 +51,7 @@ use arrow::array::{
     Array, BinaryArray, FixedSizeBinaryArray, Int8Array, Int32Array, Int64Array, ListArray,
     MapArray, StringArray, StructArray,
 };
-#[cfg(test)]
-use novarocks_execution::exec::chunk::Chunk;
-use novarocks_native_adapter::root_write_commit_codec::WriteCommitRecordView;
+use novarocks_connector_api::connector::StatisticsArtifactIdentity;
 #[cfg(test)]
 use novarocks_connector_api::connector::write_stack::{
     ROOT_WRITE_RESULT_BLOB_TYPE_INDEX, ROOT_WRITE_RESULT_BODY_INDEX,
@@ -63,12 +61,18 @@ use novarocks_connector_api::connector::write_stack::{
     ROOT_WRITE_RESULT_PROPERTIES_INDEX, ROOT_WRITE_RESULT_REQUESTED_INDEX,
     ROOT_WRITE_RESULT_ROW_COUNT_INDEX, ROOT_WRITE_RESULT_TARGET_INDEX, RootWriteResultSchema,
 };
-use novarocks_connector_api::connector::write_stack::{RootRowKind, RootWriteResultMembershipValidator, RootWriteResultRowShape, WriteRowCountAccumulator, WriteStatisticsArtifact, row_count_from_wire, target_ordinal_from_wire, validate_artifact_draft_nested_values};
+use novarocks_connector_api::connector::write_stack::{
+    RootRowKind, RootWriteResultMembershipValidator, RootWriteResultRowShape,
+    WriteRowCountAccumulator, WriteStatisticsArtifact, row_count_from_wire,
+    target_ordinal_from_wire, validate_artifact_draft_nested_values,
+};
+use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
+use novarocks_connector_types::MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES;
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
-use novarocks_connector_types::{MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES};
-use novarocks_connector_api::connector::{StatisticsArtifactIdentity};
+#[cfg(test)]
+use novarocks_execution::exec::chunk::Chunk;
+use novarocks_native_adapter::root_write_commit_codec::WriteCommitRecordView;
 
 /// Source-preserving rejection from the original write decoder.
 #[derive(Debug)]
@@ -264,8 +268,10 @@ impl DecodedPreparedWriteSet {
     #[cfg(test)]
     pub(crate) fn fragment_decode_author(
         &self,
-    ) -> Result<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard, RootWriteDecodeFailure>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+        RootWriteDecodeFailure,
+    > {
         fragment_decode_author(self.retention.as_ref(), self.local_decode)
     }
 }
@@ -273,7 +279,10 @@ impl DecodedPreparedWriteSet {
 fn fragment_decode_author(
     retention: Option<&InternalResultRetention>,
     _explicit_local: bool,
-) -> Result<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard, RootWriteDecodeFailure> {
+) -> Result<
+    novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+    RootWriteDecodeFailure,
+> {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     if let Some(retention) = retention {
         return retention
@@ -322,8 +331,10 @@ impl RootWriteDecodeContract {
         session_targets: &[novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan],
         declared_summary_kinds: PerKind<()>,
     ) -> Result<Self, String> {
-        novarocks_connector_api::connector::write_stack::validate_query_target_ordinals(query_targets)
-            .map_err(|error| format!("write Root query target set: {error}"))?;
+        novarocks_connector_api::connector::write_stack::validate_query_target_ordinals(
+            query_targets,
+        )
+        .map_err(|error| format!("write Root query target set: {error}"))?;
         let expected_targets = query_targets.iter().copied().collect::<BTreeSet<_>>();
         if expected_targets.len() != query_targets.len() {
             return Err("write Root query target set contains a duplicate ordinal".into());
@@ -718,8 +729,10 @@ impl RootWriteResultDecoder {
 
     pub(super) fn fragment_decode_author(
         &self,
-    ) -> Result<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard, RootWriteDecodeFailure>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+        RootWriteDecodeFailure,
+    > {
         #[cfg(test)]
         let explicit_local = self.local_assembly;
         #[cfg(not(test))]

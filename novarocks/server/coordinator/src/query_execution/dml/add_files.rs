@@ -26,19 +26,23 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
+use novarocks_connector_api::connector::{
+    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorMutationFailure,
+    ConnectorMutationFailureKind, ConnectorPayloadRetentionGuard, ExternalMutationEffect,
+    ExternalMutationEvidence, ExternalMutationFinalization,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId};
 use novarocks_failure_types::{
     BoundedDetail, FailureProjection, SharedFailureCause, connector_reason,
 };
-use novarocks_connector_api::connector::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorPayloadRetentionGuard, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId};
 
 use crate::connector::data_mutation::{
     CompletedDataMutation, DataMutationDispatchState, DataMutationIntent, DataMutationSession,
     KnownUncommittedDataMutation, ResolvedDataMutation,
 };
 use crate::query_execution::kernels::DmlExecutionKernel;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AddFilesArguments {
@@ -601,8 +605,12 @@ fn contract_outcome(
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use novarocks_connector_api::connector::{ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt};
-    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
+    use novarocks_connector_api::connector::{
+        ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt,
+    };
+    use novarocks_connector_types::{
+        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch,
+    };
 
     use super::*;
 

@@ -503,12 +503,8 @@ impl WriterMultiplexSchema {
                 channel.value_type().nullable(),
             )?;
             construction.check()?;
-            novarocks_connector_types::validate_write_field_schema(
-                &field,
-                1,
-                &mut decoded_bytes,
-            )
-            .map_err(WriterSchemaCreationFailure::Contract)?;
+            novarocks_connector_types::validate_write_field_schema(&field, 1, &mut decoded_bytes)
+                .map_err(WriterSchemaCreationFailure::Contract)?;
             construction.check()?;
             if !slot_ids.insert(channel.slot_id()) {
                 return Err(WriterSchemaCreationFailure::Contract(corrupt(
@@ -1198,13 +1194,13 @@ impl RootWriteResultMembershipValidator {
 mod tests {
     use std::io::Cursor;
 
+    use arrow_array::RecordBatch;
     use arrow_array::builder::{
         Int32Builder, ListBuilder, MapBuilder, MapFieldNames, StringBuilder,
     };
     use arrow_array::{ArrayRef, BinaryArray, Int8Array, Int32Array, Int64Array, StringArray};
     use arrow_ipc::reader::StreamReader;
     use arrow_ipc::writer::StreamWriter;
-    use arrow_array::RecordBatch;
 
     use super::*;
 
@@ -1984,10 +1980,8 @@ mod target_wire_boundary_tests {
         }
         assert!(target_ordinal_from_wire(-1).is_err());
         assert!(
-            target_ordinal_from_wire(
-                novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS as i32
-            )
-            .is_err()
+            target_ordinal_from_wire(novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS as i32)
+                .is_err()
         );
     }
 }

@@ -6,6 +6,7 @@ use crate::query::compiler::CoordinatorQueryCompilerError;
 use crate::system_tables::SystemValueRef;
 use arrow::datatypes::DataType;
 use novarocks_catalog_types::naming::{INFORMATION_SCHEMA, SYSTEM_CATALOG};
+use novarocks_connector_api::connector::{ConnectorOperationControl, DiscoveryColumnProjection};
 use novarocks_query::{
     sql::{
         catalog::SessionCatalogService,
@@ -18,7 +19,6 @@ use novarocks_query::{
     system_tables::SystemTableLookup,
 };
 use novarocks_scalar_types::{CharacterKind, CharacterType, FunctionKind, FunctionValueType};
-use novarocks_connector_api::connector::{ConnectorOperationControl, DiscoveryColumnProjection};
 use novarocks_sql::system_table::{
     StatementSystemRelation, SystemTableBinding, SystemTableColumn, SystemTableDeclaration,
 };

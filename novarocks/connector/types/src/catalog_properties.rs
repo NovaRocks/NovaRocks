@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::CatalogHandle;
 #[cfg(test)]
-use crate::{CatalogVersion, CATALOG_VERSION_BYTES};
+use crate::{CATALOG_VERSION_BYTES, CatalogVersion};
 
 use super::{
     CatalogCredentialBinding, CatalogCredentialPurpose, ConnectorError, ConnectorErrorKind,

@@ -36,8 +36,16 @@
 //! (refresh markers, bootstrap state, main-ancestor lineage) that has no
 //! meaning for an INSERT or a row mutation.
 
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationIntent, ConnectorRowMutationPreparation, ConnectorRowMutationPreparationOutcome, ConnectorRowMutationPreparationRequest, ConnectorTableMetadata, ConnectorWrite, ConnectorWriteTargetRef};
-use novarocks_connector_types::{ConnectorTableColumnRole, ConnectorTableColumnVisibility, ConnectorTableHandle, ConnectorTableIdentity, ConnectorWriteOperationId};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationIntent,
+    ConnectorRowMutationPreparation, ConnectorRowMutationPreparationOutcome,
+    ConnectorRowMutationPreparationRequest, ConnectorTableMetadata, ConnectorWrite,
+    ConnectorWriteTargetRef,
+};
+use novarocks_connector_types::{
+    ConnectorTableColumnRole, ConnectorTableColumnVisibility, ConnectorTableHandle,
+    ConnectorTableIdentity, ConnectorWriteOperationId,
+};
 
 use crate::dml::error::DmlExecutionError;
 
@@ -215,8 +223,8 @@ pub(crate) fn derive_write_stack_lease(
 pub(crate) fn write_input_request_for_shape(
     shape: &novarocks_connector_types::ConnectorWriteInputShape,
 ) -> Result<novarocks_connector_api::connector::ConnectorWriteInputRequest, String> {
-    use novarocks_connector_types::{ConnectorWriteFieldRequest, ConnectorWriteInputShape};
     use novarocks_connector_api::connector::ConnectorWriteInputRequest;
+    use novarocks_connector_types::{ConnectorWriteFieldRequest, ConnectorWriteInputShape};
 
     fn requests(
         fields: &[novarocks_connector_types::ConnectorWriteFieldBinding],
@@ -269,8 +277,8 @@ pub(crate) fn write_input_request_for_shape(
 #[cfg(test)]
 mod row_mutation_preparation_tests {
     use super::*;
-    use novarocks_failure_types::{FailureClass, FailureProjection};
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_failure_types::{FailureClass, FailureProjection};
 
     #[test]
     fn provider_row_mutation_refusal_keeps_its_original_fact_through_dml() {

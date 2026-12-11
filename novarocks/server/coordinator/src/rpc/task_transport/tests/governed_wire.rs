@@ -80,9 +80,7 @@ impl GovernedWireRole {
                 .unwrap()
                 .into_owned();
             proposal
-                .push_dependency(&novarocks_resource_api::SharedDependency::Network(
-                    origin,
-                ))
+                .push_dependency(&novarocks_resource_api::SharedDependency::Network(origin))
                 .unwrap();
         }
         proposal.end_change().unwrap();

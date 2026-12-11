@@ -101,7 +101,8 @@ pub(super) struct PublicationInput {
     pub(super) received: Arc<ReceivedWriteInput>,
     pub(super) publication: ConnectorWriteFinishPublication,
     pub(super) context: ConnectorRequestContext,
-    pub(super) production: novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction,
+    pub(super) production:
+        novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction,
 }
 struct AbortInput {
     context: ConnectorRequestContext,

@@ -447,8 +447,10 @@ fn catalogue_query_provider_completion_moves_the_actual_optimizer_snapshot() {
 
 #[test]
 fn catalogue_analyze_captures_once_before_bindings_and_retains_that_exact_owner() {
-    use novarocks_connector_types::{StatisticsScanColumn};
-    use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
+    use novarocks_connector_api::connector::{
+        StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+    };
+    use novarocks_connector_types::StatisticsScanColumn;
     let exact = crate::functions::test_installed_blob_aggregate_catalog();
     let inner: Arc<dyn SqlFunctionCatalog> = Arc::new(exact);
     let catalog = CountingCatalog::new(inner, true);

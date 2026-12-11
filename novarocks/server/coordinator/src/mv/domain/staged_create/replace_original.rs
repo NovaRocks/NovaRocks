@@ -20,8 +20,10 @@ use crate::mv::domain::staged_create::reset_storage::{
     ResultStorageResetInput, prepare_result_storage_reset,
 };
 use crate::query_execution::mv_assembly::create_preparation::ObservedMvReplacement;
+use novarocks_connector_api::connector::{
+    CommitConclusion, ConnectorDocumentVersion, ConnectorTableRequest,
+};
 use novarocks_mv::management::EffectResponsibility;
-use novarocks_connector_api::connector::{CommitConclusion, ConnectorDocumentVersion, ConnectorTableRequest};
 
 impl CreateOriginal {
     pub(super) fn reset_committed(&self) -> bool {

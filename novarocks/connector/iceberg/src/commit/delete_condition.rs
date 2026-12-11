@@ -55,7 +55,8 @@ pub(crate) struct IcebergDeleteConditionFact {
     pub(crate) partition_proof_digest: [u8; 32],
     pub(crate) digest: [u8; 32],
     pub(crate) condition: DeleteCondition,
-    pub(crate) _retention: Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
+    pub(crate) _retention:
+        Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
 }
 
 /// Backing formed by the existing author below and by its canonical digest.
@@ -67,8 +68,8 @@ pub(crate) fn delete_seal_backing(
     metadata_identity: &str,
     mut active: impl FnMut() -> std::result::Result<(), novarocks_connector_types::ConnectorError>,
 ) -> std::result::Result<u64, novarocks_connector_types::ConnectorError> {
-    use novarocks_scalar_types::owned_resources::{btree, hashmap, layout::arc_layout, vec};
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_scalar_types::owned_resources::{btree, hashmap, layout::arc_layout, vec};
     use std::alloc::Layout;
 
     let overflow = || {

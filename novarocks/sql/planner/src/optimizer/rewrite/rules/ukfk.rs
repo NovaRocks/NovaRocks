@@ -807,8 +807,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use arrow::datatypes::{Field, Schema};
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity, ConnectorTablePlanningFacts, ConnectorTableUniqueConstraint};
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity,
+        ConnectorTablePlanningFacts, ConnectorTableUniqueConstraint,
+    };
 
     use super::*;
 

@@ -31,9 +31,14 @@ use std::sync::{
 use std::task::{Context, Poll};
 
 use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorMvPartitionRemoval, ConnectorOriginalResultScope, ConnectorRequestContext, ConnectorTableMetadata, ConnectorTablePreparation, ConnectorTableRequest, ConnectorTableResolution, ProviderMetadataCpuPort, StatisticsReadRequest};
-use novarocks_connector_types::{StatisticsEvidence, StatisticsMetricRequest};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorMvPartitionRemoval, ConnectorOriginalResultScope,
+    ConnectorRequestContext, ConnectorTableMetadata, ConnectorTablePreparation,
+    ConnectorTableRequest, ConnectorTableResolution, ProviderMetadataCpuPort,
+    StatisticsReadRequest,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorTableIdentity};
+use novarocks_connector_types::{StatisticsEvidence, StatisticsMetricRequest};
 
 use super::captured_sources::CapturedRefreshSources;
 /// Concrete inputs only. There is no callback or caller-supplied future.
@@ -42,19 +47,19 @@ use crate::mv::domain::refresh::pending_fence::PendingFence;
 use crate::mv::domain::staged_create::{
     AdmittedMvPublication, CurrentProjectionCapture, MvPublicationAdmissionReceiving,
 };
-use novarocks_mv::management::{
-    ManagementAdmissionError, ManagementDependencySet, ManagementEntrance, PublicMvMutationKey,
-    PublicMvMutationObligation,
-};
-use novarocks_mv::persistence::keyed_documents::{
-    MvKeyedDocumentProjection, MvKeyedObservedCurrentDocuments, StoredKeyedMvProjection,
-};
 use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentStorage, KeyedDocumentObservationRequest,
 };
 use novarocks_connector_api::connector::read_stack::{
     ConnectorMvTargetPartitionSelection, ConnectorPreparedSourceRead,
     ConnectorReadSourcePreparationRequest,
+};
+use novarocks_mv::management::{
+    ManagementAdmissionError, ManagementDependencySet, ManagementEntrance, PublicMvMutationKey,
+    PublicMvMutationObligation,
+};
+use novarocks_mv::persistence::keyed_documents::{
+    MvKeyedDocumentProjection, MvKeyedObservedCurrentDocuments, StoredKeyedMvProjection,
 };
 
 #[expect(
@@ -1741,8 +1746,8 @@ pub(crate) fn contract_error(message: impl Into<String>) -> MvApplicationError {
 fn work_error_kind(
     error: &novarocks_workload_control::WorkError,
 ) -> novarocks_connector_types::ConnectorErrorKind {
-    use novarocks_failure_types::{FailureClass, FailureProjection};
     use novarocks_connector_types::ConnectorErrorKind as Kind;
+    use novarocks_failure_types::{FailureClass, FailureProjection};
     match error.failure_fact().class() {
         FailureClass::Resource => Kind::ResourceExhausted,
         FailureClass::Control => Kind::Interrupted,
@@ -2065,9 +2070,11 @@ mod repository_original_cause_tests {
 #[cfg(test)]
 mod source_receiving_transition_tests {
     use super::*;
-    use novarocks_failure_types::FailureProjection;
-    use novarocks_connector_types::{ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey, ProviderBindingEpoch};
     use novarocks_connector_api::connector::ProviderMetadataCpuInput;
+    use novarocks_connector_types::{
+        ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey, ProviderBindingEpoch,
+    };
+    use novarocks_failure_types::FailureProjection;
 
     // This test begins after the real CPU response. It proves the receiving
     // transition, not worker execution or close; no method may invent that proof.

@@ -17,9 +17,9 @@
 
 use std::fmt;
 
+use novarocks_connector_types::{LakePublicationDisposition, LakePublicationTerminal};
 use novarocks_query::engine_error::EngineErrorCode;
 use novarocks_query::execution_error::ExecutionFailureInput;
-use novarocks_connector_types::{LakePublicationDisposition, LakePublicationTerminal};
 use novarocks_sql::analyze_error::AnalyzeError;
 use novarocks_user_error::UserError;
 

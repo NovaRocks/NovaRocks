@@ -29,7 +29,12 @@
 //! ordinary storage changes accompany the transition, the same provider
 //! preparation also freezes the storage projection used by the writers.
 
-use novarocks_connector_api::connector::{ConnectorCommittedPartitionField, ConnectorCommittedPartitioning, ConnectorManagedPartitionField, ConnectorManagedPartitionSpecObservation, ConnectorManagedPartitionSpecReplacement, ConnectorManagedPartitionTransform, ConnectorOperationControl};
+use novarocks_connector_api::connector::{
+    ConnectorCommittedPartitionField, ConnectorCommittedPartitioning,
+    ConnectorManagedPartitionField, ConnectorManagedPartitionSpecObservation,
+    ConnectorManagedPartitionSpecReplacement, ConnectorManagedPartitionTransform,
+    ConnectorOperationControl,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use sha2::{Digest, Sha256};
@@ -396,8 +401,11 @@ fn unsupported(message: impl Into<String>) -> ConnectorError {
 mod tests {
     use std::sync::Arc;
 
-    use novarocks_connector_types::{ConnectorErrorKind, ConnectorWriteOperationId};
-    use novarocks_connector_api::connector::{ConnectorManagedPartitionField, ConnectorManagedPartitionSpecObservation, ConnectorManagedPartitionSpecReplacement, ConnectorManagedPartitionTransform};
+    use novarocks_connector_api::connector::{
+        ConnectorManagedPartitionField, ConnectorManagedPartitionSpecObservation,
+        ConnectorManagedPartitionSpecReplacement, ConnectorManagedPartitionTransform,
+    };
+    use novarocks_connector_types::ConnectorErrorKind;
 
     use super::*;
 
@@ -589,7 +597,9 @@ mod tests {
 
     #[test]
     fn invalid_combined_storage_preserves_the_property_error() {
-        use novarocks_connector_types::{DdlPropertyChange as Change, DdlPropertyValue as Value, InvalidTableProperty};
+        use novarocks_connector_types::{
+            DdlPropertyChange as Change, DdlPropertyValue as Value, InvalidTableProperty,
+        };
 
         let original = unpartitioned_metadata();
         let replace = replacement(prior_observation(&original), identity_on_id())

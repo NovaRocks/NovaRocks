@@ -52,6 +52,12 @@ use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex, Weak};
 
 use novarocks_cluster_types::UniqueId;
+use novarocks_connector_api::connector::read_stack::ConnectorSession;
+use novarocks_connector_api::connector::{
+    ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding, ConnectorStopOwner,
+    ConnectorStorageResolver,
+};
+use novarocks_connector_types::CatalogHandle;
 use novarocks_execution::connector::{
     SplitQueueConfig, SplitQueueError, SplitQueueErrorKind, SplitQueueKey, SplitQueueRegistry,
     SplitQueues, SplitSequenceEvidence,
@@ -88,9 +94,6 @@ use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::connector_read::{
     ConnectorReadDecoder, MAX_ASSIGNMENT_RETAINED_BYTES, SplitAssignment,
 };
-use novarocks_connector_types::CatalogHandle;
-use novarocks_connector_api::connector::{ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding, ConnectorStopOwner, ConnectorStorageResolver};
-use novarocks_connector_api::connector::read_stack::ConnectorSession;
 use novarocks_rpc_codec::creation::{decode_static_package, take_task_assignment};
 use novarocks_rpc_codec::domain::stored_message;
 use novarocks_worker::{TaskCompletionSupervisor, TaskInboundCapabilities};
@@ -3406,6 +3409,12 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use novarocks_cluster_types::UniqueId;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_connector_api::connector::{
+        ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding, ConnectorStorageResolver,
+        ResolvedVendedS3Access, StorageAccessRequest,
+    };
+    use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind};
     use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
     use novarocks_execution::runtime::execution_runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
@@ -3446,9 +3455,6 @@ pub(crate) mod tests {
     use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
     use novarocks_proto::{connector_read as connector_dto, novarocks as proto};
     use novarocks_rpc_codec::FieldPath;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
-    use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind};
-    use novarocks_connector_api::connector::{ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding, ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest};
     use novarocks_worker::{InboundFrameClaim, IngressRejection, TaskInboundCapabilities};
     use prost::Message;
 
@@ -9241,13 +9247,13 @@ pub(crate) mod tests {
             decode_limits, types_projection_limits,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
+        use novarocks_rpc_codec::creation::decode_task_assignment;
         use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use novarocks_sql::compiler::{
             DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl,
             SqlCompileIntent, SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment,
             SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
         };
-        use novarocks_rpc_codec::creation::decode_task_assignment;
 
         struct Unbounded;
         impl PureCompileControl for Unbounded {

@@ -21,9 +21,16 @@ use std::collections::BTreeMap;
 use std::mem::size_of;
 
 use bytes::Bytes;
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorOperationControl, ConnectorRequestContext,
+    ConnectorTableMetadata, MvSourceBindingFact, MvSourceBindingObservation,
+    MvSourceEndpointVisibility, MvSourceFieldBinding, MvSourceFieldKind, MvSourceFieldPath,
+    MvSourceObjectKind, MvSourcePathBinding,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey,
+};
 use novarocks_scalar_types::CanonicalFactWriter;
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorOperationControl, ConnectorRequestContext, ConnectorTableMetadata, MvSourceBindingFact, MvSourceBindingObservation, MvSourceEndpointVisibility, MvSourceFieldBinding, MvSourceFieldKind, MvSourceFieldPath, MvSourceObjectKind, MvSourcePathBinding};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey};
 
 use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::{
     IcebergObservedSourceReadFacts, frozen_current_source_schema,

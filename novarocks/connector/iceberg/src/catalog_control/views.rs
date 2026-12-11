@@ -427,8 +427,10 @@ pub(crate) fn discover_view_metadata(
     novarocks_connector_api::connector::DiscoveredRelation,
     novarocks_connector_types::PureProviderCompileError<ConnectorError>,
 > {
+    use novarocks_connector_api::connector::{
+        DiscoveredColumn, DiscoveredRelation, DiscoveryRelationKind,
+    };
     use novarocks_connector_types::ConnectorTableIdentity;
-    use novarocks_connector_api::connector::{DiscoveredColumn, DiscoveredRelation, DiscoveryRelationKind};
 
     creation.work(1)?;
     let version = metadata.current_version();
@@ -544,9 +546,16 @@ pub(crate) fn materialize_view_metadata(
 }
 
 use crate::metadata::IcebergMetadata;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorListViewsRequest, ConnectorOperationControl, ConnectorViewMetadata, ConnectorViewRequest};
-use novarocks_connector_types::{ConnectorObjectKind, ConnectorViewDialect, ConnectorViewIdentity, ConnectorViewMetadataValue};
+use novarocks_connector_api::connector::{
+    ConnectorListViewsRequest, ConnectorOperationControl, ConnectorViewMetadata,
+    ConnectorViewRequest,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ProviderBindingEpoch,
+};
+use novarocks_connector_types::{
+    ConnectorObjectKind, ConnectorViewDialect, ConnectorViewIdentity, ConnectorViewMetadataValue,
+};
 
 fn connector_object_kind(kind: ViewObjectKind) -> ConnectorObjectKind {
     match kind {
@@ -721,7 +730,9 @@ impl ConnectorViewMetadata for IcebergMetadata {
     fn load_view(
         &self,
         request: ConnectorViewRequest,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorViewMetadataValue,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -756,7 +767,9 @@ impl ConnectorViewMetadata for IcebergMetadata {
     fn create_prepared_view(
         &self,
         preparation: novarocks_connector_api::connector::ConnectorViewPreparation,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorViewMetadataValue,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -1130,7 +1143,8 @@ mod tests {
             let (executor, runtime) = rest_runtime(&server);
             let provider = view_provider(runtime);
             let mut request = listing_request(&provider, test_context());
-            request.page_size = novarocks_connector_api::connector::ConnectorListingPageSize::new(1).unwrap();
+            request.page_size =
+                novarocks_connector_api::connector::ConnectorListingPageSize::new(1).unwrap();
             let identities = executor
                 .block_on(provider.list_views_async(request.clone(), listing_cpu(&provider)))
                 .expect("the complete original bounded listing is returned");
@@ -1192,7 +1206,8 @@ mod tests {
                 let provider = view_provider(runtime);
                 let mut request = listing_request(&provider, test_context());
                 request.page_size =
-                    novarocks_connector_api::connector::ConnectorListingPageSize::new(entries).unwrap();
+                    novarocks_connector_api::connector::ConnectorListingPageSize::new(entries)
+                        .unwrap();
                 let error = executor
                     .block_on(provider.list_views_async(request, listing_cpu(&provider)))
                     .unwrap_err();
@@ -1214,11 +1229,13 @@ mod tests {
 
         fn occupancy(
             server: &TestServer,
-        ) -> Result<novarocks_connector_types::ConnectorNamespaceOccupancy, ConnectorError> {
+        ) -> Result<novarocks_connector_types::ConnectorNamespaceOccupancy, ConnectorError>
+        {
             let (executor, runtime) = rest_runtime(server);
             let provider = view_provider(runtime);
             let mut request = listing_request(&provider, test_context());
-            request.page_size = novarocks_connector_api::connector::ConnectorListingPageSize::new(2).unwrap();
+            request.page_size =
+                novarocks_connector_api::connector::ConnectorListingPageSize::new(2).unwrap();
             executor.block_on(provider.namespace_occupancy_async(request, listing_cpu(&provider)))
         }
 
@@ -1237,7 +1254,9 @@ mod tests {
 
         #[test]
         fn namespace_occupancy_stops_after_the_first_physical_table_in_received_order() {
-            use novarocks_connector_types::ConnectorNamespaceOccupancy::{PrivateMvStorage, PublicRelation};
+            use novarocks_connector_types::ConnectorNamespaceOccupancy::{
+                PrivateMvStorage, PublicRelation,
+            };
 
             let result_storage = "__novarocks_mv_storage_result";
             let aggregate_state = "__novarocks_mv_state_aggregate";
@@ -1311,9 +1330,13 @@ mod tests {
 
         #[test]
         fn namespace_drop_rejects_a_registration_after_empty_preflight() {
-            use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationSession, ConnectorListingPageSize, ConnectorMetadata, ConnectorNamespaceRequest, ExternalMutationFinalization, ExternalMutationOutcome};
+            use novarocks_connector_api::connector::{
+                ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
+                ConnectorCatalogMutationSession, ConnectorListingPageSize, ConnectorMetadata,
+                ConnectorNamespaceRequest, ExternalMutationFinalization, ExternalMutationOutcome,
+            };
+            use novarocks_connector_types::ConnectorControlRuntimeId;
             use novarocks_connector_types::{ConnectorNamespaceOccupancy, DropPolicy};
-            use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorMutationOperationId};
             use std::sync::Mutex;
 
             let registered = Arc::new(Mutex::new(None::<String>));
@@ -2234,11 +2257,11 @@ mod declaration_tests {
     use super::*;
     use crate::rest_protocol::view_metadata::decode_test_metadata;
     use arrow::datatypes::{DataType, Field, TimeUnit};
+    use novarocks_connector_types::ConnectorViewColumn;
     use novarocks_scalar_types::{
         CharacterKind, CharacterType, FunctionValueType, ValueKind, ValueLayout, ValueLogicalType,
         ValueTypeRef, ValueTypeStorageLifetime,
     };
-    use novarocks_connector_types::ConnectorViewColumn;
 
     fn definition(value: FunctionValueType) -> ConnectorViewDefinition {
         let mut result = super::tests::novarocks_definition(
@@ -2853,11 +2876,12 @@ mod declaration_tests {
             }
         };
         let mut work = |_: usize| Ok(());
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            ValueTypeStorageLifetime::pure(),
-            &mut allocations,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                ValueTypeStorageLifetime::pure(),
+                &mut allocations,
+                &mut work,
+            );
         let error = materialize_view_metadata(request(), &raw, &mut creation).unwrap_err();
         assert!(
             refused.get(),
@@ -2879,11 +2903,12 @@ mod declaration_tests {
             successful_calls.set(successful_calls.get() + 1);
             Ok(())
         };
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            ValueTypeStorageLifetime::pure(),
-            &mut allocations,
-            &mut observe,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                ValueTypeStorageLifetime::pure(),
+                &mut allocations,
+                &mut observe,
+            );
         version_identity::observed(
             &raw,
             raw.current_version(),

@@ -54,11 +54,11 @@ use crate::runtime::{
 use crate::task_execution::domain::ExchangeEdgeId;
 use arrow::{array::Int32Array, datatypes::DataType};
 use novarocks_cluster_types::UniqueId;
+use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use novarocks_execution_types::{ExchangeInputOrder, ExchangeStreamIdentity};
 use novarocks_local_program::SlotId;
 use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use std::{
     num::{NonZeroU32, NonZeroUsize},
     sync::{Arc, Mutex},

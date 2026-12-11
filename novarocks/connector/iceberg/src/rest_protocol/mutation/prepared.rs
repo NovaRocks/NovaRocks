@@ -108,10 +108,14 @@ impl PreparedRestMutation {
         use crate::iceberg::{Error, ErrorKind};
         let stopped = PreparationFailure::from;
         let binding_failure = |step| {
-            PreparationFailure(novarocks_connector_api::connector::ConnectorMutationFailure::new(
-                crate::rest_protocol::evidence::not_written_kind(NotWrittenCause::Binding(step)),
-                "REST publication session or authentication preparation failed",
-            ))
+            PreparationFailure(
+                novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                    crate::rest_protocol::evidence::not_written_kind(NotWrittenCause::Binding(
+                        step,
+                    )),
+                    "REST publication session or authentication preparation failed",
+                ),
+            )
         };
         preparation.check_active().map_err(stopped)?;
         endpoints.publication_generation.require(generation)?;
@@ -275,7 +279,9 @@ pub(crate) struct PreparedRestOutcome {
 impl PreparedRestOutcome {
     /// Mapping is a mechanism observation, not a retryable-error inference.
     pub(crate) fn dispatch_evidence(&self) -> DispatchEvidence {
-        use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
+        use novarocks_connector_api::connector::{
+            ConnectorMutationFailure, ConnectorMutationFailureKind,
+        };
         let observation = match &self.stage {
             DispatchStage::NotWritten(_) => ProtocolObservation {
                 adapter: "rest",

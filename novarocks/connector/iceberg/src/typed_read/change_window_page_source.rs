@@ -37,9 +37,9 @@
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Int32Array};
-use novarocks_fs::{FileReadContext, FileReaderOptions, ReaderSizing};
-use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::read_stack::{ConnectorTurn, OwnedConnectorPageStream};
+use novarocks_connector_types::ConnectorError;
+use novarocks_fs::{FileReadContext, FileReaderOptions, ReaderSizing};
 
 use crate::access_binding::IcebergReadBinding;
 

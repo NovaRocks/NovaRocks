@@ -67,9 +67,11 @@ impl MaintenanceCommandExecutor {
             provider_bytes,
         )
         .map_err(|e| format!("metadata source construction refused: {e:?}"))?;
-        let connector = connector_context.clone().with_io_admission(
-            io.clone() as Arc<dyn novarocks_connector_api::connector::ConnectorIoAdmissionPort>
-        );
+        let connector =
+            connector_context
+                .clone()
+                .with_io_admission(io.clone()
+                    as Arc<dyn novarocks_connector_api::connector::ConnectorIoAdmissionPort>);
         let needs_metadata_cpu = matches!(
             &retained.intent,
             crate::connector::metadata_maintenance::MetadataMaintenanceIntent::TrinoExpireSnapshots {
@@ -463,7 +465,10 @@ impl MaintenanceCommandCall {
 
     /// Both primary Product result and exact publication snapshot stay in the
     /// original Call while the one received cleanup failure is projected.
-    fn project_saved_cleanup(&mut self, cleanup: Option<novarocks_connector_types::ConnectorError>) {
+    fn project_saved_cleanup(
+        &mut self,
+        cleanup: Option<novarocks_connector_types::ConnectorError>,
+    ) {
         let Some(cleanup) = cleanup else {
             return;
         };

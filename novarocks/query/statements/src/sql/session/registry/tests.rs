@@ -17,7 +17,9 @@
 
 use super::*;
 use crate::session_error::QueryServiceErrorKind;
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch};
+use novarocks_connector_types::{
+    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn registry() -> SessionPropertyRegistry {

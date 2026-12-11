@@ -27,9 +27,26 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use novarocks_catalog_types::naming::normalize_identifier;
+use novarocks_connector_api::connector::{
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorOperationControl,
+    ConnectorPreparedCreateDocumentTarget, ConnectorPreparedCreateFieldBinding,
+    ConnectorRequestContext, ConnectorStagedCreate, ConnectorStagedCreateAbortOutcome,
+    ConnectorStagedCreateAbortRequest, ConnectorStagedCreateMode, ConnectorStagedCreateOperationId,
+    ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest,
+    ConnectorStagedCreatePublicationAdjudicationOutcome,
+    ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublicationPayload,
+    ConnectorStagedCreatePublishOutcome, ConnectorStagedCreatePublishRequest,
+    ConnectorStagedCreateReceipt, ConnectorStagedCreateReceiptPhase, ConnectorStagedCtasProperties,
+    ConnectorStagedTableHandle, ConnectorStagedWritePlanningBinding,
+    ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof,
+    ConnectorVendedS3CredentialLeaseRefresher, ExternalMutationEffect, ExternalMutationEvidence,
+    ExternalMutationFinalization,
+};
 use novarocks_connector_types::ConnectorColumnDefinition;
-use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorOperationControl, ConnectorPreparedCreateDocumentTarget, ConnectorPreparedCreateFieldBinding, ConnectorRequestContext, ConnectorStagedCreate, ConnectorStagedCreateAbortOutcome, ConnectorStagedCreateAbortRequest, ConnectorStagedCreateMode, ConnectorStagedCreateOperationId, ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublicationPayload, ConnectorStagedCreatePublishOutcome, ConnectorStagedCreatePublishRequest, ConnectorStagedCreateReceipt, ConnectorStagedCreateReceiptPhase, ConnectorStagedCtasProperties, ConnectorStagedTableHandle, ConnectorStagedWritePlanningBinding, ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof, ConnectorVendedS3CredentialLeaseRefresher, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey, ConnectorTableIdentity, DdlPropertyValue, ProviderBindingEpoch};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
+    ConnectorTableIdentity, DdlPropertyValue, ProviderBindingEpoch,
+};
 
 use crate::catalog::staged_metadata_path::{StagedMetadataPath, WRITE_METADATA_PATH};
 #[cfg(test)]
@@ -219,7 +236,8 @@ fn prepare_mv_staged_table(
     let control = &request.context;
     let aggregate_state =
         novarocks_connector_api::connector::is_aggregate_state_table_name(&request.table.table);
-    let private_storage = novarocks_connector_api::connector::is_private_mv_table_name(&request.table.table);
+    let private_storage =
+        novarocks_connector_api::connector::is_private_mv_table_name(&request.table.table);
     let mut private_properties = Vec::new();
     let mut sort = None;
     let properties = if private_storage {
@@ -916,8 +934,10 @@ impl IcebergStagedCreateAdapter {
     fn staged_cleanup_responsibility(
         &self,
         handle: &ConnectorStagedTableHandle,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility,
+        ConnectorError,
+    > {
         use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as Responsibility;
         if handle.owner() != &self.owner() {
             return Err(invalid("Iceberg staged cleanup has a foreign handle owner"));
@@ -990,8 +1010,10 @@ impl IcebergStagedCreateAdapter {
         &self,
         handle: ConnectorStagedTableHandle,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility,
+        ConnectorError,
+    > {
         use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as Responsibility;
         if handle.owner() != &self.owner() {
             return Err(invalid("Iceberg staged cleanup has a foreign handle owner"));
@@ -2034,7 +2056,10 @@ async fn settle_cleanup_entry(
     owner: IcebergStagedCreateAdapter,
     handle: ConnectorStagedTableHandle,
     context: ConnectorRequestContext,
-) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, ConnectorError> {
+) -> Result<
+    novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility,
+    ConnectorError,
+> {
     owner.settle_staged_cleanup_async(handle, context).await
 }
 fn owned_future_layout3<A, B, C, F: std::future::Future>(
@@ -2126,8 +2151,10 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
     fn cleanup_responsibility(
         &self,
         handle: &ConnectorStagedTableHandle,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility,
+        ConnectorError,
+    > {
         self.staged_cleanup_responsibility(handle)
     }
     fn settle_cleanup_async(

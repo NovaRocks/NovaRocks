@@ -225,9 +225,8 @@ impl IcebergMetadataCpuOriginal {
                 )?,
             );
         }
-        let mut input = Some(novarocks_connector_api::connector::ProviderMetadataCpuInput(
-            self.clone(),
-        ));
+        let mut input =
+            Some(novarocks_connector_api::connector::ProviderMetadataCpuInput(self.clone()));
         metadata.submit_metadata_in(&mut input)?;
         std::future::poll_fn(|cx| metadata.poll_finished(cx)).await?;
         let empty_summary = {
@@ -376,8 +375,8 @@ pub(super) fn error_backing_bytes() -> Result<usize, ConnectorError> {
 #[cfg(test)]
 mod failure_geometry_tests {
     use super::*;
-    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
     use novarocks_connector_api::connector::OriginalResultCheckError;
+    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
     use std::{
         error::Error,
         sync::atomic::{AtomicUsize, Ordering},

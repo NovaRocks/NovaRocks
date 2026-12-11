@@ -20,9 +20,11 @@ use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 
-use novarocks_connector_types::{CatalogHandle, ConnectorControlRuntimeId, ConnectorTableIdentity, ConnectorTableObjectId};
-use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_api::connector::ConnectorDocumentManagementOperation;
+use novarocks_connector_types::ConnectorCommittedVersion;
+use novarocks_connector_types::{
+    CatalogHandle, ConnectorControlRuntimeId, ConnectorTableIdentity, ConnectorTableObjectId,
+};
 
 use crate::activity::{
     CanonicalMvTarget, MvActivityAdmissionError, MvActivityGate, MvActivityGateError,
@@ -1783,7 +1785,9 @@ impl ManagementEntranceObligation {
         mut self,
         publication_id: novarocks_connector_types::LakePublicationId,
         original: &novarocks_connector_api::connector::ExternalMutationEvidence,
-        observation: Option<std::sync::Arc<novarocks_connector_api::connector::KeyedWriteObservation>>,
+        observation: Option<
+            std::sync::Arc<novarocks_connector_api::connector::KeyedWriteObservation>,
+        >,
     ) -> Result<(), ManagementAdmissionError> {
         use novarocks_connector_api::connector::{CommitConclusion, UnknownCommitIdentity};
         let Some(DispatchedEffect::Exact(responsibility)) = self.dispatched.as_ref() else {
@@ -1876,7 +1880,9 @@ impl ManagementEntranceObligation {
         &mut self,
         receipt: &novarocks_connector_api::connector::ConnectorStagedCreateReceipt,
     ) -> Result<(), ManagementAdmissionError> {
-        use novarocks_connector_api::connector::{ConnectorStagedCreateReceiptPhase, ExternalMutationEffect};
+        use novarocks_connector_api::connector::{
+            ConnectorStagedCreateReceiptPhase, ExternalMutationEffect,
+        };
         let Some(DispatchedEffect::Exact(responsibility)) = self.dispatched.as_ref() else {
             return Err(ManagementAdmissionError::EffectNotDispatched);
         };

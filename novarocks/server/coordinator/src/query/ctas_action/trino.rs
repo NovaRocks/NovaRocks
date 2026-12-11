@@ -38,6 +38,11 @@ use crate::{
         table_exists_source::TableExistsSource,
     },
 };
+use novarocks_connector_api::connector::{
+    ConnectorRequestContext, ConnectorStagedCreateSession, ConnectorStagedCtasProperties,
+    ConnectorTableRequest, ConnectorTableResolution,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorTableIdentity};
 use novarocks_query::{
     api::{CommandContext, StatementBackendHealthFailure, StatementExternalEffectDisposition},
     session_control::{
@@ -54,8 +59,6 @@ use novarocks_query::{
         },
     },
 };
-use novarocks_connector_types::{ConnectorError, ConnectorTableIdentity};
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStagedCreateSession, ConnectorStagedCtasProperties, ConnectorTableRequest, ConnectorTableResolution};
 use novarocks_sql::compiler::{SqlCompileControl, SqlDescribedColumn};
 use novarocks_sql_parser::{
     Span,

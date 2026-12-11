@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::{ConnectorRangeScope};
+use novarocks_connector_types::ConnectorRangeScope;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fmt;

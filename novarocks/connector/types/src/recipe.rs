@@ -624,7 +624,6 @@ impl AsRef<ConnectorReadRelationRecipeDraft> for ConnectorReadRelationRecipeDraf
     }
 }
 
-
 #[cfg(test)]
 #[path = "recipe/owned_tests.rs"]
 mod owned_tests;
@@ -632,8 +631,11 @@ mod owned_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
+        ConnectorInstanceId, ConnectorProviderId,
+    };
     use bytes::Bytes;
-    use crate::{CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
     pub(super) fn binding(version: u8) -> ConnectorReadBinding {
         let instance_id = ConnectorInstanceId::try_from_canonical("lake").unwrap();
         ConnectorReadBinding::new(
@@ -659,5 +661,4 @@ mod tests {
             bytes,
         )
     }
-
 }

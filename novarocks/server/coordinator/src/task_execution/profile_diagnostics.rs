@@ -29,8 +29,8 @@ use crate::wake::StatusIntakeWake;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_types::{FinalTaskInfo, OperationOutcome, TaskIdentity};
-use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use novarocks_query::api::ComputationReadyToken;
+use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

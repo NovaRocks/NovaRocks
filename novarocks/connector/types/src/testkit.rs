@@ -24,8 +24,7 @@ pub fn source() -> ConnectorReadStaticFacts<ScanColumnId> {
     ConnectorReadStaticFacts::try_new(
         ConnectorReadInputVersion::try_new([9]).unwrap(),
         [7; 32],
-        ConnectorReadProperties::try_new(ConnectorReadDistribution::Unconstrained, vec![])
-            .unwrap(),
+        ConnectorReadProperties::try_new(ConnectorReadDistribution::Unconstrained, vec![]).unwrap(),
         ConnectorReadArtifactCoverage::NoArtifactInputs,
         vec![],
     )

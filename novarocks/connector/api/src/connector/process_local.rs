@@ -102,10 +102,16 @@ mod tests {
     use crate::connector::ConnectorProviderBinding;
 
     fn owner() -> ConnectorProviderBindingKey {
-        ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), "catalog", [1; 16], "binding")
-            .unwrap()
-            .binding_key()
-            .clone()
+        ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                .expect("valid static provider identity"),
+            "catalog",
+            [1; 16],
+            "binding",
+        )
+        .unwrap()
+        .binding_key()
+        .clone()
     }
 
     #[test]

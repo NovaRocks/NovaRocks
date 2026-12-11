@@ -25,7 +25,9 @@ use super::*;
 use crate::writer::admit_writer_family;
 use arrow_schema::{DataType, Field};
 use bytes::Bytes;
-use novarocks_connector_api::{ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramDefinition};
+use novarocks_connector_api::{
+    ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramDefinition,
+};
 use novarocks_connector_types::*;
 use novarocks_expression_types::{
     BoundFunction, ExprKind, PhysicalCallRequest, RootOrdinal, RootScope,

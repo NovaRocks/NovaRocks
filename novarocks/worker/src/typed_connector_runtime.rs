@@ -52,6 +52,10 @@ use crate::connector_batch_transform::ConnectorBatchTransform;
 use crate::read_attempt::ReceivedReadSplit;
 use crate::typed_preparation_flow::StreamPreparationFlow;
 use crate::typed_scan_filter::TypedScanLiveDynamicFilterFactory;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadDynamicFilter, ConnectorReadPageSourceProvider, ConnectorSession,
+};
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
 use novarocks_execution::connector::{SplitQueue, SplitQueues};
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchemaRef};
 use novarocks_execution::exec::node::scan::{
@@ -59,10 +63,6 @@ use novarocks_execution::exec::node::scan::{
 };
 use novarocks_execution::runtime_filter::RuntimeFilterConsumerContract;
 use novarocks_local_program::SlotId;
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadDynamicFilter, ConnectorReadPageSourceProvider, ConnectorSession,
-};
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
 
 mod stream;
 

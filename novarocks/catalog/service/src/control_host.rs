@@ -22,11 +22,22 @@ use crate::{
     CatalogGenerationError, CatalogGenerationOwner, CatalogGenerationPin, PreparedCatalogGeneration,
 };
 
-use novarocks_connector_types::{CatalogHandle, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId};
-use novarocks_connector_api::connector::{ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession, ConnectorCleanupMaintenanceResolver, ConnectorCleanupMaintenanceSession, ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorControlRegistry, ConnectorControlResolver, ConnectorDataMutationResolver, ConnectorDataMutationSession, ConnectorDistributedRewriteResolver, ConnectorMetadataMaintenanceResolver, ConnectorMetadataMaintenanceSession, ConnectorStatisticsResolver, ConnectorStatisticsSession, ConnectorWrite, SharedConnectorDistributedRewrite};
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession,
+    ConnectorCleanupMaintenanceResolver, ConnectorCleanupMaintenanceSession,
+    ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorControlRegistry,
+    ConnectorControlResolver, ConnectorDataMutationResolver, ConnectorDataMutationSession,
+    ConnectorDistributedRewriteResolver, ConnectorMetadataMaintenanceResolver,
+    ConnectorMetadataMaintenanceSession, ConnectorStatisticsResolver, ConnectorStatisticsSession,
+    ConnectorWrite, SharedConnectorDistributedRewrite,
+};
 use novarocks_connector_api::connector::{
     ConnectorControlReadBinding, ConnectorControlRoleBinding, ConnectorControlRoleBindingFactory,
     ConnectorControlWriteBinding,
+};
+use novarocks_connector_types::{
+    CatalogHandle, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
+    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
 };
 
 /// FE process owner of logical Connector control generations. It contains no
@@ -953,7 +964,9 @@ impl ConnectorWriteStackPin {
     }
 
     /// The begin/finish/abort/reconcile authority. Coordinator only.
-    pub fn session(&self) -> Arc<dyn novarocks_connector_api::connector::write_stack::ConnectorWriteControl> {
+    pub fn session(
+        &self,
+    ) -> Arc<dyn novarocks_connector_api::connector::write_stack::ConnectorWriteControl> {
         self.group.session()
     }
 
@@ -1055,8 +1068,15 @@ pub(crate) mod tests {
 
     use arrow::datatypes::{DataType, Field, Schema};
     use bytes::Bytes;
-    use novarocks_connector_api::connector::{ConnectorBeginScanRequest, ConnectorExecutionDistribution, ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningRequest, ConnectorTableMetadata, ConnectorTableRequest};
-    use novarocks_connector_types::{ConnectorError, ConnectorInstanceDescriptor, ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch};
+    use novarocks_connector_api::connector::{
+        ConnectorBeginScanRequest, ConnectorExecutionDistribution, ConnectorListTablesRequest,
+        ConnectorMetadata, ConnectorNamespaceRequest, ConnectorScan, ConnectorScanPlanning,
+        ConnectorSplitPlanningRequest, ConnectorTableMetadata, ConnectorTableRequest,
+    };
+    use novarocks_connector_types::{
+        ConnectorError, ConnectorInstanceDescriptor, ConnectorProviderBinding, ConnectorProviderId,
+        ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch,
+    };
     use novarocks_starrocks::{
         StarRocksCapabilitySnapshot, StarRocksConnectorConfig, StarRocksControlGeneration,
         StarRocksMetadataSource, StarRocksResolvedTable,
@@ -1151,7 +1171,8 @@ pub(crate) mod tests {
         fn list_tables(
             &self,
             _request: ConnectorListTablesRequest,
-        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError> {
+        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError>
+        {
             Err(unsupported())
         }
 
@@ -1195,7 +1216,9 @@ pub(crate) mod tests {
             &self,
             _context: &novarocks_connector_api::connector::ConnectorRequestContext,
         ) -> Result<ConnectorProviderBinding, ConnectorError> {
-            ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), 
+            ConnectorProviderBinding::try_new(
+                novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                    .expect("valid static provider identity"),
                 self.instance_id.as_str(),
                 self.incarnation.to_bytes(),
                 "default",
@@ -1259,8 +1282,8 @@ pub(crate) mod tests {
 
     #[test]
     fn static_role_installation_is_atomic_at_the_control_host() {
-        use novarocks_connector_types::{CatalogProperties, CatalogVersion};
         use novarocks_connector_api::connector::NormalizedCatalogProperties;
+        use novarocks_connector_types::{CatalogProperties, CatalogVersion};
 
         let prepared = |catalog: &str, marker: u8| {
             let name = ConnectorInstanceId::try_from_canonical(catalog).unwrap();

@@ -23,9 +23,14 @@ use crate::commit::staging::{PreparedChange, Preparer, StagedView};
 use crate::document_storage::{observation, refresh_state};
 use crate::iceberg::spec::Operation;
 use crate::iceberg::{Error, ErrorKind, NamespaceIdent, Result, TableUpdate};
+use novarocks_connector_api::connector::{
+    ConnectorMvVersionCarry, ConnectorMvViewVersionChange, ConnectorProcessLocalPayload,
+    DocumentIdentity,
+};
 use novarocks_connector_types::{ConnectorCommittedVersion, ConnectorStorageTableIdentifier};
-use novarocks_connector_api::connector::{ConnectorMvVersionCarry, ConnectorMvViewVersionChange, ConnectorProcessLocalPayload, DocumentIdentity};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorProviderBindingKey};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorProviderBindingKey,
+};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 

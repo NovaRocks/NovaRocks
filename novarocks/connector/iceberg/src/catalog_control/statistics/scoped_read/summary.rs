@@ -18,7 +18,9 @@
 //! Raw metadata facts for SHOW STATS; optimizer statistics remain independent.
 use super::*;
 use crate::iceberg::spec::{Literal, PrimitiveLiteral, PrimitiveType, TableMetadata, Transform};
-use novarocks_connector_types::{StatisticsSummaryColumn, StatisticsSummaryColumnType as Kind, TableStatisticsSummary};
+use novarocks_connector_types::{
+    StatisticsSummaryColumn, StatisticsSummaryColumnType as Kind, TableStatisticsSummary,
+};
 
 pub(super) fn project<F: StatisticsFileFacts>(
     metadata: &TableMetadata,

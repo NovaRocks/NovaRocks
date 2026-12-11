@@ -956,10 +956,10 @@ mod tests {
     #[test]
     fn connector_domain_reasons_preserve_the_source_and_only_render_safe_facts() {
         use super::super::connector_failure::{ConnectorCallFailure, ConnectorOperation};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_failure_types::{
             FailureClass, FailureFact, FailureProjection, FailureReason, domain,
         };
-        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use std::num::NonZeroU16;
 
         #[derive(Debug)]

@@ -19,6 +19,13 @@
 
 use super::{CurrentProjectionCapture, MvConvergence, OriginalManagedTargetCurrentSource};
 use bytes::Bytes;
+use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorControlRuntimeId, ConnectorError,
+    ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableHandle, ConnectorTableIdentity,
+    ConnectorTableObjectId, ConnectorTableObjectSelector, ProviderBindingEpoch,
+};
 use novarocks_mv::management::{
     DeploymentOwner, ManagedMvTarget, ManagementEntrance, MvManagementPhase, ProcessIncarnation,
 };
@@ -31,8 +38,6 @@ use novarocks_mv::readiness::{
     MvCurrentProjectionRequest, MvKeyedCurrentProjectionSource, MvProjectionError,
     MvProjectionErrorKind,
 };
-use novarocks_connector_api::connector::*;
-use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableHandle, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTableObjectSelector, ProviderBindingEpoch};
 use std::sync::{Arc, Mutex};
 
 type CurrentResult = Result<

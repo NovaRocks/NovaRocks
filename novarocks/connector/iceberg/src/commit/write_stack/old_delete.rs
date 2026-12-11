@@ -19,9 +19,9 @@
 
 use std::collections::BTreeSet;
 
-use novarocks_fs::FileCancellation;
-use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::ConnectorError;
+use novarocks_fs::FileCancellation;
 use roaring::RoaringTreemap;
 
 use crate::access_binding::IcebergReadBinding;
@@ -63,7 +63,9 @@ pub(crate) struct ScopedOldPositions {
 }
 
 impl ScopedOldPositions {
-    pub(crate) fn new(resources: novarocks_connector_api::connector::ConnectorExecutionResources) -> Self {
+    pub(crate) fn new(
+        resources: novarocks_connector_api::connector::ConnectorExecutionResources,
+    ) -> Self {
         Self {
             resources,
             puffin_lengths: std::collections::BTreeMap::new(),
@@ -83,8 +85,8 @@ impl ScopedOldPositions {
         request: &ConnectorRequestContext,
     ) -> Result<ScopedOldPositionsOutcome, ConnectorError> {
         use crate::delete_semantics::{DeleteContentAddress, DeleteFormat, DeleteKind};
-        use novarocks_connector_types::ConnectorErrorKind;
         use novarocks_connector_api::connector::ConnectorResourceClass;
+        use novarocks_connector_types::ConnectorErrorKind;
         let target = facts.data.frozen.identity().path();
         let row_count = facts.data.frozen.facts().record_count;
         let context = binding.file_read_context(

@@ -97,7 +97,8 @@ pub(super) fn resolve_refresh_state(
                 }
                 if observation.records.iter().any(|record| {
                     record.owner == MV_DOCUMENT_OWNER
-                        && record.name == novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME
+                        && record.name
+                            == novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME
                 }) {
                     if refresh_state.is_some() {
                         return Err(MvDocumentError::Contract(

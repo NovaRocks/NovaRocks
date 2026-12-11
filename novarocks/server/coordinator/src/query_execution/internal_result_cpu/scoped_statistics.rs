@@ -216,8 +216,10 @@ impl StatisticsPlanCpuJob {
     }
 }
 
+use novarocks_connector_api::connector::{
+    ConnectorStatisticsSession, StatisticsCpuInput, StatisticsCpuPort,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorStatisticsSession, StatisticsCpuInput, StatisticsCpuPort};
 use std::{
     num::NonZeroU64,
     task::{Context, Poll},
@@ -677,7 +679,8 @@ mod scoped_rewrite;
 impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ScopedProviderCreatorCpu {
     fn discovery_allocation(
         &self,
-    ) -> Result<Arc<dyn novarocks_connector_api::connector::DiscoveryAllocation>, ConnectorError> {
+    ) -> Result<Arc<dyn novarocks_connector_api::connector::DiscoveryAllocation>, ConnectorError>
+    {
         if !matches!(
             self.mode,
             CreatorCpuMode::ProviderMetadata | CreatorCpuMode::ProviderMetadataSettlement(_)

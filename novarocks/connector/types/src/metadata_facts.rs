@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::{fmt, sync::Arc};
+use crate::{ConnectorError, ConnectorInstanceId};
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
-use crate::{ConnectorError, ConnectorInstanceId};
+use std::{fmt, sync::Arc};
 
 /// Arrow field metadata key for connector fields that participate in a read
 /// schema but must not be exposed as SQL target columns.  Core preserves the
@@ -625,11 +625,9 @@ fn validate_column_facts(
                     "connector planning write input differs from its complete Field declaration",
                 ));
             }
-            crate::validate_write_input_projection_observed(
-                value,
-                input.storage_type(),
-                || Ok::<_, ConnectorError>(()),
-            )?;
+            crate::validate_write_input_projection_observed(value, input.storage_type(), || {
+                Ok::<_, ConnectorError>(())
+            })?;
             let bytes = write_input_representation_bytes(input).ok_or_else(|| {
                 ConnectorError::new(
                     super::ConnectorErrorKind::ResourceExhausted,

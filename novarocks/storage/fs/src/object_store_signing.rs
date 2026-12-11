@@ -776,7 +776,9 @@ mod tests {
         AcquisitionFailure, AuthorityCapabilityPath, AuthorityMaterial, AuthorityMaterialSource,
         RefreshExecutor, RefreshPolicy, StorageAuthority, StorageAuthorityId,
     };
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageCredentialScopePrefix};
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageCredentialScopePrefix,
+    };
     use opendal::{HttpTransporter, Operator};
     use std::collections::VecDeque;
     use std::sync::Mutex;

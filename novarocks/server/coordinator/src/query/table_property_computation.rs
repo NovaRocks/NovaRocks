@@ -20,6 +20,11 @@
 use super::{
     property_cpu_context::PropertyCpuContext, table_mutation_action::PreparedTableMutationInput,
 };
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorTableMetadata,
+};
+use novarocks_connector_types::CreatePolicy;
+use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorProviderBindingKey};
 use novarocks_query::{
     api::{CatalogTablePropertyBinding, CommandContext},
     session_error::{QueryServiceError, QueryServiceErrorKind},
@@ -28,9 +33,6 @@ use novarocks_query::{
     },
 };
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorTableMetadata};
-use novarocks_connector_types::CreatePolicy;
-use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorProviderBindingKey};
 use novarocks_sql::{
     compiler::SqlCompileControl,
     semantic::{TableColumnDef, command::CreateTableSqlCommand},

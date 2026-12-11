@@ -26,12 +26,10 @@ use crate::{
     ConnectorErrorKind, ConnectorWriteBinding, ConnectorWriteInputRef, ConnectorWriteInputShape,
     PureProviderCompileError, WriteSchemaVisit, WriterOwnedResourceFacts,
 };
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError,
-};
-use std::sync::Arc;
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 #[cfg(test)]
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
+use std::sync::Arc;
 
 pub const MAX_CONNECTOR_WRITER_HANDLE_BYTES: usize = 16 * 1024 * 1024;
 

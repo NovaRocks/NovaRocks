@@ -22,7 +22,7 @@
 //! here: the lifecycle confidential carrier owns their short-lived
 //! transport and execution-side installation.
 
-use novarocks_connector_types::{CredentialAcquisitionOwnerId, VendedS3SeedGrantId};
+use novarocks_connector_types::CredentialAcquisitionOwnerId;
 use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1007,14 +1007,14 @@ mod tests {
 
     use super::{
         ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedCredentialLeaseSink,
-        ConnectorVendedS3CredentialLeaseRefresher, CredentialAcquisitionOwnerId,
-        CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
-        CredentialRenewalPath, CredentialRoutingContext, CredentialTableIdentity,
-        MAX_CREDENTIAL_LEASE_PREFIXES, MAX_CREDENTIAL_ROUTING_HEADER_BYTES,
-        MAX_CREDENTIAL_ROUTING_HEADERS, MAX_CREDENTIALS_ENDPOINT_BYTES,
-        VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry,
-        VendedS3CredentialLeaseRefresh, VendedS3CredentialRefreshCallPolicy,
-        VendedS3CredentialRefreshDispatch, VendedS3CredentialRefreshDispatchGuard,
+        ConnectorVendedS3CredentialLeaseRefresher, CredentialLeaseDescriptor, CredentialLeaseId,
+        CredentialLeaseProvider, CredentialRenewalPath, CredentialRoutingContext,
+        CredentialTableIdentity, MAX_CREDENTIAL_LEASE_PREFIXES,
+        MAX_CREDENTIAL_ROUTING_HEADER_BYTES, MAX_CREDENTIAL_ROUTING_HEADERS,
+        MAX_CREDENTIALS_ENDPOINT_BYTES, VendedS3CredentialLeaseContribution,
+        VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh,
+        VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch,
+        VendedS3CredentialRefreshDispatchGuard,
     };
     use crate::connector::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,

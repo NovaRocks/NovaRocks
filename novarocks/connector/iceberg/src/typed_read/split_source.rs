@@ -25,10 +25,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use novarocks_rpc_codec::connector_read::MAX_SPLITS_PER_ASSIGNMENT;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorSplitBatch, ConnectorSplitSource, DynamicFilterSnapshot, SplitSourceProfile,
+};
 use novarocks_connector_types::ConnectorError;
-use novarocks_connector_api::connector::read_stack::{ConnectorSplitBatch, ConnectorSplitSource, DynamicFilterSnapshot, SplitSourceProfile};
 use novarocks_connector_types::TupleDomain;
+use novarocks_rpc_codec::connector_read::MAX_SPLITS_PER_ASSIGNMENT;
 
 use sha2::{Digest, Sha256};
 
@@ -1083,9 +1085,9 @@ impl ConnectorSplitSource for IcebergChangeWindowSplitSource {
 
 #[cfg(test)]
 mod tests {
+    use novarocks_connector_api::connector::read_stack::SchemaTableName;
     use novarocks_connector_types::ConnectorErrorKind;
     use novarocks_connector_types::{ConnectorValue, ConnectorValueType, Domain, ValueSet};
-    use novarocks_connector_api::connector::read_stack::SchemaTableName;
 
     use crate::iceberg::spec::{Literal as IcebergLiteral, PartitionSpec, Struct};
     use crate::typed_read::change_window::{IcebergChangeSide, IcebergChangeWindowHandleParams};
@@ -2006,8 +2008,10 @@ mod tests {
         let mut source = split_source_for(&handle, vec![planned(read_file("a.parquet", 50, 10))]);
         let splits = all_splits(&mut source, 8);
         assert_eq!(
-            novarocks_connector_api::connector::read_stack::ConnectorSplit::split_weight(&splits[0])
-                .raw_value(),
+            novarocks_connector_api::connector::read_stack::ConnectorSplit::split_weight(
+                &splits[0]
+            )
+            .raw_value(),
             50
         );
     }
@@ -2187,8 +2191,8 @@ mod tests {
 
     #[test]
     fn long_file_paths_keep_the_same_affinity_in_both_scan_families() {
-        use novarocks_rpc_codec::connector_read::{MAX_AFFINITY_KEY_BYTES, MAX_PATH_BYTES};
         use novarocks_connector_api::connector::read_stack::ConnectorSplit;
+        use novarocks_rpc_codec::connector_read::{MAX_AFFINITY_KEY_BYTES, MAX_PATH_BYTES};
 
         let path = format!(
             "s3://warehouse/{}.parquet",

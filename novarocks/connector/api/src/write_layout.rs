@@ -15,7 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorWriteLayoutRecipeDraft, PureProviderCompileError};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorWriteLayoutRecipeDraft, PureProviderCompileError,
+};
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::error::Error;
 

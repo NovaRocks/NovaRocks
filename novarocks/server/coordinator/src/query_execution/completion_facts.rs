@@ -55,15 +55,15 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use novarocks_catalog::{CatalogApplicationPort, ConnectorControlHost};
-use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-use novarocks_query::preparation::{
-    CatalogFactPort, MaterializedViewFactPort, ProviderReadFactPort, QueryCompletionFactSource,
-    StatisticsFactPort, TableSequenceArgumentFactPort,
-};
 #[cfg(novarocks_dev_controls)]
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_connector_api::connector::{
     ConnectorRequestContext, MvStorageObservationPort, read_stack::ConnectorSession,
+};
+use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
+use novarocks_query::preparation::{
+    CatalogFactPort, MaterializedViewFactPort, ProviderReadFactPort, QueryCompletionFactSource,
+    StatisticsFactPort, TableSequenceArgumentFactPort,
 };
 use novarocks_sql::compiler::{
     CatalogRelationFact, CatalogRelationNeed, MaterializedViewFact, MaterializedViewNeed,

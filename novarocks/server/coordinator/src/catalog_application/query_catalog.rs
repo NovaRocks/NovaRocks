@@ -274,8 +274,8 @@ pub(super) fn load_connector_table_materialization_at_pin(
     table: &str,
     resolution: novarocks_connector_api::connector::ConnectorTableResolution,
 ) -> CatalogResolutionResult<ConnectorQueryTableMaterialization> {
-    use novarocks_connector_types::ConnectorTableIdentity;
     use novarocks_connector_api::connector::ConnectorTableRequest;
+    use novarocks_connector_types::ConnectorTableIdentity;
 
     let instance_id = planning_pin.binding().descriptor().instance_id.clone();
     // The query-wide collector is attached at admitted query preparation, but
@@ -345,8 +345,8 @@ pub(super) async fn load_connector_table_materialization_at_pin_async(
     table: &str,
     resolution: novarocks_connector_api::connector::ConnectorTableResolution,
 ) -> CatalogResolutionResult<ConnectorQueryTableMaterialization> {
-    use novarocks_connector_types::ConnectorTableIdentity;
     use novarocks_connector_api::connector::ConnectorTableRequest;
+    use novarocks_connector_types::ConnectorTableIdentity;
 
     let instance_id = planning_pin.binding().descriptor().instance_id.clone();
     // The query-wide collector is attached at admitted query preparation, but
@@ -409,8 +409,9 @@ fn connector_table_materialization_for_resolution(
 ) -> Result<ConnectorQueryTableMaterialization, String> {
     let mut materialization =
         connector_table_materialization_from_metadata(metadata, planning_pin)?;
-    if let novarocks_connector_api::connector::ConnectorTableResolution::HistoricalSnapshot(snapshot) =
-        resolution
+    if let novarocks_connector_api::connector::ConnectorTableResolution::HistoricalSnapshot(
+        snapshot,
+    ) = resolution
     {
         materialization.read_selector =
             novarocks_connector_types::ConnectorReadSelector::SnapshotId(snapshot);

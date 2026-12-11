@@ -708,7 +708,9 @@ struct FakeRowMutationProvider {
     catalog_handle: novarocks_connector_types::CatalogHandle,
 }
 
-impl novarocks_connector_api::connector::write_stack::ProviderWriteRuntime for FakeRowMutationProvider {
+impl novarocks_connector_api::connector::write_stack::ProviderWriteRuntime
+    for FakeRowMutationProvider
+{
     type CommitSession = FakeRowMutationCommit;
     type WriterHandle = FakeRowMutationWriter;
     type CommitFragment = FakeRowMutationFragment;
@@ -783,7 +785,9 @@ struct RowMutationSessionCalls {
 /// consumer that took a branch's identity from its position in this list
 /// would give every route the other branch's writer.
 struct FakeRowMutationControl {
-    adapter: novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<FakeRowMutationProvider>,
+    adapter: novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<
+        FakeRowMutationProvider,
+    >,
     binding_key: novarocks_connector_types::ConnectorProviderBindingKey,
     routed: bool,
     calls: Arc<Mutex<RowMutationSessionCalls>>,
@@ -814,7 +818,9 @@ const MOR_DATA_ORDINAL: u32 = 0;
 const MOR_DELETE_ORDINAL: u32 = 1;
 
 fn mor_branch(
-    adapter: &novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<FakeRowMutationProvider>,
+    adapter: &novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<
+        FakeRowMutationProvider,
+    >,
     ordinal: u32,
     routed: bool,
 ) -> Result<
@@ -822,7 +828,9 @@ fn mor_branch(
     novarocks_connector_types::ConnectorError,
 > {
     use novarocks_connector_api::connector::ConnectorRowMutationEffect;
-    use novarocks_connector_api::connector::write_stack::{ConnectorWriteRouteFacts, ConnectorWriteTargetPlan};
+    use novarocks_connector_api::connector::write_stack::{
+        ConnectorWriteRouteFacts, ConnectorWriteTargetPlan,
+    };
     use novarocks_connector_types::WriteTargetOrdinal;
 
     let (input, effects) = if ordinal == MOR_DATA_ORDINAL {
@@ -882,7 +890,9 @@ fn mor_branch(
     )?))
 }
 
-impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for FakeRowMutationControl {
+impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl
+    for FakeRowMutationControl
+{
     fn io_profile(
         &self,
     ) -> Result<
@@ -911,7 +921,9 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
                 dyn novarocks_connector_api::connector::write_stack::ConnectorWriteProductionProof,
             >,
         >,
-        _: Option<&novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact>,
+        _: Option<
+            &novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact,
+        >,
     ) -> Result<(), novarocks_connector_types::ConnectorError> {
         Ok(())
     }
@@ -956,7 +968,9 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
 
     fn finish_write_async<'a>(
         &'a self,
-        _request: novarocks_connector_api::connector::write_stack::ConnectorWriteFinishRequestRef<'a>,
+        _request: novarocks_connector_api::connector::write_stack::ConnectorWriteFinishRequestRef<
+            'a,
+        >,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -1000,7 +1014,7 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
                 > + Send
                 + 'a,
         >,
-    > {
+    >{
         Box::pin(async move {
             let outcome = async {
                 self.calls.lock().expect("recorded calls").finish += 1;
@@ -1025,7 +1039,9 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
 
     fn abort_write_async<'a>(
         &'a self,
-        request: novarocks_connector_api::connector::write_stack::ConnectorWriteSessionAbortRequest<'a>,
+        request: novarocks_connector_api::connector::write_stack::ConnectorWriteSessionAbortRequest<
+            'a,
+        >,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -1074,7 +1090,7 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
                 > + Send
                 + 'a,
         >,
-    > {
+    >{
         Box::pin(async move {
             let outcome = async { self.reconcile_write(request) }.await.map(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::from_outcome);
             if let Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, .. }) = &outcome {
@@ -1159,7 +1175,9 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
 
 struct FakeRowMutationEncoder;
 
-impl novarocks_connector_api::connector::ConnectorWriteHandleWireEncoder for FakeRowMutationEncoder {
+impl novarocks_connector_api::connector::ConnectorWriteHandleWireEncoder
+    for FakeRowMutationEncoder
+{
     fn owner(&self) -> &str {
         "fake"
     }
@@ -1179,10 +1197,14 @@ impl novarocks_connector_api::connector::ConnectorWriteHandleWireEncoder for Fak
 }
 
 struct FakeRowMutationDecoder {
-    adapter: novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<FakeRowMutationProvider>,
+    adapter: novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<
+        FakeRowMutationProvider,
+    >,
 }
 
-impl novarocks_connector_api::connector::ConnectorWriteFragmentWireDecoder for FakeRowMutationDecoder {
+impl novarocks_connector_api::connector::ConnectorWriteFragmentWireDecoder
+    for FakeRowMutationDecoder
+{
     fn owner(&self) -> &str {
         "fake"
     }
@@ -1310,9 +1332,15 @@ fn a_row_mutation_session_routes_each_branch_to_its_own_write_target_ordinal() {
         );
     }
     let data_effects = routed[0].1.accepted_effects();
-    assert!(data_effects.contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert));
+    assert!(
+        data_effects
+            .contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert)
+    );
     let delete_effects = routed[1].1.accepted_effects();
-    assert!(delete_effects.contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete));
+    assert!(
+        delete_effects
+            .contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete)
+    );
 }
 
 /// A branch that reached the router without routing facts would leave SQL

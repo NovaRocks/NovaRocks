@@ -22,11 +22,16 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
+use novarocks_connector_api::connector::{
+    ConnectorOriginalResultScopeCheck, ConnectorStopOwner, OriginalResultCheckError,
+    ProviderMetadataCpuInput,
+};
+use novarocks_connector_types::{
+    ConnectorInstanceId, ConnectorMaintenanceDuration, ConnectorProviderId,
+};
 use novarocks_failure_types::connector_reason::{
     ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
 };
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorMaintenanceDuration, ConnectorProviderId};
-use novarocks_connector_api::connector::{ConnectorOriginalResultScopeCheck, ConnectorStopOwner, OriginalResultCheckError, ProviderMetadataCpuInput};
 
 use super::*;
 use crate::catalog_config::parse_catalog_configuration;

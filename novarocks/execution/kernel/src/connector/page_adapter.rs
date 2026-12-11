@@ -37,8 +37,8 @@
 
 use std::sync::Arc;
 
-use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::read_stack::SourcePage;
+use novarocks_connector_types::ConnectorError;
 
 use crate::exec::chunk::{ArrayNormalizationStep, Chunk, ChunkSchemaRef};
 use crate::exec::pipeline::operator::{
@@ -329,10 +329,13 @@ fn convert_page(
     let has_source = !custody.source_holds.is_empty() && !chunk.columns().is_empty();
     if has_source {
         if let Some(owner) = owner {
-            let layout = novarocks_scalar_types::owned_resources::layout::arc_layout(
-                std::alloc::Layout::new::<Vec<novarocks_connector_api::connector::SharedSourceHold>>(),
-            )
-            .map_err(ConstructionFailure::from)?;
+            let layout =
+                novarocks_scalar_types::owned_resources::layout::arc_layout(
+                    std::alloc::Layout::new::<
+                        Vec<novarocks_connector_api::connector::SharedSourceHold>,
+                    >(),
+                )
+                .map_err(ConstructionFailure::from)?;
             owner.request(layout)?;
         }
         chunk

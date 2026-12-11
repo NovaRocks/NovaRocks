@@ -26,11 +26,12 @@
 use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 
-#[cfg(test)]
-use novarocks_connector_types::ConnectorWriteOperationId;
 use novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan;
+use novarocks_connector_api::connector::{
+    ConnectorDistributedRewritePlan, ConnectorDistributedRewriteReceipt, ConnectorRequestContext,
+    ConnectorWriteCohortId, ConnectorWriteReceipt, SharedConnectorDistributedRewrite,
+};
 use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_connector_api::connector::{ConnectorDistributedRewritePlan, ConnectorDistributedRewriteReceipt, ConnectorRequestContext, ConnectorWriteCohortId, ConnectorWriteReceipt, SharedConnectorDistributedRewrite};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
@@ -188,7 +189,8 @@ impl ConnectorDistributedRewriteSession {
         plan: &ConnectorDistributedRewritePlan,
         table: &novarocks_connector_types::ConnectorTableIdentity,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest, String> {
+    ) -> Result<novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest, String>
+    {
         rewrite_begin_request_from_identity(plan, table, context)
     }
     pub fn plan(&self) -> &ConnectorDistributedRewritePlan {
@@ -416,8 +418,21 @@ mod tests {
 
     use arrow::datatypes::{DataType, Field, Schema};
     use bytes::Bytes;
-    use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBinding, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableHandle, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape, ProviderBindingEpoch};
-    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorDistributedRewrite, ConnectorDistributedRewriteCohortPlan, ConnectorDistributedRewritePlanSummary, ConnectorDistributedRewritePlanningRequest, ConnectorExecutionDistribution, ConnectorMetadata, ConnectorScanPlanning, ConnectorWriteBaseVersion, ConnectorWriteCohortId, ConnectorWriteControl, ConnectorWriteIntent, ConnectorWritePreparation};
+    use novarocks_connector_api::connector::{
+        ConnectorControlBinding, ConnectorDistributedRewrite,
+        ConnectorDistributedRewriteCohortPlan, ConnectorDistributedRewritePlanSummary,
+        ConnectorDistributedRewritePlanningRequest, ConnectorExecutionDistribution,
+        ConnectorMetadata, ConnectorScanPlanning, ConnectorWriteBaseVersion,
+        ConnectorWriteCohortId, ConnectorWriteControl, ConnectorWriteIntent,
+        ConnectorWritePreparation,
+    };
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion,
+        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBinding,
+        ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableHandle,
+        ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+        ProviderBindingEpoch,
+    };
 
     use super::*;
 
@@ -582,7 +597,8 @@ mod tests {
         fn list_tables(
             &self,
             _request: novarocks_connector_api::connector::ConnectorListTablesRequest,
-        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError> {
+        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError>
+        {
             unreachable!("rewrite session does not load metadata")
         }
         fn load_table(
@@ -646,7 +662,9 @@ mod tests {
             &self,
             _context: &ConnectorRequestContext,
         ) -> Result<ConnectorProviderBinding, ConnectorError> {
-            ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), 
+            ConnectorProviderBinding::try_new(
+                novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                    .expect("valid static provider identity"),
                 self.descriptor.instance_id.as_str(),
                 self.key.incarnation.to_bytes(),
                 "test",
@@ -776,7 +794,10 @@ mod tests {
             },
             Bytes::from_static(b"plan"),
             cohort_plans,
-            novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(key.clone(), Arc::new(())),
+            novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
+                key.clone(),
+                Arc::new(()),
+            ),
         )
         .unwrap();
         let rewrite = Arc::new(TestRewrite {
@@ -962,8 +983,7 @@ mod tests {
             .enumerate()
             .map(|(i, cohort)| {
                 (
-                    novarocks_connector_types::WriteTargetOrdinal::try_new(i as u32)
-                        .unwrap(),
+                    novarocks_connector_types::WriteTargetOrdinal::try_new(i as u32).unwrap(),
                     Some(cohort.group_digest()),
                 )
             })

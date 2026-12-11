@@ -20,10 +20,12 @@
 
 use super::{DataSizeProperty, ExtraPropertyWrite};
 use crate::iceberg::spec::{DataFileFormat, TableProperties};
-use novarocks_failure_types::{FailureFact, FailureProjection};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, DdlPropertyChange, DdlPropertyValue};
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_connector_types::ConnectorPropertyChange;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, DdlPropertyChange, DdlPropertyValue,
+};
+use novarocks_failure_types::{FailureFact, FailureProjection};
 use std::{error::Error, fmt, sync::Arc};
 
 /// Project only the finite raw-backed subset, without applying a mutation.

@@ -30,13 +30,13 @@ use crate::query_execution::maintenance::TableMaintenanceService;
 use crate::query_execution::package_freeze::CompiledPackageCarrier;
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_catalog::ConnectorControlHost;
+use novarocks_connector_api::connector::ConnectorControlRegistry;
+use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_query::api::WorkerTopologyService;
 use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
 use novarocks_query::sql::catalog::SessionCatalogPort;
 use novarocks_query::system_tables::SystemTableRegistry;
 use novarocks_query::view::ViewService;
-use novarocks_connector_api::connector::ConnectorControlRegistry;
-use novarocks_connector_api::connector::MvStorageObservationPort;
 
 /// Query compilation and distributed-query preparation dependencies.
 ///

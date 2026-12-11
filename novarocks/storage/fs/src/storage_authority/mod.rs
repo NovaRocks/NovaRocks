@@ -38,9 +38,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use novarocks_secret::SecretValue;
-use novarocks_connector_types::{CatalogCredentialPurpose, CatalogHandle, NodeLocalCredentialReference, StaticCredentialReference, StorageCredentialScopePrefix};
 use novarocks_connector_api::connector::CredentialRoutingContext;
+use novarocks_connector_types::{
+    CatalogCredentialPurpose, CatalogHandle, NodeLocalCredentialReference,
+    StaticCredentialReference, StorageCredentialScopePrefix,
+};
+use novarocks_secret::SecretValue;
 use tokio::sync::watch;
 
 use crate::{FileError, FileErrorKind, FileResult};

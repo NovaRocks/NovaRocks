@@ -92,7 +92,6 @@ impl std::fmt::Debug for VendedS3SeedGrantId {
     }
 }
 
-
 /// Process-local statement identity selected by the coordinator operation owner.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorCleanupOperationId(Uuid);

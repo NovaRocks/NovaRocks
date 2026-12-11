@@ -15,11 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use crate::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId,
+    ProviderBindingEpoch,
+};
 use arrow_schema::DataType;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
-use crate::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId, ProviderBindingEpoch};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 /// Maximum size of one provider-owned data-version, evidence-revision, plan,
 /// result, or receipt payload. The values may cross a durable FE boundary but

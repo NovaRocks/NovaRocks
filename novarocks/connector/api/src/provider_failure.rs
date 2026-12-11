@@ -16,24 +16,29 @@
 // under the License.
 
 //! Projection of this crate's frozen Connector contract failures.
-use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, FailureReason, domain};
+use novarocks_failure_types::{
+    FailureClass, FailureFact, FailureProjection, FailureReason, domain,
+};
 use std::num::NonZeroU16;
 
 #[repr(u16)]
 enum ContractReason {
-    ProviderDuplicateManifest = 140,
-    ProviderEmptyManifestEntry = 141,
-    ProviderDuplicateDefinition = 142,
-    ProviderMissingDefinition = 143,
-    ProviderUnexpectedDefinition = 144,
-    ProviderCapabilityMismatch = 145,
-    ProviderMissingProvider = 146,
-    ProviderReadUnavailable = 147,
-    ProviderWriteUnavailable = 148,
+    DuplicateManifest = 140,
+    EmptyManifestEntry = 141,
+    DuplicateDefinition = 142,
+    MissingDefinition = 143,
+    UnexpectedDefinition = 144,
+    CapabilityMismatch = 145,
+    MissingProvider = 146,
+    ReadUnavailable = 147,
+    WriteUnavailable = 148,
 }
 
 fn fact(reason: ContractReason, class: FailureClass) -> FailureFact {
-    FailureFact::new(class, FailureReason::new(domain::CONNECTOR, NonZeroU16::new(reason as u16).unwrap()))
+    FailureFact::new(
+        class,
+        FailureReason::new(domain::CONNECTOR, NonZeroU16::new(reason as u16).unwrap()),
+    )
 }
 
 impl FailureProjection for crate::PureProviderCatalogError {
@@ -41,42 +46,34 @@ impl FailureProjection for crate::PureProviderCatalogError {
         use crate::PureProviderCatalogError as E;
         match self {
             E::Control(source) => source.failure_fact(),
-            E::DuplicateManifest(_) => fact(
-                ContractReason::ProviderDuplicateManifest,
-                FailureClass::Invariant,
-            ),
-            E::EmptyManifestEntry(_) => fact(
-                ContractReason::ProviderEmptyManifestEntry,
-                FailureClass::Invariant,
-            ),
-            E::DuplicateDefinition(_) => fact(
-                ContractReason::ProviderDuplicateDefinition,
-                FailureClass::Invariant,
-            ),
-            E::MissingDefinition(_) => fact(
-                ContractReason::ProviderMissingDefinition,
-                FailureClass::Invariant,
-            ),
+            E::DuplicateManifest(_) => {
+                fact(ContractReason::DuplicateManifest, FailureClass::Invariant)
+            }
+            E::EmptyManifestEntry(_) => {
+                fact(ContractReason::EmptyManifestEntry, FailureClass::Invariant)
+            }
+            E::DuplicateDefinition(_) => {
+                fact(ContractReason::DuplicateDefinition, FailureClass::Invariant)
+            }
+            E::MissingDefinition(_) => {
+                fact(ContractReason::MissingDefinition, FailureClass::Invariant)
+            }
             E::UnexpectedDefinition(_) => fact(
-                ContractReason::ProviderUnexpectedDefinition,
+                ContractReason::UnexpectedDefinition,
                 FailureClass::Invariant,
             ),
-            E::CapabilityMismatch(_) => fact(
-                ContractReason::ProviderCapabilityMismatch,
-                FailureClass::Invariant,
-            ),
-            E::MissingProvider(_) => fact(
-                ContractReason::ProviderMissingProvider,
-                FailureClass::Dependency,
-            ),
-            E::ReadUnavailable(_) => fact(
-                ContractReason::ProviderReadUnavailable,
-                FailureClass::Unsupported,
-            ),
-            E::WriteUnavailable(_) | E::WriteLayoutUnavailable(_) => fact(
-                ContractReason::ProviderWriteUnavailable,
-                FailureClass::Unsupported,
-            ),
+            E::CapabilityMismatch(_) => {
+                fact(ContractReason::CapabilityMismatch, FailureClass::Invariant)
+            }
+            E::MissingProvider(_) => {
+                fact(ContractReason::MissingProvider, FailureClass::Dependency)
+            }
+            E::ReadUnavailable(_) => {
+                fact(ContractReason::ReadUnavailable, FailureClass::Unsupported)
+            }
+            E::WriteUnavailable(_) | E::WriteLayoutUnavailable(_) => {
+                fact(ContractReason::WriteUnavailable, FailureClass::Unsupported)
+            }
         }
     }
 }
@@ -160,7 +157,9 @@ mod pure_provider_projection_tests {
             );
         }
         let original = novarocks_scalar_types::CompileControlError::Cancelled;
-        let error = novarocks_connector_types::PureProviderCompileError::<Infallible>::Control(original.clone());
+        let error = novarocks_connector_types::PureProviderCompileError::<Infallible>::Control(
+            original.clone(),
+        );
         assert_eq!(error.failure_fact(), original.failure_fact());
         assert_eq!(error.source().unwrap().downcast_ref(), Some(&original));
     }

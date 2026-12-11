@@ -20,6 +20,7 @@ use crate::exec::chunk::{ChunkSchema, RootArrayStorageLimits, borrowed_root_chun
 use crate::runtime::task::io::{
     ResultWriteCredit, RootInputAdmission, RootInputAuthority, RootResultWriteSpec,
 };
+use novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_local_program::arrow_metadata_owner::{
@@ -28,7 +29,6 @@ use novarocks_local_program::arrow_metadata_owner::{
 use novarocks_result_types::{
     FrozenRootOutput, InternalResultDomain, RootOutputContract, RootProfileId,
 };
-use novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
 
 fn with_context<T>(
     state: &RuntimeState,
@@ -798,6 +798,16 @@ fn sql_authored_statistics_materializer(
     artifact_count: i32,
     construction: &dyn InputConstructionFactory,
 ) -> (StatisticsMaterializerFactory, Chunk) {
+    use novarocks_connector_api::connector::{
+        StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+    };
+    use novarocks_connector_types::ConnectorReadBinding;
+    use novarocks_connector_types::StatisticsScanColumn;
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId, ConnectorReadRelationPayload,
+    };
     use novarocks_functions::{ConstantValidation, EngineFunctionCatalogBuilder};
     use novarocks_local_compiler::compile_fragment;
     use novarocks_local_program::ProgramNodeKind;
@@ -810,10 +820,6 @@ fn sql_authored_statistics_materializer(
     };
     use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
     use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload};
-    use novarocks_connector_types::{StatisticsScanColumn};
-    use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
-    use novarocks_connector_types::ConnectorReadBinding;
     use novarocks_sql::{
         binding::SqlTableBindingAllocator,
         compiler::{

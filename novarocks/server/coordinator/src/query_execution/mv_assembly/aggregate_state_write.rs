@@ -43,6 +43,21 @@ use crate::mv::domain::{
     },
 };
 use crate::query_execution::write_session::{ConnectorWriteSession, WriteBeginReceiving};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorManagedPublicationShape, ConnectorWriteBeginRequest, ConnectorWriteSessionFlavor,
+};
+use novarocks_connector_api::connector::{
+    AGGREGATE_STATE_DOCUMENT_OWNER, ConnectorDocumentManagementAdmissionRequest,
+    ConnectorDocumentManagementOperation, ConnectorDocumentPublicationDeclaration,
+    ConnectorManagedPublicationEmptyInputDisposition, ConnectorManagedPublicationTechnique,
+    ConnectorRequestContext, ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest,
+    ConnectorWriteIntent, ConnectorWriteTargetRef, DocumentIdentity, KeyedPublication,
+    KeyedPublicationIntent,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorTableObjectId,
+    ConnectorWriteFieldRequest, LakePublicationId,
+};
 use novarocks_mv::{
     aggregate_refresh::AggregateStateWrite,
     persistence::aggregate_state::{
@@ -53,11 +68,6 @@ use novarocks_mv::{
         MvRefreshPublicationBase, MvRefreshPublicationIntent, MvRefreshPublicationTechnique,
     },
 };
-use novarocks_connector_api::connector::write_stack::{
-    ConnectorManagedPublicationShape, ConnectorWriteBeginRequest, ConnectorWriteSessionFlavor,
-};
-use novarocks_connector_api::connector::{AGGREGATE_STATE_DOCUMENT_OWNER, ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorDocumentPublicationDeclaration, ConnectorManagedPublicationEmptyInputDisposition, ConnectorManagedPublicationTechnique, ConnectorRequestContext, ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent, ConnectorWriteTargetRef, DocumentIdentity, KeyedPublication, KeyedPublicationIntent};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorTableObjectId, ConnectorWriteFieldRequest, LakePublicationId};
 use novarocks_sql::planning::mv::first_refresh::{SqlMvFirstRefreshArtifact, SqlMvSnapshotPin};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -70,8 +80,10 @@ pub(crate) async fn capture_private_aggregate_state_input(
     context: &ConnectorRequestContext,
 ) -> Result<Arc<CapturedRefreshSources>, PreparationError> {
     use novarocks_catalog_types::naming::TableIdentity;
+    use novarocks_connector_api::connector::read_stack::{
+        ConnectorReadChangeWindow, ConnectorReadSourcePreparationRequest, SchemaTableName,
+    };
     use novarocks_connector_types::ConnectorReadSelector;
-    use novarocks_connector_api::connector::read_stack::{ConnectorReadChangeWindow, ConnectorReadSourcePreparationRequest, SchemaTableName};
 
     let state = plan
         .state_target

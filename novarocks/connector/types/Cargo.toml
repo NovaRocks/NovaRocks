@@ -22,9 +22,6 @@ arrow-schema.workspace = true
 bytes.workspace = true
 novarocks-scalar-types.workspace = true
 
-[dev-dependencies]
-serde_json.workspace = true
-
 [package.metadata.novarocks.test]
 runtime-inputs = []
 env-inputs = []

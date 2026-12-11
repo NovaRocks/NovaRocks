@@ -32,8 +32,8 @@ pub enum MvDocumentError {
 
 impl MvDocumentError {
     pub fn is_publication_damage(&self) -> bool {
-        use novarocks_connector_types::ConnectorErrorKind;
         use novarocks_connector_api::connector::KeyedDocumentReadError;
+        use novarocks_connector_types::ConnectorErrorKind;
         match self {
             Self::KeyedStorage(KeyedDocumentReadError::Invalid(error)) | Self::Connector(error) => {
                 error.kind() == ConnectorErrorKind::CorruptData

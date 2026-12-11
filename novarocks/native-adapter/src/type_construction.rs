@@ -26,6 +26,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use novarocks_connector_api::connector::ConnectorStopView;
 use novarocks_execution::runtime::mem_tracker::MemTracker;
 #[cfg(test)]
 use novarocks_plan_codec::host_projection_v2::AdmissionRefusal;
@@ -34,7 +35,6 @@ use novarocks_scalar_types::{
     ValueTypeStorageLifetime,
     owned_resources::layout::{LayoutResourceError, arc_layout},
 };
-use novarocks_connector_api::connector::ConnectorStopView;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypeConstructionError {
@@ -599,8 +599,8 @@ impl PureCompileControl for TypeConstruction<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_scalar_types::{ValueKind, ValueTypeRef};
     use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_scalar_types::{ValueKind, ValueTypeRef};
 
     #[test]
     fn observation_only_type_creation_does_not_hold_a_tracker_reservation() {

@@ -377,6 +377,9 @@ async fn set_whole_cpu_business_failure_is_atomic_and_resource_source_is_not_pro
 
 #[tokio::test(flavor = "current_thread")]
 async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch,
+    };
     use novarocks_mv::session_properties::{
         INCREMENTAL_REFRESH_ENABLED, incremental_refresh_enabled_declaration,
     };
@@ -384,7 +387,6 @@ async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
         CatalogPropertyDeclarationFactory, CatalogPropertyIdentity, CatalogPropertyMetadata,
         PropertyDeclaration, SessionPropertyError,
     };
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch};
 
     struct IcebergDeclarations(ConnectorProviderId);
     impl CatalogPropertyDeclarationFactory for IcebergDeclarations {
@@ -686,11 +688,11 @@ async fn trino_system_set_and_reset_do_not_consult_the_catalog() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
     use novarocks_query::session_error::QueryServiceErrorKind;
     use novarocks_query::sql::catalog::{SessionCatalogPort, SessionCatalogService};
     use novarocks_query::sql::trino_admission::UseAdmitError;
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
 
     #[derive(Default)]
     struct NamespaceCatalog(Mutex<Vec<String>>);

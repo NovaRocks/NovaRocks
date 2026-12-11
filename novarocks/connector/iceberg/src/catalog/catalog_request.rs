@@ -198,7 +198,9 @@ impl FrozenCatalogPublication {
         &self,
         exists: bool,
     ) -> super::publication_dispatch::PreparationResult<bool> {
-        use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
+        use novarocks_connector_api::connector::{
+            ConnectorMutationFailure, ConnectorMutationFailureKind,
+        };
         let satisfied = match self.operation {
             CatalogOperation::CreateNamespace => exists,
             CatalogOperation::DropNamespace => !exists,

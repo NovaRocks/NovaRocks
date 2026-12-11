@@ -25,8 +25,11 @@ use std::sync::Arc;
 
 use crate::SlotId;
 use arrow_schema::{DataType, FieldRef};
-use novarocks_connector_types::{ConnectorEnvelopeHeader, ConnectorMutationContributionGroupId, ConnectorRowMutationEffect, WriteTargetOrdinal};
 use novarocks_connector_api::ConnectorReadProgramRecipe;
+use novarocks_connector_types::{
+    ConnectorEnvelopeHeader, ConnectorMutationContributionGroupId, ConnectorRowMutationEffect,
+    WriteTargetOrdinal,
+};
 use novarocks_functions::ResolvedAggregateSignature;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,

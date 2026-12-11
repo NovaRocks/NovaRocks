@@ -29,8 +29,13 @@ use crate::commit::model::{
     OperationToken, RequestShape,
 };
 use crate::iceberg::{NamespaceIdent, TableIdent, TableRequirement, TableUpdate};
-use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorMutationFailureKind as Kind, ConnectorRequestContext, ConnectorStopOwner, ExternalMutationEffect, ExternalMutationFinalization};
+use novarocks_connector_api::connector::{
+    ConnectorMutationFailureKind as Kind, ConnectorRequestContext, ConnectorStopOwner,
+    ExternalMutationEffect, ExternalMutationFinalization,
+};
+use novarocks_connector_types::{
+    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;

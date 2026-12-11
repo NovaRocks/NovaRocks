@@ -22,10 +22,16 @@ mod existing_obligation;
 pub(crate) use existing_obligation::ExistingMetadataObligation;
 
 use futures::task::AtomicWaker;
+use novarocks_connector_api::connector::{
+    ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoProgressSource,
+    ConnectorIoRequest, ConnectorIoRequestSource, ConnectorMetadataBacking,
+    ConnectorMetadataMaintenanceIoProfile, ConnectorOriginalResultScope,
+    ConnectorOwnedMetadataInventory, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
+    OriginalResultCheckClass, OriginalResultCheckError,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_resource_api::SharedDependency;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoProgressSource, ConnectorIoRequest, ConnectorIoRequestSource, ConnectorMetadataBacking, ConnectorMetadataMaintenanceIoProfile, ConnectorOriginalResultScope, ConnectorOwnedMetadataInventory, ConnectorPayloadRetentionGuard, ConnectorRequestContext, OriginalResultCheckClass, OriginalResultCheckError};
 use novarocks_workload_control::joint_admission::{
     AsyncActionAdmission, AsyncActionGrant, AsyncActionSource, JointLane, JointProposalSlotWait,
     JointTryBegin, RetainedPayloadAlias, RetainedPayloadGrant, RootDomainBinding,
@@ -750,9 +756,7 @@ impl MetadataIoAdmission {
         let alias = payload.retain_alias().map_err(|cause| match cause {
             novarocks_resource_api::RetentionPinError::Released => WorkError::Released,
             novarocks_resource_api::RetentionPinError::Conflict => WorkError::Conflict,
-            novarocks_resource_api::RetentionPinError::Overflow => {
-                WorkError::ArithmeticOverflow
-            }
+            novarocks_resource_api::RetentionPinError::Overflow => WorkError::ArithmeticOverflow,
         })?;
         target.set(alias).map_err(|_| WorkError::Conflict)
     }
@@ -2643,10 +2647,10 @@ mod original_governor_tests {
 
     #[test]
     fn metadata_obligation_token_requires_the_same_positive_source_and_preserves_its_control() {
-        use novarocks_failure_types::FailureProjection;
         use novarocks_connector_api::connector::{
             ConnectorOperationControl, ConnectorRequestContext, ConnectorStopOwner,
         };
+        use novarocks_failure_types::FailureProjection;
         let (control, mut driver, root) = original_governor();
         let source = MetadataIoAdmission::for_original_source(
             &root.owner,

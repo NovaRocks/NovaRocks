@@ -19,11 +19,11 @@ use super::{Batches, CoordinatorSystemTableProvider, SystemTableBinding};
 use crate::system_tables::metadata_type::{JdbcColumnType, MetadataTypeName};
 use crate::system_tables::source::SystemValueRef as V;
 use novarocks_catalog_types::naming::{DEFAULT_CATALOG, INFORMATION_SCHEMA, SYSTEM_CATALOG};
-use novarocks_query::system_tables::{SystemTableError, SystemTableRequest};
 use novarocks_connector_api::connector::{
     DiscoveredColumn, DiscoveryColumnProjection, DiscoveryProjection, DiscoveryRelationKind,
     DiscoveryViewDomainUnavailable,
 };
+use novarocks_query::system_tables::{SystemTableError, SystemTableRequest};
 use novarocks_sql::system_table::SystemTableKeyValues;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -420,9 +420,11 @@ impl CoordinatorSystemTableProvider {
         table: DiscoveryTable,
         jdbc: bool,
     ) -> Result<(), SystemTableError> {
+        use novarocks_connector_api::connector::{
+            is_aggregate_state_table_name, is_mv_storage_table_name,
+        };
         use novarocks_connector_types::ConnectorErrorKind;
         use novarocks_connector_types::ConnectorObjectKind;
-        use novarocks_connector_api::connector::{is_aggregate_state_table_name, is_mv_storage_table_name};
 
         let views = match self
             .source

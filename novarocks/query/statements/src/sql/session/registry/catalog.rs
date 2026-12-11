@@ -17,8 +17,8 @@
 
 //! Catalog declarations describe the original admitted instance, not a provider-wide default.
 use super::*;
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey};
 use novarocks_connector_api::connector::ConnectorSessionDefaults;
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey};
 use uuid::Uuid;
 
 /// A neutral projection of CatalogConfigurationObservation. This is metadata, not a

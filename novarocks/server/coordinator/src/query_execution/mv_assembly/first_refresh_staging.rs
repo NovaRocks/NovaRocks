@@ -292,9 +292,11 @@ mod tests {
     use super::*;
     use crate::mv::domain::test_admission::KeyedProjectionFixture as ProjectionFixture;
     use bytes::Bytes;
+    use novarocks_connector_types::{
+        ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId,
+    };
     use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
     use novarocks_mv::product::MvTarget;
-    use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId};
 
     fn projection() -> StoredKeyedMvProjection {
         StoredKeyedMvProjection {

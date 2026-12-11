@@ -15,13 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::{ConnectorReadRelationRecipeError};
 use crate::ConnectorReadRelationRecipe;
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorReadRelationRecipeDraft, FrozenConnectorRead,
     PureProviderCompileError,
 };
-use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+};
 use std::{error::Error, fmt};
 
 /// The exact installed pure provider definition validates private facts against
@@ -116,7 +117,8 @@ impl ConnectorReadProgramRecipe {
                     )));
                 }
             }
-            let canonical = frozen.with_canonical_private_recipe(canonical)
+            let canonical = frozen
+                .with_canonical_private_recipe(canonical)
                 .map_err(ConnectorReadProgramCompileError::Contract)?;
             work.step()
                 .map_err(ConnectorReadProgramCompileError::Control)?;
@@ -135,11 +137,11 @@ fn invalid(message: impl Into<String>) -> ConnectorError {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    use bytes::Bytes;
     use novarocks_connector_types::*;
     use novarocks_scalar_types::ValueLogicalType;
-    use super::*;
-    use crate::*;
-    use bytes::Bytes;
     use std::sync::Arc;
     struct Control(bool);
     impl PureCompileControl for Control {
@@ -256,7 +258,9 @@ mod tests {
         )
         .unwrap();
         let public = ConnectorReadPublicFacts::try_new(
-            novarocks_connector_types::testkit::public().source().clone(),
+            novarocks_connector_types::testkit::public()
+                .source()
+                .clone(),
             None,
             arrow_schema::Schema::new(
                 (0..count)
@@ -327,7 +331,8 @@ mod tests {
             }
         }
         let frozen =
-            FrozenConnectorRead::try_new(scan(), novarocks_connector_types::testkit::public()).unwrap();
+            FrozenConnectorRead::try_new(scan(), novarocks_connector_types::testkit::public())
+                .unwrap();
         assert!(
             matches!(ConnectorReadProgramRecipe::try_compile_with_provider(&frozen, &Expanding, &Control(false)),
             Err(ConnectorReadProgramCompileError::Contract(error)) if error.kind() == ConnectorErrorKind::ResourceExhausted)
@@ -360,7 +365,8 @@ mod tests {
     #[test]
     fn complete_provider_compile_preserves_public_facts_and_refuses_header_drift() {
         let frozen =
-            FrozenConnectorRead::try_new(scan(), novarocks_connector_types::testkit::public()).unwrap();
+            FrozenConnectorRead::try_new(scan(), novarocks_connector_types::testkit::public())
+                .unwrap();
         let recipe = ConnectorReadProgramRecipe::try_compile_with_provider(
             &frozen,
             &Compiler(false),
@@ -432,7 +438,8 @@ mod tests {
             }
         }
         let frozen =
-            FrozenConnectorRead::try_new(scan(), novarocks_connector_types::testkit::public()).unwrap();
+            FrozenConnectorRead::try_new(scan(), novarocks_connector_types::testkit::public())
+                .unwrap();
         for provider in [true, false] {
             let run = |control: &Tail| {
                 if provider {
@@ -528,7 +535,8 @@ mod tests {
             }
         }
         let frozen =
-            FrozenConnectorRead::try_new(scan(), novarocks_connector_types::testkit::public()).unwrap();
+            FrozenConnectorRead::try_new(scan(), novarocks_connector_types::testkit::public())
+                .unwrap();
         let count = Count(std::sync::Mutex::new(0));
         let error =
             ConnectorReadProgramRecipe::try_compile_with_provider(&frozen, &Interrupted, &count)

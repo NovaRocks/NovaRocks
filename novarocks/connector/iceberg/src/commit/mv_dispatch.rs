@@ -34,7 +34,10 @@ use crate::iceberg::{
     Error, ErrorKind, Result, TableUpdate,
     spec::{Operation, Snapshot, TableMetadata},
 };
-use novarocks_connector_api::connector::{ConnectorMarkerKey, KeyedDispatchDeleteStage, KeyedDispatchRecord, KeyedSnapshotDispatch, UnknownCommitEvidence, UnknownCommitIdentity};
+use novarocks_connector_api::connector::{
+    ConnectorMarkerKey, KeyedDispatchDeleteStage, KeyedDispatchRecord, KeyedSnapshotDispatch,
+    UnknownCommitEvidence, UnknownCommitIdentity,
+};
 use novarocks_connector_types::ConnectorTableObjectId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

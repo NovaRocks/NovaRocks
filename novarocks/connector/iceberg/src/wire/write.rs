@@ -27,8 +27,10 @@ use std::collections::BTreeSet;
 use std::mem::size_of;
 
 use novarocks_connector_api::connector::write_stack::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
-use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLimits, ConnectorFieldPath};
 use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorPayloadRetentionGuard};
+use novarocks_connector_types::{
+    ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLimits, ConnectorFieldPath,
+};
 use prost::Message;
 
 use super::dto;
@@ -1739,8 +1741,11 @@ mod compile_control_tests {
     use super::*;
     use std::sync::Mutex;
 
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+    };
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId};
     use parquet::basic::Compression;
 
     use crate::commit::report::IcebergColumnStats;

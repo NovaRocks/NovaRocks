@@ -19,7 +19,6 @@ use novarocks_connector_api::connector::write_stack::ConnectorWriteFinishRequest
 use novarocks_connector_api::connector::{ConnectorWriteReceipt, ExternalMutationOutcome};
 use std::sync::Arc;
 
-use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
 use novarocks_connector_api::connector::ConnectorControlWriteBinding;
 use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
@@ -31,10 +30,22 @@ use novarocks_connector_api::connector::write_stack::{
     ConnectorWriterHandle, MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES, ProviderWriteRuntime,
     WriteRuntimeAdapter, WriteStatisticsArtifact, validate_write_fragment_targets,
 };
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, StorageAccessDomainId, StorageCredentialScopePrefix};
-use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, ConnectorWriteControl as LegacyWriteControl, ConnectorWriteFragmentWireDecoder, ConnectorWriteHandleWireEncoder, CredentialLeaseId, ResolvedVendedS3Access, StatisticsArtifactDraft, StorageAccessRequest};
-use novarocks_connector_types::{StatisticsScanColumn};
-use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
+use novarocks_connector_api::connector::{
+    ConnectorPayloadRetentionGuard, ConnectorWriteControl as LegacyWriteControl,
+    ConnectorWriteFragmentWireDecoder, ConnectorWriteHandleWireEncoder, CredentialLeaseId,
+    ResolvedVendedS3Access, StatisticsArtifactDraft, StorageAccessRequest,
+};
+use novarocks_connector_api::connector::{
+    StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+};
+use novarocks_connector_types::StatisticsScanColumn;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderBindingKey, ConnectorProviderId, StorageAccessDomainId,
+    StorageCredentialScopePrefix,
+};
+use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
 
 use super::*;
 
@@ -176,8 +187,11 @@ pub(crate) struct Recorded {
         Option<novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction>,
     pub(crate) abort_received_fragments: Option<usize>,
     pub(crate) received_query_registrations: Vec<RecordedQueryRegistration>,
-    pub(crate) received_rewritten_targets:
-        Vec<Option<novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact>>,
+    pub(crate) received_rewritten_targets: Vec<
+        Option<
+            novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact,
+        >,
+    >,
     pub(crate) query_registration_failure: Option<ConnectorError>,
     pub(crate) panic_query_registration: bool,
     pub(crate) fragment_arrivals: usize,
@@ -187,7 +201,8 @@ pub(crate) struct Recorded {
     pub(crate) reconcile: usize,
     pub(crate) statistics: Vec<WriteStatisticsArtifact>,
     pub(crate) publication: Option<ConnectorWriteFinishPublication>,
-    row_change: Option<Option<novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange>>,
+    row_change:
+        Option<Option<novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange>>,
     row_change_queries: usize,
     row_change_session: Option<std::sync::Weak<ConnectorWriteSession>>,
     row_change_failure: Option<ConnectorError>,
@@ -408,7 +423,9 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
 
     fn finish_write_async<'a>(
         &'a self,
-        request: novarocks_connector_api::connector::write_stack::ConnectorWriteFinishRequestRef<'a>,
+        request: novarocks_connector_api::connector::write_stack::ConnectorWriteFinishRequestRef<
+            'a,
+        >,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -451,7 +468,7 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
                 > + Send
                 + 'a,
         >,
-    > {
+    >{
         Box::pin(FakeFinishFuture {
             original: Box::pin(async move {
                 let outcome = self.record_finish(
@@ -469,7 +486,9 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
 
     fn abort_write_async<'a>(
         &'a self,
-        request: novarocks_connector_api::connector::write_stack::ConnectorWriteSessionAbortRequest<'a>,
+        request: novarocks_connector_api::connector::write_stack::ConnectorWriteSessionAbortRequest<
+            'a,
+        >,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -521,7 +540,7 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
                 > + Send
                 + 'a,
         >,
-    > {
+    >{
         Box::pin(async move {
             let outcome = self.reconcile_write(request);
             self.finish_actual_needed_fixture(outcome, receiving).await
@@ -530,8 +549,10 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
 
     fn io_profile(
         &self,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
+        ConnectorError,
+    > {
         novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile::try_new(
             std::num::NonZeroUsize::new(1).unwrap(),
             std::num::NonZeroU64::new(1024).unwrap(),
@@ -542,8 +563,10 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
     fn cleanup_responsibility(
         &self,
         commit: &novarocks_connector_api::connector::write_stack::ConnectorWriteCommitSession,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility,
+        ConnectorError,
+    > {
         self.adapter.commit_session(commit)?;
         let recorded = self.recorded.lock().unwrap();
         if recorded.enforce_cleanup_responsibility
@@ -1223,7 +1246,8 @@ fn begin_request() -> ConnectorWriteBeginRequest {
             ],
         },
         base: None,
-        flavor: novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::Ordinary,
+        flavor:
+            novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::Ordinary,
         context: request_context(),
     }
 }
@@ -1265,14 +1289,14 @@ fn application_document_publication_for(
     ConnectorDocumentPublicationDeclaration,
     KeyedPublicationIntent,
 ) {
+    use novarocks_connector_api::connector::mv_storage_table_name;
+    use novarocks_connector_types::ConnectorMutationOperationId;
     use novarocks_mv::{
         persistence::{
             keyed_documents::keyed_publication_document_set, test_support::KeyedProjectionFixture,
         },
         product::MvTarget,
     };
-    use novarocks_connector_types::ConnectorMutationOperationId;
-    use novarocks_connector_api::connector::mv_storage_table_name;
 
     let instance_id = catalog_handle().catalog_name().clone();
     let incarnation = novarocks_connector_types::ProviderBindingEpoch::from_bytes([8; 16]);
@@ -2362,8 +2386,10 @@ fn application_document_pending_bind_rejects_a_mismatched_intent_without_finishi
 
 #[test]
 fn session_encoding_and_sealing_retain_the_original_codec_cause() {
+    use novarocks_connector_types::{
+        ConnectorCodecError, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath,
+    };
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-    use novarocks_connector_types::{ConnectorCodecError, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath};
 
     struct RefusingEncoder(ConnectorCodecError);
     impl ConnectorWriteHandleWireEncoder for RefusingEncoder {

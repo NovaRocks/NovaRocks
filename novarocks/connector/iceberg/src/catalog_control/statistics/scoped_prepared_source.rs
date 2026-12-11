@@ -28,8 +28,15 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorReadSourcePreparationRequest, ConnectorReadSourceSelection,
     adapter::ProviderPreparedSourceRead,
 };
-use novarocks_connector_types::{CatalogHandle, ConnectorExactSemanticRevision, ConnectorProviderBindingKey, ConnectorTableObjectId};
-use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorOriginalResultScope, ConnectorProcessLocalPayload, ConnectorRequestContext, ConnectorRowMutationCurrent, ConnectorTableMetadata, ProviderMetadataCpuPort};
+use novarocks_connector_api::connector::{
+    ConnectorChangeWindowFacts, ConnectorOriginalResultScope, ConnectorProcessLocalPayload,
+    ConnectorRequestContext, ConnectorRowMutationCurrent, ConnectorTableMetadata,
+    ProviderMetadataCpuPort,
+};
+use novarocks_connector_types::{
+    CatalogHandle, ConnectorExactSemanticRevision, ConnectorProviderBindingKey,
+    ConnectorTableObjectId,
+};
 use std::{
     future::Future,
     pin::Pin,
@@ -420,7 +427,8 @@ impl Work {
                 namespace: Arc::from(self.request.name().schema_name()),
                 table: Arc::from(self.request.name().table_name()),
             },
-            resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
+            resolution:
+                novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
             context: self.context.clone(),
         };
         let to_metadata = crate::metadata::with_pure_schema_creation(&self.context, |creation| {
@@ -855,9 +863,14 @@ mod tests {
         FormatVersion, NestedField, Operation, PartitionSpec, PrimitiveType, Schema, Snapshot,
         SortOrder, Summary, TableMetadataBuilder, Type,
     };
+    use novarocks_connector_api::connector::{
+        ConnectorOriginalResultScopeCheck, OriginalResultCheckError, ProviderMetadataCpuInput,
+    };
+    use novarocks_connector_types::{
+        CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+        ProviderBindingEpoch,
+    };
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_connector_types::{CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
-    use novarocks_connector_api::connector::{ConnectorOriginalResultScopeCheck, OriginalResultCheckError, ProviderMetadataCpuInput};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -904,7 +917,9 @@ mod tests {
 
     #[test]
     fn typed_source_revision_checks_the_original_provider_object_and_numeric_endpoint() {
-        use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
+        use novarocks_connector_types::{
+            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+        };
         let descriptor = ConnectorInstanceDescriptor {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
             instance_id: ConnectorInstanceId::parse("source").unwrap(),
@@ -1080,7 +1095,8 @@ mod tests {
             .unwrap()
         };
         let name =
-            novarocks_connector_api::connector::read_stack::SchemaTableName::try_new("db", "t").unwrap();
+            novarocks_connector_api::connector::read_stack::SchemaTableName::try_new("db", "t")
+                .unwrap();
         let original_facts = observed
             .source_read_facts()
             .unwrap()
@@ -1118,7 +1134,9 @@ mod tests {
                     observed.table.clone(),
                     facts.clone(),
                     object.clone(),
-                    novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(from, 42),
+                    novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(
+                        from, 42,
+                    ),
                     revision(from),
                     revision(42),
                 ),

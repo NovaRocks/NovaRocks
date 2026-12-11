@@ -27,8 +27,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, TimeUnit};
+use novarocks_connector_types::{
+    Bound, ConnectorValue, ConnectorValueType, Constraint, Domain, MAX_CONNECTOR_VALUE_BYTES,
+    Range, TupleDomain, ValueSet,
+};
 use novarocks_scalar_types::{CompileCheckpoints, TemporalPrecision, TemporalType};
-use novarocks_connector_types::{Bound, ConnectorValue, ConnectorValueType, Constraint, Domain, MAX_CONNECTOR_VALUE_BYTES, Range, TupleDomain, ValueSet};
 
 use super::completion::{ProviderPredicateOccurrenceId, ProviderReadPredicateNeed};
 use crate::analysis::scalar_effects::ScalarEffectQuery;

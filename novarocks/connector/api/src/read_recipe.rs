@@ -16,14 +16,17 @@
 // under the License.
 
 use novarocks_connector_types::{
-    ConnectorCodecCategory, ConnectorCodecContractError, ConnectorEncodedPayload, ConnectorReadBinding,
-    ConnectorReadRecipeSplitDraft, ConnectorReadRelationRecipeDraft, ConnectorReadRelationRecipeError,
-    MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES,
+    ConnectorCodecCategory, ConnectorCodecContractError, ConnectorEncodedPayload,
+    ConnectorReadBinding, ConnectorReadRecipeSplitDraft, ConnectorReadRelationRecipeDraft,
+    ConnectorReadRelationRecipeError, MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES,
 };
 use std::{error::Error, fmt};
 
 fn owned_payload(payload: &ConnectorEncodedPayload) -> ConnectorEncodedPayload {
-    ConnectorEncodedPayload::new(payload.header().clone(), bytes::Bytes::copy_from_slice(payload.payload()))
+    ConnectorEncodedPayload::new(
+        payload.header().clone(),
+        bytes::Bytes::copy_from_slice(payload.payload()),
+    )
 }
 
 /// A dynamic split whose private payload was checked by the exact provider
@@ -193,8 +196,8 @@ impl AsRef<ConnectorReadRelationRecipeDraft> for ConnectorReadRelationRecipe {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_connector_types::*;
     use bytes::Bytes;
+    use novarocks_connector_types::*;
 
     use super::*;
     use novarocks_connector_types::{

@@ -34,8 +34,12 @@ use crate::commit::slot_change::{
 };
 use crate::commit::staging::{PreparedChange, Preparer, StagedView, StagingBase};
 use crate::document_storage::{keyed, observation};
+use novarocks_connector_api::connector::{
+    DocumentIdentity, KeyedDocumentObservationRequest, KeyedMarkerWrite, KeyedMutation,
+    KeyedMutationIntent, KeyedMvStorageReset, KeyedRetirement, KeyedSlotChange,
+    MV_RESULT_DOCUMENT_OWNER,
+};
 use novarocks_connector_types::ConnectorProviderBindingKey;
-use novarocks_connector_api::connector::{DocumentIdentity, KeyedDocumentObservationRequest, KeyedMarkerWrite, KeyedMutation, KeyedMutationIntent, KeyedMvStorageReset, KeyedRetirement, KeyedSlotChange, MV_RESULT_DOCUMENT_OWNER};
 use sha2::{Digest, Sha256};
 
 pub(super) fn catalog_operation(documents: &KeyedMutationIntent) -> CatalogOperation {

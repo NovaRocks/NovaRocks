@@ -688,7 +688,8 @@ pub fn run_compiled_write_layout_component_for_test(
     program: Arc<novarocks_local_program::LocalProgram>,
     evaluate: impl Fn(
         &arrow::record_batch::RecordBatch,
-    ) -> Result<arrow::array::Int64Array, novarocks_connector_types::ConnectorError>
+    )
+        -> Result<arrow::array::Int64Array, novarocks_connector_types::ConnectorError>
     + Send
     + Sync
     + 'static,

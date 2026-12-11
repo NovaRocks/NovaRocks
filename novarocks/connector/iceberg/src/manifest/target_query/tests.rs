@@ -304,9 +304,7 @@ impl novarocks_connector_api::connector::ConnectorResourceLedger for AccountedBy
         novarocks_connector_api::connector::ConnectorResourceCheckpoint,
         novarocks_connector_types::ConnectorError,
     > {
-        Ok(novarocks_connector_api::connector::ConnectorResourceCheckpoint::new(
-            0,
-        ))
+        Ok(novarocks_connector_api::connector::ConnectorResourceCheckpoint::new(0))
     }
 
     fn try_reserve(

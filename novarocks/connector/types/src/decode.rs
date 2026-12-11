@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::{error::Error, fmt, sync::Arc};
-use novarocks_scalar_types::CompileControlError;
 use crate::{ConnectorCodecContractError, ConnectorEncodedPayload};
+use novarocks_scalar_types::CompileControlError;
+use std::{error::Error, fmt, sync::Arc};
 
 /// A private type path carries its envelope root in addition to its logical nodes.
 pub const MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH: usize =
@@ -558,7 +558,6 @@ fn capacity(
     error
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -697,5 +696,4 @@ mod tests {
         assert!(diagnostic.upgrade().is_none());
         assert_eq!(displays.load(Ordering::SeqCst), 1);
     }
-
 }

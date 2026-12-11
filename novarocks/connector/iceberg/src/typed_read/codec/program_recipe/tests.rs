@@ -21,10 +21,18 @@ use std::{
 };
 
 use arrow::datatypes::{DataType, FieldRef, Schema as ArrowSchema};
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorErrorKind, ConnectorExpression, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding, ConnectorReadDistribution, ConnectorReadInputVersion, ConnectorReadMetadataKind, ConnectorReadProperties, ConnectorReadPublicFacts, ConnectorReadRelationKind, ConnectorReadRelationPayload, ConnectorReadStaticFacts, ConnectorValue, ConnectorValueType, FrozenConnectorScan, ScanColumnId, StaticScanAssignment, StaticScanDynamicFilter, TupleDomain, connector_type_for_value_type};
-use novarocks_connector_api::{ConnectorReadProgramCompileError, ConnectorReadProgramRecipe};
-use novarocks_scalar_types::{CompileControlError, FunctionValueType};
 use novarocks_connector_api::connector::read_stack::{ConnectorTableHandle as _, SchemaTableName};
+use novarocks_connector_api::{ConnectorReadProgramCompileError, ConnectorReadProgramRecipe};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorErrorKind,
+    ConnectorExpression, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorReadBinding, ConnectorReadDistribution, ConnectorReadInputVersion,
+    ConnectorReadMetadataKind, ConnectorReadProperties, ConnectorReadPublicFacts,
+    ConnectorReadRelationKind, ConnectorReadRelationPayload, ConnectorReadStaticFacts,
+    ConnectorValue, ConnectorValueType, FrozenConnectorScan, ScanColumnId, StaticScanAssignment,
+    StaticScanDynamicFilter, TupleDomain, connector_type_for_value_type,
+};
+use novarocks_scalar_types::{CompileControlError, FunctionValueType};
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 
 use super::super::program_fields::test_ingress::source_field as fixture_source_field;
@@ -1246,8 +1254,7 @@ fn complete_read_success_tail_and_ordinary_error_prefix_preserve_three_causes() 
 
 /// The read stage of `validate_fragment_providers`: one installed pure catalog
 /// carrying only the Iceberg read compiler.
-fn iceberg_catalog() -> novarocks_connector_api::PureProviderProgramCatalog<ConnectorCodecError>
-{
+fn iceberg_catalog() -> novarocks_connector_api::PureProviderProgramCatalog<ConnectorCodecError> {
     use novarocks_connector_api::{PureProviderManifestEntry, PureProviderProgramDefinition};
     let provider = ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap();
     novarocks_connector_api::PureProviderProgramCatalog::try_new(
@@ -1267,15 +1274,18 @@ fn iceberg_catalog() -> novarocks_connector_api::PureProviderProgramCatalog<Conn
 }
 
 fn fixture_creation<T>(
-    run: impl FnOnce(&mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>) -> T,
+    run: impl FnOnce(
+        &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    ) -> T,
 ) -> T {
     let mut request = |_: std::alloc::Layout| Ok(());
     let mut work = |_: usize| Ok(());
-    let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-        &mut request,
-        &mut work,
-    );
+    let mut creation =
+        novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+            &mut request,
+            &mut work,
+        );
     run(&mut creation)
 }
 fn fixture_public_read_schema(

@@ -28,10 +28,13 @@ use crate::commit::write_stack::test_support::{
 };
 use arrow::array::{BinaryArray, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_failure_types::{FailureClass, FailureProjection};
+use novarocks_connector_api::connector::{
+    ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceLedger,
+    ConnectorStopOwner,
+};
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
-use novarocks_connector_api::connector::{ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceLedger, ConnectorStopOwner};
+use novarocks_failure_types::{FailureClass, FailureProjection};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;

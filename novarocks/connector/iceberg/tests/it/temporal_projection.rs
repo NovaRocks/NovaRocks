@@ -16,6 +16,7 @@
 // under the License.
 
 use arrow::datatypes::{DataType, TimeUnit};
+use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_iceberg::iceberg::spec::{
     FormatVersion, NestedField, PartitionSpec, PrimitiveType, Schema, SortOrder,
     TableMetadataBuilder, Transform, Type,
@@ -27,7 +28,6 @@ use novarocks_iceberg::metadata_batch_reader::{
 use novarocks_scalar_types::{
     TemporalPrecision, TemporalType, ValueKind, ValueTypeStorageLifetime,
 };
-use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use std::{collections::HashMap, sync::Arc};
 
 #[test]

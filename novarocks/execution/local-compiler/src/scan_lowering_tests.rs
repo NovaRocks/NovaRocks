@@ -26,7 +26,9 @@ use super::*;
 use crate::test_units::{PureUnitFixture, compiled_root};
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
-use novarocks_connector_api::{ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramDefinition};
+use novarocks_connector_api::{
+    ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramDefinition,
+};
 use novarocks_connector_types::*;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::PureEngineFunctionCatalog;

@@ -19,11 +19,14 @@
 //!
 //! This owner never opens metadata, enumerates splits or acquires runtime access.
 
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_types::{
+    ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadInputVersion,
+    ConnectorReadProperties, ConnectorReadStaticFacts,
+};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
-use novarocks_connector_types::ConnectorError;
-use novarocks_connector_types::{ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadInputVersion, ConnectorReadProperties, ConnectorReadStaticFacts};
 use prost::Message;
 use sha2::{Digest, Sha256};
 
@@ -281,7 +284,9 @@ mod tests {
         IcebergSystemTableReferenceParams, IcebergSystemTableType, SystemTableScan,
         TableChangesFunctionHandle, TableChangesFunctionHandleParams,
     };
-    use novarocks_connector_api::connector::read_stack::{ConnectorTableHandle as _, SchemaTableName};
+    use novarocks_connector_api::connector::read_stack::{
+        ConnectorTableHandle as _, SchemaTableName,
+    };
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 

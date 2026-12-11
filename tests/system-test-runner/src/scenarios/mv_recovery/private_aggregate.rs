@@ -1475,9 +1475,7 @@ pub(in crate::scenarios) fn state_binding(storage: &Value) -> Result<(String, St
             .context("T binding field is missing")
     };
     let name = String::from_utf8(field(1)?.to_vec())?;
-    ensure!(novarocks_connector_api::connector::is_aggregate_state_table_name(
-        &name
-    ));
+    ensure!(novarocks_connector_api::connector::is_aggregate_state_table_name(&name));
     let target_uuid = |value: &[u8]| -> Result<String> {
         ensure!(value.len() == 16);
         let hex: String = value.iter().map(|byte| format!("{byte:02x}")).collect();

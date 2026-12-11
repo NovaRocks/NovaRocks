@@ -23,9 +23,13 @@ use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use novarocks_catalog_types::naming::normalize_identifier;
-use novarocks_fs::{ObjectStoreSecretMaterial, SecretValue};
+use novarocks_connector_api::connector::{
+    ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialLeaseContribution,
+    VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh,
+    VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScopePrefix};
-use novarocks_connector_api::connector::{ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh, VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch};
+use novarocks_fs::{ObjectStoreSecretMaterial, SecretValue};
 
 const S3_ACCESS_KEY_ID: &str = "s3.access-key-id";
 const S3_SECRET_ACCESS_KEY: &str = "s3.secret-access-key";
@@ -1306,9 +1310,12 @@ mod tests {
         S3_SESSION_TOKEN, S3_SESSION_TOKEN_EXPIRES_AT_MS, parse_vended_s3_credentials_at,
         run_vended_renewal_with_policy, unavailable,
     };
+    use novarocks_connector_api::connector::{
+        VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch,
+        VendedS3CredentialRefreshDispatchGuard,
+    };
     use novarocks_connector_types::ConnectorError;
     use novarocks_connector_types::ConnectorErrorKind;
-    use novarocks_connector_api::connector::{VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch, VendedS3CredentialRefreshDispatchGuard};
 
     /// Drive the renewal policy loop with an upstream-client call, the way
     /// the loop's deadline and retry behavior is easiest to exercise: an
@@ -2127,8 +2134,10 @@ mod tests {
         use std::sync::Arc;
         use std::time::Duration;
 
+        use novarocks_connector_api::connector::{
+            ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialRefreshCallPolicy,
+        };
         use novarocks_connector_types::ConnectorErrorKind;
-        use novarocks_connector_api::connector::{ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialRefreshCallPolicy};
 
         use super::PermittedDispatch;
         use crate::loaded_table::{

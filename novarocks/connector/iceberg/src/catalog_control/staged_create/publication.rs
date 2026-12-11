@@ -34,8 +34,8 @@ use crate::commit::recovery::FrozenPublicationFacts;
 use crate::commit::staging::{PreparedChange, Preparer, StagingBase};
 use crate::iceberg::{Error, ErrorKind};
 use async_trait::async_trait;
-use novarocks_connector_api::connector::ExternalMutationOutcome;
 use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_api::connector::ExternalMutationOutcome;
 use novarocks_connector_types::ProviderBindingEpoch;
 
 fn iceberg_error(message: impl Into<String>) -> Error {
@@ -492,9 +492,12 @@ mod tests {
         Schema, SortOrder, Struct, TableMetadataBuilder, Type,
     };
     use crate::resources::IcebergMetadataResources;
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, LakePublicationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
     use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_connector_types::CreatePolicy;
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId,
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    };
     use std::time::Duration;
 
     struct Fixture {
@@ -1127,7 +1130,8 @@ mod tests {
             Some(OperationState::Prepared(_))
         ));
         let receiving =
-            novarocks_connector_api::connector::ConnectorStagedCreatePublicationReceiving::default();
+            novarocks_connector_api::connector::ConnectorStagedCreatePublicationReceiving::default(
+            );
         let execution = lease
             .begin_publish_original(request.clone(), &receiving)
             .unwrap();
@@ -1211,7 +1215,8 @@ mod tests {
         }
         let (_directory, data, capability, lease, request) = original_publication_fixture();
         let receiving =
-            novarocks_connector_api::connector::ConnectorStagedCreatePublicationReceiving::default();
+            novarocks_connector_api::connector::ConnectorStagedCreatePublicationReceiving::default(
+            );
         let mut execution = lease.begin_publish_original(request, &receiving).unwrap();
         let source = capability
             .source

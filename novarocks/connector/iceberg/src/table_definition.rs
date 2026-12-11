@@ -23,8 +23,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
-use novarocks_connector_types::{ConnectorError, ConnectorTableColumnVisibility, ConnectorTableDefinitionColumn, ConnectorTableDefinitionFacts, ConnectorTableDefinitionStructField, ConnectorTableDefinitionType, ConnectorTablePlanningFacts};
 use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorTableColumnVisibility, ConnectorTableDefinitionColumn,
+    ConnectorTableDefinitionFacts, ConnectorTableDefinitionStructField,
+    ConnectorTableDefinitionType, ConnectorTablePlanningFacts,
+};
 
 use crate::iceberg::spec::{PrimitiveType, Schema, Type};
 
@@ -222,7 +226,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use arrow::datatypes::{DataType, Field as ArrowField, Schema as ArrowSchema};
-    use novarocks_connector_types::{ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
+    use novarocks_connector_types::{
+        ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
+        ConnectorTableColumnSemanticKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    };
 
     use crate::iceberg::spec::{NestedField, StructType};
 

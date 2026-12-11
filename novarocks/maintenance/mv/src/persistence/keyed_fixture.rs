@@ -15,7 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId};
+use novarocks_connector_types::{
+    ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
+};
 use std::sync::Arc;
 /// Mutable keyed projection inputs for application tests; every build decodes an actual keyed Current view.
 pub struct KeyedProjectionFixture {
@@ -197,7 +199,10 @@ fn fixture_view_with_observation(
     identity: novarocks_connector_types::ConnectorViewIdentity,
     version: novarocks_connector_types::ConnectorIcebergViewVersion,
 ) -> novarocks_connector_types::ConnectorCurrentView {
-    use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind, ConnectorStorageTableIdentifier, ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewMetadataValue};
+    use novarocks_connector_types::{
+        ConnectorCurrentView, ConnectorObjectKind, ConnectorStorageTableIdentifier,
+        ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewMetadataValue,
+    };
 
     ConnectorCurrentView {
         identity: identity.clone(),

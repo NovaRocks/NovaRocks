@@ -110,10 +110,14 @@ use arrow::array::{
 };
 use arrow::record_batch::RecordBatch;
 
-use novarocks_functions::selected_copy::null_array_buffer_capacity;
 use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_connector_api::connector::write_stack::{ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriterHandle, WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_ROW_COUNT_INDEX, WriterRowKind, row_count_to_wire, target_ordinal_to_wire};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriterHandle,
+    WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_ROW_COUNT_INDEX, WriterRowKind,
+    row_count_to_wire, target_ordinal_to_wire,
+};
 use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_functions::selected_copy::null_array_buffer_capacity;
 
 use crate::exec::chunk::{Chunk, record_batch_additional_bytes, record_batch_bytes};
 use crate::exec::node::table_write_relation::{
@@ -1617,13 +1621,17 @@ pub(crate) mod tests {
 
     use arrow::array::Int32Array;
     use arrow::datatypes::{DataType, Field, Schema};
-    use novarocks_local_program::SlotId;
     use novarocks_connector_api::connector::write_stack::{
         ConnectorBatchWriter, ConnectorCommitFragment, ProviderWriteRuntime, WriteRuntimeAdapter,
         WriterAuxiliaryChannel, WriterMultiplexSchema,
     };
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorError, ConnectorErrorKind,
+        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    };
+    use novarocks_local_program::SlotId;
     use tokio::sync::Notify;
 
     use super::*;
@@ -2598,8 +2606,15 @@ pub(crate) mod tests {
         Arc<dyn WriterProjectionFactory>,
         novarocks_local_program::StaticLayout,
     ) {
-        use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRecipeDraft, PureProviderCompileError};
-        use novarocks_connector_api::{ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
+        use novarocks_connector_api::{
+            ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
+            PureProviderProgramDefinition,
+        };
+        use novarocks_connector_types::{
+            ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
+            ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+            ConnectorWriteRecipeDraft, PureProviderCompileError,
+        };
         use novarocks_expression_types::{ExprKind, RootScope};
         use novarocks_physical_plan::*;
         use novarocks_scalar_types::{EvaluationDemand, FunctionValueType, SemanticParameters};

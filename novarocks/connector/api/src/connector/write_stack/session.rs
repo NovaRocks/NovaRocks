@@ -1588,10 +1588,7 @@ mod tests {
             vec![statistics_requirement(
                 0,
                 "v",
-                novarocks_scalar_types::FunctionValueType::new(
-                    arrow_schema::DataType::Int64,
-                    true,
-                ),
+                novarocks_scalar_types::FunctionValueType::new(arrow_schema::DataType::Int64, true),
                 1,
             )],
         )
@@ -1602,19 +1599,13 @@ mod tests {
             statistics_requirement(
                 0,
                 "V",
-                novarocks_scalar_types::FunctionValueType::new(
-                    arrow_schema::DataType::Int64,
-                    true,
-                ),
+                novarocks_scalar_types::FunctionValueType::new(arrow_schema::DataType::Int64, true),
                 1,
             ),
             statistics_requirement(
                 0,
                 "v",
-                novarocks_scalar_types::FunctionValueType::new(
-                    arrow_schema::DataType::Int32,
-                    true,
-                ),
+                novarocks_scalar_types::FunctionValueType::new(arrow_schema::DataType::Int32, true),
                 1,
             ),
             statistics_requirement(
@@ -1629,10 +1620,7 @@ mod tests {
             statistics_requirement(
                 1,
                 "v",
-                novarocks_scalar_types::FunctionValueType::new(
-                    arrow_schema::DataType::Int64,
-                    true,
-                ),
+                novarocks_scalar_types::FunctionValueType::new(arrow_schema::DataType::Int64, true),
                 1,
             ),
         ] {
@@ -1756,10 +1744,7 @@ mod tests {
             vec![statistics_requirement(
                 0,
                 "v",
-                novarocks_scalar_types::FunctionValueType::new(
-                    arrow_schema::DataType::Int64,
-                    true,
-                ),
+                novarocks_scalar_types::FunctionValueType::new(arrow_schema::DataType::Int64, true),
                 1,
             )],
         )

@@ -47,8 +47,11 @@ fn empty_existing_variant_v3_delete_preparation_begins_and_aborts_without_public
 
 fn empty_delete_session(version: crate::iceberg::spec::FormatVersion, variant: bool) {
     use novarocks_connector_api::connector::write_stack::ConnectorWriteSessionAbortRequest;
-    use novarocks_connector_api::connector::{ConnectorMetadata, ConnectorRowMutationIntent, ConnectorRowMutationPreparationOutcome, ConnectorRowMutationPreparationRequest, ConnectorTableRequest, ConnectorTableResolution};
-    use novarocks_connector_types::{ConnectorTableIdentity, ConnectorWriteOperationId};
+    use novarocks_connector_api::connector::{
+        ConnectorMetadata, ConnectorRowMutationIntent, ConnectorRowMutationPreparationOutcome,
+        ConnectorRowMutationPreparationRequest, ConnectorTableRequest, ConnectorTableResolution,
+    };
+    use novarocks_connector_types::ConnectorTableIdentity;
     let lake = FrozenRewriteLake::new_version(version);
     let name = if variant { "existing_variant" } else { "t" };
     let namespace = if variant { "variant_db" } else { "db" };

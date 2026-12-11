@@ -32,13 +32,15 @@ use crate::query_execution::dml::delete::{
 };
 use crate::query_execution::kernels::DmlExecutionKernel;
 use crate::query_execution::logical_execution::OriginalComputationStart;
+use novarocks_connector_api::connector::{
+    ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoProfile,
+};
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::api::StatementBackendHealthFailure;
 use novarocks_query::api::{ExecutionOutputObligation, LocalResultProducer, OwnedLocalResult};
 use novarocks_query::session_control::{
     GovernedActionContext, GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
 };
-use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoProfile};
 use novarocks_resource_api::SharedDependency;
 use novarocks_state_store::StateStoreExecutionRequests;
 use novarocks_workload_control::WorkError;
@@ -183,8 +185,8 @@ pub(super) fn explain_lines_result(
 mod delete_explain_tests {
     use super::*;
     use crate::catalog_application::resolver::TargetBackend;
-    use novarocks_connector_types::ConnectorProviderId;
     use novarocks_connector_api::connector::ConnectorRowMutationStrategy;
+    use novarocks_connector_types::ConnectorProviderId;
 
     fn target() -> TargetBackend {
         TargetBackend {
@@ -1002,8 +1004,10 @@ async fn make_delete_explain_preparation(
                 )
                 .map_err(internal_error)?;
                 let planning_context =
-                    novarocks_connector_api::connector::ConnectorPlanningContext::try_from_request(connector)
-                        .map_err(|error| internal_error(error.to_string()))?;
+                    novarocks_connector_api::connector::ConnectorPlanningContext::try_from_request(
+                        connector,
+                    )
+                    .map_err(|error| internal_error(error.to_string()))?;
                 Ok::<_, QueryServiceError>((query, overlay, planning_context))
             })();
             let (query, overlay, planning_context) = match prepared {

@@ -23,7 +23,9 @@ use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementAdmission, ConnectorDocumentManagementOperation,
     ConnectorDocumentPublicationSlotUpdate,
 };
-use novarocks_connector_api::connector::{ConnectorCommittedPartitioning, ConnectorManagedPartitionSpecReplacement, ConnectorWriteReceipt};
+use novarocks_connector_api::connector::{
+    ConnectorCommittedPartitioning, ConnectorManagedPartitionSpecReplacement, ConnectorWriteReceipt,
+};
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{ConnectorTableObjectId, LakePublicationId};
 
@@ -266,12 +268,17 @@ impl MvRefreshPublicationIntent {
         self.storage_projection_digest
     }
 
-    pub fn with_expected_root(mut self, root: novarocks_connector_api::connector::DocumentIdentity) -> Self {
+    pub fn with_expected_root(
+        mut self,
+        root: novarocks_connector_api::connector::DocumentIdentity,
+    ) -> Self {
         self.expected_root = Some(root);
         self
     }
 
-    pub const fn expected_root(&self) -> Option<novarocks_connector_api::connector::DocumentIdentity> {
+    pub const fn expected_root(
+        &self,
+    ) -> Option<novarocks_connector_api::connector::DocumentIdentity> {
         self.expected_root
     }
 

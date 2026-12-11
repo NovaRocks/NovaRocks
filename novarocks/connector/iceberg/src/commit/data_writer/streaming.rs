@@ -30,12 +30,12 @@ use crate::iceberg::{
 };
 use anyhow::{Context, Result, ensure};
 use arrow::record_batch::RecordBatch;
+use novarocks_connector_api::connector::ConnectorExecutionResources;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::connector_reason::ICEBERG_TOO_MANY_OPEN_PARTITIONS;
 use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, ResourceDimension, ResourceFacts, ResourceScope,
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::ConnectorExecutionResources;
 use std::{collections::HashMap, sync::Arc};
 
 // Trino's default idle-writer check interval and minimum size, measured here

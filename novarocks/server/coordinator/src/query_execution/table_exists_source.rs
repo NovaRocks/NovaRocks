@@ -21,6 +21,10 @@ use crate::{
     connector::{context_for_planning_pin_typed, mutation::command_error_from_connector},
     query::product_command_service_error,
 };
+use novarocks_connector_api::connector::{
+    ConnectorMetadataMaintenanceIoProfile, ConnectorTableRequest, ConnectorTableResolution,
+};
+use novarocks_connector_types::ConnectorError;
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
     api::{CatalogTableReadBinding, CommandContext, CommandError, StatementBackendHealthFailure},
@@ -29,8 +33,6 @@ use novarocks_query::{
     session_error::QueryServiceError,
     session_outcome::{cancellation_error, governed_cancellation_error},
 };
-use novarocks_connector_types::ConnectorError;
-use novarocks_connector_api::connector::{ConnectorMetadataMaintenanceIoProfile, ConnectorTableRequest, ConnectorTableResolution};
 use novarocks_workload_control::WorkError;
 use std::{
     future::Future,

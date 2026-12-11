@@ -26,10 +26,20 @@ use crate::catalog::{CatalogNamespaceName, CatalogTableName, NovaRocksCatalog, S
 use crate::loaded_table::{IcebergLoadedTable, IcebergPhysicalTable};
 use crate::typed_boundary::IcebergTypedBoundary;
 use crate::typed_read::HiveTransactionHandle;
-use novarocks_connector_api::connector::read_stack::{ConnectorPreparedSourceRead, ConnectorReadDynamicFilterSnapshot, ConnectorReadRequestControl, ConnectorReadSourceProjection, ConnectorReadSplitOpenRequest, ConnectorReadSplitPreparation, ConnectorReadSplitSource, ConnectorSession};
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorPreparedSourceRead, ConnectorReadDynamicFilterSnapshot, ConnectorReadRequestControl,
+    ConnectorReadSourceProjection, ConnectorReadSplitOpenRequest, ConnectorReadSplitPreparation,
+    ConnectorReadSplitSource, ConnectorSession,
+};
+use novarocks_connector_api::connector::{
+    ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis, ConnectorOriginalResultScope,
+    ConnectorProcessLocalPayload, ProviderMetadataCpuInput, ProviderMetadataCpuPort,
+    ProviderMetadataCpuSource,
+};
 use novarocks_connector_types::TupleDomain;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorTableObjectBindingFailure};
-use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis, ConnectorOriginalResultScope, ConnectorProcessLocalPayload, ProviderMetadataCpuInput, ProviderMetadataCpuPort, ProviderMetadataCpuSource};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorTableObjectBindingFailure,
+};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -557,8 +567,9 @@ impl Fixture {
     }
     fn adapter(
         &self,
-    ) -> novarocks_connector_api::connector::read_stack::adapter::ReadRuntimeAdapter<IcebergTypedBoundary>
-    {
+    ) -> novarocks_connector_api::connector::read_stack::adapter::ReadRuntimeAdapter<
+        IcebergTypedBoundary,
+    > {
         Arc::new(IcebergTypedBoundary::new(
             self.provider.descriptor.clone(),
             self.provider.incarnation,
@@ -897,16 +908,22 @@ struct InactiveOpeningScope {
     deadline: Instant,
     calls: AtomicUsize,
 }
-impl novarocks_connector_api::connector::ConnectorOriginalResultScopeCheck for InactiveOpeningScope {
+impl novarocks_connector_api::connector::ConnectorOriginalResultScopeCheck
+    for InactiveOpeningScope
+{
     fn original_deadline(&self) -> Instant {
         self.deadline
     }
-    fn check_active(&self) -> Result<(), novarocks_connector_api::connector::OriginalResultCheckError> {
+    fn check_active(
+        &self,
+    ) -> Result<(), novarocks_connector_api::connector::OriginalResultCheckError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Err(novarocks_connector_api::connector::OriginalResultCheckError::new(
-            novarocks_connector_api::connector::OriginalResultCheckClass::Control,
-            InactiveOpeningControl,
-        ))
+        Err(
+            novarocks_connector_api::connector::OriginalResultCheckError::new(
+                novarocks_connector_api::connector::OriginalResultCheckClass::Control,
+                InactiveOpeningControl,
+            ),
+        )
     }
 }
 

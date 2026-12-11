@@ -18,16 +18,15 @@
 use novarocks_connector_types::ConnectorReadBinding;
 use std::sync::Arc;
 
-use arrow_array::Int64Array;
-use arrow_schema::Schema;
-use arrow_array::RecordBatch;
 use crate::{ConnectorReadRelationRecipeCompiler, ConnectorWriteLayoutRecipe};
+use arrow_array::Int64Array;
+use arrow_array::RecordBatch;
+use arrow_schema::Schema;
 
 use crate::connector::read_stack::{
     ConnectorAdmittedReadProviderFactory, ConnectorReadAttemptAccessSource,
-    ConnectorReadAttemptRuntime, ConnectorReadMetadata,
-    ConnectorReadRequestControl, ConnectorReadRequestControlFactory, ConnectorReadSplitManager,
-    ConnectorReadTableHandle,
+    ConnectorReadAttemptRuntime, ConnectorReadMetadata, ConnectorReadRequestControl,
+    ConnectorReadRequestControlFactory, ConnectorReadSplitManager, ConnectorReadTableHandle,
 };
 use crate::connector::write_stack::{
     ConnectorWriteControl as ConnectorWriteSessionControl,

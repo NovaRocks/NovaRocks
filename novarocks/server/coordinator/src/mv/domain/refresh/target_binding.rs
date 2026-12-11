@@ -36,8 +36,13 @@
 use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableColumnRole, ConnectorTableHandle, ConnectorTableIdentity, ConnectorTablePlanningFacts};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableColumnRole,
+    ConnectorTableHandle, ConnectorTableIdentity, ConnectorTablePlanningFacts,
+};
 
 use novarocks_catalog_types::naming::TableIdentity;
 
@@ -258,7 +263,11 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::datatypes::{DataType, Field, Schema};
-    use novarocks_connector_types::{ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility, ConnectorTablePlanningFacts};
+    use novarocks_connector_types::{
+        ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
+        ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
+        ConnectorTablePlanningFacts,
+    };
 
     use super::mv_target_physical_write_schema;
 

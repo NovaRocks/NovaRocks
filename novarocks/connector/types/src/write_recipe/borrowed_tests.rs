@@ -479,29 +479,28 @@ fn original_owned_shape_empty_role_keeps_context_free_construction() {
     assert_eq!(rendered, "Data { fields: [] }");
 }
 
-    #[test]
-    fn borrowed_writer_projection_checks_its_real_source_field_layout() {
-        let (binding, payload) = envelope();
-        let source_field = Field::new("payload", DataType::FixedSizeBinary(4), false);
-        let input_type = novarocks_scalar_types::FunctionValueType::new(DataType::Binary, false);
-        let storage_type =
-            novarocks_scalar_types::FunctionValueType::new(DataType::FixedSizeBinary(4), false);
-        let fields = [crate::ConnectorWriteFieldRef::new_typed_with_storage(
-            ConnectorWriteFieldToken::from_bytes([9; 32]),
-            &source_field,
-            &input_type,
-            Some(&storage_type),
-        )];
-        let input = crate::ConnectorWriteInputRef::Data { fields: &fields };
-        let result = ConnectorWriteRecipeDraft::try_new_core(
-            &binding,
-            &payload,
-            &input,
-            &mut crate::owned_copy::PlainCopy,
-        );
-        assert_eq!(
-            result.unwrap_err().kind(),
-            ConnectorErrorKind::InvalidRequest
-        );
-    }
-
+#[test]
+fn borrowed_writer_projection_checks_its_real_source_field_layout() {
+    let (binding, payload) = envelope();
+    let source_field = Field::new("payload", DataType::FixedSizeBinary(4), false);
+    let input_type = novarocks_scalar_types::FunctionValueType::new(DataType::Binary, false);
+    let storage_type =
+        novarocks_scalar_types::FunctionValueType::new(DataType::FixedSizeBinary(4), false);
+    let fields = [crate::ConnectorWriteFieldRef::new_typed_with_storage(
+        ConnectorWriteFieldToken::from_bytes([9; 32]),
+        &source_field,
+        &input_type,
+        Some(&storage_type),
+    )];
+    let input = crate::ConnectorWriteInputRef::Data { fields: &fields };
+    let result = ConnectorWriteRecipeDraft::try_new_core(
+        &binding,
+        &payload,
+        &input,
+        &mut crate::owned_copy::PlainCopy,
+    );
+    assert_eq!(
+        result.unwrap_err().kind(),
+        ConnectorErrorKind::InvalidRequest
+    );
+}

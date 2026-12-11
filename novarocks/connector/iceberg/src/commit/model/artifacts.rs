@@ -27,8 +27,8 @@ use super::{ManifestReuseBasis, ManifestRewriteReuse};
 use crate::iceberg::Result;
 use crate::iceberg::io::FileIO;
 use crate::iceberg::spec::{ManifestFile, TableMetadata};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::commit::new_manifests::RegisteredPaths;
 

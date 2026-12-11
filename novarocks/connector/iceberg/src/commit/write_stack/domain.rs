@@ -36,10 +36,17 @@ use crate::commit::model::EntryIdentity;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorManagedPublicationShape, ConnectorWriteAbortProduction, ConnectorWriteCleanupState,
+    ConnectorWriteNeededReady, ConnectorWritePublicationCompletion,
+};
+use novarocks_connector_api::connector::{
+    ConnectorDocumentPublicationDeclaration, ConnectorManagedPublicationEmptyInputDisposition,
+    ConnectorManagedPublicationTechnique, ConnectorMutationFailure, ConnectorMutationFailureKind,
+    ConnectorWriteAdmissionPurpose, ExternalMutationFinalization,
+};
 use novarocks_connector_types::ConnectorMutationContributionGroupId;
-use novarocks_connector_api::connector::write_stack::{ConnectorManagedPublicationShape, ConnectorWriteAbortProduction, ConnectorWriteCleanupState, ConnectorWriteNeededReady, ConnectorWritePublicationCompletion};
 use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_connector_api::connector::{ConnectorDocumentPublicationDeclaration, ConnectorManagedPublicationEmptyInputDisposition, ConnectorManagedPublicationTechnique, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorWriteAdmissionPurpose, ExternalMutationFinalization};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use parquet::basic::Compression;
 
@@ -2241,15 +2248,20 @@ pub struct IcebergWriteCommitSession {
     /// Exact collect-on-write artifact identities frozen for each logical
     /// target. These remain provider-private session facts; only the cloneable
     /// aggregate requirements are exposed to FE planning.
-    statistics_expectations:
-        BTreeMap<WriteTargetOrdinal, Vec<novarocks_connector_api::connector::StatisticsArtifactIdentity>>,
+    statistics_expectations: BTreeMap<
+        WriteTargetOrdinal,
+        Vec<novarocks_connector_api::connector::StatisticsArtifactIdentity>,
+    >,
     document_records: std::sync::Mutex<Option<BTreeMap<String, String>>>,
-    terminal_finalization: std::sync::Mutex<novarocks_connector_api::connector::ExternalMutationFinalization>,
-    terminal_cleanup:
-        std::sync::Mutex<novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState>,
+    terminal_finalization:
+        std::sync::Mutex<novarocks_connector_api::connector::ExternalMutationFinalization>,
+    terminal_cleanup: std::sync::Mutex<
+        novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState,
+    >,
     recovery_evidence:
         Arc<std::sync::Mutex<Option<novarocks_connector_api::connector::ExternalMutationEvidence>>>,
-    keyed_observation: Mutex<Option<Arc<novarocks_connector_api::connector::KeyedWriteObservation>>>,
+    keyed_observation:
+        Mutex<Option<Arc<novarocks_connector_api::connector::KeyedWriteObservation>>>,
     // The original session retains the actual operation and journal before
     // their first poll. Neither a waiter nor an evidence projection owns exit.
     publication: std::sync::Mutex<Option<IcebergWritePublication>>,
@@ -2703,7 +2715,9 @@ impl IcebergWriteCommitSession {
         mut self,
         removals: Arc<[crate::commit::model::FrozenEntry]>,
         retention: Option<Arc<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>>,
-        payload_byte_author: Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
+        payload_byte_author: Option<
+            novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+        >,
     ) -> Result<Self, ConnectorError> {
         if self.flavor != IcebergWriteFlavor::DistributedRewrite
             || self.rewrite_removals.is_some()
@@ -2914,8 +2928,10 @@ impl IcebergWriteCommitSession {
 
     pub(crate) const fn statistics_expectations(
         &self,
-    ) -> &BTreeMap<WriteTargetOrdinal, Vec<novarocks_connector_api::connector::StatisticsArtifactIdentity>>
-    {
+    ) -> &BTreeMap<
+        WriteTargetOrdinal,
+        Vec<novarocks_connector_api::connector::StatisticsArtifactIdentity>,
+    > {
         &self.statistics_expectations
     }
 
@@ -2987,7 +3003,8 @@ impl IcebergWriteCommitSession {
     pub(crate) fn finalization_context_for_entry(
         &self,
         entry: crate::commit::attempt::observation::JournalEntryRef,
-    ) -> Result<Option<novarocks_connector_api::connector::ConnectorRequestContext>, ConnectorError> {
+    ) -> Result<Option<novarocks_connector_api::connector::ConnectorRequestContext>, ConnectorError>
+    {
         let original = self
             .publication
             .lock()
@@ -3042,7 +3059,8 @@ impl IcebergWriteCommitSession {
     /// another finalization grant. Positive evidence and same entry are exact.
     pub(crate) fn existing_finalization_context(
         &self,
-    ) -> Result<Option<novarocks_connector_api::connector::ConnectorRequestContext>, ConnectorError> {
+    ) -> Result<Option<novarocks_connector_api::connector::ConnectorRequestContext>, ConnectorError>
+    {
         if !matches!(self.state()?, IcebergWriteSessionState::KnownCommitted { needed }
             if needed.effect() == novarocks_connector_api::connector::ExternalMutationEffect::Applied)
         {
@@ -3119,7 +3137,9 @@ impl IcebergWriteCommitSession {
     }
 
     pub(crate) fn record_empty_cleanup_disposed(&self) {
-        self.retain_cleanup(novarocks_connector_api::connector::ExternalMutationFinalization::Complete);
+        self.retain_cleanup(
+            novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
+        );
         self.empty_cleanup_disposed
             .store(true, std::sync::atomic::Ordering::Release);
     }
@@ -3328,7 +3348,8 @@ impl IcebergWriteCommitSession {
 
     pub(crate) fn recovery_evidence_slot(
         &self,
-    ) -> Arc<std::sync::Mutex<Option<novarocks_connector_api::connector::ExternalMutationEvidence>>> {
+    ) -> Arc<std::sync::Mutex<Option<novarocks_connector_api::connector::ExternalMutationEvidence>>>
+    {
         Arc::clone(&self.recovery_evidence)
     }
 
@@ -3635,8 +3656,11 @@ mod tests {
             admitted_document_publication_declaration, staged_table_metadata,
         };
         use crate::iceberg::spec::{FormatVersion, Operation, Snapshot, Summary};
-        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorTableIdentity, ConnectorTableObjectId, ProviderBindingEpoch};
         use novarocks_connector_api::connector::aggregate_state_table_name;
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorMutationOperationId,
+            ConnectorTableIdentity, ConnectorTableObjectId, ProviderBindingEpoch,
+        };
 
         let (_executor, runtime) = super::super::tests::unreachable_rest_runtime();
         let empty = Arc::unwrap_or_clone(staged_table_metadata())

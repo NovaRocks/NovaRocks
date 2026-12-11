@@ -800,7 +800,9 @@ mod tests {
     }
 
     async fn close_original_payload(pause_drop: bool) {
-        use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
+        use novarocks_connector_api::connector::{
+            ConnectorPayloadRetentionGuard, StatisticsArtifactDraft,
+        };
         use std::sync::atomic::{AtomicBool, Ordering};
         struct DropProbe {
             custody: std::sync::Weak<DomainCpuCustody>,

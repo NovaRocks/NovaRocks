@@ -26,14 +26,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, TimeUnit};
+use novarocks_connector_api::connector::read_stack::{
+    BoundsMatch, ColumnValueBounds, CompleteAllDynamicFilter, ConnectorReadColumnHandle,
+    ConnectorReadDynamicFilter, DynamicFilter,
+};
+use novarocks_connector_types::ConnectorScalarValue;
+use novarocks_connector_types::{ConnectorValue, TupleDomain};
 use novarocks_execution::runtime_filter::{
     RuntimeFilterArtifactQuery, RuntimeFilterArtifactQueryError, RuntimeFilterBindOutcome,
     RuntimeFilterConsumerContract, RuntimeFilterContractViolation, RuntimeFilterSessionRef,
     RuntimeFilterSnapshot, RuntimeFilterSubscriptionPin, RuntimeFilterSubscriptionRequest,
 };
-use novarocks_connector_types::ConnectorScalarValue;
-use novarocks_connector_api::connector::read_stack::{BoundsMatch, ColumnValueBounds, CompleteAllDynamicFilter, ConnectorReadColumnHandle, ConnectorReadDynamicFilter, DynamicFilter};
-use novarocks_connector_types::{ConnectorValue, TupleDomain};
 
 /// One-way result of runtime scan-carrier decoding.
 #[derive(Clone, Debug, Default)]

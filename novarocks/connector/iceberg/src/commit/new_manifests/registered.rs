@@ -21,9 +21,9 @@ use std::alloc::Layout;
 use std::mem::size_of;
 use std::sync::Arc;
 
-use novarocks_scalar_types::owned_resources::{hashmap::fresh_table_layout, layout::arc_layout};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_scalar_types::owned_resources::{hashmap::fresh_table_layout, layout::arc_layout};
 
 use crate::iceberg::spec::{
     DataContentType, DataFile, DataFileFormat, Datum, PrimitiveLiteral, TableMetadata,

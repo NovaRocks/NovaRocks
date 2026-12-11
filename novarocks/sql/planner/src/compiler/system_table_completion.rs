@@ -30,12 +30,12 @@ use crate::planner::system_relation::PhysicalSystemTableState;
 use crate::system_table::{
     SystemTableKeyConstraint, SystemTableKeyValues, SystemTableOccurrenceId,
 };
+use novarocks_connector_types::{ConnectorValue, ConnectorValueType, MAX_CONNECTOR_VALUE_BYTES};
 use novarocks_functions::like::{self, LikeError, LikeObservation};
 use novarocks_scalar_types::{
     CharacterKind, CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
     ValueKind, trino_can_coerce_scalar,
 };
-use novarocks_connector_types::{ConnectorValue, ConnectorValueType, MAX_CONNECTOR_VALUE_BYTES};
 use std::collections::BTreeMap;
 
 #[derive(Clone)]

@@ -35,6 +35,30 @@ use crate::query_execution::{
         refresh_preparation::turn_custody::{MvRefreshTurnCustody, MvTurnFailure},
     },
 };
+use novarocks_connector_api::connector::document_storage::{
+    ConnectorDocumentManagementAdmission, ConnectorDocumentManagementAdmissionRequest,
+    ConnectorDocumentManagementOperation, ConnectorDocumentStorage, KeyedCreateIntent,
+};
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
+    ConnectorControlPlanningPin, ConnectorMaterializedViewMutation, ConnectorMutationFailure,
+    ConnectorMvTablePurgeCondition, ConnectorObservedSlot, ConnectorRequestContext,
+    ConnectorStagedCreateAbortOutcome, ConnectorStagedCreateAbortRequest,
+    ConnectorStagedCreateNeededCommitted, ConnectorStagedCreatePrepareOutcome,
+    ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublication,
+    ConnectorStagedCreatePublicationAdjudicationOutcome,
+    ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublicationPayload,
+    ConnectorStagedCreatePublicationReceiving, ConnectorStagedCreatePublishOutcome,
+    ConnectorStagedCreatePublishRequest, ConnectorStagedCreateSession, ConnectorStagedTableHandle,
+    ConnectorTableObjectCaptureRequest, ConnectorTableResolution, ConnectorViewRequest,
+    ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
+    MV_RESULT_DOCUMENT_OWNER,
+};
+use novarocks_connector_types::CreatePolicy;
+use novarocks_connector_types::{
+    CatalogHandle, ConnectorError, ConnectorMutationOperationId, ConnectorTableIdentity,
+    ConnectorTableObjectId, ConnectorTableObjectSelector, LakePublicationId,
+};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_mv::{
     management::{
@@ -50,13 +74,6 @@ use novarocks_query::{
     cancellation::QueryCancellationView,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_connector_api::connector::document_storage::{
-    ConnectorDocumentManagementAdmission, ConnectorDocumentManagementAdmissionRequest,
-    ConnectorDocumentManagementOperation, ConnectorDocumentStorage, KeyedCreateIntent,
-};
-use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorMutationOperationId, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTableObjectSelector, LakePublicationId};
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorControlPlanningPin, ConnectorMaterializedViewMutation, ConnectorMutationFailure, ConnectorMvTablePurgeCondition, ConnectorObservedSlot, ConnectorRequestContext, ConnectorStagedCreateAbortOutcome, ConnectorStagedCreateAbortRequest, ConnectorStagedCreateNeededCommitted, ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublication, ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublicationPayload, ConnectorStagedCreatePublicationReceiving, ConnectorStagedCreatePublishOutcome, ConnectorStagedCreatePublishRequest, ConnectorStagedCreateSession, ConnectorStagedTableHandle, ConnectorTableObjectCaptureRequest, ConnectorTableResolution, ConnectorViewRequest, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome, MV_RESULT_DOCUMENT_OWNER};
-use novarocks_connector_types::CreatePolicy;
 use novarocks_state_store::StateStoreExecutionRequests;
 use std::{
     future::{Future, poll_fn},
@@ -166,7 +183,8 @@ struct State {
     reset: ConnectorCatalogMutationReceiving,
     reset_committed: AtomicBool,
     current: CurrentProjectionCapture,
-    observed_create_receipt: Mutex<Option<novarocks_connector_api::connector::ConnectorStagedCreateReceipt>>,
+    observed_create_receipt:
+        Mutex<Option<novarocks_connector_api::connector::ConnectorStagedCreateReceipt>>,
     name_capture: Arc<CurrentMetadataCapture>,
 }
 struct Body {
@@ -1559,9 +1577,10 @@ impl Body {
             let object =
                 ConnectorTableObjectId::try_new(bytes::Bytes::from(binding.table_uuid.to_string()))
                     .map_err(provider)?;
-            let documents =
-                novarocks_connector_api::connector::aggregate_state_create_documents(target.object_id())
-                    .map_err(provider)?;
+            let documents = novarocks_connector_api::connector::aggregate_state_create_documents(
+                target.object_id(),
+            )
+            .map_err(provider)?;
             let slot = documents
                 .slots
                 .into_values()
@@ -2053,9 +2072,13 @@ mod original_stage_tests {
     };
     use crate::wake::StatusIntakeWake;
     use bytes::Bytes;
-    use novarocks_mv::management::{DeploymentOwner, MvManagementPhase, ProcessIncarnation};
     use novarocks_connector_api::connector::*;
-    use novarocks_connector_types::{CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorReadSelector, ConnectorTablePlanningFacts, ProviderBindingEpoch};
+    use novarocks_connector_types::{
+        CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderBindingKey, ConnectorReadSelector, ConnectorTablePlanningFacts,
+        ProviderBindingEpoch,
+    };
+    use novarocks_mv::management::{DeploymentOwner, MvManagementPhase, ProcessIncarnation};
     use novarocks_sql::column_value_type::ColumnValueType;
     use novarocks_state_store::{
         StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreReadExecution,

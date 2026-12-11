@@ -23,8 +23,15 @@ use crate::delete_file::IcebergFileFormat;
 use crate::scan_model::IcebergSchemaFieldDef;
 use crate::wire::dto;
 use arrow::datatypes::{DataType, Field};
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken};
-use novarocks_connector_api::{ConnectorWriteRecipe, ConnectorWriteRecipeCompileError, PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
+use novarocks_connector_api::{
+    ConnectorWriteRecipe, ConnectorWriteRecipeCompileError, PureProviderManifestEntry,
+    PureProviderProgramCatalog, PureProviderProgramDefinition,
+};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+};
 use novarocks_scalar_types::CompileControlError;
 use parquet::{arrow::PARQUET_FIELD_ID_META_KEY, basic::Compression};
 use prost::Message;

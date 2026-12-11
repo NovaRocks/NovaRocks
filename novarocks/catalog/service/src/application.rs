@@ -19,7 +19,9 @@
 
 use std::{fmt, sync::Arc};
 
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId};
+use novarocks_connector_types::{
+    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
+};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -536,7 +538,10 @@ pub trait CatalogApplicationPort: Send + Sync {
     /// unsupported rather than inventing an empty, healthy catalog set.
     fn catalog_activity_sources(
         &self,
-    ) -> Result<Vec<novarocks_connector_api::connector::CatalogActivitySource>, CatalogApplicationError> {
+    ) -> Result<
+        Vec<novarocks_connector_api::connector::CatalogActivitySource>,
+        CatalogApplicationError,
+    > {
         Err(CatalogApplicationError::new(
             CatalogApplicationErrorKind::Unavailable,
             "Catalog activity observation is unavailable",

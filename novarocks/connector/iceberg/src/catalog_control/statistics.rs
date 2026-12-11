@@ -25,14 +25,29 @@ use std::time::Instant;
 
 use arrow::datatypes::DataType;
 use bytes::Bytes;
+use novarocks_connector_api::connector::{
+    AsyncStatisticsCollectionSession, AsyncStatisticsCollectionStart, ConnectorMutationFailure,
+    ConnectorOperationControl, ConnectorStatistics, ExternalMutationEffect,
+    ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
+    StatisticsArtifactDraft, StatisticsCollection, StatisticsCollectionSession,
+    StatisticsCollectionStart, StatisticsCollectionStartRequest, StatisticsPublicationClose,
+    StatisticsPublicationReady, StatisticsReadRequest, StatisticsReader, StatisticsSessionFuture,
+};
+use novarocks_connector_api::connector::{
+    StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{
+    StatisticsBasisRelation, StatisticsColumnSelection, StatisticsDataVersion, StatisticsEvidence,
+    StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
+    StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsMissing,
+    StatisticsMissingKind, StatisticsNumericNature, StatisticsReceipt, StatisticsRowCoverage,
+    StatisticsScanColumn,
+};
 use novarocks_iceberg_functions::{
     ICEBERG_THETA_AGGREGATE_NAME, estimate_compact_theta, supports_theta_input_type,
     validate_compact_theta,
 };
-use novarocks_connector_api::connector::{AsyncStatisticsCollectionSession, AsyncStatisticsCollectionStart, ConnectorMutationFailure, ConnectorOperationControl, ConnectorStatistics, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome, StatisticsArtifactDraft, StatisticsCollection, StatisticsCollectionSession, StatisticsCollectionStart, StatisticsCollectionStartRequest, StatisticsPublicationClose, StatisticsPublicationReady, StatisticsReadRequest, StatisticsReader, StatisticsSessionFuture};
-use novarocks_connector_types::{StatisticsBasisRelation, StatisticsColumnSelection, StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsMissing, StatisticsMissingKind, StatisticsNumericNature, StatisticsReceipt, StatisticsRowCoverage, StatisticsScanColumn};
-use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use sha2::{Digest, Sha256};
 
 use crate::catalog::{CatalogTableName, SnapshotLoading};
@@ -86,8 +101,10 @@ impl StatisticsReader for IcebergMetadata {
         &self,
         request: novarocks_connector_api::connector::ConnectorTableRequest,
         original: novarocks_connector_api::connector::ConnectorOriginalResultScope,
-    ) -> Result<Arc<dyn novarocks_connector_api::connector::StatisticsSummaryReadOriginal>, ConnectorError>
-    {
+    ) -> Result<
+        Arc<dyn novarocks_connector_api::connector::StatisticsSummaryReadOriginal>,
+        ConnectorError,
+    > {
         self.validate_context(&request.context)?;
         if crate::metadata::is_metadata_table_alias(&request.table.table) {
             return Err(ConnectorError::new(
@@ -681,7 +698,9 @@ impl StatisticsCollection for IcebergMetadata {
     fn analyze_property_declarations(
         &self,
     ) -> Result<Vec<novarocks_connector_types::DdlPropertyDeclaration>, ConnectorError> {
-        use novarocks_connector_types::{DdlPropertyDeclaration, DdlPropertyType, DdlPropertyValue};
+        use novarocks_connector_types::{
+            DdlPropertyDeclaration, DdlPropertyType, DdlPropertyValue,
+        };
         DdlPropertyDeclaration::new(
             "columns",
             DdlPropertyType::ArrayVarchar,
@@ -703,8 +722,10 @@ impl StatisticsCollection for IcebergMetadata {
 
     fn io_profile(
         &self,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
+        ConnectorError,
+    > {
         novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile::from_geometry(
             statistics_collection_io_geometry()?,
             self.runtime().metadata_action_initial_dependencies()?,
@@ -975,8 +996,10 @@ impl AsyncStatisticsCollectionSession for IcebergStatisticsCollectionSession {
     }
     fn io_profile(
         &self,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
+        ConnectorError,
+    > {
         <IcebergMetadata as StatisticsCollection>::io_profile(&self.provider)
     }
     fn prepare_publication_async<'a>(
@@ -1117,8 +1140,10 @@ impl IcebergStatisticsCollectionSession {
 
 /// The actual statistics factory's original headers and borrowed async frames.
 /// Payload graphs grow from the actual drafts under the same MIO port.
-pub fn statistics_collection_io_geometry()
--> Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry, ConnectorError> {
+pub fn statistics_collection_io_geometry() -> Result<
+    novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry,
+    ConnectorError,
+> {
     async_publication::geometry(
         future3_bytes(IcebergMetadata::begin_collection_original_async)
             .max(IcebergMetadata::statistics_binding_future_bytes())
@@ -1602,8 +1627,13 @@ fn future3_bytes<A, B, C, F: std::future::Future>(_: fn(A, B, C) -> F) -> usize 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ConnectorTableIdentity, ProviderBindingEpoch};
-    use novarocks_connector_api::connector::{ConnectorMetadata, ConnectorRequestContext, ConnectorTableRequest, ConnectorTableResolution};
+    use novarocks_connector_api::connector::{
+        ConnectorMetadata, ConnectorRequestContext, ConnectorTableRequest, ConnectorTableResolution,
+    };
+    use novarocks_connector_types::{
+        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+        ConnectorTableIdentity, ProviderBindingEpoch,
+    };
 
     use crate::access_binding::IcebergReadBinding;
     use crate::catalog_control::IcebergCatalogControlState;
@@ -1745,11 +1775,12 @@ mod tests {
         };
         let mut request = |_| Ok(());
         let mut work = |_| Ok(());
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut request,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                &mut request,
+                &mut work,
+            );
         let metadata = provider
             .load_table(
                 ConnectorTableRequest {
@@ -1803,7 +1834,9 @@ mod tests {
             IcebergColumnHandle, IcebergRuntimeRelation, IcebergTableHandle,
             IcebergTableHandleParams,
         };
-        use novarocks_connector_api::connector::read_stack::{ConnectorReadSchemaCreation, SchemaTableName};
+        use novarocks_connector_api::connector::read_stack::{
+            ConnectorReadSchemaCreation, SchemaTableName,
+        };
         use novarocks_connector_types::TupleDomain;
 
         let schema = crate::iceberg::spec::Schema::builder()

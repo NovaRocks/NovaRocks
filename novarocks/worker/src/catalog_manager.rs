@@ -29,13 +29,15 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::CatalogManagerConfig;
-use novarocks_execution_types::QueryExecutionId;
-use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
 use novarocks_connector_api::connector::{
     ConnectorExecutionRoleBinding, ConnectorExecutionRoleBindingFactory,
     ConnectorMaterializationError, ConnectorMaterializationErrorClass,
     ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
 };
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+};
+use novarocks_execution_types::QueryExecutionId;
 
 mod dev_memory;
 pub use dev_memory::{DevMemoryCatalogDefinitions, DevMemoryCatalogSetError};
@@ -1013,13 +1015,15 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-    use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
     use novarocks_connector_api::connector::{
         ConnectorExecutionRoleBinding, ConnectorExecutionRoleBindingFactory,
         ConnectorMaterializationError, ConnectorMaterializationErrorClass,
         ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
     };
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     use super::{
         CatalogManager, CatalogManagerError, CatalogPruneResult,
@@ -1152,10 +1156,10 @@ mod tests {
 
     #[test]
     fn materialization_source_survives_catalog_manager_and_host_projection() {
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_execution_types::failure::{
             FailureClass, FailureEvidence, FailureProjection,
         };
-        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use std::error::Error;
         let connector = ConnectorError::new(
             ConnectorErrorKind::ResourceExhausted,

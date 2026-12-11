@@ -6,9 +6,15 @@
 //! MV storage evidence comes from the ordinary Iceberg field authors.
 
 use bytes::Bytes;
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext,
+    ConnectorTableMetadata, MvCurrentStorageMapping, MvObservedStorageMapping,
+    MvStorageColumnDeclaration, MvStorageColumnRequest, MvStoragePushdownClass,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ProviderSourceType,
+};
 use novarocks_scalar_types::{CanonicalFactWriter, CharacterKind, ValueKind, ValueTypeRef};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext, ConnectorTableMetadata, MvCurrentStorageMapping, MvObservedStorageMapping, MvStorageColumnDeclaration, MvStorageColumnRequest, MvStoragePushdownClass};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ProviderSourceType};
 
 use crate::iceberg::spec::{FormatVersion, NestedField, TableMetadata};
 use crate::schema_mapping::{nominal_declaration::TableNominalDocument, typed_value};
@@ -315,10 +321,12 @@ mod tests {
     use super::*;
     use crate::iceberg::spec::{PartitionSpec, Schema, SortOrder, TableMetadataBuilder};
     use arrow::datatypes::DataType;
+    use novarocks_connector_types::{
+        ConnectorColumnDefinition, ConnectorDataType, ConnectorStructField,
+    };
     use novarocks_scalar_types::{
         CharacterType, FunctionValueType, ValueLogicalType, ValueTypeStorageLifetime,
     };
-    use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType, ConnectorStructField};
     use std::sync::Arc;
 
     fn table(version: FormatVersion) -> TableMetadata {

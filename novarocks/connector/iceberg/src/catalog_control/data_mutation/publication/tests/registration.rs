@@ -26,7 +26,11 @@ use crate::iceberg::spec::{
 use arrow::array::{ArrayRef, Int64Array};
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
 use arrow::record_batch::RecordBatch;
-use novarocks_connector_api::connector::{ConnectorAddFilesRecursion, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorRequestInitiation, ConnectorStopOwner, ConnectorTableRequest, ConnectorTableResolution};
+use novarocks_connector_api::connector::{
+    ConnectorAddFilesRecursion, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard,
+    ConnectorRequestInitiation, ConnectorStopOwner, ConnectorTableRequest,
+    ConnectorTableResolution,
+};
 use novarocks_connector_types::ConnectorTableIdentity;
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;

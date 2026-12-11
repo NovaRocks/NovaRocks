@@ -992,7 +992,8 @@ pub struct SqlMvPrivateAggregatePartitionReplaceInput<'a> {
     pub source_slices: &'a [SqlMvPartitionSourceBinding],
     pub state_target: &'a crate::compiler::SqlMvContentApplyTarget,
     pub group_key_ordinals: &'a [usize],
-    pub affected: &'a novarocks_connector_api::connector::read_stack::ConnectorExactSourcePartitionSlice,
+    pub affected:
+        &'a novarocks_connector_api::connector::read_stack::ConnectorExactSourcePartitionSlice,
     pub routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
 }
 
@@ -3394,10 +3395,15 @@ mod tests {
         use crate::planning::dml::{
             DmlChangeStreamRoute, DmlWritePlanInput, DmlWriteTarget, DmlWriteTargetField,
         };
-        use novarocks_connector_api::connector::write_stack::{ConnectorWriteColocation, ConnectorWriteLayoutPreference, ConnectorWriteRouteRequirements};
-        use novarocks_connector_types::WriteTargetOrdinal;
-        use novarocks_connector_api::connector::{ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId};
+        use novarocks_connector_api::connector::write_stack::{
+            ConnectorWriteColocation, ConnectorWriteLayoutPreference,
+            ConnectorWriteRouteRequirements,
+        };
+        use novarocks_connector_api::connector::{
+            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
+        };
         use novarocks_connector_types::ConnectorWriteFieldToken;
+        use novarocks_connector_types::WriteTargetOrdinal;
         let column = novarocks_catalog_types::schema::ColumnDef {
             name: "k".into(),
             data_type: DataType::Int64,
@@ -3703,8 +3709,8 @@ mod tests {
         };
         use crate::optimizer::operator::{ContentApplyOp, Operator};
         use arrow::datatypes::{DataType, Fields};
-        use novarocks_scalar_types::FunctionValueType;
         use novarocks_connector_api::connector::ConnectorRowMutationEffect;
+        use novarocks_scalar_types::FunctionValueType;
 
         let mut file = incremental_column(2, ICEBERG_FILE_PATH_COL);
         file.value_type = FunctionValueType::new(DataType::Utf8, true);

@@ -25,7 +25,9 @@
 
 // Design: ADR-0214 (docs/adr/ADR-0214-iceberg-schema-depth-by-decoder-owner.md)
 use crate::rest_protocol::json::{ScanError, validate_document_with_depth};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableFormatVersionUnsupported};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorTableFormatVersionUnsupported,
+};
 use serde::Deserialize;
 
 /// The physical envelope of the document actually handed to Serde. A further

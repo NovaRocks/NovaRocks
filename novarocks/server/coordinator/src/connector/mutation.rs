@@ -17,8 +17,17 @@
 
 //! Application-side execution of one external catalog mutation.
 
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest, ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMutationOperationId};
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
+    ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest,
+    ConnectorCatalogMutationRequest, ConnectorCatalogMutationResolver,
+    ConnectorCatalogMutationSession, ConnectorMutationFailure, ConnectorMutationFailureKind,
+    ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence,
+    ExternalMutationFinalization, ExternalMutationOutcome,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMutationOperationId,
+};
 
 use novarocks_failure_types::{
     FailureFact, FailureProjection, connector_reason::CatalogDdlFailure,
@@ -583,10 +592,19 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use bytes::Bytes;
-    use novarocks_query::api::StatementExternalEffectDisposition;
-    use novarocks_connector_api::connector::{ConnectorCatalogMutation, ConnectorCatalogMutationReceipt, ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest, ConnectorCatalogMutationResolver, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
+    use novarocks_connector_api::connector::{
+        ConnectorCatalogMutation, ConnectorCatalogMutationReceipt,
+        ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
+        ConnectorCatalogMutationResolver, ConnectorMutationFailure, ConnectorMutationFailureKind,
+        ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence,
+        ExternalMutationFinalization, ExternalMutationOutcome,
+    };
     use novarocks_connector_types::CreatePolicy;
-    use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
+    use novarocks_connector_types::{
+        ConnectorControlRuntimeId, ConnectorError, ConnectorInstanceDescriptor,
+        ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch,
+    };
+    use novarocks_query::api::StatementExternalEffectDisposition;
 
     use super::*;
 
@@ -657,8 +675,10 @@ mod tests {
         fn acquire_current_mutation(
             &self,
             _instance_id: &ConnectorInstanceId,
-        ) -> Result<novarocks_connector_api::connector::ConnectorCatalogMutationSession, ConnectorError>
-        {
+        ) -> Result<
+            novarocks_connector_api::connector::ConnectorCatalogMutationSession,
+            ConnectorError,
+        > {
             novarocks_connector_api::connector::ConnectorCatalogMutationSession::new(
                 self.0.descriptor.clone(),
                 ConnectorControlRuntimeId::from_bytes([1; 16]),
@@ -671,8 +691,10 @@ mod tests {
         fn acquire_exact_mutation(
             &self,
             _control_runtime_id: ConnectorControlRuntimeId,
-        ) -> Result<novarocks_connector_api::connector::ConnectorCatalogMutationSession, ConnectorError>
-        {
+        ) -> Result<
+            novarocks_connector_api::connector::ConnectorCatalogMutationSession,
+            ConnectorError,
+        > {
             unreachable!()
         }
     }
@@ -682,8 +704,10 @@ mod tests {
         fn acquire_current_mutation(
             &self,
             _instance_id: &ConnectorInstanceId,
-        ) -> Result<novarocks_connector_api::connector::ConnectorCatalogMutationSession, ConnectorError>
-        {
+        ) -> Result<
+            novarocks_connector_api::connector::ConnectorCatalogMutationSession,
+            ConnectorError,
+        > {
             Err(ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "mutation capability is unavailable",
@@ -693,8 +717,10 @@ mod tests {
         fn acquire_exact_mutation(
             &self,
             _control_runtime_id: ConnectorControlRuntimeId,
-        ) -> Result<novarocks_connector_api::connector::ConnectorCatalogMutationSession, ConnectorError>
-        {
+        ) -> Result<
+            novarocks_connector_api::connector::ConnectorCatalogMutationSession,
+            ConnectorError,
+        > {
             unreachable!()
         }
     }
@@ -735,8 +761,10 @@ mod tests {
         fn acquire_current_mutation(
             &self,
             _instance_id: &ConnectorInstanceId,
-        ) -> Result<novarocks_connector_api::connector::ConnectorCatalogMutationSession, ConnectorError>
-        {
+        ) -> Result<
+            novarocks_connector_api::connector::ConnectorCatalogMutationSession,
+            ConnectorError,
+        > {
             novarocks_connector_api::connector::ConnectorCatalogMutationSession::new(
                 self.0.descriptor.clone(),
                 ConnectorControlRuntimeId::from_bytes([2; 16]),
@@ -749,8 +777,10 @@ mod tests {
         fn acquire_exact_mutation(
             &self,
             _control_runtime_id: ConnectorControlRuntimeId,
-        ) -> Result<novarocks_connector_api::connector::ConnectorCatalogMutationSession, ConnectorError>
-        {
+        ) -> Result<
+            novarocks_connector_api::connector::ConnectorCatalogMutationSession,
+            ConnectorError,
+        > {
             unreachable!()
         }
     }
@@ -1227,8 +1257,8 @@ mod tests {
 
     #[test]
     fn command_presentation_preserves_public_location_refusal() {
-        use novarocks_failure_types::{FailureClass, connector_reason::ICEBERG_FILESYSTEM_ERROR};
         use novarocks_connector_types::ConnectorErrorKind;
+        use novarocks_failure_types::{FailureClass, connector_reason::ICEBERG_FILESYSTEM_ERROR};
 
         const DETAIL: &str = "Cannot create a table on a non-empty location: s3://warehouse/table";
 

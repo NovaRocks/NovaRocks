@@ -538,10 +538,12 @@ pub(crate) fn position_mutation_base(
         |path| format!("{:x}", Sha256::digest(path.as_bytes())),
     );
     let snapshot = snapshot_token(snapshot_id);
-    novarocks_connector_api::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(format!(
-        "iceberg/position-mutation-base/v2/{}/{target_ref}/{snapshot}/{metadata_object}/{metadata_identity}",
-        metadata.uuid(),
-    )))
+    novarocks_connector_api::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(
+        format!(
+            "iceberg/position-mutation-base/v2/{}/{target_ref}/{snapshot}/{metadata_object}/{metadata_identity}",
+            metadata.uuid(),
+        ),
+    ))
 }
 
 /// A ContentApply writer can share its physical base with an independent
@@ -588,10 +590,12 @@ pub(crate) fn mv_content_position_base(
     }
     let digest = Sha256::digest(serde_json::to_vec(&value).map_err(corrupt)?);
     let snapshot = snapshot_token(snapshot_id);
-    novarocks_connector_api::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(format!(
-        "iceberg/mv-content-position-base/v1/{}/{target_ref}/{snapshot}/{digest:x}",
-        metadata.uuid(),
-    )))
+    novarocks_connector_api::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(
+        format!(
+            "iceberg/mv-content-position-base/v1/{}/{target_ref}/{snapshot}/{digest:x}",
+            metadata.uuid(),
+        ),
+    ))
 }
 
 /// T writes are fenced by the immutable state snapshot and by the admitted
@@ -602,9 +606,9 @@ pub(crate) fn mv_aggregate_state_base(
     snapshot: Option<i64>,
 ) -> Result<novarocks_connector_api::connector::ConnectorWriteBaseVersion, ConnectorError> {
     let snapshot = snapshot_token(snapshot);
-    novarocks_connector_api::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(format!(
-        "iceberg/mv-aggregate-state-base/v1/{table_uuid}/{target_ref}/{snapshot}"
-    )))
+    novarocks_connector_api::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(
+        format!("iceberg/mv-aggregate-state-base/v1/{table_uuid}/{target_ref}/{snapshot}"),
+    ))
 }
 
 pub(crate) fn position_mutation_read_schema(
@@ -683,11 +687,12 @@ mod tests {
             })
         };
         let mut work = |units| observe(FieldCloneEvent::Work(units));
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut request,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                &mut request,
+                &mut work,
+            );
         let result = (|| {
             let mut scratch = [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
             let output = if changed {

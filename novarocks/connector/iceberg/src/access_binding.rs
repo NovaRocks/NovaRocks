@@ -24,14 +24,21 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use novarocks_connector_api::connector::{
+    ConnectorRequestContext, CredentialRenewalPath, StorageAccessRequest,
+};
+use novarocks_connector_types::{
+    CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, CatalogProperties,
+    CatalogStorageAccessDomainInput, CatalogUncredentialedStorageKind, ConnectorError,
+    ConnectorErrorKind, ConnectorProviderId, NodeLocalCredentialReference,
+    StaticCredentialReference, StorageAccessDomainId,
+};
 use novarocks_fs::{
     AcquisitionFailure, AliyunEcsRamRoleConfig, AuthorityCapabilityPath, AuthorityMaterial,
     AuthorityMaterialSource, FileIdentity, FileIoRuntime, FileIoSpawner, FileReadContext,
     FsAccessHandle, FsAccessResolver, FsAccessResources, FsScheme, ObjectStoreAccessContext,
     ObjectStoreEndpointConfig, ObjectStoreSecretMaterial, RefreshExecutor, StorageAuthorityId,
 };
-use novarocks_connector_types::{CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, CatalogProperties, CatalogStorageAccessDomainInput, CatalogUncredentialedStorageKind, ConnectorError, ConnectorErrorKind, ConnectorProviderId, NodeLocalCredentialReference, StaticCredentialReference, StorageAccessDomainId};
-use novarocks_connector_api::connector::{ConnectorRequestContext, CredentialRenewalPath, StorageAccessRequest};
 
 use novarocks_cluster_types::ClusterRole;
 use novarocks_scalar_types::CanonicalFactWriter;
@@ -1855,9 +1862,15 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use novarocks_connector_api::connector::{
+        ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest,
+    };
+    use novarocks_connector_types::{
+        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
+        CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
+        ConnectorProviderId, ConnectorRangeScope, CredentialConsumerRole,
+    };
     use novarocks_fs::{FileCancellation, TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId, ConnectorRangeScope, CredentialConsumerRole};
-    use novarocks_connector_api::connector::{ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest};
 
     #[test]
     fn be_range_service_requires_and_preserves_exact_scan_scope() {
@@ -1983,10 +1996,13 @@ mod tests {
             }
             Ok(ResolvedVendedS3Access::new(
                 StorageAccessDomainId::from_bytes(domain),
-                novarocks_connector_api::connector::CredentialLeaseId::try_from_bytes(lease).unwrap(),
-                epoch,
-                novarocks_connector_types::StorageCredentialScopePrefix::try_from_normalized(prefix)
+                novarocks_connector_api::connector::CredentialLeaseId::try_from_bytes(lease)
                     .unwrap(),
+                epoch,
+                novarocks_connector_types::StorageCredentialScopePrefix::try_from_normalized(
+                    prefix,
+                )
+                .unwrap(),
                 path,
                 None,
                 None,
@@ -2015,12 +2031,14 @@ mod tests {
                 original.matched_prefix().clone(),
                 original.renewal_path().cloned(),
                 Some(self.grant),
-                Some(novarocks_connector_api::connector::VendedS3SeedMaterial::new(
-                    1,
-                    novarocks_fs::SecretValue::new("expired-access"),
-                    novarocks_fs::SecretValue::new("expired-secret"),
-                    novarocks_fs::SecretValue::new("expired-token"),
-                )),
+                Some(
+                    novarocks_connector_api::connector::VendedS3SeedMaterial::new(
+                        1,
+                        novarocks_fs::SecretValue::new("expired-access"),
+                        novarocks_fs::SecretValue::new("expired-secret"),
+                        novarocks_fs::SecretValue::new("expired-token"),
+                    ),
+                ),
             ))
         }
     }
@@ -2673,8 +2691,12 @@ mod catalog_control_tests {
     use std::sync::Arc;
 
     use super::*;
+    use novarocks_connector_types::{
+        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
+        CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
+        ConnectorProviderId, CredentialConsumerRole,
+    };
     use novarocks_fs::{TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole};
 
     fn control_reference() -> StaticCredentialReference {
         StaticCredentialReference::try_new("coordinator", "v1").expect("control reference")
@@ -2902,10 +2924,13 @@ mod catalog_control_tests {
 #[cfg(test)]
 mod node_local_tests {
     use super::*;
+    use novarocks_connector_types::{
+        CatalogCredentialBinding, CatalogHandle, CatalogProperty, CatalogVersion,
+        ConnectorInstanceId, CredentialConsumerRole,
+    };
     use novarocks_fs::{
         AliyunEcsRamRoleConfig, ObjectStoreProviderPool, TokioFileIoRuntime, TokioFileIoSpawner,
     };
-    use novarocks_connector_types::{CatalogCredentialBinding, CatalogHandle, CatalogProperty, CatalogVersion, ConnectorInstanceId, CredentialConsumerRole};
 
     struct NodeLocalResolver;
     impl IcebergCredentialResolver for NodeLocalResolver {
@@ -3024,10 +3049,10 @@ mod deployment_tests {
         IcebergEcsStorageScopes, IcebergS3DeploymentInput, prepare_s3_deployment,
     };
     use crate::rest_protocol::test_server::{Reply, Script, TestServer};
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
     use novarocks_fs::{
         AliyunEcsStorageScope, FileCancellation, TokioFileIoRuntime, TokioFileIoSpawner,
     };
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
 
     fn template(runtime: &tokio::runtime::Runtime) -> IcebergReadBinding {
         IcebergReadBinding::new(

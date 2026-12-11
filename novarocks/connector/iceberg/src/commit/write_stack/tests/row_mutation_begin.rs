@@ -33,8 +33,9 @@ use crate::iceberg::spec::FormatVersion;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteControl, ConnectorWriteSessionAbortRequest,
 };
-use novarocks_connector_types::ConnectorMutationOperationId;
-use novarocks_connector_api::connector::{ConnectorRowMutationPreparationOutcome, ConnectorWriteInputRequest, ConnectorWriteIntent};
+use novarocks_connector_api::connector::{
+    ConnectorRowMutationPreparationOutcome, ConnectorWriteInputRequest, ConnectorWriteIntent,
+};
 use std::collections::HashMap;
 use std::sync::Mutex;
 

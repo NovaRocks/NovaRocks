@@ -21,6 +21,25 @@
 use super::*;
 use arrow::datatypes::{DataType, Field, Schema};
 use bytes::Bytes;
+use novarocks_connector_api::connector::document_storage::*;
+use novarocks_connector_api::connector::read_stack::adapter::*;
+use novarocks_connector_api::connector::read_stack::*;
+use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorCanonicalReadPoint,
+    ConnectorCodecError, ConnectorCurrentView, ConnectorEncodedPayload, ConnectorError,
+    ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorInstanceDescriptor,
+    ConnectorInstanceId, ConnectorObjectKind, ConnectorPinnedFileSet, ConnectorProviderBindingKey,
+    ConnectorProviderId, ConnectorReadRelationPayload, ConnectorReadRelationVersion,
+    ConnectorReadSelector, ConnectorReadSplitPayload, ConnectorTableColumnPlanningFact,
+    ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
+    ConnectorTableDefinitionFacts, ConnectorTableIdentity, ConnectorTableObjectId,
+    ConnectorTablePlanningFacts, ConnectorViewColumn, ConnectorViewIdentity,
+    ConnectorViewMetadataValue, Constraint, ProviderBindingEpoch, StatisticsBasisRelation,
+    StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric,
+    StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
+    StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
+};
 use novarocks_mv::persistence::{
     codec::PhysicalFieldLogicalIdentity,
     identity::FieldIdentity,
@@ -30,11 +49,6 @@ use novarocks_mv::persistence::{
         observed_current_keyed,
     },
 };
-use novarocks_connector_api::connector::document_storage::*;
-use novarocks_connector_api::connector::read_stack::adapter::*;
-use novarocks_connector_api::connector::read_stack::*;
-use novarocks_connector_api::connector::*;
-use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorCanonicalReadPoint, ConnectorCodecError, ConnectorEncodedPayload, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorPinnedFileSet, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorReadRelationPayload, ConnectorReadRelationVersion, ConnectorReadSelector, ConnectorReadSplitPayload, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility, ConnectorTableDefinitionFacts, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTablePlanningFacts, Constraint, ProviderBindingEpoch};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::atomic::AtomicUsize,
@@ -1309,7 +1323,8 @@ impl MvStorageObservationPort for SourceFixture {
         _: &ConnectorControlPlanningPin,
         metadata: &ConnectorTableMetadata,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_connector_api::connector::MvSchemaValidationObservation, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::MvSchemaValidationObservation, ConnectorError>
+    {
         let target = &self.projection.facts.interpretation().target;
         novarocks_connector_api::connector::MvSchemaValidationObservation::try_new(
             metadata.identity.clone(),
@@ -1333,7 +1348,8 @@ impl MvStorageObservationPort for SourceFixture {
         _: &ConnectorControlPlanningPin,
         metadata: &ConnectorTableMetadata,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_connector_api::connector::MvRefreshTargetObservation, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::MvRefreshTargetObservation, ConnectorError>
+    {
         let fields = self
             .target_fields()
             .iter()

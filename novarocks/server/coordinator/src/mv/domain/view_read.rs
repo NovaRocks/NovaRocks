@@ -8,6 +8,15 @@ use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::OnceCell;
 
 use bytes::Bytes;
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorMvSourceState, ConnectorMvSourceWindow,
+    ConnectorRequestContext, ConnectorTableMetadata, KeyedDocumentView, MvStorageColumnRequest,
+    MvStorageObservationPort,
+};
+use novarocks_connector_types::{
+    ConnectorCanonicalReadPoint, ConnectorError, ConnectorExactSemanticRevision,
+    ConnectorReadSelector, ConnectorTableObjectId,
+};
 use novarocks_mv::freshness::{
     MV_GRACE_PERIOD_PROPERTY, MV_WHEN_STALE_PROPERTY, MvReadFreshness, MvRefreshPolicy,
     MvStaleReason, mv_read_binding_matches, mv_read_source_from_revision,
@@ -21,8 +30,6 @@ use novarocks_mv::persistence::{
         resolve_view_documents_at_snapshot,
     },
 };
-use novarocks_connector_types::{ConnectorCanonicalReadPoint, ConnectorError, ConnectorExactSemanticRevision, ConnectorReadSelector, ConnectorTableObjectId};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorMvSourceState, ConnectorMvSourceWindow, ConnectorRequestContext, ConnectorTableMetadata, KeyedDocumentView, MvStorageColumnRequest, MvStorageObservationPort};
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::compiler::SqlCompileError;
 use novarocks_sql::planning::{catalog::ResolvedAnalyzerTable, mv::SqlMvCreatePersistenceFacts};

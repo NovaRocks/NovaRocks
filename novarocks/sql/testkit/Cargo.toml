@@ -18,7 +18,6 @@ novarocks-sql.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-expression-types.workspace = true
-novarocks-connector-api.workspace = true
 novarocks-functions.workspace = true
 
 [package.metadata.novarocks.test]

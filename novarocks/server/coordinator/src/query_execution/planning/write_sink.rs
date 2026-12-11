@@ -31,10 +31,10 @@ use crate::catalog_application::query_bindings::{
     QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey, QueryTableBindingStore,
     QueryWriteTargetAdmission,
 };
+use novarocks_connector_api::connector::ConnectorControlPlanningPin;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteLayoutPreference, ConnectorWriteTargetPlan,
 };
-use novarocks_connector_api::connector::ConnectorControlPlanningPin;
 use novarocks_connector_types::ConnectorWriteInputShape;
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::dml::{
@@ -217,8 +217,10 @@ fn validate_mode(mode: DmlWriteSinkMode, input: &ConnectorWriteInputShape) -> Re
 mod tests {
     use arrow::datatypes::{DataType, Field};
     use novarocks_catalog_types::schema::{ColumnDef, SqlType};
+    use novarocks_connector_types::{
+        ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    };
     use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
-    use novarocks_connector_types::{ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape};
     use novarocks_sql::column_value_type::ColumnValueType;
 
     use super::admitted_write_input_columns;

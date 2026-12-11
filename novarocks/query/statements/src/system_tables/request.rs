@@ -81,7 +81,9 @@ mod tests {
     use super::*;
     use crate::system_tables::{SystemTableLookup, SystemTableRegistry};
     use novarocks_connector_api::connector::ConnectorStopOwner;
-    use novarocks_connector_types::{MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
+    use novarocks_connector_types::{
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    };
     use novarocks_sql::system_table::{SystemTableBinding, SystemTableKeyValues};
     use std::time::{Duration, Instant};
 

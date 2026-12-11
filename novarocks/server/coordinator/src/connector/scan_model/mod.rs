@@ -54,8 +54,21 @@ use std::sync::{Arc, Mutex};
 
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use bytes::Bytes;
-use novarocks_connector_types::{CONNECTOR_FIELD_HIDDEN_FROM_SQL, CatalogHandle, CatalogProperties, CatalogVersion, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorProviderBinding, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorScanHandle, ConnectorScanSelection, ConnectorSplit, ConnectorStaticComparisonOp, ConnectorStaticPredicate, ConnectorStaticPredicateKind, ConnectorTableHandle, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorExecutionDistribution, ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest, ConnectorReadPurpose, ConnectorRequestContext, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningMetrics, ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult, ConnectorTableMetadata, ConnectorTableRequest};
+use novarocks_connector_api::connector::{
+    ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorExecutionDistribution,
+    ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest, ConnectorReadPurpose,
+    ConnectorRequestContext, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningMetrics,
+    ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult, ConnectorTableMetadata,
+    ConnectorTableRequest,
+};
+use novarocks_connector_types::{
+    CONNECTOR_FIELD_HIDDEN_FROM_SQL, CatalogHandle, CatalogProperties, CatalogVersion,
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorProviderBinding,
+    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorScanHandle, ConnectorScanSelection,
+    ConnectorSplit, ConnectorStaticComparisonOp, ConnectorStaticPredicate,
+    ConnectorStaticPredicateKind, ConnectorTableHandle, ProviderBindingEpoch,
+};
 use serde::{Deserialize, Serialize};
 
 /// Neutral provider identity for the fixture. It intentionally names no real
@@ -699,7 +712,9 @@ impl ConnectorMetadata for Fixture {
     fn load_table(
         &self,
         request: ConnectorTableRequest,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -787,7 +802,9 @@ impl ConnectorExecutionDistribution for FixtureDistribution {
                 "read fixture observed caller cancellation",
             ));
         }
-        ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), 
+        ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                .expect("valid static provider identity"),
             self.descriptor.instance_id.as_str(),
             self.incarnation.to_bytes(),
             "fixture",
@@ -943,8 +960,13 @@ pub fn planned_split_required_physical_columns_for_test(
 mod tests {
     use std::num::NonZeroUsize;
 
-    use novarocks_connector_api::connector::{ConnectorBatchBudget, ConnectorControlPlanningPin, ConnectorTableResolution};
-    use novarocks_connector_types::{ConnectorReadSelector, ConnectorScalarType, ConnectorScalarValue, ConnectorStaticPredicateColumn, ConnectorStaticPredicateId, ConnectorTableIdentity};
+    use novarocks_connector_api::connector::{
+        ConnectorBatchBudget, ConnectorControlPlanningPin, ConnectorTableResolution,
+    };
+    use novarocks_connector_types::{
+        ConnectorReadSelector, ConnectorScalarType, ConnectorScalarValue,
+        ConnectorStaticPredicateColumn, ConnectorStaticPredicateId, ConnectorTableIdentity,
+    };
 
     use super::*;
 

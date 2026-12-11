@@ -20,9 +20,9 @@
 
 use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
 use crate::rest_protocol::view_metadata::{ViewMetadata, ViewRepresentation, ViewVersion};
-use novarocks_connector_types::PureProviderCompileError;
-use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_types::PureProviderCompileError;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 

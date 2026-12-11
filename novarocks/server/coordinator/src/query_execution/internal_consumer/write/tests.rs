@@ -514,9 +514,7 @@ impl ActualWriteRun {
                         )
                 ))
                 .map(|wire| {
-                    use novarocks_rpc_codec::operation::{
-                        DecodedOperation as D, decode_operation,
-                    };
+                    use novarocks_rpc_codec::operation::{DecodedOperation as D, decode_operation};
                     decode_operation(
                         &wire,
                         novarocks_rpc_codec::FieldPath::root("original_write_progress"),
@@ -1732,9 +1730,15 @@ async fn accepted_ready_then_expired_context_vetoes_only_the_original_publicatio
 #[tokio::test]
 async fn distinct_stage_credentials_keep_one_write_union_through_terminal_context_exit() {
     use crate::query_execution::write_session::tests::{commit_unknown, fragment_bytes};
+    use novarocks_connector_api::connector::{
+        ConnectorStorageResolver, StorageAccessRequest, VendedS3CredentialLeaseContribution,
+        VendedS3CredentialLeaseEntry,
+    };
+    use novarocks_connector_types::{
+        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
+        CatalogProperties, CredentialConsumerRole, StorageCredentialScopePrefix,
+    };
     use novarocks_secret::SecretValue;
-    use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogProperties, CredentialConsumerRole, StorageCredentialScopePrefix};
-    use novarocks_connector_api::connector::{ConnectorStorageResolver, StorageAccessRequest, VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry};
     for unknown in [false, true] {
         let (mut identity_owner, client) =
             crate::query_execution::logical_execution_test_profile::process(

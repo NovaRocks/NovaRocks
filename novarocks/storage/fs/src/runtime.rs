@@ -335,7 +335,9 @@ mod tests {
 
     use super::*;
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
-    use novarocks_connector_types::{MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
+    use novarocks_connector_types::{
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    };
 
     #[test]
     fn connector_request_cancellation_and_deadline_reach_file_operations() {

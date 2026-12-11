@@ -19,14 +19,14 @@ use super::*;
 use crate::mv::domain::refresh::recovery::StrictRecovery;
 use crate::query_execution::mv_assembly::refresh_preparation::async_facts::PreparationError as RefreshError;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
 use novarocks_mv::persistence::identity::DocumentRevision;
 use novarocks_mv::persistence::rebuild_classification::{
     DefinitionAnalysisFailure, RebuildEvidence, ReplacementEvidence,
 };
 use novarocks_mv::persistence::resolution::ApplicablePublication;
 use novarocks_query::sql::session::registry::SessionPropertyInputs;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
-use novarocks_connector_api::connector::ConnectorOperationControl;
 #[path = "private_aggregate_refresh.rs"]
 pub(crate) mod private_aggregate_refresh;
 #[path = "refresh_reset.rs"]
@@ -61,7 +61,10 @@ pub(crate) struct PlannedRequestedRefresh {
     pub(crate) storage_target: MvTargetBinding,
     pub(crate) full_overwrite: bool,
     pub(crate) refresh_start_ms: u64,
-    pub(crate) view_sources: Vec<(novarocks_connector_api::connector::ConnectorMvSourceName, i32)>,
+    pub(crate) view_sources: Vec<(
+        novarocks_connector_api::connector::ConnectorMvSourceName,
+        i32,
+    )>,
     pub(crate) explicit_recovery: Option<Vec<novarocks_mv::persistence::codec::RecoverySource>>,
 
     pub(crate) can_incrementally_refresh: bool,
@@ -78,12 +81,14 @@ pub(crate) struct PlannedRequestedRefresh {
 
 pub(crate) struct PlannedPrivateAggregateRefresh {
     pub(crate) result: StoredKeyedMvProjection,
-    pub(crate) definition_markers_remove: BTreeSet<novarocks_connector_api::connector::ConnectorMarkerKey>,
+    pub(crate) definition_markers_remove:
+        BTreeSet<novarocks_connector_api::connector::ConnectorMarkerKey>,
     pub(crate) result_target: MvTargetBinding,
     pub(crate) result_schema: novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
     pub(crate) state_target: Option<MvTargetBinding>,
     pub(crate) binding: novarocks_mv::persistence::aggregate_state::AggregateStateBinding,
-    pub(crate) observation: Option<novarocks_connector_api::connector::ConnectorAggregateStateObservation>,
+    pub(crate) observation:
+        Option<novarocks_connector_api::connector::ConnectorAggregateStateObservation>,
     pub(crate) baseline: novarocks_mv::aggregate_refresh::AggregateRefreshBaseline,
     pub(crate) replace_state_layout: bool,
     pub(crate) candidate: RefreshBindingCandidate,
@@ -139,7 +144,10 @@ impl PlannedPrivateAggregateRefresh {
 
     pub(crate) fn state_observation(
         &self,
-    ) -> Result<&novarocks_connector_api::connector::ConnectorAggregateStateObservation, ConnectorError> {
+    ) -> Result<
+        &novarocks_connector_api::connector::ConnectorAggregateStateObservation,
+        ConnectorError,
+    > {
         self.observation.as_ref().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -2403,8 +2411,9 @@ async fn plan_prepared_base_partitions(
     let receipt = captured
         .receipt(Some(revision))
         .ok_or("partition planning has no original typed window")?;
-    let novarocks_connector_api::connector::read_stack::ConnectorReadSourceSelection::ChangeWindow(window) =
-        receipt.request().selection()
+    let novarocks_connector_api::connector::read_stack::ConnectorReadSourceSelection::ChangeWindow(
+        window,
+    ) = receipt.request().selection()
     else {
         return Err("partition planning cannot use a snapshot as a window".into());
     };
@@ -2535,10 +2544,10 @@ mod partition_planning_tests {
     };
     use crate::wake::StatusIntakeWake;
     use mv_schema::{MvPartitionContract, MvPartitionFieldContract, MvPartitionTransformContract};
-    use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
     use novarocks_connector_api::connector::{
         ConnectorControlResolver, ConnectorRequestContext, ConnectorStopOwner,
     };
+    use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
     use novarocks_state_store::{
         StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
         StateStoreReadExecution,

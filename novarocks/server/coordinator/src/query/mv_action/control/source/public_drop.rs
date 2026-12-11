@@ -16,12 +16,20 @@
 // under the License.
 
 use super::*;
+use novarocks_connector_api::connector::{
+    ConnectorDocumentStorage, ConnectorMaterializedViewMutation, ConnectorMvTablePurgeCondition,
+    ConnectorTableRequest, ConnectorTableResolution, ConnectorViewRequest,
+    MV_RESULT_DOCUMENT_OWNER,
+};
+use novarocks_connector_types::{
+    ConnectorCurrentView, ConnectorObjectKind, ConnectorViewIdentity, DropPolicy,
+};
+use novarocks_connector_types::{
+    ConnectorErrorKind, ConnectorTableIdentity, ConnectorTableObjectId,
+};
 use novarocks_mv::persistence::{
     aggregate_state::AggregateStateBinding, keyed_documents::decode_view_keyed_versions,
 };
-use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind, ConnectorViewIdentity, DropPolicy};
-use novarocks_connector_api::connector::{ConnectorDocumentStorage, ConnectorMaterializedViewMutation, ConnectorMvTablePurgeCondition, ConnectorTableRequest, ConnectorTableResolution, ConnectorViewRequest, MV_RESULT_DOCUMENT_OWNER};
-use novarocks_connector_types::{ConnectorErrorKind, ConnectorTableIdentity, ConnectorTableObjectId};
 
 pub(super) struct PublicDrop {
     view: ConnectorCurrentView,
@@ -341,7 +349,10 @@ pub(crate) async fn public_drop_aggregate(
     )>,
     MvProviderFailure,
 > {
-    use novarocks_connector_api::connector::{AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT, ConnectorSlotName, KeyedDocumentReadError, aggregate_state_storage_owner};
+    use novarocks_connector_api::connector::{
+        AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT, ConnectorSlotName,
+        KeyedDocumentReadError, aggregate_state_storage_owner,
+    };
     use novarocks_connector_types::ConnectorTableObjectBindingFailure;
     let Some(state) = &storage.aggregate_state else {
         return Ok(None);

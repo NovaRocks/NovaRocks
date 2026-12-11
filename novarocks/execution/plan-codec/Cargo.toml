@@ -48,7 +48,6 @@ novarocks-physical-plan.workspace = true
 novarocks-local-program.workspace = true
 novarocks-rpc-codec.workspace = true
 novarocks-proto.workspace = true
-novarocks-connector-api.workspace = true
 prost.workspace = true
 
 [dev-dependencies]

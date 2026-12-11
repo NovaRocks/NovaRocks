@@ -21,10 +21,14 @@ use super::*;
 use crate::query_execution::write_result::{
     DecodedPreparedWriteSet, RootWriteDecodeFailure, RootWriteResultDecoder,
 };
-use novarocks_rpc_codec::connector_write::{ConnectorWriteCodecError, ValidatedCommitFragment};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorCommitFragment, WriteStatisticsArtifact,
+};
+use novarocks_connector_api::connector::{
+    ConnectorPayloadRetentionGuard, ConnectorWriteFragmentWireDecoder,
+};
 use novarocks_result_types::DeleteVerificationCounts;
-use novarocks_connector_api::connector::write_stack::{ConnectorCommitFragment, WriteStatisticsArtifact};
-use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, ConnectorWriteFragmentWireDecoder};
+use novarocks_rpc_codec::connector_write::{ConnectorWriteCodecError, ValidatedCommitFragment};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Weak;
 

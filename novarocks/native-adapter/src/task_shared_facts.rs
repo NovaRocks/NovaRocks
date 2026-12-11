@@ -24,6 +24,8 @@
 use prost::Message;
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+use novarocks_connector_types::CatalogProperties;
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution_types::task_execution::domain::{CodecOwnedContent, ContentFingerprint};
 use novarocks_execution_types::task_execution::operation::CredentialUpdate;
@@ -31,10 +33,8 @@ use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_proto::novarocks as proto;
 #[cfg(test)]
 use novarocks_rpc_codec::catalog::CatalogSet;
-use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
-#[cfg(test)]
-use novarocks_connector_types::CatalogProperties;
 use novarocks_rpc_codec::domain::{WireCredential, stored_credential, stored_message};
+use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use novarocks_worker::{
     FrozenCodecContent, HostRejection, ReleasedParticipationEvidence,
     RuntimeFilterReleaseObservation,

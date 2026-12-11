@@ -24,6 +24,10 @@
 //! compiler is a pure contract fixture, not an installed Iceberg or Paimon
 //! port, and the Task scan is a scripted stream of public-schema chunks.
 
+use novarocks_connector_api::{
+    ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
+    PureProviderProgramDefinition,
+};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -37,6 +41,7 @@ use arrow::record_batch::RecordBatch;
 use bytes::Bytes;
 use futures::Stream;
 use futures::future::BoxFuture;
+use novarocks_connector_api::connector::read_stack::ConnectorTurn;
 use novarocks_connector_types::*;
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_local_compiler::{
@@ -47,7 +52,6 @@ use novarocks_physical_plan::*;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
-use novarocks_connector_api::connector::read_stack::ConnectorTurn;
 
 use crate::exec::chunk::Chunk;
 use crate::exec::node::scan::{

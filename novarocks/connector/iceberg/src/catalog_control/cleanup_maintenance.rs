@@ -20,7 +20,9 @@
 use std::sync::Arc;
 
 use novarocks_connector_api::connector::ConnectorCleanupMaintenance;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
+};
 
 use crate::metadata_context::IcebergMetadataContext;
 

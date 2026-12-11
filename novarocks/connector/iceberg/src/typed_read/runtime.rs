@@ -22,9 +22,14 @@
 //! to or from the central closed wire family.
 
 use novarocks_connector_api::connector::read_stack::adapter::ProviderReadRuntime;
-use novarocks_connector_api::connector::read_stack::{ConnectorMergeTableHandle as _, ConnectorSession, ConnectorSplit, ConnectorTableHandle as _, HostAddress, SchemaTableName, SessionPropertyValue, SplitWeight};
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorMergeTableHandle as _, ConnectorSession, ConnectorSplit, ConnectorTableHandle as _,
+    HostAddress, SchemaTableName, SessionPropertyValue, SplitWeight,
+};
 use novarocks_connector_types::ConnectorReadRelationKind;
-use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor};
+use novarocks_connector_types::{
+    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
+};
 
 use crate::catalog_config::{
     IcebergCatalogReadConfig, PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY,

@@ -27,11 +27,11 @@ use crate::mv::domain::application::{
     MvRepartitionFields,
 };
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
+use novarocks_connector_types::{DdlPropertyChange, DdlPropertyValue};
 use novarocks_query::admitted_query_context::RequestContext;
 use novarocks_query::api::{CommandContext, CommandError, CommandErrorKind};
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_query::sql::PreparedMaintenanceCall;
-use novarocks_connector_types::{DdlPropertyChange, DdlPropertyValue};
 use novarocks_sql_parser::ast::ObjectName;
 
 use super::CoordinatorMvProductAdapter;
@@ -320,9 +320,9 @@ impl MvCommandExecutor {
         novarocks_connector_api::connector::ConnectorControlPlanningPin,
         novarocks_query::session_error::QueryServiceError,
     > {
-        use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
         use novarocks_connector_api::connector::ConnectorControlResolver;
         use novarocks_connector_types::ConnectorInstanceId;
+        use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
         let (_, target) = trino::resolve_trino_target(
             name,
             context.session().current_catalog(),

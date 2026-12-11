@@ -23,8 +23,14 @@ use super::{
 use crate::document_storage::refresh_state;
 use crate::iceberg::spec::{Operation, TableMetadata};
 use bytes::Bytes;
+use novarocks_connector_api::connector::{
+    ConnectorDocumentVersion, ConnectorMarkerKey, ConnectorMarkerValue, ConnectorObservedSlot,
+    ConnectorSlotName, ConnectorSnapshotOperation, ConnectorSnapshotRecord, DocumentIdentity,
+    FullKeyedDocumentView, FullObservationToken, KeyedDocumentObservationRequest,
+    KeyedDocumentReadError, KeyedDocumentRoot, KeyedDocumentView, KeyedSnapshotObservation,
+    SnapshotFileTotals,
+};
 use novarocks_connector_types::ConnectorCommittedVersion;
-use novarocks_connector_api::connector::{ConnectorDocumentVersion, ConnectorMarkerKey, ConnectorMarkerValue, ConnectorObservedSlot, ConnectorSlotName, ConnectorSnapshotOperation, ConnectorSnapshotRecord, DocumentIdentity, FullKeyedDocumentView, FullObservationToken, KeyedDocumentObservationRequest, KeyedDocumentReadError, KeyedDocumentRoot, KeyedDocumentView, KeyedSnapshotObservation, SnapshotFileTotals};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};

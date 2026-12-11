@@ -28,9 +28,15 @@ use std::time::Instant;
 use bytes::Bytes;
 use serde::Deserialize;
 
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata,
+    MvExactPartitionField, MvExactPartitionTransform,
+};
 use novarocks_connector_types::ConnectorCommittedVersion;
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata, MvExactPartitionField, MvExactPartitionTransform};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableObjectId, LakePublicationId, ProviderSourceType};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorTableObjectId, LakePublicationId,
+    ProviderSourceType,
+};
 
 use crate::commit::MV_PUBLICATION_ID_PROP;
 use crate::iceberg::spec::{FormatVersion, TableMetadata, Transform};

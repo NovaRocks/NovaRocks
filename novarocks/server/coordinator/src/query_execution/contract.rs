@@ -400,8 +400,8 @@ mod typed_compile_source_tests {
     use std::error::Error;
     #[test]
     fn source_safe_detail_keeps_distinct_dependency_reasons_without_rendering_private_source() {
-        use novarocks_query::execution_error::ExecutionFailureSite;
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+        use novarocks_query::execution_error::ExecutionFailureSite;
 
         // Identical private text (including a misleading reason) cannot decide
         // which source-authored fact reaches the public boundary.

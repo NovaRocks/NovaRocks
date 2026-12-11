@@ -47,9 +47,12 @@ use crate::read_model::{
     IcebergDataFileMetadata, IcebergReadFile, IcebergReadSnapshot, iceberg_partition_key,
 };
 use crate::scan_model::IcebergColumnStats;
+use novarocks_connector_api::connector::{
+    ConnectorMetadataBacking, ConnectorOperationControl, ConnectorOwnedMetadata,
+    ConnectorPayloadRetentionGuard, ConnectorRequestContext,
+};
 use novarocks_connector_types::TupleDomain;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorMetadataBacking, ConnectorOperationControl, ConnectorOwnedMetadata, ConnectorPayloadRetentionGuard, ConnectorRequestContext};
 use std::num::NonZeroU64;
 
 use crate::typed_read::IcebergColumnHandle;
@@ -1976,10 +1979,12 @@ mod tests {
 
     #[test]
     fn read_control_keeps_original_typed_fact_instead_of_semantic_text() {
+        use novarocks_connector_api::connector::{
+            ConnectorOperationControl, ConnectorScopedBeginCause,
+        };
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
         use novarocks_scalar_types::CompileControlError;
-        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-        use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorScopedBeginCause};
         #[derive(Debug)]
         struct CallerData;
         impl std::fmt::Display for CallerData {
@@ -2261,8 +2266,8 @@ mod tests {
         use crate::typed_read::{
             IcebergColumnHandle, IcebergTableHandle, IcebergTableHandleParams,
         };
-        use novarocks_connector_types::{ConnectorValue, Constraint, Domain, TupleDomain};
         use novarocks_connector_api::connector::read_stack::SchemaTableName;
+        use novarocks_connector_types::{ConnectorValue, Constraint, Domain, TupleDomain};
         let metadata = evolved.metadata();
         let schema = metadata.current_schema();
         let default = metadata.default_partition_spec_id();
@@ -2477,7 +2482,9 @@ mod tests {
     async fn original_delete_probe_and_matching_read_share_one_manifest_list() {
         use crate::typed_read::table_handle::OriginalDeleteFilter;
         use novarocks_connector_api::connector::ConnectorStopOwner;
-        use novarocks_connector_types::{MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
+        use novarocks_connector_types::{
+            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        };
 
         let (table, _) = descriptor_context_table().await;
         let stop = ConnectorStopOwner::new();
@@ -2708,7 +2715,9 @@ mod tests {
             IcebergPlannedDataFile, IcebergSplitSource, IcebergSplitSourceOptions,
         };
         use crate::typed_read::table_handle::{IcebergTableHandle, IcebergTableHandleParams};
-        use novarocks_connector_api::connector::read_stack::{ConnectorSplitSource, DynamicFilterSnapshot, SchemaTableName};
+        use novarocks_connector_api::connector::read_stack::{
+            ConnectorSplitSource, DynamicFilterSnapshot, SchemaTableName,
+        };
         use novarocks_connector_types::TupleDomain;
         let mut params = IcebergTableHandleParams {
             schema_table_name: SchemaTableName::try_new("db", "t").unwrap(),
@@ -3169,9 +3178,9 @@ mod tests {
         }
     }
     fn assert_descriptor_conflict(error: ReadFailure) {
-        let ReadFailure::Original(novarocks_connector_api::connector::ConnectorScopedBeginCause::Provider(
-            error,
-        )) = error
+        let ReadFailure::Original(
+            novarocks_connector_api::connector::ConnectorScopedBeginCause::Provider(error),
+        ) = error
         else {
             panic!("descriptor conflict lost its typed Provider cause");
         };

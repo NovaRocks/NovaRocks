@@ -462,15 +462,17 @@ impl ConnectorRewritePlanSource for RewritePlanSource {
             .unwrap()
             .check_active()
             .map_err(|e| formation_failure(e.into()))?;
-        *receiving = Some(novarocks_connector_api::connector::ConnectorRewritePrepared {
-            plan: body
-                .result
-                .take()
-                .unwrap()
-                .expect("validated original plan"),
-            table: body.metadata.take().unwrap(),
-            capture: body.capture.as_ref().unwrap().clone(),
-        });
+        *receiving = Some(
+            novarocks_connector_api::connector::ConnectorRewritePrepared {
+                plan: body
+                    .result
+                    .take()
+                    .unwrap()
+                    .expect("validated original plan"),
+                table: body.metadata.take().unwrap(),
+                capture: body.capture.as_ref().unwrap().clone(),
+            },
+        );
         Ok(())
     }
     fn close<'a>(

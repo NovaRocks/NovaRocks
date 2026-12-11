@@ -23,7 +23,13 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use novarocks_cluster_types::ClusterRole;
-use novarocks_connector_api::{PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
+use novarocks_connector_api::connector::{
+    ConnectorControlRoleBindingFactory, ConnectorExecutionRoleBindingFactory,
+};
+use novarocks_connector_api::{
+    PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
+};
+use novarocks_connector_types::{ConnectorCodecError, ConnectorProviderId};
 use novarocks_iceberg::commit::write_stack::{
     IcebergWriteLayoutRecipeCompiler, IcebergWriteRecipeCompiler,
 };
@@ -41,8 +47,6 @@ use novarocks_query::sql::session::registry::{
     CatalogPropertyDeclarationFactory, EmptyCatalogPropertyDeclarationFactory,
     SessionPropertyBaseline, SessionPropertyRegistry,
 };
-use novarocks_connector_types::{ConnectorCodecError, ConnectorProviderId};
-use novarocks_connector_api::connector::{ConnectorControlRoleBindingFactory, ConnectorExecutionRoleBindingFactory};
 
 use crate::app_config::NovaRocksConfig;
 use crate::deployment_config::{
@@ -204,7 +208,8 @@ impl ServerProviderManifest {
     /// This does not bind a catalog generation, route, or runtime capability.
     pub fn metadata_maintenance_io_geometry(
         &self,
-    ) -> anyhow::Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry> {
+    ) -> anyhow::Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry>
+    {
         let mut authors = self.builders.iter().filter_map(|builder| {
             builder
                 .metadata_io_geometry
@@ -224,9 +229,11 @@ impl ServerProviderManifest {
     /// root owns one statement action; no Provider is inferred from a catalog.
     pub fn statement_io_geometry(
         &self,
-    ) -> anyhow::Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry> {
-        let mut maximum: Option<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry> =
-            None;
+    ) -> anyhow::Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry>
+    {
+        let mut maximum: Option<
+            novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry,
+        > = None;
         for builder in self.builders.iter() {
             for quote in [
                 builder.metadata_io_geometry,
@@ -585,19 +592,24 @@ mod tests {
     use std::pin::Pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use novarocks_connector_api::connector::{
+        ConnectorControlRoleBinding, ConnectorExecutionRoleBinding, ConnectorMaterializationError,
+        MaterializationContext, NormalizedCatalogProperties,
+    };
     use novarocks_connector_types::CatalogProperties;
-    use novarocks_connector_api::connector::{ConnectorControlRoleBinding, ConnectorExecutionRoleBinding, ConnectorMaterializationError, MaterializationContext, NormalizedCatalogProperties};
 
     use super::*;
 
     #[test]
     fn sealed_fe_catalog_registry_installs_the_mv_property_only_for_iceberg() {
+        use novarocks_connector_types::{
+            ConnectorInstanceId, ConnectorProviderBindingKey, ProviderBindingEpoch,
+        };
         use novarocks_mv::session_properties::INCREMENTAL_REFRESH_ENABLED;
         use novarocks_query::sql::session::registry::{
             CatalogPropertyIdentity, SessionPropertyError, SessionPropertyType,
             SessionPropertyValue,
         };
-        use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorProviderBindingKey, ProviderBindingEpoch};
 
         let registry = ServerProviderManifest::seal()
             .unwrap()
@@ -1119,6 +1131,10 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
         Vec<novarocks_query::sql::session::registry::PropertyDeclaration>,
         novarocks_query::sql::session::registry::SessionPropertyError,
     > {
+        use novarocks_connector_api::connector::{
+            ConnectorSessionDefault as D, ConnectorSessionDefaultValue as Value,
+        };
+        use novarocks_connector_types::ConnectorMaintenanceDuration;
         use novarocks_iceberg::catalog_config::{
             EXPIRE_SNAPSHOTS_MIN_RETENTION, EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
             INCREMENTAL_REFRESH_ENABLED, INCREMENTAL_REFRESH_SESSION_PROPERTY,
@@ -1135,8 +1151,6 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             SessionPropertyDefaultVisibility as Visibility, SessionPropertyError,
             SessionPropertyType as T, SessionPropertyValue as V,
         };
-        use novarocks_connector_types::ConnectorMaintenanceDuration;
-        use novarocks_connector_api::connector::{ConnectorSessionDefault as D, ConnectorSessionDefaultValue as Value};
 
         let invalid = || SessionPropertyError::InvalidDeclaration {
             detail: "Admitted Iceberg catalog has missing or mistyped session defaults",
@@ -1290,11 +1304,16 @@ fn catalog_data_size(bytes: u64) -> String {
 #[cfg(test)]
 mod iceberg_session_properties_tests {
     use super::*;
+    use novarocks_connector_api::connector::{
+        ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V, ConnectorSessionDefaults,
+    };
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorMaintenanceDuration, ConnectorProviderBindingKey,
+        ConnectorProviderId, ProviderBindingEpoch,
+    };
     use novarocks_query::sql::session::registry::{
         CatalogPropertyIdentity, SessionPropertyRegistry, SessionPropertyValue,
     };
-    use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorMaintenanceDuration, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch};
-    use novarocks_connector_api::connector::{ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V, ConnectorSessionDefaults};
 
     pub(super) fn catalog_defaults(incremental_refresh: bool) -> ConnectorSessionDefaults {
         [

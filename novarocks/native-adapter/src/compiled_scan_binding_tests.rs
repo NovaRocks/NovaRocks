@@ -28,15 +28,26 @@ use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Schema};
 use bytes::Bytes;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadArtifactCoverage, ConnectorReadBinding, ConnectorReadInputVersion, ConnectorReadProperties, ConnectorReadPublicFacts, ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft, ConnectorReadStaticFacts, ConnectorValueType, Domain, PureProviderCompileError, StaticScanAssignment, StaticScanDynamicFilter, TupleDomain};
-use novarocks_connector_api::{ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
+use novarocks_connector_api::connector::ConnectorStopOwner;
+use novarocks_connector_api::{
+    ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
+    PureProviderProgramDefinition,
+};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderId, ConnectorReadArtifactCoverage, ConnectorReadBinding,
+    ConnectorReadInputVersion, ConnectorReadProperties, ConnectorReadPublicFacts,
+    ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft, ConnectorReadStaticFacts,
+    ConnectorValueType, Domain, PureProviderCompileError, StaticScanAssignment,
+    StaticScanDynamicFilter, TupleDomain,
+};
 use novarocks_execution::exec::node::scan::BoundScanRanges;
 use novarocks_execution::runtime::mem_tracker::MemTracker;
 use novarocks_local_program::SlotId;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
-use novarocks_connector_api::connector::ConnectorStopOwner;
 
 use super::*;
 use crate::typed_connector_test_support::test_support;

@@ -21,8 +21,7 @@ use std::collections::BTreeMap;
 use crate::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadBinding, ConnectorReadRelationPayload,
-    ConnectorReadRelationRecipeDraft,
+    ConnectorReadBinding, ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft,
     ConnectorValue, Domain, ValueSet,
 };
 use bytes::Bytes;
@@ -143,6 +142,5 @@ fn rejects_predicate_type_mismatch_before_binding() {
         Err(StaticConnectorScanError::PredicateTypeMismatch)
     ));
 }
-
 
 mod owned;

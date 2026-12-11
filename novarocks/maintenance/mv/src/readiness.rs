@@ -22,8 +22,8 @@ use crate::persistence::documents::MvDocumentError;
 use crate::process_runtime::{ProcessRuntime, ProjectionOrder, TargetReadiness};
 use crate::product::MvTarget;
 use crate::repository::{MvProjectionInventoryEntry, MvRepositoryError, MvRepositoryErrorKind};
-use novarocks_connector_types::{CatalogHandle, LakePublicationId};
 use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{CatalogHandle, LakePublicationId};
 use std::sync::Arc;
 use uuid::Uuid;
 pub struct MvPublicationPermit {
@@ -142,9 +142,9 @@ impl From<MvRepositoryError> for MvProjectionError {
 }
 impl From<MvDocumentError> for MvProjectionError {
     fn from(error: MvDocumentError) -> Self {
-        use novarocks_failure_types::SharedFailureCause;
-        use novarocks_connector_types::ConnectorErrorKind as K;
         use novarocks_connector_api::connector::KeyedDocumentReadError;
+        use novarocks_connector_types::ConnectorErrorKind as K;
+        use novarocks_failure_types::SharedFailureCause;
         let message = error.to_string();
         match error {
             MvDocumentError::KeyedStorage(legacy @ KeyedDocumentReadError::LegacyFormat { .. }) => {
@@ -1495,9 +1495,9 @@ impl ReadinessRepository {
 #[cfg(test)]
 mod keyed_original_failure_tests {
     use super::*;
-    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause, domain};
-    use novarocks_connector_types::ConnectorError;
     use novarocks_connector_api::connector::KeyedDocumentReadError;
+    use novarocks_connector_types::ConnectorError;
+    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause, domain};
 
     #[test]
     fn document_projection_keeps_connector_origin_for_both_actual_envelopes() {

@@ -30,6 +30,11 @@ use crate::query_execution::{
     maintenance::io_admission::MetadataIoAdmission,
     write_session::{ConnectorWriteSession, WriteBeginReceiving},
 };
+use novarocks_connector_api::connector::{
+    ConnectorMetadataCleanupResponsibility, ConnectorRequestContext, ExternalMutationEffect,
+    ExternalMutationFinalization,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LakePublicationDisposition};
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::{
@@ -37,8 +42,6 @@ use novarocks_query::{
         StatementActionValue,
     },
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LakePublicationDisposition};
-use novarocks_connector_api::connector::{ConnectorMetadataCleanupResponsibility, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationFinalization};
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     sync::Mutex,
@@ -891,9 +894,9 @@ pub(super) mod tests {
 #[cfg(test)]
 mod original_publication_failure_tests {
     use super::*;
-    use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_connector_api::connector::ConnectorMutationFailure;
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_failure_types::{FailureProjection, SharedFailureCause};
 
     #[test]
     fn selected_publication_refusal_preserves_the_actual_provider_source() {
@@ -955,9 +958,11 @@ mod command_completion_tests {
     }
     #[test]
     fn control_completion_preserves_original_failure_and_committed_effect() {
+        use novarocks_connector_api::connector::{
+            ConnectorMutationFailure, ConnectorMutationFailureKind,
+        };
         use novarocks_failure_types::SharedFailureCause;
         use novarocks_query::api::StatementExternalEffectDisposition;
-        use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
         let cause = SharedFailureCause::new(ConnectorMutationFailure::new(
             ConnectorMutationFailureKind::Internal,
             "original control finalization failure",

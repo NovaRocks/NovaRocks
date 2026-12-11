@@ -20,8 +20,8 @@
 use crate::mv::domain::iceberg_refresh::async_preparation::private_aggregate_refresh::{
     AggregateScopedRepairKind, AppendOnlyAggregateKind, PreparedAggregateRepairToSlice,
 };
-use novarocks_mv::product::MvRefreshAttemptIdentity;
 use novarocks_connector_types::{ConnectorProviderBindingKey, ConnectorWriteOperationId};
+use novarocks_mv::product::MvRefreshAttemptIdentity;
 use std::sync::Arc;
 
 use super::refresh_artifact::{

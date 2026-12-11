@@ -15,8 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::{ConnectorError, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
 use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopView};
+use novarocks_connector_types::{
+    ConnectorError, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+};
 use std::time::{Duration, Instant};
 
 /// One process-local deadline shared by all tasks of the Participation.

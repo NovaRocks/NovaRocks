@@ -19,13 +19,13 @@
 //! backing is admitted by the creating caller before allocation.
 
 use super::*;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadPublicSchema, ConnectorReadSchemaCreation,
+};
 use novarocks_connector_types::{
     ConnectorReadExecutionSchema, ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape,
 };
 use novarocks_scalar_types::{ValueField, ValueKind, ValueLayout, ValueTypeRef};
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadPublicSchema, ConnectorReadSchemaCreation,
-};
 use std::alloc::Layout;
 use std::fmt::Write;
 

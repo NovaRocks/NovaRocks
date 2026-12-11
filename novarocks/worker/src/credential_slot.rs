@@ -29,9 +29,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::RwLock;
 
-use novarocks_execution_types::task_execution::status::TaskFailureCategory;
+use novarocks_connector_api::connector::{
+    ConnectorStorageResolver, CredentialLeaseDescriptor, CredentialLeaseId,
+    CredentialLeaseProvider, ResolvedVendedS3Access, StorageAccessRequest,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScopePrefix};
-use novarocks_connector_api::connector::{ConnectorStorageResolver, CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider, ResolvedVendedS3Access, StorageAccessRequest};
+use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 
 use crate::HostRejection;
 
@@ -246,8 +249,14 @@ mod tests {
     use std::thread;
 
     use super::ParticipationCredentialSlot;
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageAccessDomainId, StorageCredentialScopePrefix};
-    use novarocks_connector_api::connector::{CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath, CredentialRoutingContext, StorageAccessRequest};
+    use novarocks_connector_api::connector::{
+        CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
+        CredentialRenewalPath, CredentialRoutingContext, StorageAccessRequest,
+    };
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageAccessDomainId,
+        StorageCredentialScopePrefix,
+    };
 
     fn owner() -> CatalogHandle {
         CatalogHandle::new(

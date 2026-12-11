@@ -31,6 +31,13 @@ use crate::query_execution::{
 };
 use crate::task_execution::blocking_io::tests::{OriginalExecutorsFixture, original_executors};
 use novarocks_catalog::ConnectorControlHost;
+use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorColumnDefinition,
+    ConnectorDataType, ConnectorError, ConnectorInstanceId, ConnectorMutationOperationId,
+    ConnectorNamespaceIdentity, ConnectorProviderBindingKey, ConnectorProviderId,
+    ConnectorTableIdentity, CreatePolicy, DdlPropertyValue,
+};
 use novarocks_iceberg::{
     access_binding::IcebergReadBinding,
     connector_factory::IcebergConnectorFactory,
@@ -45,8 +52,6 @@ use novarocks_query::{
     session_control::{ClientSessionKey, SessionToken, StatementToken},
     session_error::QueryServiceErrorKind,
 };
-use novarocks_connector_api::connector::*;
-use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorError, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorNamespaceIdentity, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableIdentity, DdlPropertyValue};
 use novarocks_sql::compiler::{SqlCancellationObservation, SqlCompileControl};
 use novarocks_workload_control::{
     BusinessPermit, CancellationReason, ResultWindowAlias, WorkClass, WorkOwner, WorkRequest,

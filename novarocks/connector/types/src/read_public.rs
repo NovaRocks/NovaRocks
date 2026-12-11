@@ -470,8 +470,6 @@ pub(crate) mod tests {
         let logical_types = vec![ValueLogicalType::Physical; schema.fields().len()];
         ConnectorReadPublicFacts::try_new(source(), None, schema, logical_types)
     }
-    
-
 
     #[test]
     fn wide_source_schema_retains_every_field_and_still_refuses_invalid_shape() {

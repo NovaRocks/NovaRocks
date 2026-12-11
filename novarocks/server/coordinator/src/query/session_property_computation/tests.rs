@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use novarocks_connector_types::ConnectorProviderId;
 use novarocks_iceberg::catalog_config::{
     IcebergCatalogReadConfig, PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE,
     PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY as ROWS,
@@ -27,7 +28,6 @@ use novarocks_query::sql::session::registry::{
     PropertyDeclaration, SessionCatalogPropertyAdmission, SessionPropertyError,
     SessionPropertyValue,
 };
-use novarocks_connector_types::ConnectorProviderId;
 use novarocks_workload_control::{
     ResourceConfig, ResultCapacityConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig,
     WorkloadControl,
@@ -449,7 +449,10 @@ pub(crate) fn capture_catalog_read_settings(
 
 #[test]
 fn catalog_read_settings_follow_set_with_and_reset() {
-    use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorProviderBindingKey, ProviderBindingEpoch};
+    use novarocks_connector_types::{
+        ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorProviderBindingKey,
+        ProviderBindingEpoch,
+    };
     let observations = capture_catalog_read_settings(|name| {
         let generation = match name {
             "ice_default" => 1,

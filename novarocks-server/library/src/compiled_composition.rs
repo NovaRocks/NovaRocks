@@ -24,6 +24,7 @@
 use std::sync::Arc;
 
 use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_types::ConnectorCodecError;
 use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
 use novarocks_functions::{
     CheckedPureInstallation, EngineFunctionCatalog, EngineFunctionCatalogBuilder,
@@ -32,7 +33,6 @@ use novarocks_functions::{
 use novarocks_native_adapter::worker_application::CompiledStaticPlan;
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
 use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
-use novarocks_connector_types::ConnectorCodecError;
 
 use crate::provider_manifest::ServerProviderManifest;
 use crate::static_plan::CompositionControl;

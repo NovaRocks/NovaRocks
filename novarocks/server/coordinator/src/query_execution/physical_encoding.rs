@@ -2485,6 +2485,12 @@ mod tests {
     fn wide_statistics_insert_plan_freezes_with_production_limits() {
         use arrow::datatypes::{DataType, Field};
         use novarocks_catalog_types::schema::ColumnDef;
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+            ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+            ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+            ConnectorWriteInputShape,
+        };
         use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
         use novarocks_plan_codec::physical_package_v2::{
             CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits,
@@ -2493,7 +2499,6 @@ mod tests {
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
         use novarocks_scalar_types::FunctionValueType;
-        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape};
         use novarocks_sql::binding::SqlTableBindingAllocator;
         use novarocks_sql::compiler::{
             RootDistributionRequirement, SqlAnalyzeRequest, SqlCompiler, SqlOptimizeRequest,

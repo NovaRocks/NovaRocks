@@ -51,12 +51,29 @@ use novarocks_connector_api::connector::write_stack::session::{
     ConnectorWriteFinishRequestRef, ConnectorWriteSessionAbortRequest, ConnectorWriteSessionFlavor,
     ConnectorWriteSessionPlan, ConnectorWriteSessionReconcileRequest, ConnectorWriteTargetPlan,
 };
-use novarocks_connector_api::connector::write_stack::{ConnectorCommitFragment, ConnectorManagedPublicationShape, ConnectorWriteAbortProduction, ConnectorWriteFinishPublication, ConnectorWriteNeededReady, ConnectorWriteProductionProof, ConnectorWritePublicationCompletion, ConnectorWriteQueryIdentity, WriteStatisticsContract};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorCommitFragment, ConnectorManagedPublicationShape, ConnectorWriteAbortProduction,
+    ConnectorWriteFinishPublication, ConnectorWriteNeededReady, ConnectorWriteProductionProof,
+    ConnectorWritePublicationCompletion, ConnectorWriteQueryIdentity, WriteStatisticsContract,
+};
+use novarocks_connector_api::connector::{
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorPayloadRetentionGuard,
+    ConnectorRequestContext, ConnectorWriteAbortOutcome, ConnectorWriteAdmissionPurpose,
+    ConnectorWriteBaseVersion, ConnectorWriteInputRequest, ConnectorWriteReceipt,
+    ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
+    ExternalMutationOutcome,
+};
+use novarocks_connector_api::connector::{
+    StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+};
+use novarocks_connector_types::StatisticsScanColumn;
 use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorWriteFieldBinding, ConnectorWriteFieldRequest, ConnectorWriteFieldToken, ConnectorWriteInputShape, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorWriteAbortOutcome, ConnectorWriteAdmissionPurpose, ConnectorWriteBaseVersion, ConnectorWriteInputRequest, ConnectorWriteReceipt, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
-use novarocks_connector_types::{StatisticsScanColumn};
-use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
+use novarocks_connector_types::{
+    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
+    ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorWriteFieldBinding,
+    ConnectorWriteFieldRequest, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    ProviderBindingEpoch,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -168,7 +185,9 @@ fn unprojected_committed_receipt() -> ConnectorWriteReceipt {
 fn committed_write_receipt(
     snapshot_id: i64,
     resulting_row_count: Option<u64>,
-    committed_partitioning: Option<novarocks_connector_api::connector::ConnectorCommittedPartitioning>,
+    committed_partitioning: Option<
+        novarocks_connector_api::connector::ConnectorCommittedPartitioning,
+    >,
     output_facts: Option<crate::write_codec::IcebergWrittenOutputFacts>,
     finalization: ExternalMutationFinalization,
 ) -> (ConnectorWriteReceipt, ExternalMutationFinalization) {
@@ -424,7 +443,8 @@ fn normalized_theta_artifact(
 ) -> Result<novarocks_connector_api::connector::StatisticsArtifactDraft, ConnectorError> {
     // Identity retains the original admitted holder across unions. The new
     // body and metadata keep that holder through their own clone/async exits.
-    let retention = novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::new(identity.clone());
+    let retention =
+        novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::new(identity.clone());
     let estimate = novarocks_iceberg_functions::estimate_compact_theta(&body)
         .map_err(|error| corrupt(error.to_string()))?;
     novarocks_connector_api::connector::StatisticsArtifactDraft::try_new_with_guard(
@@ -602,7 +622,9 @@ impl ReusableEagerWriteInputs {
         }
     }
 
-    fn statistics_for_attempt(&self) -> Vec<novarocks_connector_api::connector::StatisticsArtifactDraft> {
+    fn statistics_for_attempt(
+        &self,
+    ) -> Vec<novarocks_connector_api::connector::StatisticsArtifactDraft> {
         self.statistics.iter().cloned().collect()
     }
 }
@@ -1873,11 +1895,12 @@ fn retain_reconciled_committed_fact(
             needed
         }
         _ => {
-            let needed = novarocks_connector_api::connector::write_stack::ConnectorWriteNeededReady::new(
-                *effect,
-                receipt.clone(),
-                finalization.clone(),
-            );
+            let needed =
+                novarocks_connector_api::connector::write_stack::ConnectorWriteNeededReady::new(
+                    *effect,
+                    receipt.clone(),
+                    finalization.clone(),
+                );
             Arc::new(if let Some(observation) = handle.keyed_observation() {
                 needed.with_keyed_observation(observation)
             } else {
@@ -2054,8 +2077,8 @@ fn position_contribution_group(
     let routes = if route.accepted_effects().len() == 1 {
         vec![route.clone()]
     } else {
-        use novarocks_connector_types::ConnectorWriteRouteId;
         use novarocks_connector_api::connector::write_stack::session::ConnectorWriteRouteFacts;
+        use novarocks_connector_types::ConnectorWriteRouteId;
         route
             .accepted_effects()
             .iter()
@@ -2365,7 +2388,9 @@ impl IcebergWriteSessionControl {
         };
         let operation = match &request.flavor {
             ConnectorWriteSessionFlavor::Ordinary => match request.intent {
-                novarocks_connector_api::connector::ConnectorWriteIntent::Append => CatalogOperation::Append,
+                novarocks_connector_api::connector::ConnectorWriteIntent::Append => {
+                    CatalogOperation::Append
+                }
                 novarocks_connector_api::connector::ConnectorWriteIntent::RewriteDataFiles => {
                     return Err(ConnectorError::new(
                         ConnectorErrorKind::Unsupported,
@@ -2434,7 +2459,8 @@ impl IcebergWriteSessionControl {
                 if content.namespace != namespace
                     || content.table != table_name
                     || content.target_ref != target_ref
-                    || content.operation_kind != novarocks_connector_api::connector::REWRITE_DATA_FILES_KIND
+                    || content.operation_kind
+                        != novarocks_connector_api::connector::REWRITE_DATA_FILES_KIND
                     || content.groups.is_empty()
                 {
                     return Err(internal(
@@ -2562,7 +2588,8 @@ impl IcebergWriteSessionControl {
                     &properties.slots,
                     storage,
                 )?;
-            } else if novarocks_connector_api::connector::is_aggregate_state_table_name(table_name) {
+            } else if novarocks_connector_api::connector::is_aggregate_state_table_name(table_name)
+            {
                 return Err(invalid(
                     "Iceberg aggregate state requires an exact private publication",
                 ));
@@ -2919,10 +2946,9 @@ impl IcebergWriteSessionControl {
             .get(crate::catalog_config::MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY)
         {
             match value {
-                novarocks_connector_api::connector::read_stack::SessionPropertyValue::Integer(limit)
-                    if *limit > 0
-                        && (*limit as u32) <= write_config.max_partitions_per_writer() =>
-                {
+                novarocks_connector_api::connector::read_stack::SessionPropertyValue::Integer(
+                    limit,
+                ) if *limit > 0 && (*limit as u32) <= write_config.max_partitions_per_writer() => {
                     write_config.max_partitions_per_writer = *limit as u32;
                 }
                 _ => {
@@ -3400,8 +3426,10 @@ fn aggregate_state_sort_fields(
 
 /// Same first-party write-control factory geometry as the running session.
 /// This constructs no catalog, credential, session, I/O, or dummy future.
-pub fn write_control_io_geometry()
--> Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry, ConnectorError> {
+pub fn write_control_io_geometry() -> Result<
+    novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry,
+    ConnectorError,
+> {
     let actual_io = crate::commit::operation::OperationLimits::default().io_requests as usize;
     let io = std::num::NonZeroUsize::new(actual_io)
         .ok_or_else(|| internal("write operation I/O inventory is empty"))?;
@@ -3452,7 +3480,11 @@ pub fn write_control_io_geometry()
         u64::try_from(initial).map_err(|_| internal("write initial payload geometry overflow"))?,
     )
     .ok_or_else(|| internal("write initial payload geometry is empty"))?;
-    Ok(novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry::new(io, fixed, initial))
+    Ok(
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry::new(
+            io, fixed, initial,
+        ),
+    )
 }
 
 impl novarocks_connector_api::connector::write_stack::session::ConnectorWriteControl
@@ -3474,7 +3506,9 @@ impl novarocks_connector_api::connector::write_stack::session::ConnectorWriteCon
         self: Arc<Self>,
         request: &mut Option<ConnectorWriteBeginRequest>,
         original: novarocks_connector_api::connector::ConnectorOriginalResultScope,
-        receiving: &mut Option<Arc<dyn novarocks_connector_api::connector::ConnectorRewriteWriteBeginSource>>,
+        receiving: &mut Option<
+            Arc<dyn novarocks_connector_api::connector::ConnectorRewriteWriteBeginSource>,
+        >,
     ) -> Result<(), ConnectorError> {
         rewrite_begin::prepare_in(self, request, original, receiving)
     }
@@ -3485,8 +3519,10 @@ impl novarocks_connector_api::connector::write_stack::session::ConnectorWriteCon
 
     fn io_profile(
         &self,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
+        ConnectorError,
+    > {
         let geometry = write_control_io_geometry()?;
         novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile::try_new(
             geometry.max_concurrent_io(),
@@ -3499,8 +3535,10 @@ impl novarocks_connector_api::connector::write_stack::session::ConnectorWriteCon
     fn cleanup_responsibility(
         &self,
         commit: &novarocks_connector_api::connector::write_stack::ConnectorWriteCommitSession,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility,
+        ConnectorError,
+    > {
         Ok(self
             .adapter
             .commit_session(commit)?
@@ -3557,7 +3595,7 @@ impl novarocks_connector_api::connector::write_stack::session::ConnectorWriteCon
                 > + Send
                 + 'a,
         >,
-    > {
+    >{
         Box::pin(self.finish_write_needed_original(request, Some(receiving)))
     }
     fn reconcile_write_with_needed_ready_async<'a>(
@@ -3574,7 +3612,7 @@ impl novarocks_connector_api::connector::write_stack::session::ConnectorWriteCon
                 > + Send
                 + 'a,
         >,
-    > {
+    >{
         Box::pin(self.adjudicate_session_needed_original(request, receiving))
     }
 
@@ -3844,8 +3882,8 @@ mod statistics_contract_tests {
 
     #[test]
     fn statistics_canonical_bytes_preserve_storage_identity_and_reject_forged_width() {
-        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         use novarocks_connector_types::ConnectorWriteFieldRequest;
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         let iceberg = schema(vec![Arc::new(NestedField::required(
             31,
             "payload",
@@ -5232,7 +5270,8 @@ mod terminal_finalization_tests {
             IcebergWriteSessionId::new(),
             IcebergWriteSessionPlanInput {
                 flavor: IcebergWriteFlavor::Append,
-                purpose: novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose::OrdinaryDml,
+                purpose:
+                    novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose::OrdinaryDml,
                 table: table_facts(),
                 base_version_digest: None,
                 staged_metadata: None,
@@ -5574,8 +5613,9 @@ mod terminal_finalization_tests {
                 proof: CommitProof::applied(Some(77)),
             },
         );
-        let novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(actual) =
-            handle.terminal_cleanup()
+        let novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(
+            actual,
+        ) = handle.terminal_cleanup()
         else {
             panic!("fixture previously recorded its actual cleanup failure");
         };
@@ -5603,7 +5643,9 @@ mod terminal_finalization_tests {
         );
         assert_eq!(
             handle.terminal_cleanup(),
-            novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(cleanup)
+            novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(
+                cleanup
+            )
         );
         assert!(error.message().contains("row count reload failed"));
         assert_eq!(handle.terminal_finalization(), finalization);
@@ -5731,7 +5773,9 @@ mod terminal_finalization_tests {
         assert_eq!(needed.finalization(), &finalization);
         assert_eq!(
             actual_cleanup,
-            novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(cleanup)
+            novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(
+                cleanup
+            )
         );
     }
 }
@@ -5887,7 +5931,10 @@ impl IcebergWriteSessionControl {
     fn bind_finish_documents<'a>(
         handle: &IcebergWriteCommitSession,
         publication: &'a ConnectorWriteFinishPublication,
-    ) -> Result<Option<&'a novarocks_connector_api::connector::KeyedPublicationIntent>, ConnectorError> {
+    ) -> Result<
+        Option<&'a novarocks_connector_api::connector::KeyedPublicationIntent>,
+        ConnectorError,
+    > {
         match (handle.document_publication(), publication) {
             (Some(frozen), ConnectorWriteFinishPublication::KeyedDocuments(intent)) => {
                 intent.validate_for(frozen.declaration())?;

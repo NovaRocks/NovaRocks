@@ -15,8 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::{
+    ConnectorError, ConnectorErrorKind, ConnectorViewColumn, ConnectorViewDefinition,
+    ConnectorViewIdentity,
+};
 use std::sync::Arc;
-use crate::{ConnectorError, ConnectorErrorKind, ConnectorViewColumn, ConnectorViewDefinition, ConnectorViewIdentity};
 
 /// First registered relation in the namespace's physical table and view lists.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

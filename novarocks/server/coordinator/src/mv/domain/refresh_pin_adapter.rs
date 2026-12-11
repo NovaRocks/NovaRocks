@@ -17,8 +17,8 @@
 
 use crate::mv::domain::refresh::pin::RefreshSnapshotPinOccurrence;
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_mv::persistence::exact_revision::persist_exact_connector_revision;
 use novarocks_connector_types::ConnectorExactSemanticRevision;
+use novarocks_mv::persistence::exact_revision::persist_exact_connector_revision;
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 
 pub(crate) fn finish_pin_occurrence(
@@ -73,7 +73,9 @@ mod tests {
         crate::mv::domain::storage_observation::MvRefreshBaseObservation,
         ConnectorExactSemanticRevision,
     ) {
-        use novarocks_connector_types::{ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId};
+        use novarocks_connector_types::{
+            ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId,
+        };
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),

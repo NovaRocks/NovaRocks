@@ -18,6 +18,15 @@
 //! This fixture never constructs a replacement PhysicalPlan or state route.
 use arrow::datatypes::DataType;
 use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_connector_api::connector::{
+    StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+};
+use novarocks_connector_types::StatisticsScanColumn;
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken,
+};
 use novarocks_functions::{
     AggregateBindingSelection, EngineFunctionCatalog, EngineFunctionCatalogBuilder,
     FunctionArgument, FunctionBindingRequest, FunctionBindingSelection, FunctionKind,
@@ -26,10 +35,6 @@ use novarocks_functions::{
 use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration};
 use novarocks_physical_plan::{EdgeKind, NodeKind, PipelineDopDomain, PlanVersionId};
 use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
-use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken};
-use novarocks_connector_types::{StatisticsScanColumn};
-use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
     RootDistributionRequirement, SessionOptimizerSettings, SqlAnalyzeRequest, SqlCompileControl,

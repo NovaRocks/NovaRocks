@@ -20,9 +20,13 @@
 //! writer is opened or committed by this component test. SQL suites
 //! own actual publication and counted command completion.
 use super::*;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+};
 use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
 use novarocks_query::preparation::CatalogFactPort;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape};
 use novarocks_sql::{compiler::*, planning::dml::*};
 use std::collections::BTreeMap;
 fn columns() -> Vec<novarocks_catalog_types::schema::ColumnDef> {
@@ -160,8 +164,7 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
             .unwrap();
         let statistics = DmlStatisticsSnapshot::empty();
         let optimize = SqlOptimizeRequest::new(analyzed, &statistics, control.clone());
-        let ordinal =
-            novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap();
+        let ordinal = novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap();
         let (mut completion, reads) = if ctas {
             let source = compile_ctas_source(optimize).unwrap();
             begin_final_ctas_connector_write_plan(

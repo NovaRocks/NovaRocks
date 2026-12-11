@@ -2731,8 +2731,18 @@ mod compiled_fixture {
     use super::*;
     use crate::exec::operators::table_writer::tests::adapter;
     use arrow::array::{MapArray, StructArray};
-    use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRecipeDraft, PureProviderCompileError};
-    use novarocks_connector_api::{ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
+    use novarocks_connector_api::connector::write_stack::{
+        root_write_result_schema, writer_output_schema,
+    };
+    use novarocks_connector_api::{
+        ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
+        PureProviderProgramDefinition,
+    };
+    use novarocks_connector_types::{
+        ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
+        ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+        ConnectorWriteRecipeDraft, PureProviderCompileError,
+    };
     use novarocks_expression_types::RootScope;
     use novarocks_expression_types::{BoundFunction, PhysicalCallRequest};
     use novarocks_functions::{
@@ -2762,7 +2772,6 @@ mod compiled_fixture {
         CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
         SemanticParameters,
     };
-    use novarocks_connector_api::connector::write_stack::{root_write_result_schema, writer_output_schema};
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
     const LIST_POOL: ConstantPoolId = ConstantPoolId::new(1);
@@ -3974,10 +3983,10 @@ fn typed_finish_waits_for_every_kind_end_and_emits_exact_verification_after_row_
         logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
     };
     use crate::exec::pipeline::driver_step::{DriverTurn, WorkPages};
+    use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
     use novarocks_result_types::{
         DeleteVerificationCounts, LogicalChangeCounts, PerKind, SummaryKind, SummaryValue,
     };
-    use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
     use std::num::{NonZeroU32, NonZeroU64};
 
     let pages = WorkPages::new(ScanOutputPolicy {

@@ -25,6 +25,13 @@ use crate::mv::domain::{
     document_expiry::{plan_remove_snapshots, snapshots_by_id},
     lake_rebuild::current_from_storage_documents,
 };
+use novarocks_connector_api::connector::{
+    ConnectorControlResolver, ConnectorDocumentManagementAdmissionRequest,
+    ConnectorDocumentManagementOperation, ConnectorOperationControl,
+    KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation, KeyedMutationIntent,
+};
+use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::{ConnectorCurrentView, ConnectorViewIdentity};
 use novarocks_failure_types::BoundedDetail;
 use novarocks_mv::{
     management::{EffectScope, ManagementRequest},
@@ -32,9 +39,6 @@ use novarocks_mv::{
         documents::MvDocumentError, keyed_documents::resolve_current_view_documents_with_history,
     },
 };
-use novarocks_connector_api::connector::{ConnectorControlResolver, ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorOperationControl, KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation, KeyedMutationIntent};
-use novarocks_connector_types::{ConnectorCurrentView, ConnectorViewIdentity};
-use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_sql::planning::mv::SqlMvTarget;
 
 impl ControlSource {

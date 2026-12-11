@@ -25,13 +25,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use arrow::array::{ArrayRef, Int32Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
+use novarocks_connector_types::StorageAccessDomainId;
 use novarocks_fs::{
     BoundFile, FileBatch, FileBatchReader, FileBytesFuture, FileCancellation, FileFormat,
     FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime, FileIoSpawner, FileProjection,
     FileReadContext, FileReadRange, FileReadRequest, FileResult, FileU64Future, FsAccessResolver,
     PhysicalPruning, ReaderSizing,
 };
-use novarocks_connector_types::StorageAccessDomainId;
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 use parquet::file::properties::WriterProperties;

@@ -24,9 +24,15 @@
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_connector_types::{CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorError, ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectBindingFailure, ConnectorTableObjectSelector, LakePublicationId};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorControlRegistry, ConnectorRequestContext, ConnectorTableObjectCaptureRequest, ConnectorTableResolution};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorControlRegistry, ConnectorRequestContext,
+    ConnectorTableObjectCaptureRequest, ConnectorTableResolution,
+};
 use novarocks_connector_types::StatisticsDataVersion;
+use novarocks_connector_types::{
+    CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorError, ConnectorInstanceId, ConnectorTableIdentity,
+    ConnectorTableObjectBindingFailure, ConnectorTableObjectSelector, LakePublicationId,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -335,7 +341,10 @@ impl StatisticsApplicationError {
         >,
     ) -> Option<Self> {
         use super::publication::StatisticsPublicationOutcome as O;
-        use novarocks_connector_types::{LakePublicationDisposition as D, LakePublicationFamily, LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal};
+        use novarocks_connector_types::{
+            LakePublicationDisposition as D, LakePublicationFamily, LakePublicationMarkerHeader,
+            LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal,
+        };
         let (failure, publication_failure, disposition) = match result {
             Ok(O::NoOp {
                 finalization_failure: None,

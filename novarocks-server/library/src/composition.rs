@@ -25,6 +25,17 @@ use crate::rpc_trust::{RpcTrustSnapshot, RpcTrustTransport};
 use crate::state_store_config::SQLITE_STATE_STORE_PROVIDER_ID;
 use crate::state_store_limits::resolve_state_store_limits;
 use novarocks_attempt::config::{CoordinationBudgets, DispatchBudget, TaskUpdateRetryPolicy};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext,
+    ConnectorTableMetadata, MvCreatedTargetObservation, MvCurrentStorageMapping,
+    MvMaintenanceMetadataObservation, MvObservedField, MvObservedMaintenancePolicy,
+    MvObservedPartitionField, MvObservedPartitionSpec, MvObservedPartitionTransform,
+    MvObservedRefreshMarker, MvObservedSnapshot, MvObservedSourceField, MvObservedStorageMapping,
+    MvRefreshBaseObservation, MvRefreshTargetObservation, MvSchemaValidationObservation,
+    MvSourceBindingObservation, MvSourceFieldPath, MvSourceSchemaObservation,
+    MvStorageColumnRequest, MvStorageObservationPort,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_coordinator::{
     ClusterWorkerOpenConfig, CoordinatorApplicationOpenConfig, CoordinatorCapacityInputs,
     CoordinatorExecutionConfig, CoordinatorLogicalExecutionRuntimeConfig,
@@ -46,8 +57,6 @@ use novarocks_native_adapter::CoordinatorTaskTransportBudget;
 use novarocks_native_adapter::worker_application::{BackendCatalogDeployment, WorkerServerConfig};
 use novarocks_query::coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig};
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext, ConnectorTableMetadata, MvCreatedTargetObservation, MvCurrentStorageMapping, MvMaintenanceMetadataObservation, MvObservedField, MvObservedMaintenancePolicy, MvObservedPartitionField, MvObservedPartitionSpec, MvObservedPartitionTransform, MvObservedRefreshMarker, MvObservedSnapshot, MvObservedSourceField, MvObservedStorageMapping, MvRefreshBaseObservation, MvRefreshTargetObservation, MvSchemaValidationObservation, MvSourceBindingObservation, MvSourceFieldPath, MvSourceSchemaObservation, MvStorageColumnRequest, MvStorageObservationPort};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use novarocks_cluster_types::NodeVersion;
 use novarocks_state_store_runtime::{
@@ -1114,10 +1123,9 @@ pub(crate) fn compose_backend_file_resources(
     memory: &novarocks_memory::LocalMemoryManager,
 ) -> anyhow::Result<FsAccessResources> {
     let transport = memory.create_service_observation();
-    let observation =
-        novarocks_connector_api::connector::read_stack::ConnectorWorkObservation::new(move |step| {
-            transport.run_service(step)
-        });
+    let observation = novarocks_connector_api::connector::read_stack::ConnectorWorkObservation::new(
+        move |step| transport.run_service(step),
+    );
     compose_connector_file_resources(runtime, observation)
 }
 

@@ -232,8 +232,11 @@ pub(super) fn signed_input<E>(
     request: &novarocks_connector_api::connector::ConnectorWriteInputRequest,
     scope: &dyn OriginalScope<E>,
 ) -> Result<SignedInput, Failure<E>> {
-    use novarocks_connector_types::{ConnectorWriteFieldBinding, ConnectorWriteFieldRequest, ConnectorWriteFieldToken, ConnectorWriteInputShape};
     use novarocks_connector_api::connector::ConnectorWriteInputRequest;
+    use novarocks_connector_types::{
+        ConnectorWriteFieldBinding, ConnectorWriteFieldRequest, ConnectorWriteFieldToken,
+        ConnectorWriteInputShape,
+    };
     use sha2::{Digest, Sha256};
     scope.check_active().map_err(Failure::Original)?;
     let guard = scope.original_guard();
@@ -342,9 +345,11 @@ pub(super) fn signed_input<E>(
 mod signed_input_type_tests {
     use super::*;
     use arrow::datatypes::{DataType, Field};
-    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
-    use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, ConnectorWriteInputRequest};
+    use novarocks_connector_api::connector::{
+        ConnectorPayloadRetentionGuard, ConnectorWriteInputRequest,
+    };
     use novarocks_connector_types::ConnectorWriteFieldRequest;
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
     use std::cell::RefCell;
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -567,7 +572,9 @@ mod target_schema_tests {
             }
         }
 
-        fn original_guard(&self) -> novarocks_connector_api::connector::ConnectorPayloadRetentionGuard {
+        fn original_guard(
+            &self,
+        ) -> novarocks_connector_api::connector::ConnectorPayloadRetentionGuard {
             self.minted.fetch_add(1, Ordering::SeqCst);
             novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::new(Holder(
                 self.exited.clone(),

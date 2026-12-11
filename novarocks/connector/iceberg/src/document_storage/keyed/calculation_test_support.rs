@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::ConnectorCommittedVersion;
 use super::{
     envelope::encode_version,
     keys::{record_key, version_key},
@@ -28,7 +27,11 @@ use crate::iceberg::spec::{
 };
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorProviderBinding, ConnectorTableIdentity, ConnectorTableObjectId};
+use novarocks_connector_types::ConnectorCommittedVersion;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorProviderBinding, ConnectorTableIdentity,
+    ConnectorTableObjectId,
+};
 use std::collections::HashMap;
 
 pub(super) fn document(
@@ -131,7 +134,14 @@ pub(super) fn full(
         json["refs"][name] = serde_json::json!({"snapshot-id":id,"type":"tag"});
     }
     let metadata: TableMetadata = serde_json::from_value(json).unwrap();
-    let binding = ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), "test", [1; 16], "test").unwrap();
+    let binding = ConnectorProviderBinding::try_new(
+        novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+            .expect("valid static provider identity"),
+        "test",
+        [1; 16],
+        "test",
+    )
+    .unwrap();
     let request = KeyedDocumentObservationRequest {
         owner: binding.binding_key().clone(),
         catalog_handle: CatalogHandle::new(

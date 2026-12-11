@@ -28,9 +28,14 @@ use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_query::system_tables::SystemTableError;
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias};
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableIdentity, ConnectorTableObjectId};
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, ConnectorRequestContext, KeyedDocumentReadError,
+    is_aggregate_state_table_name, is_mv_storage_table_name,
+};
 use novarocks_connector_types::ConnectorObjectKind;
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext, KeyedDocumentReadError, is_aggregate_state_table_name, is_mv_storage_table_name};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorTableIdentity, ConnectorTableObjectId,
+};
 
 struct Obs {
     identity: ConnectorTableIdentity,
@@ -257,12 +262,12 @@ pub(super) async fn namespace_candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_connector_api::connector::{ConnectorStopOwner, DocumentIdentity};
+    use novarocks_connector_types::ConnectorInstanceId;
     use novarocks_mv::persistence::{
         aggregate_state::{AggregateStateBinding, AggregateStateLayoutReference},
         identity::DocumentRevision,
     };
-    use novarocks_connector_types::ConnectorInstanceId;
-    use novarocks_connector_api::connector::{ConnectorStopOwner, DocumentIdentity};
     use std::time::{Duration, Instant};
     use uuid::Uuid;
 

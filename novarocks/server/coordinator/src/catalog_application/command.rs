@@ -23,9 +23,14 @@
 //! returns its parser/admission error.
 
 use crate::connector::schema_creation::CoordinatorSchemaLoad;
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorControlPlanningPin, ConnectorControlRegistry, ConnectorRequestContext};
-use novarocks_connector_types::{ConnectorPropertyAuthority, ConnectorPropertyChange, ConnectorSchemaChange};
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorControlPlanningPin, ConnectorControlRegistry,
+    ConnectorRequestContext,
+};
 use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
+use novarocks_connector_types::{
+    ConnectorPropertyAuthority, ConnectorPropertyChange, ConnectorSchemaChange,
+};
 use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 
@@ -39,9 +44,9 @@ use crate::catalog_application::statement::{
 };
 use crate::mv::domain::readiness::MvReadinessPort;
 use novarocks_catalog::{CatalogApplicationPort, CatalogCreateCommand};
+use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_query::api::{CommandError, LocalResultProducer};
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
-use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_sql::semantic::command::CatalogCreateCommand as SemanticCatalogCreateCommand;
 use novarocks_sql::semantic::command::{AlterIcebergTableSqlCommand, IcebergTableSqlAction};
 use novarocks_sql::semantic::{CatalogSqlCommand, ObjectName, TableColumnDef};
@@ -586,7 +591,9 @@ fn execute_admitted_alter_schema(
     instance_id: &ConnectorInstanceId,
     operation: novarocks_connector_api::connector::ConnectorCatalogMutationOperation,
     context: novarocks_connector_api::connector::ConnectorRequestContext,
-    guard: impl FnOnce(&novarocks_connector_api::connector::ConnectorControlPlanningPin) -> Result<(), String>,
+    guard: impl FnOnce(
+        &novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    ) -> Result<(), String>,
 ) -> Result<crate::connector::mutation::CompletedCatalogMutation, CommandError> {
     let planning = controls
         .acquire_current(instance_id)
@@ -678,7 +685,8 @@ fn execute_show_create_table(
     let loaded = metadata
         .load_coordinator_table(novarocks_connector_api::connector::ConnectorTableRequest {
             table: identity.clone(),
-            resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
+            resolution:
+                novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
             context: connector_context.clone(),
         })
         .map_err(|error| error.to_string())?;
@@ -759,7 +767,10 @@ mod tests {
         fn list_tables(
             &self,
             _: spi::ConnectorListTablesRequest,
-        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, novarocks_connector_types::ConnectorError> {
+        ) -> Result<
+            Vec<novarocks_connector_types::ConnectorTableIdentity>,
+            novarocks_connector_types::ConnectorError,
+        > {
             panic!("unexpected table listing")
         }
         fn load_table(
@@ -768,7 +779,9 @@ mod tests {
             _: &mut spi::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             spi::ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<novarocks_connector_types::ConnectorError>,
+            novarocks_connector_types::PureProviderCompileError<
+                novarocks_connector_types::ConnectorError,
+            >,
         > {
             panic!("unexpected table load")
         }
@@ -788,7 +801,8 @@ mod tests {
             &self,
             _: &novarocks_connector_types::ConnectorScanHandle,
             _: spi::ConnectorSplitPlanningRequest,
-        ) -> Result<spi::ConnectorSplitPlanningResult, novarocks_connector_types::ConnectorError> {
+        ) -> Result<spi::ConnectorSplitPlanningResult, novarocks_connector_types::ConnectorError>
+        {
             panic!("unexpected split planning")
         }
     }
@@ -796,7 +810,10 @@ mod tests {
         fn declaration(
             &self,
             _: &spi::ConnectorRequestContext,
-        ) -> Result<novarocks_connector_types::ConnectorProviderBinding, novarocks_connector_types::ConnectorError> {
+        ) -> Result<
+            novarocks_connector_types::ConnectorProviderBinding,
+            novarocks_connector_types::ConnectorError,
+        > {
             panic!("unexpected distribution")
         }
     }
@@ -892,19 +909,26 @@ mod tests {
         fn observe_current_binding(
             &self,
             _: &novarocks_connector_types::ConnectorInstanceId,
-        ) -> Result<novarocks_connector_types::ConnectorProviderBindingKey, novarocks_connector_types::ConnectorError> {
+        ) -> Result<
+            novarocks_connector_types::ConnectorProviderBindingKey,
+            novarocks_connector_types::ConnectorError,
+        > {
             panic!("must retain a planning pin")
         }
         fn observe_current_control_runtime(
             &self,
             _: &novarocks_connector_types::ConnectorInstanceId,
-        ) -> Result<novarocks_connector_types::ConnectorControlRuntimeId, novarocks_connector_types::ConnectorError> {
+        ) -> Result<
+            novarocks_connector_types::ConnectorControlRuntimeId,
+            novarocks_connector_types::ConnectorError,
+        > {
             panic!("must retain a planning pin")
         }
         fn acquire_current(
             &self,
             _: &novarocks_connector_types::ConnectorInstanceId,
-        ) -> Result<spi::ConnectorControlPlanningPin, novarocks_connector_types::ConnectorError> {
+        ) -> Result<spi::ConnectorControlPlanningPin, novarocks_connector_types::ConnectorError>
+        {
             let index = self.acquired.fetch_add(1, Ordering::AcqRel);
             Ok(spi::ConnectorControlPlanningPin::new(
                 self.bindings[index.min(1)].clone(),
@@ -928,8 +952,10 @@ mod tests {
         for marker in [1, 2] {
             let capability = Arc::new(SchemaAlterGeneration {
                 descriptor: novarocks_connector_types::ConnectorInstanceDescriptor {
-                    provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
-                    instance_id: novarocks_connector_types::ConnectorInstanceId::parse("catalog").unwrap(),
+                    provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                        .unwrap(),
+                    instance_id: novarocks_connector_types::ConnectorInstanceId::parse("catalog")
+                        .unwrap(),
                 },
                 marker,
                 calls: calls.clone(),
@@ -955,22 +981,25 @@ mod tests {
         }
         let operation = spi::ConnectorCatalogMutationOperation::AlterSchema {
             table: novarocks_connector_types::ConnectorTableIdentity {
-                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("catalog").unwrap(),
+                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("catalog")
+                    .unwrap(),
                 namespace: "db".into(),
                 table: "t".into(),
             },
-            changes: vec![spi::ConnectorSchemaChange::AddColumn {
-                parent: spi::ConnectorColumnPath {
-                    segments: Vec::new(),
+            changes: vec![
+                novarocks_connector_types::ConnectorSchemaChange::AddColumn {
+                    parent: novarocks_connector_types::ConnectorColumnPath {
+                        segments: Vec::new(),
+                    },
+                    column: novarocks_connector_types::ConnectorColumnDefinition {
+                        name: "payload".into(),
+                        data_type: novarocks_connector_types::ConnectorDataType::Variant,
+                        nullable: true,
+                        default: None,
+                    },
+                    position: novarocks_connector_types::ConnectorColumnPosition::Default,
                 },
-                column: spi::ConnectorColumnDefinition {
-                    name: "payload".into(),
-                    data_type: spi::ConnectorDataType::Variant,
-                    nullable: true,
-                    default: None,
-                },
-                position: spi::ConnectorColumnPosition::Default,
-            }],
+            ],
         };
         let context =
             crate::connector::connector_request_context(spi::ConnectorStopOwner::new().view())
@@ -1035,7 +1064,8 @@ mod tests {
         });
         let retained = planning.clone();
         let mut foreign = table.clone();
-        foreign.instance_id = novarocks_connector_types::ConnectorInstanceId::parse("foreign").unwrap();
+        foreign.instance_id =
+            novarocks_connector_types::ConnectorInstanceId::parse("foreign").unwrap();
         let error = CatalogTableReadBinding::try_new(foreign, planning.clone())
             .err()
             .expect("foreign read instance");
@@ -1084,7 +1114,8 @@ mod tests {
                 release.fetch_add(1, Ordering::SeqCst);
             });
         let mut foreign = table.clone();
-        foreign.instance_id = novarocks_connector_types::ConnectorInstanceId::parse("foreign").unwrap();
+        foreign.instance_id =
+            novarocks_connector_types::ConnectorInstanceId::parse("foreign").unwrap();
         let error = CatalogTablePropertyBinding::try_new(foreign, planning.clone())
             .err()
             .expect("foreign instance");

@@ -20,9 +20,11 @@ use std::fmt;
 
 use url::Url;
 
-use novarocks_resource_api::SelectedThriftServiceOrigin;
-use novarocks_connector_types::{ConnectorMaintenanceDuration, ConnectorProviderId, parse_airlift_data_size};
 use novarocks_connector_types::{CatalogHandle, CatalogProperties};
+use novarocks_connector_types::{
+    ConnectorMaintenanceDuration, ConnectorProviderId, parse_airlift_data_size,
+};
+use novarocks_resource_api::SelectedThriftServiceOrigin;
 
 const ICEBERG_TYPE: &str = "iceberg.catalog.type";
 const REST_URI: &str = "uri";
@@ -355,12 +357,12 @@ fn target_file_size_literal(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_connector_types::{CatalogProperty, CatalogVersion};
     use super::*;
     use crate::connector::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
         ConnectorInstanceId, CredentialConsumerRole,
     };
+    use novarocks_connector_types::{CatalogProperty, CatalogVersion};
 
     fn iceberg() -> ConnectorProviderId {
         ConnectorProviderId::parse("iceberg").unwrap()

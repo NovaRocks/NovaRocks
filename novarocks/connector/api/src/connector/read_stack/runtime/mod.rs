@@ -23,10 +23,10 @@
 //! generic adapter in the sibling module; FE and BE consume only these values
 //! and the service traits below.
 
-use novarocks_connector_types::{ConnectorExpression, Constraint, TupleDomain};
-use novarocks_connector_types::ConnectorReadRelationVersion;
-use novarocks_connector_types::ConnectorReadRelationKind;
 use novarocks_connector_types::ConnectorReadBinding;
+use novarocks_connector_types::ConnectorReadRelationKind;
+use novarocks_connector_types::ConnectorReadRelationVersion;
+use novarocks_connector_types::{ConnectorExpression, Constraint, TupleDomain};
 use std::any::Any;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,14 +38,14 @@ use std::task::{Context, Poll};
 use crate::connector::read_stack::ConnectorMvTargetPartitionSelection;
 use crate::connector::read_stack::page_source::ConnectorPreparationStart;
 use crate::connector::read_stack::{
-    Assignment, ColumnHandle, ConnectorSession, ConnectorSplitBatch,
-    ConnectorTurn, DynamicFilter, DynamicFilterSnapshot, HostAddress,
-    OwnedConnectorPageStream, SchemaTableName, SplitWeight, SystemTableUnitHint, };
+    Assignment, ColumnHandle, ConnectorSession, ConnectorSplitBatch, ConnectorTurn, DynamicFilter,
+    DynamicFilterSnapshot, HostAddress, OwnedConnectorPageStream, SchemaTableName, SplitWeight,
+    SystemTableUnitHint,
+};
 use crate::connector::{
     ConnectorAttemptContext, ConnectorError, ConnectorExecutionResources, ConnectorPinnedFileSet,
     ConnectorPlanningContext, ConnectorRequestContext,
 };
-
 
 mod source_preparation;
 pub use source_preparation::{
@@ -384,8 +384,6 @@ impl ConnectorReadSystemTablePlan {
         self.unit_hint
     }
 }
-
-
 
 #[derive(Clone, Debug)]
 pub struct ConnectorReadRelation {

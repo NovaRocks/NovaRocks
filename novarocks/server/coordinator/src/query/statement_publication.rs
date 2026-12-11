@@ -26,12 +26,15 @@ use crate::dml::attempt::{
     DmlPublicationFinalization,
 };
 use crate::query_execution::write_session::{ConnectorWriteSession, WritePublicationCall};
-use novarocks_query::api::StatementBackendHealthFailure;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteNeededReady, ConnectorWritePublicationCompletion,
 };
+use novarocks_connector_api::connector::{
+    ConnectorRequestContext, ConnectorWriteAbortOutcome, ExternalMutationEvidence,
+    ExternalMutationFinalization,
+};
 use novarocks_connector_types::{ConnectorError, LakePublicationDisposition};
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorWriteAbortOutcome, ExternalMutationEvidence, ExternalMutationFinalization};
+use novarocks_query::api::StatementBackendHealthFailure;
 use std::task::{Context, Poll};
 
 /// Borrowed exact effect of the original committed business fact.
@@ -291,7 +294,9 @@ impl StatementPublication {
             novarocks_connector_api::connector::ExternalMutationEffect::Applied => {
                 CommittedWriteEffect::Applied(needed.receipt())
             }
-            novarocks_connector_api::connector::ExternalMutationEffect::NoOp => CommittedWriteEffect::NoOp,
+            novarocks_connector_api::connector::ExternalMutationEffect::NoOp => {
+                CommittedWriteEffect::NoOp
+            }
         })
     }
     /// Same canonical effect before a borrowed child/notice has actually exited.
@@ -988,7 +993,8 @@ mod selection_migration_tests {
     fn committed_necessary_finalization_failure_exposes_no_successful_count() {
         let mut outcome = known_committed();
         let novarocks_connector_api::connector::ExternalMutationOutcome::KnownCommitted {
-            finalization, ..
+            finalization,
+            ..
         } = &mut outcome
         else {
             unreachable!()

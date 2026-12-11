@@ -254,7 +254,9 @@ impl Fixture {
                         trc_controls.clone(),
                         host,
                         readiness.clone(),
-                        Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
+                        Arc::new(
+                            novarocks_connector_api::connector::UnavailableMvStorageObservationPort,
+                        ),
                         entrance.clone(),
                         crate::application::test_constant_policy(),
                         Arc::new(novarocks_query::view::QueryViewService::new()),

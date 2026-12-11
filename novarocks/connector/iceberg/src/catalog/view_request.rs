@@ -36,8 +36,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId};
 use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId};
 use novarocks_connector_types::{ConnectorPropertyChange, ConnectorStorageTableIdentifier};
 use uuid::Uuid;
 

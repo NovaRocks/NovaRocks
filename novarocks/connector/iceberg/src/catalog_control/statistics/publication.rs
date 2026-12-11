@@ -40,7 +40,8 @@ pub(super) struct StatisticsDraftPreparer {
     pub(super) snapshot_id: i64,
     pub(super) sequence_number: i64,
     pub(super) drafts: Arc<[StatisticsArtifactDraft]>,
-    pub(super) cpu: Option<std::sync::Weak<dyn novarocks_connector_api::connector::StatisticsCpuPort>>,
+    pub(super) cpu:
+        Option<std::sync::Weak<dyn novarocks_connector_api::connector::StatisticsCpuPort>>,
     pub(super) cpu_owner: Option<(
         novarocks_connector_types::ConnectorInstanceDescriptor,
         novarocks_connector_types::ProviderBindingEpoch,
@@ -458,8 +459,10 @@ mod tests {
     use crate::resources::IcebergCatalogRuntime;
     use async_trait::async_trait;
     use novarocks_connector_api::connector::ConnectorMutationFailureKind;
-    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ProviderBindingEpoch};
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::{
+        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch,
+    };
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;

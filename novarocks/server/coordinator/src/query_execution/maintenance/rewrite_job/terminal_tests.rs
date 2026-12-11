@@ -369,13 +369,16 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ProviderOu
 // No Ready/physical-exit capability is fabricated by this component.
 #[tokio::test]
 async fn originating_mutation_failure_keeps_one_cause_through_product_and_statement() {
+    use novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion;
+    use novarocks_connector_api::connector::{
+        ConnectorMutationFailure, ConnectorWriteAbortOutcome, ExternalMutationEffect,
+        ExternalMutationFinalization, ExternalMutationOutcome,
+    };
+    use novarocks_connector_types::{ConnectorError, LakePublicationFamily, LakePublicationTarget};
     use novarocks_failure_types::SharedFailureCause;
     use novarocks_scalar_types::{
         CompileControlError, owned_resources::layout::LayoutResourceError,
     };
-    use novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion;
-    use novarocks_connector_types::{ConnectorError, LakePublicationFamily, LakePublicationId, LakePublicationTarget};
-    use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorWriteAbortOutcome, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
     let control =
         CompileControlError::Source(SharedFailureCause::new(LayoutResourceError::Arithmetic));
     let mutation = ConnectorMutationFailure::from_connector(ConnectorError::compile_interruption(
@@ -543,7 +546,9 @@ async fn originating_mutation_failure_keeps_one_cause_through_product_and_statem
 
 #[tokio::test]
 async fn provider_terminal_message_and_original_cause_survive_statement_projection() {
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableObjectBindingFailure};
+    use novarocks_connector_types::{
+        ConnectorError, ConnectorErrorKind, ConnectorTableObjectBindingFailure,
+    };
     for error in [
         ConnectorError::new(
             ConnectorErrorKind::Unsupported,

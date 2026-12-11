@@ -33,7 +33,9 @@ use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteAbortProduction, ConnectorWriteControl, ConnectorWriteSessionAbortRequest,
     ConnectorWriterPhysicalContext,
 };
-use novarocks_connector_api::connector::{ConnectorWriteAbortOutcome, ExternalMutationFinalization};
+use novarocks_connector_api::connector::{
+    ConnectorWriteAbortOutcome, ExternalMutationFinalization,
+};
 
 fn populated_compact_append(
     fixture: &Fixture,

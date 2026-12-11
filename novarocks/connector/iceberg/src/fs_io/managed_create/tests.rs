@@ -20,10 +20,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_fs::{
     ConditionalCreateOutcome, FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
 };
-use novarocks_connector_api::connector::ConnectorStopOwner;
 
 use super::*;
 use crate::commit::write_stack::domain::IcebergWriteSessionId;

@@ -142,11 +142,7 @@ impl CoveredSubscriptionIo for Io {
 }
 pub(super) struct NoFrames;
 impl SubscriptionFailureCustody for NoFrames {
-    fn malformed(
-        &self,
-        _: StreamKey,
-        _: novarocks_rpc_codec::ProtocolError,
-    ) -> ObservationFailure {
+    fn malformed(&self, _: StreamKey, _: novarocks_rpc_codec::ProtocolError) -> ObservationFailure {
         panic!("no wire frame")
     }
     fn ingress_rejected(&self, _: StreamKey, _: ObservationError) -> ObservationFailure {

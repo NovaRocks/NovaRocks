@@ -22,10 +22,10 @@ use crate::fixtures::recipe::{
     original_statistics_body, run_actual_statistics_case,
 };
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
+use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding, cancellation::QueryCancellationView,
 };
-use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_workload_control::joint_admission as joint;
 use std::{
     future::Future,
@@ -238,8 +238,8 @@ impl novarocks_connector_api::connector::StatisticsSchemaCpuSource for ForeignSt
 }
 
 async fn original_statistics_scoped_cpu_case(panic: bool) {
-    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorProviderId, ProviderBindingEpoch};
     use novarocks_connector_api::connector::StatisticsCpuInput;
+    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorProviderId};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let mut owner = InternalResultCpuOwner::try_new_for_test().unwrap();
     let (mut typed, (control, stage, capacity)) = typed_statistics_custody(&mut owner);

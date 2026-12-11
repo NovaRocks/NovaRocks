@@ -21,8 +21,8 @@ use novarocks_cluster_harness::{
     publication_catalog::{CatalogRequestEvent, PublicationCatalogFixture},
 };
 use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
-use novarocks_connector_types::{ConnectorStorageTableIdentifier, ConnectorViewDefinition};
 use novarocks_connector_types::ConnectorTableObjectId;
+use novarocks_connector_types::{ConnectorStorageTableIdentifier, ConnectorViewDefinition};
 use serde_json::{Value, json};
 
 const NS: &str = "db";

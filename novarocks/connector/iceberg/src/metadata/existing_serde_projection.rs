@@ -17,8 +17,8 @@
 
 // Checked Nova output projection, preserving the existing Iceberg serializer.
 // Original borrowed Iceberg Serialize is deliberately retained (D17).
-use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+use novarocks_connector_types::ConnectorError;
 use serde::Serialize;
 use std::io;
 

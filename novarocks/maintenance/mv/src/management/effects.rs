@@ -224,7 +224,8 @@ pub struct UnsettledEffect {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublicationRecoveryEvidence {
     pub original: novarocks_connector_api::connector::ExternalMutationEvidence,
-    pub observation: Option<std::sync::Arc<novarocks_connector_api::connector::KeyedWriteObservation>>,
+    pub observation:
+        Option<std::sync::Arc<novarocks_connector_api::connector::KeyedWriteObservation>>,
     pub(super) marker: Option<(
         novarocks_connector_api::connector::ConnectorMarkerKey,
         novarocks_connector_api::connector::ConnectorMarkerValue,

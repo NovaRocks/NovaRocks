@@ -45,13 +45,21 @@ use crate::commit::model::EntryIdentity;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use novarocks_rpc_codec::connector_write::ConnectorWriteCodecError;
-use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
 use novarocks_connector_api::connector::write_stack::{
     ConnectorCommitFragment, ConnectorWriterHandle, MAX_CONNECTOR_WRITER_HANDLE_BYTES,
 };
-use novarocks_connector_types::{ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorFieldPath};
-use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorPayloadRetentionGuard, ConnectorPrivateDecoder, ConnectorPrivateEncoder, ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder, ConnectorWriteHandleWireDecoder, ConnectorWriteHandleWireEncoder};
+use novarocks_connector_api::connector::{
+    ConnectorDecodeContext, ConnectorPayloadRetentionGuard, ConnectorPrivateDecoder,
+    ConnectorPrivateEncoder, ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder,
+    ConnectorWriteHandleWireDecoder, ConnectorWriteHandleWireEncoder,
+};
+use novarocks_connector_types::{
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
+    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError,
+    ConnectorErrorKind, ConnectorFieldPath,
+};
+use novarocks_rpc_codec::connector_write::ConnectorWriteCodecError;
+use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
 use parquet::basic::{Compression, GzipLevel, ZstdLevel};
 use prost::Message;
 
@@ -1976,8 +1984,11 @@ mod tests {
 
     #[test]
     fn write_codec_bridge_keeps_real_decode_capacity_quantities_and_unsupported_reason() {
+        use novarocks_connector_types::{
+            ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
+            ConnectorDecodeLimits, ConnectorFieldPath,
+        };
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath};
         let mut ledger =
             ConnectorDecodeLedger::new(ConnectorDecodeLimits::try_new(8, 8, 8, 8, 8).unwrap());
         ledger.charge_raw(7).unwrap();
@@ -2094,6 +2105,12 @@ mod tests {
         }
     }
     use super::*;
+    use novarocks_connector_api::connector::ConnectorDecodeContext;
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorDecodeLedger, ConnectorDecodeLimits,
+        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId,
+    };
     use novarocks_proto::connector_write as public_dto;
     use novarocks_rpc_codec::ProtocolErrorKind;
     use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
@@ -2101,8 +2118,6 @@ mod tests {
         ConnectorWriteFragmentDecoder, ConnectorWriteFragmentEncoder, ConnectorWriteHandleDecoder,
         ConnectorWriteHandleEncoder, ValidatedCommitFragment, ValidatedWriterHandle,
     };
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
-    use novarocks_connector_api::connector::ConnectorDecodeContext;
 
     use crate::commit::write_stack::runtime::build_write_adapter;
     use crate::commit::write_stack::test_support::{

@@ -30,11 +30,13 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use crate::query_execution::artifact::FragmentId;
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, ConnectorRequestContext, ConnectorRequestScope,
+};
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_types::ConnectorReadBinding;
 use novarocks_execution_types::failure::SharedFailureCause;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
-use novarocks_connector_types::ConnectorReadBinding;
-use novarocks_connector_types::ConnectorError;
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext, ConnectorRequestScope};
 
 use crate::query_execution::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
 use crate::query_execution::completion::QueryAttemptReservation;
@@ -602,7 +604,9 @@ impl DeferredRoundSplitSource {
         self.binding.cover()
     }
 
-    pub(crate) fn encoder(&self) -> Arc<dyn novarocks_connector_api::connector::ConnectorReadWireEncoder> {
+    pub(crate) fn encoder(
+        &self,
+    ) -> Arc<dyn novarocks_connector_api::connector::ConnectorReadWireEncoder> {
         self.original
             .capabilities
             .as_ref()
@@ -726,15 +730,22 @@ enum InitializedProductionSource {
 struct ProductionSourceOpening {
     recipe: Option<AttemptSourceRecipe<ProductionSourceRecipe>>,
     responsibility: Option<ConnectorBlockingIoResponsibility>,
-    access_future: Option<novarocks_connector_api::connector::ConnectorReadAttemptCapabilitiesFuture>,
-    access_result:
-        Option<Result<novarocks_connector_api::connector::ConnectorReadAttemptCapabilities, ConnectorError>>,
+    access_future:
+        Option<novarocks_connector_api::connector::ConnectorReadAttemptCapabilitiesFuture>,
+    access_result: Option<
+        Result<
+            novarocks_connector_api::connector::ConnectorReadAttemptCapabilities,
+            ConnectorError,
+        >,
+    >,
     capabilities: Option<novarocks_connector_api::connector::ConnectorReadAttemptCapabilities>,
-    preparation: Option<novarocks_connector_api::connector::read_stack::ConnectorReadSplitPreparation>,
+    preparation:
+        Option<novarocks_connector_api::connector::read_stack::ConnectorReadSplitPreparation>,
     preparation_wake: Arc<SourcePreparationWake>,
     raw_health: Option<StatementBackendHealthFailure>,
     open_owner: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
-    open_future: Option<novarocks_connector_api::connector::read_stack::ConnectorReadSplitOpenFuture>,
+    open_future:
+        Option<novarocks_connector_api::connector::read_stack::ConnectorReadSplitOpenFuture>,
     open_result: Option<
         Result<
             Box<dyn novarocks_connector_api::connector::read_stack::ConnectorReadSplitSource>,
@@ -857,7 +868,9 @@ impl ProductionSourceOpening {
             )
             .map_err(admission_error)?;
         self.preparation = Some(
-            novarocks_connector_api::connector::read_stack::ConnectorReadSplitPreparation::new(cpu, original),
+            novarocks_connector_api::connector::read_stack::ConnectorReadSplitPreparation::new(
+                cpu, original,
+            ),
         );
         Poll::Ready(Ok(()))
     }
@@ -1651,10 +1664,17 @@ mod tests {
     use std::future::Future;
     use std::sync::mpsc;
 
+    use novarocks_connector_api::connector::{
+        VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry,
+    };
+    use novarocks_connector_types::{
+        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
+        CatalogProperties, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId, CredentialConsumerRole, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, StorageCredentialScopePrefix,
+    };
     use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_secret::SecretValue;
-    use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, StorageCredentialScopePrefix};
-    use novarocks_connector_api::connector::{VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry};
 
     use super::*;
     use novarocks_workload_control::{
@@ -1663,8 +1683,8 @@ mod tests {
 
     #[test]
     fn split_open_unavailable_retains_original_source_and_only_renders_owner_safe_detail() {
-        use novarocks_execution_types::failure::{FailureClass, FailureProjection};
         use novarocks_connector_types::ConnectorErrorKind;
+        use novarocks_execution_types::failure::{FailureClass, FailureProjection};
         use std::error::Error;
 
         let source = ConnectorError::new(
@@ -1710,9 +1730,9 @@ mod tests {
 
     #[test]
     fn split_open_source_keeps_domain_control_fact_and_original_shared_identity() {
+        use novarocks_connector_types::ConnectorErrorKind;
         use novarocks_execution_types::failure::{FailureClass, FailureProjection};
         use novarocks_scalar_types::CompileControlError;
-        use novarocks_connector_types::ConnectorErrorKind;
         use std::error::Error;
 
         for control in [

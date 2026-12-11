@@ -1014,11 +1014,12 @@ fn nominal_targets_preserve_physical_buffers_nulls_and_repeated_occurrences() {
         // physical column handles remain domain-free.
         let mut request = |_: std::alloc::Layout| Ok(());
         let mut work = |_: usize| Ok(());
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut request,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                &mut request,
+                &mut work,
+            );
         let value = crate::schema_mapping::typed_value::from_declaration(
             schema.as_struct().fields()[0].field_type.as_ref(),
             true,
@@ -1084,11 +1085,12 @@ fn nominal_largeint_defaults_keep_original_refusal_and_missing_nulls() {
         let columns = [handle(&schema, 23)];
         let mut request = |_: std::alloc::Layout| Ok(());
         let mut work = |_: usize| Ok(());
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut request,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                &mut request,
+                &mut work,
+            );
         let value = crate::schema_mapping::typed_value::from_declaration(
             schema.as_struct().fields()[0].field_type.as_ref(),
             true,

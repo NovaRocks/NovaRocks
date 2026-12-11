@@ -20,7 +20,6 @@ use crate::catalog_application::query_bindings::{
     QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
 };
 use bytes::Bytes;
-use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_connector_api::connector::read_stack::adapter::{
     ProviderReadColumnBinding, ProviderReadFilterApplication, ProviderReadLimitApplication,
     ProviderReadMetadata, ProviderReadRuntime, ProviderReadSplitManager, ProviderReadSplitSource,
@@ -28,7 +27,20 @@ use novarocks_connector_api::connector::read_stack::adapter::{
 };
 use novarocks_connector_api::connector::read_stack::*;
 use novarocks_connector_api::connector::*;
-use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorCanonicalReadPoint, ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorFieldPath, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorPinnedFileSet, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadInputVersion, ConnectorReadOrderingKey, ConnectorReadProperties, ConnectorReadRelationKind, ConnectorReadRelationPayload, ConnectorReadRelationVersion, ConnectorReadSelector, ConnectorReadSplitPayload, ConnectorReadStaticFacts, ConnectorTableDefinitionFacts, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTablePlanningFacts, ConnectorValueType, Constraint, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, ProviderBindingEpoch};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorCanonicalReadPoint,
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
+    ConnectorFieldPath, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorPinnedFileSet,
+    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorReadArtifactCoverage,
+    ConnectorReadDistribution, ConnectorReadInputVersion, ConnectorReadOrderingKey,
+    ConnectorReadProperties, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+    ConnectorReadRelationVersion, ConnectorReadSelector, ConnectorReadSplitPayload,
+    ConnectorReadStaticFacts, ConnectorTableDefinitionFacts, ConnectorTableIdentity,
+    ConnectorTableObjectId, ConnectorTablePlanningFacts, ConnectorValueType, Constraint,
+    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, ProviderBindingEpoch,
+};
+use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_workload_control::{CancellationReason, ResultWindowClass};
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -336,7 +348,9 @@ impl ProviderReadMetadata for LateProvider {
         prepared: Self::PreparedRelation,
     ) -> Result<
         Option<
-            novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation<Self::Table>,
+            novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation<
+                Self::Table,
+            >,
         >,
         novarocks_connector_types::ConnectorError,
     > {

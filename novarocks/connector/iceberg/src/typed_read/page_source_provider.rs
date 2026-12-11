@@ -29,18 +29,18 @@
 
 use std::sync::Arc;
 
-use novarocks_fs::{
-    BoundFile, CacheOptions, DataCachePolicy, FileIdentity, FileReadContext, FileReadRange,
-    FileReaderOptions, ParquetInterpretationPolicy, ParquetMetadataInspection, PreparedFileInput,
-    ReaderSizing, inspect_parquet_metadata_from_prepared, parquet_footer_range,
-};
-use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::read_stack::adapter::{
     ProviderPreparationStart, ProviderPreparedPageSource,
 };
 use novarocks_connector_api::connector::read_stack::{
     ConnectorPreparationControl, ConnectorPreparationProgress, ConnectorSession, ConnectorTurn,
     DynamicFilter, OwnedConnectorPageStream,
+};
+use novarocks_connector_types::ConnectorError;
+use novarocks_fs::{
+    BoundFile, CacheOptions, DataCachePolicy, FileIdentity, FileReadContext, FileReadRange,
+    FileReaderOptions, ParquetInterpretationPolicy, ParquetMetadataInspection, PreparedFileInput,
+    ReaderSizing, inspect_parquet_metadata_from_prepared, parquet_footer_range,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -572,7 +572,9 @@ where
         execution: Option<&IcebergReadExecution>,
         split: &IcebergReadSplit,
         scheduled_split_sequence_id: u64,
-        columns: &[novarocks_connector_api::connector::read_stack::Assignment<IcebergColumnHandle>],
+        columns: &[novarocks_connector_api::connector::read_stack::Assignment<
+            IcebergColumnHandle,
+        >],
         _dynamic_filter: &Arc<dyn DynamicFilter<IcebergColumnHandle>>,
     ) -> Result<ProviderPreparationStart<P>, ConnectorError> {
         let execution =
@@ -628,7 +630,9 @@ where
         execution: Option<&IcebergReadExecution>,
         split: &IcebergReadSplit,
         scheduled_split_sequence_id: u64,
-        columns: &[novarocks_connector_api::connector::read_stack::Assignment<IcebergColumnHandle>],
+        columns: &[novarocks_connector_api::connector::read_stack::Assignment<
+            IcebergColumnHandle,
+        >],
         dynamic_filter: &Arc<dyn DynamicFilter<IcebergColumnHandle>>,
         turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {

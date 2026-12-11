@@ -23,8 +23,10 @@
 
 use std::sync::Arc;
 
-use novarocks_connector_types::{CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorProviderId};
 use novarocks_connector_api::connector::{CatalogRuntime, CatalogRuntimeMaterializer};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorProviderId,
+};
 
 /// Startup-composed materializer for the closed StarRocks catalog family.
 #[derive(Default)]

@@ -42,6 +42,14 @@ use crate::system_tables::{
     PinnedCatalogListing, RowStage, StatementSystemTableSource,
 };
 use crate::wake::NotifyWake;
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, DiscoveredColumn, DiscoveredRelation, DiscoveryProjection,
+    DiscoveryRelationKind, ProviderMetadataCpuPort,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
+    ConnectorTableObjectId,
+};
 use novarocks_mv::{
     freshness::{MvReadFreshness, MvSourceObservation, MvSourceState},
     persistence::{
@@ -56,8 +64,6 @@ use novarocks_query::{
         SystemTableError, SystemTableProvider, SystemTableRequest, SystemTableSnapshot,
     },
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId};
-use novarocks_connector_api::connector::{ConnectorOperationControl, DiscoveredColumn, DiscoveredRelation, DiscoveryProjection, DiscoveryRelationKind, ProviderMetadataCpuPort};
 use novarocks_sql::compiler::{SqlCompileError, SystemTableSnapshotFact, SystemTableSnapshotNeed};
 use novarocks_sql::system_table::{SystemTableKeyConstraint, SystemTableKeyValues};
 use std::{
@@ -576,8 +582,8 @@ struct LakeCatalogScope {
 fn system_mv_document_error(
     error: novarocks_mv::persistence::documents::MvDocumentError,
 ) -> SystemTableError {
-    use novarocks_mv::persistence::documents::MvDocumentError;
     use novarocks_connector_api::connector::KeyedDocumentReadError;
+    use novarocks_mv::persistence::documents::MvDocumentError;
 
     match error {
         MvDocumentError::Connector(error)

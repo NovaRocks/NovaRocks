@@ -789,10 +789,10 @@ fn small_position_file_reports_whole_probe_even_when_one_group_matches() {
 }
 #[test]
 fn delete_async_boundaries_preserve_physical_failure_kinds_and_content_corruption() {
+    use novarocks_connector_types::ConnectorErrorKind;
     use novarocks_fs::{
         FileCancellation, FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
     };
-    use novarocks_connector_types::ConnectorErrorKind;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("identified-delete-object.parquet");

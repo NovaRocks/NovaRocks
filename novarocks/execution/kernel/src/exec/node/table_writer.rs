@@ -34,13 +34,13 @@ use arrow::datatypes::DataType;
 use novarocks_scalar_types::{BorrowedTypedValueBinding, TypedValueBinding, ValueKind};
 use novarocks_value_arrays::{ValueError, ValueFailure, ValueViolation};
 
-use novarocks_connector_types::ConnectorMutationContributionGroupId;
-use novarocks_execution_types::descriptor::ExchangeSource;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorPositionShardSource, ConnectorWriteExecution, ConnectorWriterHandle,
     ConnectorWriterPhysicalContext,
 };
 use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorRequestContext};
+use novarocks_connector_types::ConnectorMutationContributionGroupId;
+use novarocks_execution_types::descriptor::ExchangeSource;
 
 use crate::exec::fragment::error::{ExecPlanBuildError, ExecPlanInvariant};
 use crate::exec::node::table_write_relation::ConnectorCommitFragmentEncoder;

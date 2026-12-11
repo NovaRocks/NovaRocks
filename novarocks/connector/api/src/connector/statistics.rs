@@ -22,14 +22,23 @@
 mod scoped_cpu;
 pub use scoped_cpu::*;
 
-use novarocks_connector_types::{MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES, StatisticsBasisRelation, StatisticsColumnSelection, StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation, StatisticsMetricRequest, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature, StatisticsReceipt, StatisticsRowCoverage, StatisticsScanColumn, TableStatisticsSummary};
+use novarocks_connector_types::{
+    MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
+    StatisticsColumnSelection, StatisticsDataVersion, StatisticsEvidence, StatisticsMetricRequest,
+    StatisticsReceipt, StatisticsScanColumn, TableStatisticsSummary,
+};
+#[cfg(test)]
+use novarocks_connector_types::{
+    StatisticsBasisRelation, StatisticsEvidenceRevision, StatisticsMetric,
+    StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
+    StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
+};
 use std::collections::BTreeMap;
-use std::fmt;
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
 use arrow_schema::DataType;
 use bytes::Bytes;
-use sha2::{Digest, Sha256};
 
 use super::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,

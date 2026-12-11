@@ -20,7 +20,9 @@ use std::collections::BTreeMap;
 use novarocks_catalog_types::naming::{
     DEFAULT_CATALOG, TableIdentity, normalize_identifier, resolve_catalog_namespace_name,
 };
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId};
+use novarocks_connector_types::{
+    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
+};
 use novarocks_sql_parser::ast::{Ident, ObjectName};
 
 use crate::planning::catalog::MetadataTableKind;

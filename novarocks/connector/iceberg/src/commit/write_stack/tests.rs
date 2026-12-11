@@ -18,7 +18,12 @@
 //! Cross-cutting write-stack tests.
 //!
 use crate::commit::model::EntryIdentity;
-use novarocks_connector_api::connector::write_stack::{ConnectorWriteBeginRequest, ConnectorWriteControl};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorWriteBeginRequest, ConnectorWriteControl,
+};
+use novarocks_connector_api::connector::{
+    ConnectorWriteInputRequest, ConnectorWritePreparationOutcome, ConnectorWritePreparationRequest,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,16 +31,28 @@ use std::time::{Duration, Instant};
 use arrow::array::{Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 use novarocks_connector_api::connector::write_stack::session::{
     ConnectorWriteRouteFacts, ConnectorWriteSessionFlavor, ConnectorWriteSessionPlan,
     ConnectorWriteTargetPlan,
 };
-use novarocks_connector_api::connector::write_stack::{ConnectorManagedPublicationShape, ConnectorWriteQueryIdentity, WriteRuntimeAdapter};
-use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorWriteInputShape, ProviderBindingEpoch};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorManagedPublicationShape, ConnectorWriteQueryIdentity, WriteRuntimeAdapter,
+};
+use novarocks_connector_api::connector::{
+    ConnectorDistributedRewriteShape, ConnectorManagedPublicationEmptyInputDisposition,
+    ConnectorManagedPublicationTechnique, ConnectorMutationRouteInput, ConnectorRequestContext,
+    ConnectorRowMutationEffect, ConnectorWriteAbortOutcome, ConnectorWriteAdmissionPurpose,
+    ConnectorWriteRouteId, ExternalMutationEffect, ExternalMutationFinalization,
+    ExternalMutationOutcome,
+};
 use novarocks_connector_types::ConnectorCommittedVersion;
-use novarocks_connector_api::connector::{ConnectorDistributedRewriteShape, ConnectorManagedPublicationEmptyInputDisposition, ConnectorManagedPublicationTechnique, ConnectorMutationRouteInput, ConnectorRequestContext, ConnectorRowMutationEffect, ConnectorWriteAbortOutcome, ConnectorWriteAdmissionPurpose, ConnectorWriteRouteId, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
+    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
+    ConnectorWriteInputShape, ProviderBindingEpoch,
+};
+use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::commit::CommitOpKind;
@@ -894,7 +911,9 @@ fn a_delete_only_row_mutation_seals_one_routed_delete_branch() {
     let file_token = route.input_ordinals()[0].token();
     assert_eq!(
         route.requirements().colocation,
-        novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(vec![file_token])
+        novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(vec![
+            file_token
+        ])
     );
     let ConnectorWriteInputShape::DeletionVector {
         partition_source_fields,
@@ -1548,7 +1567,9 @@ fn a_merge_on_read_delete_branch_partitions_by_the_data_file_it_supersedes() {
     let delete_route = sealed.targets()[1].route().expect("routed");
     assert_eq!(
         delete_route.requirements().colocation,
-        novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(vec![file_token])
+        novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(vec![
+            file_token
+        ])
     );
     // SQL resolves a partition token through the route's own input ordinals, so
     // a token the branch does not consume would fail to bind.
@@ -2032,7 +2053,8 @@ fn a_staged_begin_admits_without_reaching_the_catalog() {
     // The same generation refuses an ordinary write against the same name,
     // because that one does have to load the table.
     let mut ordinary = staged_begin_request(staged_target_handle(&runtime, incarnation));
-    ordinary.flavor = novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::Ordinary;
+    ordinary.flavor =
+        novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::Ordinary;
     control
         .begin_write(ordinary)
         .expect_err("an ordinary write must resolve its target through the catalog");
@@ -2609,8 +2631,11 @@ fn real_prepare_and_begin_preserve_the_same_scalar_integer_fields() {
 #[test]
 fn real_begin_rejects_storage_i32_forgery_even_when_statistics_are_disabled() {
     use novarocks_connector_api::connector::write_stack::session::ConnectorWriteControl;
+    use novarocks_connector_api::connector::{
+        ConnectorWriteInputRequest, ConnectorWritePreparationOutcome,
+        ConnectorWritePreparationRequest,
+    };
     use novarocks_connector_types::{ConnectorProviderBindingKey, ConnectorWriteFieldRequest};
-    use novarocks_connector_api::connector::{ConnectorWriteInputRequest, ConnectorWritePreparationOutcome, ConnectorWritePreparationRequest};
     for collect_statistics in [true, false] {
         for forged_ordinal in [0, 1] {
             let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
@@ -2738,8 +2763,8 @@ fn document_publication_for_refusal(
     ConnectorWriteSessionFlavor,
     novarocks_connector_api::connector::ConnectorWriteBaseVersion,
 ) {
-    use novarocks_connector_types::{ConnectorTableIdentity, ConnectorTableObjectId};
     use novarocks_connector_api::connector::ConnectorWriteBaseVersion;
+    use novarocks_connector_types::{ConnectorTableIdentity, ConnectorTableObjectId};
     let base =
         ConnectorWriteBaseVersion::try_new(bytes::Bytes::from_static(b"test-base")).expect("base");
     let declaration = super::test_support::admitted_document_publication_declaration(
@@ -2790,15 +2815,16 @@ fn all_write_admission_requests(
     .map(|(name, intent)| (name.to_string(), ordinary(intent)))
     .collect::<Vec<_>>();
     let mut equality_delete = ordinary(ConnectorWriteIntent::RowDelta);
-    equality_delete.input = novarocks_connector_api::connector::ConnectorWriteInputRequest::EqualityDelete {
-        equality_fields: vec![
-            novarocks_connector_types::ConnectorWriteFieldRequest::try_new_typed(
-                Field::new("id", DataType::Int64, false),
-                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-            )
-            .expect("equality caller declares required Int64 id"),
-        ],
-    };
+    equality_delete.input =
+        novarocks_connector_api::connector::ConnectorWriteInputRequest::EqualityDelete {
+            equality_fields: vec![
+                novarocks_connector_types::ConnectorWriteFieldRequest::try_new_typed(
+                    Field::new("id", DataType::Int64, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
+                )
+                .expect("equality caller declares required Int64 id"),
+            ],
+        };
     requests.push(("equality delete".to_string(), equality_delete));
     for (name, flavor) in [
         (
@@ -3045,16 +3071,20 @@ impl FrozenRewriteLake {
         )
     }
     fn plan(&self) -> novarocks_connector_api::connector::ConnectorDistributedRewritePlan {
-        use novarocks_connector_api::connector::{ConnectorDistributedRewrite, ConnectorDistributedRewriteOperation, ConnectorDistributedRewritePlanningRequest};
-        use novarocks_connector_types::{ConnectorTableHandle, ConnectorWriteOperationId};
+        use novarocks_connector_api::connector::{
+            ConnectorDistributedRewrite, ConnectorDistributedRewriteOperation,
+            ConnectorDistributedRewritePlanningRequest,
+        };
+        use novarocks_connector_types::ConnectorTableHandle;
         let table = ConnectorTableHandle::try_new(self.control.binding_key().instance_id.clone(), bytes::Bytes::from_static(br#"{"namespace":"db","table":"t","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).unwrap();
         let mut layout = |_| Ok(());
         let mut work = |_| Ok(());
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut layout,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                &mut layout,
+                &mut work,
+            );
         self.rewrite
             .plan_rewrite(
                 ConnectorDistributedRewritePlanningRequest::try_new(
@@ -3083,8 +3113,10 @@ impl FrozenRewriteLake {
             intent: prep.intent(),
             purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
             input: {
-                use novarocks_connector_types::{ConnectorWriteFieldBinding, ConnectorWriteFieldRequest};
                 use novarocks_connector_api::connector::ConnectorWriteInputRequest;
+                use novarocks_connector_types::{
+                    ConnectorWriteFieldBinding, ConnectorWriteFieldRequest,
+                };
                 let fields = |bindings: &[ConnectorWriteFieldBinding]| {
                     bindings
                         .iter()
@@ -3215,7 +3247,9 @@ impl FrozenRewriteLake {
         session: &novarocks_connector_api::connector::write_stack::ConnectorWriteSessionPlan,
         target: &ConnectorWriteTargetPlan,
         batch: RecordBatch,
-        source: Option<novarocks_connector_api::connector::write_stack::ConnectorPositionShardSource>,
+        source: Option<
+            novarocks_connector_api::connector::write_stack::ConnectorPositionShardSource,
+        >,
         row_count: u64,
         rewritten: Option<
             &novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact,
@@ -3292,8 +3326,9 @@ impl FrozenRewriteLake {
         &self,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> novarocks_connector_api::connector::ConnectorRowMutationPreparation {
-        let novarocks_connector_api::connector::ConnectorRowMutationPreparationOutcome::Prepared(preparation) =
-            self.admit_row_delete(context)
+        let novarocks_connector_api::connector::ConnectorRowMutationPreparationOutcome::Prepared(
+            preparation,
+        ) = self.admit_row_delete(context)
         else {
             panic!("fixture table did not admit its ordinary DELETE");
         };
@@ -3304,8 +3339,11 @@ impl FrozenRewriteLake {
         &self,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> novarocks_connector_api::connector::ConnectorRowMutationPreparationOutcome {
-        use novarocks_connector_api::connector::{ConnectorMetadata, ConnectorRowMutationIntent, ConnectorRowMutationPreparationRequest, ConnectorTableRequest, ConnectorTableResolution, ConnectorWriteTargetRef};
-        use novarocks_connector_types::{ConnectorTableIdentity, ConnectorWriteOperationId};
+        use novarocks_connector_api::connector::{
+            ConnectorMetadata, ConnectorRowMutationIntent, ConnectorRowMutationPreparationRequest,
+            ConnectorTableRequest, ConnectorTableResolution, ConnectorWriteTargetRef,
+        };
+        use novarocks_connector_types::ConnectorTableIdentity;
 
         let key = self.control.binding_key();
         let provider = crate::metadata::IcebergMetadata::new(
@@ -3607,9 +3645,15 @@ fn distributed_rewrite_refuses_foreign_missing_and_mismatched_frozen_inputs() {
             _ => unreachable!(),
         }
         let frozen = if case == 1 {
-            novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(owner, Arc::new(()))
+            novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
+                owner,
+                Arc::new(()),
+            )
         } else {
-            novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(owner, Arc::new(content))
+            novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
+                owner,
+                Arc::new(content),
+            )
         };
         let mut request = lake.request(&plan);
         request.flavor = ConnectorWriteSessionFlavor::DistributedRewrite {
@@ -3654,7 +3698,8 @@ fn optimize_pins_the_data_file_with_a_materialized_deletion_vector() {
     let [cohort] = plan.cohorts() else {
         panic!("expected a cohort for the delete-bearing file");
     };
-    let novarocks_connector_api::connector::ConnectorRewriteCohortRead::PinnedFileSet(pinned) = cohort.read();
+    let novarocks_connector_api::connector::ConnectorRewriteCohortRead::PinnedFileSet(pinned) =
+        cohort.read();
     assert_eq!(pinned.files(), &[Arc::<str>::from(file.path.as_str())]);
     assert_eq!(plan.summary().input_delete_files, 1);
     assert_eq!(lake.inventory(), before);
@@ -3664,8 +3709,10 @@ pub(super) fn project_prepared_managed_rows(
     technique: ConnectorManagedPublicationTechnique,
     shape: ConnectorManagedPublicationShape,
     entries: Vec<(WriteTargetOrdinal, IcebergCommitFragment)>,
-) -> Result<Option<novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange>, ConnectorError>
-{
+) -> Result<
+    Option<novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange>,
+    ConnectorError,
+> {
     let material = session_material(if shape == ConnectorManagedPublicationShape::RowMutation {
         merge_on_read_input_shape()
     } else {
@@ -3859,7 +3906,9 @@ fn managed_logical_rows_refuse_insertion_count_overflow() {
 
 #[test]
 fn managed_prepared_logical_rows_distinguish_replacement_append_and_empty_delta() {
-    use novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange::{Delta, Replace};
+    use novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange::{
+        Delta, Replace,
+    };
     for (technique, expected) in [
         (ConnectorManagedPublicationTechnique::Full, Replace(12)),
         (
@@ -3992,12 +4041,13 @@ fn async_write_control_commits_real_files_without_a_catalog_join_bridge() {
     use novarocks_connector_api::connector::write_stack::{
         ConnectorWriteFinishPublication, ConnectorWriteFinishRequestRef,
     };
-    let activity =
-        crate::activity::CatalogActivity::new(novarocks_connector_api::connector::CatalogScopeIdentity::new(
+    let activity = crate::activity::CatalogActivity::new(
+        novarocks_connector_api::connector::CatalogScopeIdentity::new(
             novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
             novarocks_connector_types::ConnectorInstanceId::parse("rewrite-local").unwrap(),
             uuid::Uuid::now_v7(),
-        ));
+        ),
+    );
     let lake = FrozenRewriteLake::new_version_with_activity(
         crate::iceberg::spec::FormatVersion::V2,
         Some(activity.generation()),
@@ -4312,7 +4362,8 @@ fn seal_test_data_output(
         runtime.resources().planning_binding().clone(),
     );
     let target = &session.targets()[0];
-    let novarocks_connector_types::ConnectorWriteInputShape::Data { fields } = target.input() else {
+    let novarocks_connector_types::ConnectorWriteInputShape::Data { fields } = target.input()
+    else {
         panic!("ordinary writer input");
     };
     let schema = Arc::new(Schema::new(
@@ -4766,7 +4817,8 @@ fn empty_artifact_row_deltas_settle_noop_before_any_catalog_io() {
             );
             let bytes = needed.receipt().try_to_wire_v1().unwrap();
             let restored =
-                novarocks_connector_api::connector::ConnectorWriteReceipt::try_from_wire_v1(&bytes).unwrap();
+                novarocks_connector_api::connector::ConnectorWriteReceipt::try_from_wire_v1(&bytes)
+                    .unwrap();
             assert_eq!(&restored, needed.receipt());
             assert_eq!(
                 crate::write_codec::decode_write_receipt_output_facts(&restored).unwrap(),
@@ -4874,7 +4926,9 @@ fn empty_managed_publications_keep_their_own_decision() {
 #[test]
 fn an_empty_finish_cannot_replace_an_original_terminal_or_inflight_fact() {
     use novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion;
-    use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
+    use novarocks_connector_api::connector::{
+        ConnectorMutationFailure, ConnectorMutationFailureKind,
+    };
     for flavor in 0..3 {
         for previous in 0..5 {
             let handle = match flavor {

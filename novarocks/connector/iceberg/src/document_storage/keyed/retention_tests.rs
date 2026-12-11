@@ -22,7 +22,7 @@ use crate::document_storage::keyed::{
 };
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
-use novarocks_connector_types::{ConnectorErrorKind};
+use novarocks_connector_types::ConnectorErrorKind;
 use std::collections::BTreeSet;
 
 fn ids(versions: &[&ConnectorDocumentVersion]) -> BTreeSet<DocumentIdentity> {

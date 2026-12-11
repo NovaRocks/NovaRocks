@@ -25,7 +25,10 @@ use crate::commit::attempt::{self, Publisher, RetryPolicy};
 use crate::commit::model::OperationIntent;
 use crate::commit::operation::{IcebergCommitOperation, OperationLimits};
 use crate::commit::staging::{PreparedChange, Preparer};
-use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoGeometry, ConnectorRequestContext, ConnectorStatisticsSession};
+use novarocks_connector_api::connector::{
+    ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoGeometry, ConnectorRequestContext,
+    ConnectorStatisticsSession,
+};
 use novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES;
 use publication::{Projection, StatisticsDraftPreparer};
 use std::num::{NonZeroU64, NonZeroUsize};

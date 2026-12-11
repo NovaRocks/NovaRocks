@@ -19,6 +19,13 @@
 //!
 //! Design: ADR-0282 (docs/adr/ADR-0282-materialized-view-mutations-use-lake-evidence.md)
 
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata, KeyedDocumentView,
+};
+use novarocks_connector_types::ConnectorCurrentView;
+use novarocks_connector_types::ConnectorTableIdentity;
+#[cfg(test)]
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_mv::persistence::{
     documents::MvDocumentError, keyed_documents::MvKeyedObservedCurrentDocuments,
 };
@@ -27,11 +34,6 @@ use novarocks_mv::readiness::{
     MvCurrentProjectionRequest, MvKeyedReadOnlyCurrentProjectionSource, MvProjectionError,
     MvProjectionErrorKind,
 };
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata, KeyedDocumentView};
-use novarocks_connector_types::ConnectorCurrentView;
-use novarocks_connector_types::ConnectorTableIdentity;
-#[cfg(test)]
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 #[cfg(test)]
 pub(crate) fn current_from_named_table(

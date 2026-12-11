@@ -674,7 +674,9 @@ fn rewrite_sink_mode(
 
 #[cfg(test)]
 mod maintenance_target_rebind_tests {
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableObjectBindingFailure};
+    use novarocks_connector_types::{
+        ConnectorError, ConnectorErrorKind, ConnectorTableObjectBindingFailure,
+    };
     use novarocks_table_maintenance::MaintenanceTargetRebind;
     use novarocks_table_maintenance::runtime::MaintenanceJobState;
 

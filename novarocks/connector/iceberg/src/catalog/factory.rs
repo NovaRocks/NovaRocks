@@ -23,7 +23,6 @@
 //! function allowed to match on it. Past this point the rest of the provider
 //! holds an `Arc<dyn NovaRocksCatalog>` and asks operations, never kinds.
 
-use novarocks_connector_types::{ProviderBindingEpoch};
 use std::sync::Arc;
 
 use crate::catalog_config::{IcebergCatalogConfiguration, IcebergCatalogKind};
@@ -104,8 +103,8 @@ mod tests {
     use crate::catalog::{CatalogCreateIntent, CatalogNamespaceName, CatalogTableName};
     use crate::iceberg::TableCreation;
     use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
-    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
     use novarocks_connector_types::ConnectorErrorKind;
+    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     /// Build a catalog for a test the way production does.
     ///
@@ -152,8 +151,6 @@ mod tests {
         namespace: &str,
         name: &str,
     ) -> CatalogOutcome<super::super::transaction::CommitProof> {
-        use novarocks_connector_api::connector::*;
-        use novarocks_connector_types::{ProviderBindingEpoch};
         let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = owner
             .freeze_create_publication(
@@ -208,7 +205,7 @@ mod tests {
             owner,
             request,
             operation_id,
-            ProviderBindingEpoch::from_bytes([77; 16]),
+            novarocks_connector_types::ProviderBindingEpoch::from_bytes([77; 16]),
             context,
             binding,
         )

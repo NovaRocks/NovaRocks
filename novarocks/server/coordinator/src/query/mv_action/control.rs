@@ -30,6 +30,7 @@ use crate::{
     query_execution::maintenance::io_admission::MetadataIoAdmission,
     state_store::execution::StateStoreOriginalOwner,
 };
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_mv::{activity::MvActivityOwner, ports::MvProviderFailure};
 use novarocks_query::{
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
@@ -37,7 +38,6 @@ use novarocks_query::{
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
 };
-use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_sql::planning::mv::SqlMvTarget;
 use source::{ControlSource, Phase, PhaseObligation};
 use std::{

@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arrow::datatypes::DataType;
+use novarocks_connector_types::ConnectorScalarValue;
 use novarocks_local_program::{
     BindingRequirement, BindingRequirements, CompiledProgramFacts, FilterConsumerActivation,
     FilterConsumerAtExpr, FilterLateApplyGranularity, FilterNullOrder, FilterNullSemantics,
@@ -41,7 +42,6 @@ use novarocks_physical_plan::{JoinKind, JoinSide};
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
 };
-use novarocks_connector_types::ConnectorScalarValue;
 
 use super::aggregate_fixture::result_sink;
 use super::family_fixture::int64_rows;

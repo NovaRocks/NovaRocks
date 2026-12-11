@@ -24,12 +24,12 @@ use arrow::array::{
     Array, Decimal128Array, Int32Array, Int64Array, ListArray, StringArray,
     TimestampMicrosecondArray, TimestampNanosecondArray,
 };
+use novarocks_connector_types::StorageAccessDomainId;
 use novarocks_fs::{
     FileCancellation, FileFormat, FileIdentity, FileIoRuntime, FileIoSpawner, FileProjection,
     FileReadContext, FileReadRange, FileReadRequest, FsAccessResolver, PhysicalPruning,
     ReaderSizing, inspect_parquet_metadata, open_file_reader,
 };
-use novarocks_connector_types::StorageAccessDomainId;
 use sha2::{Digest, Sha256};
 
 use crate::common::TestIo;

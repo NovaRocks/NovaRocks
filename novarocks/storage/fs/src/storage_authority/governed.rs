@@ -21,8 +21,8 @@
 
 use super::*;
 use futures::future::BoxFuture;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::{ConnectorIoProgressSource, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::{
     any::Any,
     panic::{AssertUnwindSafe, catch_unwind},

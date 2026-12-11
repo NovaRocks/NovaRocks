@@ -29,14 +29,18 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use novarocks_connector_api::connector::read_stack::ConnectorReadRegistrationPin;
 use novarocks_connector_api::connector::write_stack::ConnectorWriteExecutionFactory;
-use novarocks_connector_types::{CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorProviderId};
-use novarocks_connector_api::connector::{ConnectorControlFactoryRequest, ConnectorDocumentStorageBinding};
+use novarocks_connector_api::connector::{
+    ConnectorControlFactoryRequest, ConnectorDocumentStorageBinding,
+};
 use novarocks_connector_api::connector::{
     ConnectorControlReadBinding, ConnectorControlRoleBinding, ConnectorControlRoleBindingFactory,
     ConnectorControlWriteBinding, ConnectorExecutionReadBinding, ConnectorExecutionRoleBinding,
     ConnectorExecutionRoleBindingFactory, ConnectorExecutionWriteBinding,
     ConnectorMaterializationError, ConnectorMaterializationErrorClass,
     ConnectorMaterializationRetryDisposition, MaterializationContext, NormalizedCatalogProperties,
+};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorProviderId,
 };
 
 use crate::commit::write_stack::codec::{
@@ -145,8 +149,12 @@ struct IcebergCatalogControlFactory {
     coordination: Arc<crate::catalog::table_coordination::IcebergTableCoordination>,
 }
 
-impl novarocks_connector_api::connector::ProviderCatalogControlFactory for IcebergCatalogControlFactory {
-    fn activity_reader(&self) -> Option<Arc<dyn novarocks_connector_api::connector::CatalogActivityReader>> {
+impl novarocks_connector_api::connector::ProviderCatalogControlFactory
+    for IcebergCatalogControlFactory
+{
+    fn activity_reader(
+        &self,
+    ) -> Option<Arc<dyn novarocks_connector_api::connector::CatalogActivityReader>> {
         Some(self.activity.clone())
     }
 
@@ -175,8 +183,9 @@ impl novarocks_connector_api::connector::ProviderCatalogControlFactory for Icebe
         let permits = Arc::clone(&self.factory.blocking_materialization_permits);
         Box::pin(async move {
             let deployment = deployment?;
-            let waiting = activity
-                .enter(novarocks_connector_api::connector::CatalogActivityPhase::MaterializationWaiting);
+            let waiting = activity.enter(
+                novarocks_connector_api::connector::CatalogActivityPhase::MaterializationWaiting,
+            );
             context.check_active()?;
             if properties.as_catalog_properties().provider_id() != identity.provider_id()
                 || properties.handle().catalog_name() != identity.instance_id()
@@ -199,8 +208,9 @@ impl novarocks_connector_api::connector::ProviderCatalogControlFactory for Icebe
             context.check_active()?;
             let worker_context = context.clone();
             drop(waiting);
-            let worker = activity
-                .enter(novarocks_connector_api::connector::CatalogActivityPhase::MaterializationWorker);
+            let worker = activity.enter(
+                novarocks_connector_api::connector::CatalogActivityPhase::MaterializationWorker,
+            );
             let binding = tokio::task::spawn_blocking(move || {
                 // The activity guard drops last, after the job's permit.
                 let _worker = worker;
@@ -574,6 +584,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogProperty, CatalogVersion, ConnectorInstanceId,
+    };
     use novarocks_fs::{
         FileCancellation, FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
     };
@@ -582,7 +595,6 @@ mod tests {
         ConnectorWriteFragmentDecoder, ConnectorWriteFragmentEncoder, ConnectorWriteHandleDecoder,
         ConnectorWriteHandleEncoder, ValidatedCommitFragment, ValidatedWriterHandle,
     };
-    use novarocks_connector_types::{CatalogHandle, CatalogProperty, CatalogVersion, ConnectorInstanceId};
 
     use crate::commit::write_stack::domain::{
         IcebergArtifactMetrics, IcebergCommitFragment, IcebergDataBranchRecipe,
@@ -770,7 +782,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_materialization_wrapper_keeps_the_actual_worker_and_bridge_visible() {
         use novarocks_connector_api::connector::CatalogActivityPhase as P;
-        use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CredentialConsumerRole, StaticCredentialReference};
+        use novarocks_connector_types::{
+            CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
+            CredentialConsumerRole, StaticCredentialReference,
+        };
         let entered = Arc::new(tokio::sync::Notify::new());
         let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let release = ReleaseIdentityGate(gate.clone());
@@ -815,11 +830,13 @@ mod tests {
             ],
         )
         .unwrap();
-        let scoped = factory.open_catalog(novarocks_connector_api::connector::CatalogScopeIdentity::new(
-            provider,
-            instance,
-            uuid::Uuid::now_v7(),
-        ));
+        let scoped = factory.open_catalog(
+            novarocks_connector_api::connector::CatalogScopeIdentity::new(
+                provider,
+                instance,
+                uuid::Uuid::now_v7(),
+            ),
+        );
         let reader = scoped.activity_reader().unwrap();
         let context = MaterializationContext::new(Instant::now() + Duration::from_secs(20));
         let work = scoped.materialize(
@@ -904,11 +921,13 @@ mod tests {
             .expect("normalize Iceberg properties");
 
         let binding = factory
-            .open_catalog(novarocks_connector_api::connector::CatalogScopeIdentity::new(
-                ConnectorProviderId::parse("iceberg").expect("provider"),
-                normalized.handle().catalog_name().clone(),
-                uuid::Uuid::now_v7(),
-            ))
+            .open_catalog(
+                novarocks_connector_api::connector::CatalogScopeIdentity::new(
+                    ConnectorProviderId::parse("iceberg").expect("provider"),
+                    normalized.handle().catalog_name().clone(),
+                    uuid::Uuid::now_v7(),
+                ),
+            )
             .materialize(
                 normalized.clone(),
                 MaterializationContext::new(

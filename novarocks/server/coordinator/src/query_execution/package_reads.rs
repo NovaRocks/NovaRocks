@@ -33,6 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle;
 use novarocks_connector_types::{
     Bound, ConnectorReadDistribution, ConnectorReadMetadataKind, ConnectorReadOrderingKey,
     ConnectorReadProperties, ConnectorReadPublicFacts, ConnectorReadRelationRecipeDraft,
@@ -45,7 +46,6 @@ use novarocks_physical_plan::{
     RuntimeFilterId, ValueId,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
-use novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle;
 
 use crate::query_execution::package_freeze::PackageFreezeError;
 use crate::query_execution::provider_read_facts::FrozenReadEncoding;

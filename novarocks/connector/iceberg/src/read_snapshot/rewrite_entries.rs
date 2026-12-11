@@ -135,7 +135,8 @@ impl RewriteEntries {
             add(
                 bytes,
                 size_of::<[usize; 4]>()
-                    + size_of::<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>(),
+                    + size_of::<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>(
+                    ),
             )
             .map_err(scoped_provider)?
         } else {

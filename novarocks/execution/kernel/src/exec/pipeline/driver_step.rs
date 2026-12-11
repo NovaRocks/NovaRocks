@@ -22,11 +22,11 @@ use crate::runtime::{
     runtime_state::RuntimeErrorState,
     task::{ExecutionFailure, ExecutionResult, OperatorFailureSite, PipelineOperation},
 };
-use novarocks_functions::KernelFailure;
 use novarocks_connector_api::connector::{
     ENGINE_OUTPUT_POLICY, ScanOutputPolicy,
     read_stack::{ConnectorTurn, ConnectorTurnPort},
 };
+use novarocks_functions::KernelFailure;
 use novarocks_value_arrays::decode::ValueConversionContext;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::{

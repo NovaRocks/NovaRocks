@@ -28,10 +28,13 @@
 use std::sync::Arc;
 
 use arrow::array::RecordBatch;
-use novarocks_execution_types::QueryExecutionId;
-use novarocks_connector_api::connector::write_stack::{ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriterPhysicalContext};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
+    ConnectorWriteExecution, ConnectorWriterPhysicalContext,
+};
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{CatalogHandle, ConnectorError};
+use novarocks_execution_types::QueryExecutionId;
 
 /// Immutable identity of one driver-local connector writer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -253,7 +256,9 @@ struct ObservedConnectorBatchWriter {
 impl ObservedConnectorBatchWriter {
     async fn append_batch(
         &mut self,
-        source: Option<novarocks_connector_api::connector::write_stack::ConnectorPositionShardSource>,
+        source: Option<
+            novarocks_connector_api::connector::write_stack::ConnectorPositionShardSource,
+        >,
         batch: RecordBatch,
     ) -> Result<(), ConnectorError> {
         #[cfg(novarocks_dev_controls)]
@@ -326,7 +331,9 @@ impl ConnectorBatchWriter for ObservedConnectorBatchWriter {
     async fn prepare_finish(
         &mut self,
     ) -> Result<
-        Box<dyn novarocks_connector_api::connector::write_stack::ConnectorPreparedWriterFinish + '_>,
+        Box<
+            dyn novarocks_connector_api::connector::write_stack::ConnectorPreparedWriterFinish + '_,
+        >,
         ConnectorError,
     > {
         match self.inner.prepare_finish().await {
@@ -404,11 +411,15 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
-    use novarocks_execution_types::{AttemptId, QueryId};
-    use novarocks_connector_api::connector::write_stack::{ProviderWriteRuntime, WriteRuntimeAdapter};
-    use novarocks_connector_types::WriteTargetOrdinal;
-    use novarocks_connector_types::{CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_api::connector::write_stack::{
+        ProviderWriteRuntime, WriteRuntimeAdapter,
+    };
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::WriteTargetOrdinal;
+    use novarocks_connector_types::{
+        CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    };
+    use novarocks_execution_types::{AttemptId, QueryId};
 
     use super::*;
 

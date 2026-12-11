@@ -20,9 +20,12 @@ use crate::query_execution::{
     internal_result_cpu::InternalResultCpu, maintenance::io_admission::MetadataIoAdmission,
 };
 use crate::wake::StatusIntakeWake;
-use novarocks_query::{api::StatementBackendHealthFailure, cancellation::QueryCancellationView};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest, ProviderMetadataCpuPort};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableObjectBinding,
+    ConnectorTableObjectCaptureRequest, ProviderMetadataCpuPort,
+};
 use novarocks_connector_types::ConnectorError;
+use novarocks_query::{api::StatementBackendHealthFailure, cancellation::QueryCancellationView};
 use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkScope};
 use std::sync::Arc;
 

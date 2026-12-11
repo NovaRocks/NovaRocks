@@ -18,6 +18,14 @@
 use std::sync::Arc;
 
 use arrow::datatypes::DataType;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadMetadata, ConnectorReadSchemaCreation, ConnectorSession, SchemaTableName,
+};
+use novarocks_connector_types::TupleDomain;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderId,
+};
 use novarocks_fs::{
     FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner, TokioRefreshExecutor,
 };
@@ -33,9 +41,6 @@ use novarocks_iceberg::typed_read::{
     IcebergTableHandleParams,
 };
 use novarocks_scalar_types::{ValueKind, ValueLogicalType, ValueTypeStorageLifetime};
-use novarocks_connector_api::connector::read_stack::{ConnectorReadMetadata, ConnectorReadSchemaCreation, ConnectorSession, SchemaTableName};
-use novarocks_connector_types::TupleDomain;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
 
 mod absorption;
 mod deployment_config_redaction;

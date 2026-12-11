@@ -18,15 +18,19 @@
 //! FE-only provider-neutral catalog mutation contract.
 // Design: ADR-0017 (docs/adr/ADR-0017-connector-catalog-mutation-outcomes.md)
 
-use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorCommittedVersion, ConnectorPropertyAuthority, ConnectorPropertyChange, ConnectorRefKind, ConnectorSchemaChange, ConnectorViewDefinition, ConnectorViewIdentity, CreateOrReplacePolicy, CreatePolicy, DropPolicy, MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES};
-use novarocks_connector_types::{ConnectorMutationOperationId};
+use novarocks_connector_types::ConnectorMutationOperationId;
+use novarocks_connector_types::{
+    ConnectorColumnDefinition, ConnectorCommittedVersion, ConnectorPropertyAuthority,
+    ConnectorPropertyChange, ConnectorRefKind, ConnectorSchemaChange, ConnectorViewDefinition,
+    ConnectorViewIdentity, CreateOrReplacePolicy, CreatePolicy, DropPolicy,
+    MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
+};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use super::{
     ConnectorCommittedPartitioning, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
@@ -230,7 +234,6 @@ pub enum ExternalMutationOutcome<T> {
         evidence: ExternalMutationEvidence,
     },
 }
-
 
 /// Exact publication identity that the provider validates against the source
 /// snapshot summary immediately before publication.
@@ -1974,8 +1977,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::{
-        ConnectorCatalogMutationOperation, ConnectorMutationOperationId,
-        ConnectorPropertyAuthority, ExternalMutationEvidence,
+        ConnectorCatalogMutationOperation, ConnectorPropertyAuthority, ExternalMutationEvidence,
     };
     use crate::connector::{
         ConnectorCommittedPartitionField, ConnectorCommittedPartitioning, ConnectorErrorKind,

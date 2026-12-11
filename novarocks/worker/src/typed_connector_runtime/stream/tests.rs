@@ -26,8 +26,8 @@ use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 #[test]
 fn runtime_stream_requires_the_actual_task_source_before_construction() {
-    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     let request = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         ConnectorStopOwner::new().view(),
@@ -170,6 +170,22 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
     use arrow::datatypes::{DataType, Field, Int32Type};
     use futures::StreamExt;
     use novarocks_cluster_types::UniqueId;
+    use novarocks_connector_api::connector::read_stack::adapter::{
+        ProviderReadRuntime, ReadRuntimeAdapter,
+    };
+    use novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment;
+    use novarocks_connector_api::connector::read_stack::{
+        ColumnHandle, CompleteAllDynamicFilter, ConnectorPageStream, ConnectorReadDynamicFilter,
+        ConnectorReadRelation, ConnectorReadSplit, ConnectorSession, ConnectorSplit,
+        PageSourceMetrics,
+    };
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::ConnectorReadRelationKind;
+    use novarocks_connector_types::ConnectorValueType;
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor,
+        ConnectorInstanceId, ConnectorProviderId, ConnectorRangeScope,
+    };
     use novarocks_execution::connector::{SplitQueueKey, SplitQueueRegistry};
     use novarocks_execution::exec::chunk::ChunkSlotSchema;
     use novarocks_execution::exec::node::scan::{BoundScanRanges, ScanExitProof, ScanSource};
@@ -180,13 +196,6 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_local_program::SlotId;
     use novarocks_scalar_types::FunctionValueType;
-    use novarocks_connector_api::connector::read_stack::{ColumnHandle, CompleteAllDynamicFilter, ConnectorPageStream, ConnectorReadDynamicFilter, ConnectorReadRelation, ConnectorReadSplit, ConnectorSession, ConnectorSplit, PageSourceMetrics};
-    use novarocks_connector_types::ConnectorReadRelationKind;
-    use novarocks_connector_types::ConnectorValueType;
-    use novarocks_connector_api::connector::read_stack::adapter::{ProviderReadRuntime, ReadRuntimeAdapter};
-    use novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment;
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorRangeScope};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant, SystemTime};
 
@@ -454,9 +463,11 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
             1 << 22,
         )
         .unwrap()
-        .with_execution_source(novarocks_connector_api::connector::ConnectorScanBinding::for_test(
-            ConnectorRangeScope::for_test(1, 2, 1, 3, 4, NODE).unwrap(),
-        ));
+        .with_execution_source(
+            novarocks_connector_api::connector::ConnectorScanBinding::for_test(
+                ConnectorRangeScope::for_test(1, 2, 1, 3, 4, NODE).unwrap(),
+            ),
+        );
         let measurements =
             novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements::default();
         let (release_close, close_release) = futures::channel::oneshot::channel();

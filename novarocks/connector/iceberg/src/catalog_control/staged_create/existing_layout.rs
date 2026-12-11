@@ -17,10 +17,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use novarocks_scalar_types::ValueTypeRef;
-use novarocks_connector_api::connector::{ConnectorAggregateStateLayoutDefinition, ConnectorMvStorageResetBase, ConnectorMvStorageResetDefinition, ConnectorOperationControl, ConnectorPreparedMvStorageReset, ConnectorProcessLocalPayload, ConnectorRequestContext};
+use novarocks_connector_api::connector::{
+    ConnectorAggregateStateLayoutDefinition, ConnectorMvStorageResetBase,
+    ConnectorMvStorageResetDefinition, ConnectorOperationControl, ConnectorPreparedMvStorageReset,
+    ConnectorProcessLocalPayload, ConnectorRequestContext,
+};
 use novarocks_connector_types::ConnectorColumnDefinition;
 use novarocks_connector_types::ConnectorError;
+use novarocks_scalar_types::ValueTypeRef;
 
 use crate::commit::staging::PreparedChange;
 use crate::iceberg::spec::{

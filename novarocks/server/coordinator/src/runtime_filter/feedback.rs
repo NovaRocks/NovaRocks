@@ -4,13 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadColumnHandle, ConnectorReadDynamicFilterSnapshot,
+};
+use novarocks_connector_types::{Bound, ConnectorValue, Domain, Range, TupleDomain, ValueSet};
 use novarocks_execution::runtime_filter::contribution::MembershipValues;
 use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain;
 use novarocks_execution_types::QueryId;
 use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
-use novarocks_connector_types::{Bound, ConnectorValue, Domain, Range, TupleDomain, ValueSet};
-use novarocks_connector_api::connector::read_stack::{ConnectorReadColumnHandle, ConnectorReadDynamicFilterSnapshot};
 
 use crate::query_execution::attempt_initialization::DeferredScopeBinding;
 use crate::query_execution::split_assignment::ScanNodeKey;

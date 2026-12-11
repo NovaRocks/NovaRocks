@@ -19,7 +19,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use novarocks_connector_api::connector::{ConnectorDocumentDiscoveryCompleteness, ConnectorDocumentDiscoveryIncompleteReason, ConnectorDocumentDiscoveryItem, ConnectorDocumentDiscoveryPage, ConnectorDocumentDiscoveryRequest};
+use novarocks_connector_api::connector::{
+    ConnectorDocumentDiscoveryCompleteness, ConnectorDocumentDiscoveryIncompleteReason,
+    ConnectorDocumentDiscoveryItem, ConnectorDocumentDiscoveryPage,
+    ConnectorDocumentDiscoveryRequest,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableIdentity};
 
 use super::create::IcebergDocumentStorage;
@@ -360,8 +364,13 @@ fn exhausted(message: impl Into<String>) -> ConnectorError {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderBindingKey, ProviderBindingEpoch};
-    use novarocks_connector_api::connector::{ConnectorDocumentDiscoveryBudget, ConnectorRequestContext};
+    use novarocks_connector_api::connector::{
+        ConnectorDocumentDiscoveryBudget, ConnectorRequestContext,
+    };
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderBindingKey,
+        ProviderBindingEpoch,
+    };
 
     use super::*;
 

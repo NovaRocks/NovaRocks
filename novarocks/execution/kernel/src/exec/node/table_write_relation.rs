@@ -36,14 +36,19 @@ use std::mem::size_of;
 
 use arrow::datatypes::Schema;
 use arrow::error::ArrowError;
+use novarocks_connector_types::ConnectorError;
 use novarocks_functions::selected_copy::null_array_buffer_capacity;
 use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
-use novarocks_connector_types::ConnectorError;
 
 use crate::exec::pipeline::operator::ConstructionFailure;
-use novarocks_local_program::SlotId;
-use novarocks_connector_api::connector::write_stack::{ConnectorCommitFragment, ROOT_WRITE_RESULT_COLUMN_COUNT, RootWriteResultSchema, WRITE_RELATION_COLUMN_COUNT, WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_KIND_INDEX, WRITE_RELATION_ROW_COUNT_INDEX, WRITE_RELATION_TARGET_INDEX, WriterAuxiliaryChannel, WriterMultiplexSchema, write_relation_column_id};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorCommitFragment, ROOT_WRITE_RESULT_COLUMN_COUNT, RootWriteResultSchema,
+    WRITE_RELATION_COLUMN_COUNT, WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_KIND_INDEX,
+    WRITE_RELATION_ROW_COUNT_INDEX, WRITE_RELATION_TARGET_INDEX, WriterAuxiliaryChannel,
+    WriterMultiplexSchema, write_relation_column_id,
+};
 use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_local_program::SlotId;
 
 use crate::exec::chunk::{ChunkSchema, ChunkSchemaRef};
 use crate::runtime::task::{ExecutionFailure, ExecutionReason, ExecutionResult};
@@ -326,20 +331,21 @@ impl WriterMultiplexRelationSchema {
                     )
                 })?
                 .into_parts();
-            let value =
-                if ordinal < novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT {
-                    // This is the fixed protocol purpose; the contract itself is
-                    // the sole author of these four plain scalar fields.
-                    novarocks_scalar_types::FunctionValueType::new(
-                        field.data_type().clone(),
-                        field.is_nullable(),
-                    )
-                } else {
-                    contract.auxiliary_channels()[ordinal
-                        - novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT]
-                        .value_type()
-                        .clone()
-                };
+            let value = if ordinal
+                < novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT
+            {
+                // This is the fixed protocol purpose; the contract itself is
+                // the sole author of these four plain scalar fields.
+                novarocks_scalar_types::FunctionValueType::new(
+                    field.data_type().clone(),
+                    field.is_nullable(),
+                )
+            } else {
+                contract.auxiliary_channels()[ordinal
+                    - novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT]
+                    .value_type()
+                    .clone()
+            };
             slots.push(ChunkSlotSchema::try_new_typed(
                 SlotId::new(slot_id),
                 field,
@@ -509,8 +515,8 @@ impl WriterMultiplexRelationTemplate {
     {
         use crate::exec::chunk::ArrayNormalizationStep;
         use crate::exec::pipeline::operator::ConstructionFailure;
-        use novarocks_scalar_types::ValueSchemaCreation;
         use novarocks_connector_api::connector::write_stack::relation::WriterSchemaCreationFailure as Failure;
+        use novarocks_scalar_types::ValueSchemaCreation;
         use std::alloc::Layout;
         let owner = factory.begin_compiled_layout_construction(&self.layout)?;
         let schema = ChunkSchema::from_compiled_layout_owned_observed::<ConstructionFailure>(
@@ -1001,11 +1007,12 @@ mod tests {
         assert!(layout(Arc::new(Schema::new(drifted)), &root_types, 20).is_err());
         // A legal complete but nullable kind is still a different writer
         // relation. It reaches the real SPI validator with its own promise.
-        let mut nullable_kind = novarocks_connector_api::connector::write_stack::writer_output_schema()
-            .fields()
-            .iter()
-            .map(|field| field.as_ref().clone())
-            .collect::<Vec<_>>();
+        let mut nullable_kind =
+            novarocks_connector_api::connector::write_stack::writer_output_schema()
+                .fields()
+                .iter()
+                .map(|field| field.as_ref().clone())
+                .collect::<Vec<_>>();
         nullable_kind[0] = nullable_kind[0].clone().with_nullable(true);
         let mut nullable_types = writer_types.clone();
         nullable_types[0] = FunctionValueType::new(DataType::Int8, true);

@@ -18,8 +18,13 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use novarocks_connector_api::connector::{ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorDocumentStorageManagement};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{
+    ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
+    ConnectorDocumentStorageManagement,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ProviderBindingEpoch,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone)]
@@ -177,8 +182,15 @@ fn internal(message: impl Into<String>) -> ConnectorError {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
-    use novarocks_connector_api::connector::{ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentStorageManagement, ConnectorRequestContext};
+    use novarocks_connector_api::connector::{
+        ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentStorageManagement,
+        ConnectorRequestContext,
+    };
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderBindingKey,
+        ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId,
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    };
 
     use super::super::admission_support::{AdmissionCatalogSpy, AdmissionFileIoSpy};
     use super::*;

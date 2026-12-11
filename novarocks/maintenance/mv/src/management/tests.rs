@@ -19,9 +19,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorTableIdentity, ConnectorTableObjectId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{
+    ConnectorDocumentManagementOperation, ConnectorRequestContext, ConnectorStopOwner,
+};
 use novarocks_connector_types::ConnectorCommittedVersion;
-use novarocks_connector_api::connector::{ConnectorDocumentManagementOperation, ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorControlRuntimeId, ConnectorInstanceDescriptor,
+    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableIdentity,
+    ConnectorTableObjectId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    ProviderBindingEpoch,
+};
 
 use super::*;
 
@@ -81,9 +88,11 @@ struct KeyedManagementObservationCaps {
             novarocks_connector_api::connector::KeyedDocumentReadError,
         >,
     >,
-    after_resolution: std::sync::Mutex<Option<novarocks_connector_api::connector::KeyedDocumentView>>,
-    conclusions:
-        std::sync::Mutex<std::collections::VecDeque<novarocks_connector_api::connector::CommitConclusion>>,
+    after_resolution:
+        std::sync::Mutex<Option<novarocks_connector_api::connector::KeyedDocumentView>>,
+    conclusions: std::sync::Mutex<
+        std::collections::VecDeque<novarocks_connector_api::connector::CommitConclusion>,
+    >,
     calls: Arc<std::sync::atomic::AtomicUsize>,
     async_calls: std::sync::atomic::AtomicUsize,
     async_exits: std::sync::atomic::AtomicUsize,
@@ -170,8 +179,10 @@ impl novarocks_connector_api::connector::ConnectorDocumentStorageObservation
         &self,
         _request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
         _evidence: novarocks_connector_api::connector::UnknownCommitEvidence,
-    ) -> Result<novarocks_connector_api::connector::CommitConclusion, novarocks_connector_types::ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::CommitConclusion,
+        novarocks_connector_types::ConnectorError,
+    > {
         let conclusion = self
             .conclusions
             .lock()
@@ -273,7 +284,7 @@ fn keyed_management_lease_with_caps(
     Arc<KeyedManagementObservationCaps>,
 ) {
     use novarocks_connector_api::connector::*;
-    use novarocks_connector_types::{CatalogProperties};
+    use novarocks_connector_types::CatalogProperties;
     let epoch = ProviderBindingEpoch::from_bytes([7; 16]);
     let descriptor = ConnectorInstanceDescriptor {
         provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
@@ -1566,8 +1577,15 @@ fn local_publication_cannot_claim_an_unissued_commit_or_unknown_effect() {
 
 #[test]
 fn publication_unknown_handoff_keeps_exact_passive_evidence_and_the_original_barrier() {
-    use novarocks_connector_api::connector::{CommitConclusion, CommitProof, ConnectorProcessLocalPayload, ExternalMutationEvidence, KeyedDispatchRecord, KeyedSnapshotDispatch, KeyedWriteObservation, UnknownCommitEvidence, UnknownCommitIdentity};
-    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorProviderId, LakePublicationId, ProviderBindingEpoch};
+    use novarocks_connector_api::connector::{
+        CommitConclusion, CommitProof, ConnectorProcessLocalPayload, ExternalMutationEvidence,
+        KeyedDispatchRecord, KeyedSnapshotDispatch, KeyedWriteObservation, UnknownCommitEvidence,
+        UnknownCommitIdentity,
+    };
+    use novarocks_connector_types::{
+        ConnectorInstanceDescriptor, ConnectorMutationOperationId, ConnectorProviderBindingKey,
+        ConnectorProviderId, ProviderBindingEpoch,
+    };
 
     for conclusion in [
         CommitConclusion::StillUnknown,
@@ -3643,8 +3661,8 @@ async fn async_state_consumes_the_ticket_before_foreign_pending_or_borrower_drop
 
 #[tokio::test(flavor = "current_thread")]
 async fn async_keyed_failure_preserves_the_original_shared_cause_and_fact() {
-    use novarocks_failure_types::{FailureProjection, SharedFailureCause};
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_failure_types::{FailureProjection, SharedFailureCause};
     use std::sync::atomic::Ordering::SeqCst;
     let target = target("mv", b"async-object");
     let mut state = ready_observation_state(target.clone(), "deployment-a", "inc-a");
@@ -3837,8 +3855,8 @@ async fn async_keyed_request_and_provenance_refusals_cannot_install_foreign_mana
 
 #[tokio::test(flavor = "current_thread")]
 async fn async_keyed_legacy_refusal_retains_the_actual_codec_source_and_fact() {
-    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause, domain};
     use novarocks_connector_api::connector::KeyedDocumentReadError;
+    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause, domain};
     let target = target("mv", b"async-object");
     let mut state = ready_observation_state(target.clone(), "deployment-a", "inc-a");
     let pending = state
@@ -4173,9 +4191,11 @@ fn non_aggregate_readmission_and_unknown_update_do_not_mint_effect_barriers() {
         entrance
             .resolve_slot_changes(mv.catalog(), mv.table(), mv.object_id(), |actual| {
                 assert_eq!(actual, evidence);
-                Ok(novarocks_connector_api::connector::CommitConclusion::Committed(
-                    novarocks_connector_api::connector::CommitProof::SlotWriter,
-                ))
+                Ok(
+                    novarocks_connector_api::connector::CommitConclusion::Committed(
+                        novarocks_connector_api::connector::CommitProof::SlotWriter,
+                    ),
+                )
             })
             .unwrap()
             .reinstall_current_projection

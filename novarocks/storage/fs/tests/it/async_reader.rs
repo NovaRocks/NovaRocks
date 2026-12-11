@@ -34,6 +34,7 @@ use crate::common::{Fixture, collect};
 use arrow::array::{ArrayRef, Int32Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
+use novarocks_connector_types::StorageAccessDomainId;
 use novarocks_fs::{
     AsyncFileBatchReader, BoundFile, FileBatch, FileCancellation, FileErrorKind, FileFormat,
     FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime, FileIoSpawner, FileProjection,
@@ -43,7 +44,6 @@ use novarocks_fs::{
     ScanPredicateSource, TokioFileIoRuntime, inspect_parquet_metadata,
     inspect_parquet_metadata_async, open_file_reader, open_file_reader_async,
 };
-use novarocks_connector_types::StorageAccessDomainId;
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use tokio::sync::Notify;

@@ -3,8 +3,15 @@
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use novarocks_connector_types::{ConnectorDataSize, ConnectorInstanceId, ConnectorMaintenanceDuration, ConnectorMaintenanceRetention, ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorTableHandle, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorExpireSnapshotsExecute, ConnectorMetadataMaintenanceOperation, ConnectorMetadataMaintenancePlanningRequest, ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_api::connector::{
+    ConnectorExpireSnapshotsExecute, ConnectorMetadataMaintenanceOperation,
+    ConnectorMetadataMaintenancePlanningRequest, ConnectorRequestContext, ConnectorStopOwner,
+};
+use novarocks_connector_types::{
+    ConnectorDataSize, ConnectorInstanceId, ConnectorMaintenanceDuration,
+    ConnectorMaintenanceRetention, ConnectorMutationOperationId, ConnectorProviderBindingKey,
+    ConnectorTableHandle, ProviderBindingEpoch,
+};
 
 #[test]
 fn data_size_parser_preserves_the_original_control_failure() {

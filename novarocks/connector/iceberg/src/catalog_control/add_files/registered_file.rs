@@ -17,9 +17,9 @@
 
 //! Materialize the paid manifest entry for one local footer observation.
 
-use novarocks_fs::ParquetMetadataInspection;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_fs::ParquetMetadataInspection;
 
 use crate::commit::RegisteredFile;
 use crate::file_reader::field_identity::ResolvedParquetFields;

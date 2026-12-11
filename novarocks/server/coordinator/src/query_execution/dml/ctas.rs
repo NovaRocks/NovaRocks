@@ -26,16 +26,25 @@ use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorMutationFailure, ConnectorStagedCreatePrepareOutcome,
+    ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublicationAdjudicationOutcome,
+    ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublishOutcome,
+    ConnectorStagedCreatePublishRequest, ConnectorStagedCreateSession,
+    ConnectorStagedCtasProperties, ConnectorStagedTableHandle, ConnectorStagedWritePlanningRequest,
+    ConnectorStagedWriteProof, ConnectorWrite, ConnectorWriteAdmissionPurpose,
+    ConnectorWriteInputRequest, ConnectorWriteIntent, ExternalMutationEvidence,
+    ExternalMutationFinalization,
+};
 use novarocks_connector_types::{ConnectorColumnDefinition, CreatePolicy};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorMutationFailure, ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublishOutcome, ConnectorStagedCreatePublishRequest, ConnectorStagedCreateSession, ConnectorStagedCtasProperties, ConnectorStagedTableHandle, ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof, ConnectorWrite, ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent, ExternalMutationEvidence, ExternalMutationFinalization};
 use novarocks_connector_types::{ConnectorTableIdentity, LakePublicationId};
 use novarocks_user_error::UserError;
 
 use crate::dml::error::DmlExecutionError;
 use crate::query_execution::kernels::DmlExecutionKernel;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::semantic::ObjectName;
 use novarocks_sql_parser::ast::Query;
 use novarocks_sql_parser::printer;
@@ -88,7 +97,10 @@ impl CtasTargetBinding {
     pub(crate) fn governed_io_profile(
         &self,
         kernel: &DmlExecutionKernel,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile, CtasFailure> {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
+        CtasFailure,
+    > {
         let stack = crate::connector::write_target::derive_write_stack_lease(
             kernel.typed_connector_control(),
             &self.planning,
@@ -2213,7 +2225,9 @@ struct CtasPublicationLoan<'a> {
 }
 impl<'a> CtasPublicationLoan<'a> {
     fn take(
-        slot: &'a Mutex<Option<novarocks_connector_api::connector::ConnectorStagedCreatePublication>>,
+        slot: &'a Mutex<
+            Option<novarocks_connector_api::connector::ConnectorStagedCreatePublication>,
+        >,
     ) -> Self {
         let execution = slot.lock().unwrap_or_else(|p| p.into_inner()).take();
         assert!(execution.is_some(), "one CTAS publication borrower");
@@ -2468,7 +2482,9 @@ pub(crate) fn observed_governed_ctas_publication(
     action: &dyn CtasPreparedCatalogAction,
     raw: &Result<ConnectorStagedCreatePublishOutcome, novarocks_connector_types::ConnectorError>,
 ) -> novarocks_connector_types::LakePublicationDisposition {
-    use novarocks_connector_api::connector::{ConnectorStagedCreateReceiptPhase, ExternalMutationEffect};
+    use novarocks_connector_api::connector::{
+        ConnectorStagedCreateReceiptPhase, ExternalMutationEffect,
+    };
     use novarocks_connector_types::LakePublicationDisposition as D;
     let Ok(action) = downcast_catalog_action(action) else {
         return D::CommitUnknown;
@@ -2500,7 +2516,8 @@ pub(crate) fn observed_governed_ctas_publication(
 
 pub(crate) fn governed_ctas_target_cleanup_responsibility(
     target: &dyn CtasPreparedTarget,
-) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, CtasFailure> {
+) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, CtasFailure>
+{
     let target = downcast_standard_target(target)?;
     target
         .staged_session
@@ -2510,7 +2527,8 @@ pub(crate) fn governed_ctas_target_cleanup_responsibility(
 pub(crate) async fn settle_governed_ctas_target_cleanup(
     target: Arc<dyn CtasPreparedTarget>,
     receiving: Arc<GovernedCtasControlReceiving>,
-) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, CtasFailure> {
+) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, CtasFailure>
+{
     let target = downcast_standard_target(target.as_ref())?;
     let context = target
         .context
@@ -2641,8 +2659,15 @@ fn observed_ctas_adjudication_for_request(
 #[cfg(test)]
 mod governed_adjudication_observation_tests {
     use super::*;
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, LakePublicationDisposition as Disposition, ProviderBindingEpoch};
-    use novarocks_connector_api::connector::{ConnectorStagedCreateReceipt, ConnectorStagedCreateReceiptPhase as Phase, ExternalMutationEffect};
+    use novarocks_connector_api::connector::{
+        ConnectorStagedCreateReceipt, ConnectorStagedCreateReceiptPhase as Phase,
+        ExternalMutationEffect,
+    };
+    use novarocks_connector_types::{
+        ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderBindingKey, ConnectorProviderId,
+        LakePublicationDisposition as Disposition,
+    };
     fn request() -> (
         ConnectorInstanceDescriptor,
         ConnectorStagedCreatePublishRequest,
@@ -2665,9 +2690,9 @@ mod governed_adjudication_observation_tests {
         )
         .unwrap();
         let write = ConnectorStagedWriteProof::try_new(
-            novarocks_connector_api::connector::ConnectorWriteReceipt::try_new(bytes::Bytes::from_static(
-                b"original-seal",
-            ))
+            novarocks_connector_api::connector::ConnectorWriteReceipt::try_new(
+                bytes::Bytes::from_static(b"original-seal"),
+            )
             .unwrap(),
             7,
         )
@@ -2842,7 +2867,10 @@ mod governed_original_projection_tests {
 
     #[test]
     fn unknown_publication_keeps_original_failure_through_actual_outcome_mapping() {
-        use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ProviderBindingEpoch};
+        use novarocks_connector_types::{
+            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+            ProviderBindingEpoch,
+        };
         let source = SharedFailureCause::new(
             novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability(
                 "original publication source".into(),

@@ -82,8 +82,7 @@ pub use read_facts::{
 pub use read_program::FrozenConnectorRead;
 pub use read_public::{ConnectorReadPublicFacts, TypedReadCreationFailure};
 pub use recipe::{
-    ConnectorReadRecipeSplitDraft, ConnectorReadRecipeSplitFacts,
-    ConnectorReadRecipeSplitKind,
+    ConnectorReadRecipeSplitDraft, ConnectorReadRecipeSplitFacts, ConnectorReadRecipeSplitKind,
     ConnectorReadRelationRecipeDraft, ConnectorReadRelationRecipeError, ConnectorRecipeHostAddress,
     MAX_CONNECTOR_RECIPE_ADDRESSES, MAX_CONNECTOR_RECIPE_AFFINITY_BYTES,
     MAX_CONNECTOR_RECIPE_BYTES, MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES,
@@ -104,14 +103,14 @@ pub use write_input::{
     ConnectorWriteInputRef, ConnectorWriteInputShape, validate_write_input_projection_observed,
     write_field_matches_execution_type_observed, write_input_projection_identity_observed,
 };
-pub use write_layout::{ConnectorWriteLayoutRecipeDraft};
+pub use write_layout::ConnectorWriteLayoutRecipeDraft;
 pub use write_recipe::{ConnectorWriteRecipeDraft, MAX_CONNECTOR_WRITER_HANDLE_BYTES};
 pub use write_schema::*;
 
 pub use scan::{
     ConnectorScan, FrozenConnectorScan, MAX_STATIC_SCAN_RETAINED_BYTES, ReadScanOwnedError,
-    ScanColumnId, ScanConstructionInput, StaticConnectorScanError,
-    StaticScanAssignment, StaticScanDynamicFilter,
+    ScanColumnId, ScanConstructionInput, StaticConnectorScanError, StaticScanAssignment,
+    StaticScanDynamicFilter,
 };
 
 pub use pure_compile::PureProviderCompileError;
@@ -159,13 +158,13 @@ mod metadata_facts;
 pub use metadata_facts::*;
 
 mod write_field_request;
-pub use write_field_request::{ConnectorWriteFieldRequest};
+pub use write_field_request::ConnectorWriteFieldRequest;
 
 mod operation_identity;
 pub use operation_identity::*;
 
 mod range_scope;
-pub use range_scope::{ConnectorRangeScope};
+pub use range_scope::ConnectorRangeScope;
 
 mod read_selection;
 pub use read_selection::*;

@@ -19,12 +19,15 @@
 //! The identity private compiler is a pure contract fixture, not an installed
 //! provider implementation, plan lowering or provider capability proof.
 
-use novarocks_connector_api::{ConnectorReadProgramCompiler, ConnectorReadProgramRecipe, ConnectorReadRelationRecipe, ConnectorReadRelationRecipeCompiler};
 use super::super::*;
 use crate::SlotId;
 use crate::*;
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
+use novarocks_connector_api::{
+    ConnectorReadProgramCompiler, ConnectorReadProgramRecipe, ConnectorReadRelationRecipe,
+    ConnectorReadRelationRecipeCompiler,
+};
 use novarocks_connector_types::*;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, NR_LOGICAL_TYPE_KEY, ValueLogicalType,

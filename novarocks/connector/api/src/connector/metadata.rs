@@ -15,8 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::{CONNECTOR_MV_APPLY_KEY_COLUMN_PROPERTY, CONNECTOR_MV_HIDDEN_COLUMNS_PROPERTY, ConnectorColumnDefault, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableDefinitionColumn, ConnectorTableDefinitionStructField, ConnectorTableDefinitionType, ConnectorTableForeignKeyConstraint, ConnectorTableUniqueConstraint, MAX_CONNECTOR_TABLE_OBJECT_ID_BYTES, MAX_CONNECTOR_TABLE_PLANNING_FACT_PARTITION_SOURCE_COLUMNS};
-use std::fmt;
+#[cfg(test)]
+use novarocks_connector_types::{
+    CONNECTOR_MV_APPLY_KEY_COLUMN_PROPERTY, CONNECTOR_MV_HIDDEN_COLUMNS_PROPERTY,
+    ConnectorColumnDefault, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
+    ConnectorTableColumnSemanticKind, ConnectorTableDefinitionColumn,
+    ConnectorTableDefinitionStructField, ConnectorTableDefinitionType,
+    ConnectorTableForeignKeyConstraint, ConnectorTableUniqueConstraint,
+    MAX_CONNECTOR_TABLE_OBJECT_ID_BYTES,
+    MAX_CONNECTOR_TABLE_PLANNING_FACT_PARTITION_SOURCE_COLUMNS,
+};
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
@@ -27,10 +35,11 @@ use super::{
     ConnectorTableHandle, StatisticsDataVersion,
 };
 
+#[cfg(test)]
+use novarocks_connector_types::ConnectorTableColumnVisibility;
 use novarocks_connector_types::{
-    ConnectorTableColumnVisibility, ConnectorNamespaceIdentity, ConnectorTableIdentity,
-    ConnectorTableDefinitionFacts, ConnectorTableObjectId, ConnectorTableObjectSelector,
-    ConnectorTablePlanningFacts,
+    ConnectorNamespaceIdentity, ConnectorTableDefinitionFacts, ConnectorTableIdentity,
+    ConnectorTableObjectId, ConnectorTableObjectSelector, ConnectorTablePlanningFacts,
 };
 
 /// Non-type facts published with one exact catalog load. Source IDs, defaults,
@@ -250,9 +259,7 @@ impl From<novarocks_scalar_types::ValueTypeError> for CatalogLayoutError {
     }
 }
 impl CatalogLayoutError {
-    fn into_failure(
-        self,
-    ) -> novarocks_connector_types::PureProviderCompileError<ConnectorError> {
+    fn into_failure(self) -> novarocks_connector_types::PureProviderCompileError<ConnectorError> {
         match self {
             Self::Caller(cause) => cause,
             Self::Source(cause) => ConnectorError::new(

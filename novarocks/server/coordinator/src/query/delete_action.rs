@@ -31,8 +31,8 @@ use crate::query_execution::{
     maintenance::io_admission::MetadataIoAdmission,
     write_session::WriteBeginReceiving,
 };
-use novarocks_query::session_control::GovernedStatementAction;
 use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_query::session_control::GovernedStatementAction;
 
 struct DeleteFamily;
 

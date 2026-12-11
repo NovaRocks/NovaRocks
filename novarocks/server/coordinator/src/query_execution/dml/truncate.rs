@@ -24,22 +24,25 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
+use novarocks_connector_api::connector::{
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationEffect,
+    ExternalMutationEvidence, ExternalMutationFinalization,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId};
 use novarocks_failure_types::{
     FailureProjection, SharedFailureCause,
     connector_reason::{
         ICEBERG_COMMIT_ERROR, ICEBERG_COMMIT_STATE_UNKNOWN, ICEBERG_COMMIT_VALIDATION_CONFLICT,
     },
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId};
-use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization};
 
 use crate::connector::data_mutation::{
     CompletedDataMutation, DataMutationDispatchState, DataMutationIntent, DataMutationSession,
     KnownUncommittedDataMutation, ResolvedDataMutation,
 };
 use crate::query_execution::kernels::DmlExecutionKernel;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::semantic::ObjectName;
 
 #[derive(Clone, Debug, Eq, PartialEq)]

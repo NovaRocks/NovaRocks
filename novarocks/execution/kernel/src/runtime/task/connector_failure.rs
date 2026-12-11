@@ -17,8 +17,8 @@
 
 //! Lossless execution context around a Connector-owned failure.
 
-use novarocks_failure_types::{BoundedDetail, FailureFact, FailureProjection};
 use novarocks_connector_types::ConnectorError;
+use novarocks_failure_types::{BoundedDetail, FailureFact, FailureProjection};
 use std::{error::Error, fmt, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

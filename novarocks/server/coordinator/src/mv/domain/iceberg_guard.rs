@@ -17,8 +17,14 @@
 
 pub(crate) mod inventory;
 
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorRequestContext, ConnectorTableObjectCaptureRequest, ConnectorTableResolution};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTableObjectSelector};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorRequestContext,
+    ConnectorTableObjectCaptureRequest, ConnectorTableResolution,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
+    ConnectorTableObjectId, ConnectorTableObjectSelector,
+};
 use std::sync::Arc;
 
 use crate::catalog_application::resolver::TargetBackend;
@@ -417,7 +423,11 @@ fn check_iceberg_mv_observation(
 ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
     let view = match observed {
         Ok(view) => view,
-        Err(novarocks_connector_api::connector::document_storage::KeyedDocumentReadError::Invalid(error)) => {
+        Err(
+            novarocks_connector_api::connector::document_storage::KeyedDocumentReadError::Invalid(
+                error,
+            ),
+        ) => {
             return Err(super::readiness::connector_application_error(error));
         }
         Err(error) => {

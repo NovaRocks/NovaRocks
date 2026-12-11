@@ -22,7 +22,9 @@ use crate::catalog::publication_dispatch::PreparationFailure;
 use crate::commit::attempt::observation::{
     PendingPublicationFinalization, PublicationJournal, PublicationReceipts,
 };
-use novarocks_connector_api::connector::{ConnectorCatalogMutationReceiving, ConnectorProcessLocalPayload};
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationReceiving, ConnectorProcessLocalPayload,
+};
 use novarocks_connector_types::ConnectorProviderBindingKey;
 use std::{future::Future, pin::Pin, sync::OnceLock};
 

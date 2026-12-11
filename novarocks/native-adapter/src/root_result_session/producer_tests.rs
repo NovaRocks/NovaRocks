@@ -1974,9 +1974,9 @@ fn write_chunk(fragments: &[(i32, &[u8])], summary: Option<i64>) -> Chunk {
 
 #[tokio::test]
 async fn write_commit_records_cross_inputs_and_end_after_their_summary() {
+    use novarocks_connector_api::connector::write_stack::RootRowKind;
     use novarocks_native_adapter::root_write_commit_codec::WriteCommitRecordHeader;
     use novarocks_result_types::InternalResultDomain;
-    use novarocks_connector_api::connector::write_stack::RootRowKind;
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::PreparedWriteCommitV1,
     ));

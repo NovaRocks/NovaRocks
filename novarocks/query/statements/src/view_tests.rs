@@ -27,7 +27,10 @@ use crate::view::{
     ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
 };
 use crate::view_service::QueryViewService;
-use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_api::connector::{
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorRequestContext,
+    ConnectorStopOwner,
+};
 use novarocks_connector_types::{ConnectorObjectKind, ConnectorStorageTableIdentifier};
 use novarocks_sql_parser::ast::{Query, SetExpr, ShowCreateKind, TrinoStatement};
 

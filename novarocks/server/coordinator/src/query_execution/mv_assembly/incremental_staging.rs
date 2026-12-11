@@ -142,10 +142,17 @@ pub(crate) fn incremental_change_stream_statistics_targets(
 
 #[cfg(test)]
 mod tests {
-    use novarocks_connector_api::connector::write_stack::{ConnectorWriteRouteFacts, ConnectorWriteTargetPlan, ProviderWriteRuntime, WriteRuntimeAdapter};
-    use novarocks_connector_types::WriteTargetOrdinal;
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape};
+    use novarocks_connector_api::connector::write_stack::{
+        ConnectorWriteRouteFacts, ConnectorWriteTargetPlan, ProviderWriteRuntime,
+        WriteRuntimeAdapter,
+    };
     use novarocks_connector_api::connector::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
+    use novarocks_connector_types::WriteTargetOrdinal;
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+        ConnectorWriteInputShape,
+    };
 
     use super::change_stream_routed_targets;
 

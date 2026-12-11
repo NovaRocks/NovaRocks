@@ -26,10 +26,16 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use novarocks_connector_types::{Bound, ConnectorValue, ConnectorValueType, Domain, Range, TupleDomain, ValueSet};
-use novarocks_connector_api::connector::read_stack::{ConnectorSplit, ConnectorTableHandle, SchemaTableName, SplitWeight};
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorSplit, ConnectorTableHandle, SchemaTableName, SplitWeight,
+};
+use novarocks_connector_api::connector::{
+    ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
+};
+use novarocks_connector_types::{
+    Bound, ConnectorValue, ConnectorValueType, Domain, Range, TupleDomain, ValueSet,
+};
 use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind, ConnectorFieldPath};
-use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder};
 use prost::Message;
 
 use crate::provider_types::IcebergReadView;
@@ -3133,7 +3139,10 @@ fn finish_decode<T>(
 mod tests {
     use super::*;
     use novarocks_connector_api::connector::read_stack::ConnectorReadSplitFacts;
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+    };
 
     fn header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
         ConnectorEnvelopeHeader::new(
@@ -3903,7 +3912,10 @@ mod tests {
 #[cfg(test)]
 mod change_window_wire_tests {
     use super::*;
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+    };
 
     fn scan<T: Message + Default>(bytes: &[u8], schema: Schema) -> Result<T, ConnectorCodecError> {
         let header = ConnectorEnvelopeHeader::new(
@@ -3981,8 +3993,11 @@ mod compile_control_tests {
     use super::*;
     use std::sync::Mutex;
 
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+    };
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId};
 
     #[derive(Default)]
     struct Control {
@@ -4028,8 +4043,8 @@ mod compile_control_tests {
     fn split_statistics_admit_depth_64_under_the_change_window_envelope() {
         use dto::iceberg_change_split::Rows;
         use dto::iceberg_read_split_payload::Split;
-        use novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
         use novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH;
+        use novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
 
         let wrap = |identity: dto::ColumnIdentity, id| dto::ColumnIdentity {
             field_id: id,

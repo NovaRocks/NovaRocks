@@ -28,13 +28,17 @@ use crate::query_execution::{
     completion_facts::CoordinatorCompletionCustody,
     logical_execution::InitialComputationReservation,
 };
+use novarocks_connector_api::connector::{
+    ConnectorRequestContext, ConnectorRewritePlanSource, ConnectorRewritePrepared,
+    ConnectorRewriteSelection, ConnectorRewriteSourceRequest, ProviderMetadataCpuPort,
+    RewriteCpuPort, SharedConnectorDistributedRewrite,
+};
+use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorRewritePlanSource, ConnectorRewritePrepared, ConnectorRewriteSelection, ConnectorRewriteSourceRequest, ProviderMetadataCpuPort, RewriteCpuPort, SharedConnectorDistributedRewrite};
-use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_table_maintenance::{product::RewriteFailure, runtime::TerminalError};
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
@@ -92,7 +96,8 @@ pub(crate) struct RewriteDomain {
         std::sync::Mutex<Option<Arc<crate::query_execution::write_session::ConnectorWriteSession>>>,
     >,
     begin: Arc<crate::query_execution::write_session::WriteBeginReceiving>,
-    begin_source: Option<Arc<dyn novarocks_connector_api::connector::ConnectorRewriteWriteBeginSource>>,
+    begin_source:
+        Option<Arc<dyn novarocks_connector_api::connector::ConnectorRewriteWriteBeginSource>>,
     write_stack: Option<novarocks_catalog::ConnectorWriteStackPin>,
     seal: Option<Arc<super::rewrite_preparation::RewriteCohortCpuOriginal>>,
     provider: Option<Arc<CoordinatorCompletionCustody>>,
@@ -1121,7 +1126,9 @@ fn project_rewrite_publication(
     failure_receiving: &mut Option<novarocks_failure_types::SharedFailureCause>,
 ) -> Result<novarocks_table_maintenance::product::RewriteCommit, RewriteFailure> {
     use novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion;
-    use novarocks_connector_api::connector::{ConnectorWriteAbortOutcome, ExternalMutationFinalization};
+    use novarocks_connector_api::connector::{
+        ConnectorWriteAbortOutcome, ExternalMutationFinalization,
+    };
     use novarocks_table_maintenance::product::RewriteCommit;
     if let Some(effect) = original_effect(publication) {
         let needed = publication

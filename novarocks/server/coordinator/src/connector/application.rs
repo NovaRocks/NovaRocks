@@ -21,8 +21,13 @@ use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity};
-use novarocks_connector_api::connector::{ConnectorReadReferenceFacts, ConnectorReadReferenceFactsRequest, ConnectorRequestContext, ConnectorStopOwner, ConnectorTableRequest, ConnectorTableResolution};
+use novarocks_connector_api::connector::{
+    ConnectorReadReferenceFacts, ConnectorReadReferenceFactsRequest, ConnectorRequestContext,
+    ConnectorStopOwner, ConnectorTableRequest, ConnectorTableResolution,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
+};
 
 struct QueryStopRelay {
     relay: Option<tokio::task::AbortHandle>,
@@ -362,13 +367,15 @@ pub(crate) async fn metadata_namespace_exists_async(
     let exists = binding
         .binding()
         .metadata()
-        .namespace_exists_async(novarocks_connector_api::connector::ConnectorNamespaceRequest {
-            namespace: novarocks_connector_types::ConnectorNamespaceIdentity {
-                instance_id,
-                namespace: Arc::from(namespace),
+        .namespace_exists_async(
+            novarocks_connector_api::connector::ConnectorNamespaceRequest {
+                namespace: novarocks_connector_types::ConnectorNamespaceIdentity {
+                    instance_id,
+                    namespace: Arc::from(namespace),
+                },
+                context: context.clone(),
             },
-            context: context.clone(),
-        })
+        )
         .await?;
     validate_request_context_typed(&context)?;
     Ok(exists)
@@ -583,8 +590,8 @@ pub(crate) fn sql_column_from_connector_binding(
     planning_facts: &novarocks_connector_types::ConnectorTablePlanningFacts,
     ordinal: usize,
 ) -> Result<novarocks_catalog_types::schema::ColumnDef, String> {
-    use novarocks_scalar_types::ValueLogicalType;
     use novarocks_connector_types::ConnectorTableColumnSemanticKind;
+    use novarocks_scalar_types::ValueLogicalType;
     let declared = match planning_facts
         .column_facts()
         .get(ordinal)
@@ -726,11 +733,19 @@ mod source_value_type_tests {
     };
     use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
     use novarocks_catalog_types::schema::{ColumnDefault, SqlType};
+    use novarocks_connector_types::{
+        ConnectorColumnDefault, ConnectorInstanceId, ConnectorTableDefinitionFacts,
+        ConnectorTableHandle, ConnectorTableIdentity,
+    };
+    use novarocks_connector_types::{
+        ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
+        ConnectorTableColumnSemanticKind as K, ConnectorTableColumnVisibility as V,
+        ConnectorTablePlanningFacts,
+    };
     use novarocks_scalar_types::{
         FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType as L, ValueTypeRef,
         ValueTypeStorageLifetime as S,
     };
-    use novarocks_connector_types::{ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnSemanticKind as K, ConnectorTableColumnVisibility as V, ConnectorTablePlanningFacts};
     use novarocks_sql::column_value_type::ColumnValueType;
     use std::sync::Arc;
 
@@ -891,7 +906,9 @@ mod source_value_type_tests {
     #[test]
     fn historical_read_metadata_cannot_supply_write_columns_even_without_partitions() {
         use novarocks_connector_api::connector::*;
-        use novarocks_connector_types::{ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorWriteFieldRequest};
+        use novarocks_connector_types::{
+            ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorWriteFieldRequest,
+        };
         let source = Arc::new(Schema::new(vec![Field::new(
             "payload",
             DataType::LargeBinary,

@@ -28,8 +28,17 @@ use std::collections::HashSet;
 
 #[cfg(test)]
 use novarocks_connector_api::connector::MvCreatedTargetObservation as SpiCreatedTargetObservation;
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata, MvObservedPartitionSpec as SpiObservedPartitionSpec, MvObservedPartitionTransform as SpiObservedPartitionTransform, MvRefreshBaseObservation as SpiRefreshBaseObservation, MvRefreshTargetObservation as SpiRefreshTargetObservation, MvSchemaValidationObservation as SpiSchemaValidationObservation, MvStorageObservationPort};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableIdentity, ConnectorTableObjectId};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata,
+    MvObservedPartitionSpec as SpiObservedPartitionSpec,
+    MvObservedPartitionTransform as SpiObservedPartitionTransform,
+    MvRefreshBaseObservation as SpiRefreshBaseObservation,
+    MvRefreshTargetObservation as SpiRefreshTargetObservation,
+    MvSchemaValidationObservation as SpiSchemaValidationObservation, MvStorageObservationPort,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorTableIdentity, ConnectorTableObjectId,
+};
 
 use novarocks_mv::persistence::schema::MvPartitionContract;
 
@@ -114,7 +123,9 @@ impl MvSourceSchemaObservation {
     ) -> &[novarocks_mv::persistence::runtime_bindings::MvPhysicalFieldFacts] {
         &self.fields
     }
-    pub(crate) fn format_version(&self) -> novarocks_connector_api::connector::MvSourceFormatVersion {
+    pub(crate) fn format_version(
+        &self,
+    ) -> novarocks_connector_api::connector::MvSourceFormatVersion {
         self.format_version
     }
     pub(crate) fn selected_snapshot_id(&self) -> Option<i64> {
@@ -753,8 +764,15 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use bytes::Bytes;
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, MvCreatedTargetObservation as SpiCreatedTargetObservation, MvObservedField as SpiObservedField, MvObservedPartitionField as SpiObservedPartitionField, MvObservedPartitionSpec as SpiObservedPartitionSpec, MvObservedPartitionTransform as SpiObservedPartitionTransform};
+    use novarocks_connector_api::connector::{
+        ConnectorRequestContext, MvCreatedTargetObservation as SpiCreatedTargetObservation,
+        MvObservedField as SpiObservedField, MvObservedPartitionField as SpiObservedPartitionField,
+        MvObservedPartitionSpec as SpiObservedPartitionSpec,
+        MvObservedPartitionTransform as SpiObservedPartitionTransform,
+    };
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
+    };
 
     use super::{
         BTreeMap, ConnectorErrorKind, MvObservedTargetField, MvRefreshBaseObservation,
@@ -879,8 +897,8 @@ mod tests {
 
     #[test]
     fn schema_validation_preserves_opaque_generation_and_physical_ordinals() {
-        use novarocks_connector_types::ConnectorCommittedVersion;
         use novarocks_connector_api::connector::MvObservedSourceField;
+        use novarocks_connector_types::ConnectorCommittedVersion;
         let version =
             ConnectorCommittedVersion::try_new(Bytes::from_static(b"metadata-current"), Some(11))
                 .unwrap();

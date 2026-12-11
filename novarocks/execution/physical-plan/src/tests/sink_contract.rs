@@ -1495,9 +1495,7 @@ fn position_contribution_cannot_replace_a_direct_router_writer_proof() {
         panic!("expected provider route");
     };
     cuts.inbound[0].payload = crate::ExchangePayloadContract::PositionContribution {
-        group: novarocks_connector_types::ConnectorMutationContributionGroupId::from_bytes(
-            [7; 32],
-        ),
+        group: novarocks_connector_types::ConnectorMutationContributionGroupId::from_bytes([7; 32]),
         route: route.clone(),
     };
     let errors = validate_fragment(writer, &cuts)
@@ -1516,9 +1514,7 @@ fn position_shard_cut_requires_a_stream_and_exact_writer_input() {
     let writer = plan.fragments().get(&FragmentId::new(722)).unwrap();
     let mut cuts = fragment_cuts(&plan, writer.id()).unwrap();
     cuts.inbound[0].payload = crate::ExchangePayloadContract::PositionShards {
-        group: novarocks_connector_types::ConnectorMutationContributionGroupId::from_bytes(
-            [7; 32],
-        ),
+        group: novarocks_connector_types::ConnectorMutationContributionGroupId::from_bytes([7; 32]),
         target: write_target_ordinal(0),
     };
     let errors = validate_fragment(writer, &cuts)

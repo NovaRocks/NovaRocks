@@ -55,6 +55,28 @@ use std::{collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
 use novarocks_catalog::ConnectorControlHost;
 use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_connector_api::connector::read_stack::negotiation::{
+    ReadFreezeRequest, ReadNegotiation, ReadPushdownDisposition, ReadPushdownOp,
+    ReadPushdownOutcome,
+};
+use novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadColumnBinding, ConnectorReadColumnHandle, ConnectorReadConstraint,
+    ConnectorReadMetadata, ConnectorReadPublicSchema, ConnectorReadRelationPurpose,
+    ConnectorReadRequestControl, ConnectorReadTableHandle, ConnectorSession, SchemaTableName,
+};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorControlReadBinding, ConnectorPlanningContext,
+    ConnectorReadAttemptAccess, ConnectorReadWireEncoder, ConnectorRequestContext,
+};
+use novarocks_connector_types::ConnectorReadRelationVersion;
+use novarocks_connector_types::{
+    CatalogProperties, ConnectorError, ConnectorExpression, ConnectorProviderBindingKey,
+    ConnectorReadDistribution, ConnectorReadMetadataKind, ConnectorReadMetadataRequest,
+    ConnectorReadMetadataVersion, ConnectorReadNullOrdering, ConnectorReadProperties,
+    ConnectorReadSelector, ConnectorReadSortDirection, ConnectorReadStaticFacts,
+    ConnectorValueType, Constraint, TupleDomain,
+};
 use novarocks_physical_plan::{
     ExactInputVersion, NullOrdering, PredicateGuaranteeKind, ProviderColumnReference,
     ProviderReadReference, SortDirection,
@@ -63,12 +85,6 @@ use novarocks_query::preparation::{
     FrozenReadAccess, ProviderReadFactPort, ReadAccessDeposit, ReadAccessSink,
 };
 use novarocks_query::sql::session::registry::SessionPropertyInputs;
-use novarocks_connector_types::{CatalogProperties, ConnectorError, ConnectorProviderBindingKey, ConnectorReadSelector, ConnectorExpression, ConnectorReadDistribution, ConnectorReadMetadataKind, ConnectorReadMetadataRequest, ConnectorReadMetadataVersion, ConnectorReadNullOrdering, ConnectorReadProperties, ConnectorReadSortDirection, ConnectorReadStaticFacts, ConnectorValueType, Constraint, TupleDomain};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorControlReadBinding, ConnectorPlanningContext, ConnectorReadAttemptAccess, ConnectorReadWireEncoder, ConnectorRequestContext};
-use novarocks_connector_api::connector::read_stack::{ConnectorReadColumnBinding, ConnectorReadColumnHandle, ConnectorReadConstraint, ConnectorReadMetadata, ConnectorReadPublicSchema, ConnectorReadRelationPurpose, ConnectorReadRequestControl, ConnectorReadTableHandle, ConnectorSession, SchemaTableName};
-use novarocks_connector_types::ConnectorReadRelationVersion;
-use novarocks_connector_api::connector::read_stack::negotiation::{ReadFreezeRequest, ReadNegotiation, ReadPushdownDisposition, ReadPushdownOp, ReadPushdownOutcome};
-use novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment;
 use novarocks_sql::compiler::{
     ProviderReadColumnFact, ProviderReadColumnNeed, ProviderReadDistribution, ProviderReadFact,
     ProviderReadLimitFact, ProviderReadNeed, ProviderReadOrderingKey, ProviderReadPredicateFact,
@@ -576,7 +592,8 @@ enum AdmittedRead {
         original_identity: novarocks_connector_types::ConnectorTableIdentity,
         original_source: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
         snapshot_id: Option<i64>,
-        preparation_identity: novarocks_connector_api::connector::ConnectorRowMutationPreparationIdentity,
+        preparation_identity:
+            novarocks_connector_api::connector::ConnectorRowMutationPreparationIdentity,
         source_schema_digest: [u8; 32],
     },
     PreparedSource(Arc<crate::catalog_application::query_bindings::QueryPreparedSourceRead>),
@@ -656,8 +673,9 @@ struct ReadOpening {
     // request control and Provider facts' actual destruction.
     admitted: AdmittedRead,
     original_reference: Option<String>,
-    original_table:
-        Option<novarocks_connector_api::connector::read_stack::ConnectorReadOriginalTableObservation>,
+    original_table: Option<
+        novarocks_connector_api::connector::read_stack::ConnectorReadOriginalTableObservation,
+    >,
     purpose: ConnectorReadRelationPurpose,
     name: String,
 }
@@ -1084,20 +1102,22 @@ async fn prepare_observation(
                 to_snapshot_id,
                 ..
             } => K::Delta {
-                window: novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(
-                    *from_snapshot_id,
-                    *to_snapshot_id,
-                ),
+                window:
+                    novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(
+                        *from_snapshot_id,
+                        *to_snapshot_id,
+                    ),
             },
             ProviderReadRelationNeed::TableChanges {
                 start_snapshot_id,
                 end_snapshot_id,
                 ..
             } => K::TableChanges {
-                window: novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(
-                    *start_snapshot_id,
-                    *end_snapshot_id,
-                ),
+                window:
+                    novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(
+                        *start_snapshot_id,
+                        *end_snapshot_id,
+                    ),
             },
             ProviderReadRelationNeed::MvContentTarget {
                 target_snapshot_id, ..
@@ -1193,8 +1213,10 @@ pub(crate) async fn probe_delete_filter(
     context: &ConnectorRequestContext,
     original: &novarocks_connector_api::connector::ConnectorTableMetadata,
     session: &ConnectorSession,
-) -> Result<novarocks_connector_api::connector::read_stack::ConnectorDeleteConditionOutcome, ProviderReadError>
-{
+) -> Result<
+    novarocks_connector_api::connector::read_stack::ConnectorDeleteConditionOutcome,
+    ProviderReadError,
+> {
     use novarocks_connector_api::connector::read_stack::{
         ConnectorDeleteConditionOutcome as Outcome, ConnectorReadOriginalTableObservation,
         ConnectorReadRelationPreparationKind as Kind,
@@ -1459,17 +1481,18 @@ fn finish_prepared_read_borrowed(
                 .map_err(|error| relation_open_error(need.relation(), opening, error))?
                 .ok_or_else(|| relation_open_missing(need.relation(), opening))?;
             let (handle, hint) = relation.into_parts();
-            let (placement, kind) =
-                if let ProviderReadRelationNeed::Metadata { kind, .. } = need.relation() {
-                    let hint = hint.ok_or_else(|| {
-                        ProviderReadError::Contract({
-                            format!(
-                                "provider read of {} has no metadata unit hint",
-                                opening.name
-                            )
-                        })
-                    })?;
-                    let placement = match hint {
+            let (placement, kind) = if let ProviderReadRelationNeed::Metadata { kind, .. } =
+                need.relation()
+            {
+                let hint = hint.ok_or_else(|| {
+                    ProviderReadError::Contract({
+                        format!(
+                            "provider read of {} has no metadata unit hint",
+                            opening.name
+                        )
+                    })
+                })?;
+                let placement = match hint {
                         novarocks_connector_api::connector::read_stack::SystemTableUnitHint::ManyUnits => {
                             RuntimeSplitPlacement::Spread
                         }
@@ -1477,10 +1500,10 @@ fn finish_prepared_read_borrowed(
                             RuntimeSplitPlacement::SingleUnit
                         }
                     };
-                    (Some(placement), Some(metadata_kind(*kind)?))
-                } else {
-                    (None, None)
-                };
+                (Some(placement), Some(metadata_kind(*kind)?))
+            } else {
+                (None, None)
+            };
             (handle, placement, kind)
         }
     };

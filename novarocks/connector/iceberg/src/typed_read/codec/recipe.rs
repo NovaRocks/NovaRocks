@@ -17,11 +17,21 @@
 
 //! Pure validation and canonicalization of an Iceberg read recipe.
 
-use novarocks_connector_types::{ConnectorReadBinding, ConnectorReadRecipeSplitDraft, ConnectorReadRecipeSplitFacts, ConnectorReadRecipeSplitKind, ConnectorReadRelationRecipeDraft, MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES};
 use novarocks_connector_api::ConnectorReadRelationRecipeCompiler as RecipeCompiler;
-use novarocks_connector_api::connector::read_stack::{ConnectorReadSplitFacts, HostAddress, SplitWeight};
-use novarocks_connector_types::{ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorFieldPath, ConnectorReadRelationPayload};
 use novarocks_connector_api::connector::ConnectorDecodeContext;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadSplitFacts, HostAddress, SplitWeight,
+};
+use novarocks_connector_types::{
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
+    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorFieldPath,
+    ConnectorReadRelationPayload,
+};
+use novarocks_connector_types::{
+    ConnectorReadBinding, ConnectorReadRecipeSplitDraft, ConnectorReadRecipeSplitFacts,
+    ConnectorReadRecipeSplitKind, ConnectorReadRelationRecipeDraft,
+    MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES,
+};
 
 use crate::PROVIDER_ID;
 use crate::provider_types::IcebergReadTypes;
@@ -246,8 +256,11 @@ fn inconsistent(path: ConnectorFieldPath, detail: impl AsRef<str>) -> ConnectorC
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationKind};
     use novarocks_connector_api::ConnectorReadRelationRecipe;
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
+        ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationKind,
+    };
 
     use super::*;
     use crate::provider_types::IcebergReadView;

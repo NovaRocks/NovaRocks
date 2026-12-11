@@ -33,8 +33,8 @@ use arrow::{
     array::{ArrayRef, BinaryViewArray, StringViewArray},
     buffer::Buffer,
 };
-use novarocks_functions::KernelEvaluationControl;
 use novarocks_connector_api::connector::ScanOutputPolicy;
+use novarocks_functions::KernelEvaluationControl;
 use novarocks_value_arrays::{ValueFailure, compact::CompactPlan};
 use std::alloc::Layout;
 

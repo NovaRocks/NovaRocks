@@ -63,6 +63,12 @@ use crate::query_execution::{
     mv_write::PreparedMvWriteAssembly,
     write_session::{ConnectorWriteSession, WriteBeginReceiving},
 };
+use novarocks_connector_api::connector::write_stack::ConnectorWriteNeededReady;
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorOriginalResultScope, ConnectorRequestContext,
+    ConnectorWrite, ExternalMutationEffect, ExternalMutationOutcome,
+};
+use novarocks_connector_types::ConnectorError;
 use novarocks_mv::{
     activity::{MvActivityAdmissionError, MvActivityPermit},
     management::EffectDisposition,
@@ -75,9 +81,6 @@ use novarocks_query::{
     cancellation::QueryCancellationView,
     session_error::QueryServiceError,
 };
-use novarocks_connector_api::connector::write_stack::ConnectorWriteNeededReady;
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorOriginalResultScope, ConnectorRequestContext, ConnectorWrite, ExternalMutationEffect, ExternalMutationOutcome};
-use novarocks_connector_types::ConnectorError;
 use novarocks_state_store::StateStoreExecutionRequests;
 use novarocks_workload_control::WorkScope;
 use std::{
@@ -1636,9 +1639,12 @@ impl Body {
         source: &StepSource,
         counts: novarocks_result_types::DeleteVerificationCounts,
     ) -> Result<(), MvPhaseFailure> {
-        use novarocks_mv::persistence::codec::{Marker, RetirementRecord};
-        use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ExternalMutationEffect, KeyedMutation, KeyedMutationIntent, KeyedRetirement};
+        use novarocks_connector_api::connector::{
+            ConnectorCatalogMutationOperation, ExternalMutationEffect, KeyedMutation,
+            KeyedMutationIntent, KeyedRetirement,
+        };
         use novarocks_connector_types::ConnectorMutationOperationId;
+        use novarocks_mv::persistence::codec::{Marker, RetirementRecord};
 
         let publication = self
             .intent
@@ -2280,9 +2286,9 @@ mod receipt_migration_tests {
     use super::super::publication_migration_tests::*;
     use super::*;
     use crate::query_execution::write_session::tests as write_session_tests;
-    use novarocks_mv::publication::MvRefreshCommittedFacts;
-    use novarocks_connector_types::ConnectorCommittedVersion;
     use novarocks_connector_api::connector::ConnectorWriteReceipt;
+    use novarocks_connector_types::ConnectorCommittedVersion;
+    use novarocks_mv::publication::MvRefreshCommittedFacts;
 
     #[test]
     fn a_first_refresh_commits_exactly_once_through_its_write_session() {
@@ -2386,7 +2392,8 @@ mod receipt_migration_tests {
             let outcome = ExternalMutationOutcome::KnownCommitted {
                 effect: ExternalMutationEffect::Applied,
                 receipt,
-                finalization: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
+                finalization:
+                    novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
                 cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
             };
             let (fixture, publication) = publication_after_actual_call(outcome, 1, 0, Vec::new());

@@ -45,12 +45,12 @@ use crate::{
         write_session::ConnectorWriteSession,
     },
 };
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
     api::StatementBackendHealthFailure,
     preparation::{FinalPlanRuntimeAccess, FrozenReadAccess, ReadAccessSink},
 };
-use novarocks_connector_api::connector::ConnectorRequestContext;
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]

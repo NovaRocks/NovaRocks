@@ -18,7 +18,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_connector_api::connector::{AGGREGATE_STATE_DOCUMENT_OWNER, ConnectorAggregateStateFieldReplacement, ConnectorAggregateStateLayoutDefinition, ConnectorDocumentPublicationDeclaration, ConnectorManagedPartitionSpecReplacement, ConnectorOperationControl, ConnectorPreparedAggregateStateLayout, ConnectorProcessLocalPayload, ConnectorRequestContext};
+use novarocks_connector_api::connector::{
+    AGGREGATE_STATE_DOCUMENT_OWNER, ConnectorAggregateStateFieldReplacement,
+    ConnectorAggregateStateLayoutDefinition, ConnectorDocumentPublicationDeclaration,
+    ConnectorManagedPartitionSpecReplacement, ConnectorOperationControl,
+    ConnectorPreparedAggregateStateLayout, ConnectorProcessLocalPayload, ConnectorRequestContext,
+};
 use novarocks_connector_types::ConnectorError;
 
 use super::domain::invalid;

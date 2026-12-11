@@ -20,11 +20,17 @@
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Schema, SchemaRef};
-use novarocks_connector_types::{ConnectorWriteInputShape, ConnectorWriteLayoutRecipeDraft, ConnectorWriteRecipeDraft, MAX_CONNECTOR_WRITER_HANDLE_BYTES, PureProviderCompileError};
-use novarocks_connector_api::{ConnectorWriteLayoutRecipeCompiler, ConnectorWriteRecipeCompiler};
-use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
-use novarocks_connector_types::{ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorFieldPath};
 use novarocks_connector_api::connector::ConnectorDecodeContext;
+use novarocks_connector_api::{ConnectorWriteLayoutRecipeCompiler, ConnectorWriteRecipeCompiler};
+use novarocks_connector_types::{
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
+    ConnectorFieldPath,
+};
+use novarocks_connector_types::{
+    ConnectorWriteInputShape, ConnectorWriteLayoutRecipeDraft, ConnectorWriteRecipeDraft,
+    MAX_CONNECTOR_WRITER_HANDLE_BYTES, PureProviderCompileError,
+};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use super::codec::IcebergWriteValueCodec;
 use super::domain::{IcebergWriteBranch, IcebergWriterHandle};

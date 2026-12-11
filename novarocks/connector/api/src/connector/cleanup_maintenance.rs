@@ -21,12 +21,11 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-
 use super::{
-    ConnectorCleanupOperationId, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorMaintenanceRetention, ConnectorMetadata,
-    ConnectorProviderBindingKey, ConnectorRequestContext, LakePublicationDisposition,
-    ProviderBindingEpoch,
+    ConnectorCleanupOperationId, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
+    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMaintenanceRetention,
+    ConnectorMetadata, ConnectorProviderBindingKey, ConnectorRequestContext,
+    LakePublicationDisposition, ProviderBindingEpoch,
 };
 
 pub trait ConnectorCleanupMaintenance: Send + Sync {

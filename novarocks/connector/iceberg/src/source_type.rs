@@ -16,8 +16,11 @@
 // under the License.
 
 use crate::iceberg::spec::{PrimitiveType, Type};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode, ProviderSourceType};
 use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, IcebergSourcePrimitive, IcebergSourceType,
+    IcebergSourceTypeNode, ProviderSourceType,
+};
 
 pub(crate) fn project_source_type(
     source: &Type,

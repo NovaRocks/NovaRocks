@@ -16,12 +16,12 @@
 // under the License.
 
 //! Final-owner correspondence tests, not complete compiler/distributed acceptance.
-use novarocks_connector_api::{ConnectorWriteRecipeCompiler};
 use super::*;
 use crate::SlotId;
 use crate::*;
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
+use novarocks_connector_api::ConnectorWriteRecipeCompiler;
 use novarocks_connector_types::*;
 use novarocks_functions::FunctionValueType;
 use novarocks_scalar_types::CompilePhase;

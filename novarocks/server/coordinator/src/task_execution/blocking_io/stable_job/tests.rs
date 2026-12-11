@@ -16,9 +16,14 @@
 // under the License.
 
 use super::*;
-use novarocks_connector_api::connector::read_stack::adapter::{ProviderReadRuntime, ReadRuntimeAdapter};
+use novarocks_connector_api::connector::read_stack::adapter::{
+    ProviderReadRuntime, ReadRuntimeAdapter,
+};
 use novarocks_connector_api::connector::read_stack::{ColumnHandle, ConnectorSplit};
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderId,
+};
 use std::thread::ThreadId;
 
 use std::{

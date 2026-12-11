@@ -78,8 +78,8 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::{ConnectorListingPageSize, ConnectorMutationFailure};
+use novarocks_connector_types::ConnectorError;
 
 use self::error::{CatalogOutcome, CatalogUnsupported};
 pub(crate) use self::metadata_read::{CatalogMetadataLoad, CatalogMetadataValidator};
@@ -573,8 +573,8 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         binding: crate::access_binding::IcebergReadBinding,
         validator: Option<&CatalogMetadataValidator>,
     ) -> Result<CatalogMetadataLoad, ConnectorError> {
-        use novarocks_connector_types::ConnectorErrorKind;
         use novarocks_connector_api::connector::ConnectorOperationControl;
+        use novarocks_connector_types::ConnectorErrorKind;
         let context = binding.request_context().cloned().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,

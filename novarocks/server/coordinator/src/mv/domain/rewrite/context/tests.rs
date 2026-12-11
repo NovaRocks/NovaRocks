@@ -95,7 +95,9 @@ fn never_published_does_not_accept_invented_history() {
 
 #[test]
 fn zoned_timestamp_uses_the_provider_timestamp_carrier() {
-    use novarocks_connector_types::{IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode, ProviderSourceType};
+    use novarocks_connector_types::{
+        IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode, ProviderSourceType,
+    };
     let source = ProviderSourceType::Iceberg(
         IcebergSourceType::try_new(vec![IcebergSourceTypeNode::Primitive(
             IcebergSourcePrimitive::Timestamptz,
@@ -111,7 +113,10 @@ fn zoned_timestamp_uses_the_provider_timestamp_carrier() {
 #[test]
 fn recursive_provider_type_matches_the_sql_field_layout() {
     use arrow::datatypes::Field;
-    use novarocks_connector_types::{IcebergSourcePrimitive as Primitive, IcebergSourceType, IcebergSourceTypeNode as Node, ProviderSourceType};
+    use novarocks_connector_types::{
+        IcebergSourcePrimitive as Primitive, IcebergSourceType, IcebergSourceTypeNode as Node,
+        ProviderSourceType,
+    };
 
     for element_required in [false, true] {
         let source = ProviderSourceType::Iceberg(
@@ -169,8 +174,11 @@ fn recursive_provider_type_matches_the_sql_field_layout() {
 
 #[test]
 fn ordinary_provider_byte_views_preserve_exact_field_and_layout_identity() {
+    use novarocks_connector_types::{
+        IcebergSourcePrimitive as Primitive, IcebergSourceType, IcebergSourceTypeNode as Node,
+        ProviderSourceType,
+    };
     use novarocks_mv::persistence::identity::FieldIdentity;
-    use novarocks_connector_types::{IcebergSourcePrimitive as Primitive, IcebergSourceType, IcebergSourceTypeNode as Node, ProviderSourceType};
 
     let field = |primitive, nullable| MvPhysicalFieldFacts {
         field_id: FieldIdentity::try_new(vec![0xfe, 1]).unwrap(),

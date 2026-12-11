@@ -28,9 +28,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use novarocks_cluster_types::UniqueId;
+use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 use novarocks_proto::connector_read as dto;
 use novarocks_rpc_codec::connector_read::ConnectorReadEncoder;
-use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 
 use super::handle::Split;
 

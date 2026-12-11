@@ -16,12 +16,15 @@
 // under the License.
 
 //! Explicitly permissive owner for publication protocol tests only.
-use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId};
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_types::{
+    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::ConnectorListingPageSize;
+use novarocks_connector_types::ConnectorError;
 
 use super::admission::{CatalogAdmissionTarget, CatalogOperation};
 use super::error::{CatalogOutcome, CatalogUnsupported};
@@ -495,7 +498,9 @@ pub(crate) async fn publish_ref_change(
     use crate::commit::model::{AttemptToken, OperationToken, RequestShape};
     use bytes::Bytes;
     use novarocks_connector_api::connector::*;
-    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
+    use novarocks_connector_types::{
+        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch,
+    };
     let id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let token = OperationToken::from_mutation(id);
     let generation = ProviderBindingEpoch::from_bytes([0x66; 16]);
@@ -568,8 +573,8 @@ pub(crate) async fn publish_frozen(
     context: novarocks_connector_api::connector::ConnectorRequestContext,
     staged_expectation: Option<super::StagedPublicationExpectation>,
 ) -> super::error::CatalogOutcome<super::transaction::CommitProof> {
-    use novarocks_connector_types::ConnectorMutationOperationId;
     use novarocks_connector_api::connector::ExternalMutationEvidence;
+    use novarocks_connector_types::ConnectorMutationOperationId;
     owner.bind_publication_generation(generation).unwrap();
     let token = request.artifacts().attempt().operation();
     let evidence = ExternalMutationEvidence::try_new(
@@ -716,7 +721,6 @@ pub(crate) async fn publish_catalog_fixture_with_owner(
     generation: novarocks_connector_types::ProviderBindingEpoch,
     request: super::catalog_request::CatalogPublicationRequest,
 ) -> super::error::CatalogOutcome<super::transaction::CommitProof> {
-    use novarocks_connector_types::ConnectorMutationOperationId;
     let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let frozen = match request {
         super::catalog_request::CatalogPublicationRequest::CreateTable {

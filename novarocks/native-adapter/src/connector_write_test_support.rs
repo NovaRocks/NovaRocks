@@ -27,16 +27,23 @@ use std::sync::{Arc, Mutex};
 use arrow::array::RecordBatch;
 use bytes::Bytes;
 use novarocks_cluster_types::UniqueId;
-use novarocks_execution_types::QueryExecutionId;
-use novarocks_proto::catalog as catalog_dto;
-use novarocks_proto::connector_write as write_dto;
-use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
     ConnectorWriteExecution, ConnectorWriterHandle, ProviderWriteRuntime, WriteRuntimeAdapter,
 };
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorFieldPath, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
-use novarocks_connector_api::connector::{ConnectorExecutionWriteBinding, ConnectorWriteFragmentWireEncoder, ConnectorWriteHandleWireDecoder};
+use novarocks_connector_api::connector::{
+    ConnectorExecutionWriteBinding, ConnectorWriteFragmentWireEncoder,
+    ConnectorWriteHandleWireDecoder,
+};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorFieldPath,
+    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+};
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_proto::catalog as catalog_dto;
+use novarocks_proto::connector_write as write_dto;
+use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
 
 pub const TEST_WRITE_CATALOG: &str = "write_catalog";
 const TEST_WRITE_PROVIDER: &str = "test";

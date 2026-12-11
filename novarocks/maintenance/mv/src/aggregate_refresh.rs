@@ -287,8 +287,10 @@ mod tests {
             test_support::{MvDocumentFixture, fixture_public_view, prepare_fixture_view_binding},
         };
         use bytes::Bytes;
-        use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorMutationOperationId, ConnectorProviderId};
         use novarocks_connector_api::connector::aggregate_state_table_name;
+        use novarocks_connector_types::{
+            ConnectorExactSemanticRevision, ConnectorMutationOperationId, ConnectorProviderId,
+        };
         use uuid::Uuid;
 
         let layout = AggregateStateLayoutReference {

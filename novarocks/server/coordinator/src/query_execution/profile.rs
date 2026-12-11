@@ -24,12 +24,12 @@ use std::collections::HashMap;
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::outcome::FragmentProfileSet;
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 use novarocks_execution::task_execution::FinalTaskInfo;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_physical_plan::FragmentId;
 use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionRef;
 use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
-use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 
 /// The counters a task's operator statistics are rendered as.
 ///
@@ -1094,6 +1094,7 @@ mod tests {
         collect_per_fragment_profile_summaries, merge_actual_metrics, profile_counter,
     };
     use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
     use novarocks_execution::runtime::profile::{ProfileUnit, Profiler, SCAN_SOURCE_ROWS_READ};
     use novarocks_execution::task_execution::{
         FinalTaskInfo, FinalTaskInfoKey, OperatorStatistics, SafeDetail, TaskConvergenceVersion,
@@ -1106,7 +1107,6 @@ mod tests {
     use novarocks_rpc_codec::lifecycle::{
         AttemptId, QueryExecutionId, QueryTerminalProfileContributionTelemetry,
     };
-    use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 
     fn test_worker_process_id(participant_seed: u64) -> novarocks::WorkerProcessId {
         let mut value = vec![

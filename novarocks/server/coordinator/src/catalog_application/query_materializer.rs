@@ -25,7 +25,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorRequestContext};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorRequestContext,
+};
 use novarocks_connector_types::ConnectorProviderBindingKey;
 
 use crate::catalog_application::query_bindings::{
@@ -293,7 +295,8 @@ pub struct CatalogServiceMaterializer<'a> {
     /// shared memory catalog: SQL can only observe their projected tokenized
     /// scan after this materializer has admitted the exact connector lease.
     query_local_overlays: HashMap<(String, String, String), QueryLocalTableOverlay>,
-    mv_storage_for_definition: Option<Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>>,
+    mv_storage_for_definition:
+        Option<Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>>,
 }
 
 /// One application-owned relation overlay for a generated query.
@@ -978,7 +981,8 @@ impl CatalogServiceMaterializer<'_> {
                 planning_pin,
                 namespace: relation.namespace.clone(),
                 physical_table,
-                resolution: novarocks_connector_api::connector::ConnectorTableResolution::ProviderReadAlias,
+                resolution:
+                    novarocks_connector_api::connector::ConnectorTableResolution::ProviderReadAlias,
                 metadata_kind: kind,
             },
         )))

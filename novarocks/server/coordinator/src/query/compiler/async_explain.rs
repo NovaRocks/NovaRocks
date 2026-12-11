@@ -33,7 +33,8 @@ pub(crate) struct ExplainPreparationPorts<'a> {
     pub(crate) timing: Option<novarocks_query::session_control::ClientQueryTiming>,
     pub(crate) query_local_overlays:
         Vec<crate::catalog_application::query_materializer::QueryLocalTableOverlay>,
-    pub(crate) original_context: Option<novarocks_connector_api::connector::ConnectorPlanningContext>,
+    pub(crate) original_context:
+        Option<novarocks_connector_api::connector::ConnectorPlanningContext>,
 }
 
 pub(crate) enum PreparedAsyncExplain {

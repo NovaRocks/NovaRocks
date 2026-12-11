@@ -289,7 +289,9 @@ impl std::error::Error for StartupIsolationError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorTableObjectId};
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorTableObjectId,
+    };
 
     fn owner() -> DeploymentOwner {
         DeploymentOwner::parse("deployment-a").expect("owner")

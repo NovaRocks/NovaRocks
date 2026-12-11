@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use crate::connector::{ConnectorError, ConnectorErrorKind};
 
-use novarocks_connector_types::{ConnectorExpression, TupleDomain};
 use novarocks_connector_types::ConnectorValueType;
+use novarocks_connector_types::{ConnectorExpression, TupleDomain};
 
 pub const MAX_PROJECTION_ASSIGNMENTS: usize = 4096;
 

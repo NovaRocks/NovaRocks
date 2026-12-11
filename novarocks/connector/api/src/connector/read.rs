@@ -15,7 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::{ConnectorReadSelector, ConnectorScanAdmission, ConnectorScanSelection};
+use novarocks_connector_types::{
+    ConnectorReadSelector, ConnectorScanAdmission, ConnectorScanSelection,
+};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};

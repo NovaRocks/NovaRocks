@@ -24,13 +24,15 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         array::{Array, StringArray},
         datatypes::Field,
     };
+    use novarocks_connector_api::connector::{
+        ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
+    };
+    use novarocks_connector_types::{ConnectorWriteFieldToken, WriteTargetOrdinal};
     use novarocks_functions::ConstantPool;
     use novarocks_query::preparation::{
         CompletedPhysicalPlanCandidate, CompletedPlanWithAccess, ReadAccessSink,
     };
     use novarocks_scalar_types::{CompilePhase, FunctionValueType};
-    use novarocks_connector_api::connector::{ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId};
-    use novarocks_connector_types::{ConnectorWriteFieldToken, WriteTargetOrdinal};
     use novarocks_sql::compiler::{
         SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
         SqlConstantExpressionSite, SqlConstantQueryStep, SqlExpressionConstant, SqlOptimizeRequest,
@@ -599,10 +601,13 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
             let mut subset = EngineFunctionCatalogBuilder::new();
             subset.register(definition.clone()).unwrap();
             let pure_functions = subset.seal_pure(installed).unwrap();
-            let providers = novarocks_connector_api::PureProviderProgramCatalog::<
-                std::io::Error,
-            >::try_new(&[], vec![], &control)
-            .unwrap();
+            let providers =
+                novarocks_connector_api::PureProviderProgramCatalog::<std::io::Error>::try_new(
+                    &[],
+                    vec![],
+                    &control,
+                )
+                .unwrap();
             let validated = novarocks_local_compiler::validate_fragment_providers(
                 std::sync::Arc::new(package),
                 &providers,
@@ -638,8 +643,10 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
                 &program.graph().nodes()[inputs[input_roles.writer_results as usize].index()];
             assert!(matches!(writer.kind(), ProgramNodeKind::UnionAll { .. }));
             let expected_relation =
-                novarocks_connector_api::connector::write_stack::WriterMultiplexSchema::try_new(vec![])
-                    .expect("the original statement requests no auxiliary statistics");
+                novarocks_connector_api::connector::write_stack::WriterMultiplexSchema::try_new(
+                    vec![],
+                )
+                .expect("the original statement requests no auxiliary statistics");
             expected_relation
                 .validate_exact_arrow_schema(writer.output_layout().schema())
                 .expect("the real SQL merger publishes the exact writer protocol purpose");
@@ -700,13 +707,15 @@ impl novarocks_connector_api::connector::write_stack::ProviderWriteRuntime for M
     }
 }
 struct MergeSealedRecipes {
-    adapter: novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<MergeRecipeProvider>,
+    adapter:
+        novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<MergeRecipeProvider>,
     targets: Vec<novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan>,
 }
 impl MergeSealedRecipes {
     fn new() -> Self {
         let instance =
-            novarocks_connector_types::ConnectorInstanceId::parse("merge_freeze_component").unwrap();
+            novarocks_connector_types::ConnectorInstanceId::parse("merge_freeze_component")
+                .unwrap();
         let provider = MergeRecipeProvider {
             descriptor: novarocks_connector_types::ConnectorInstanceDescriptor {
                 provider_id: novarocks_connector_types::ConnectorProviderId::parse(
@@ -770,8 +779,7 @@ impl MergeSealedRecipes {
         input.validate().unwrap();
         self.targets.push(
             novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan::new(
-                novarocks_connector_types::WriteTargetOrdinal::try_new(ordinal)
-                    .unwrap(),
+                novarocks_connector_types::WriteTargetOrdinal::try_new(ordinal).unwrap(),
                 self.adapter.wrap_writer_handle(ordinal),
                 input,
             ),
@@ -795,7 +803,9 @@ impl MergeSealedRecipes {
     }
 }
 impl crate::query_execution::package_writes::WriteRecipeSession for MergeSealedRecipes {
-    fn write_targets(&self) -> &[novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan] {
+    fn write_targets(
+        &self,
+    ) -> &[novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan] {
         &self.targets
     }
     fn writer_handle_payload(

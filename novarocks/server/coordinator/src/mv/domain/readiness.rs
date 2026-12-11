@@ -386,7 +386,9 @@ pub(crate) fn document_application_error(
             novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error),
         ) => connector_application_error(error),
         MvDocumentError::KeyedStorage(
-            legacy @ novarocks_connector_api::connector::KeyedDocumentReadError::LegacyFormat { .. },
+            legacy @ novarocks_connector_api::connector::KeyedDocumentReadError::LegacyFormat {
+                ..
+            },
         ) => novarocks_query::session_error::QueryServiceError::from_failure_cause(
             novarocks_failure_types::SharedFailureCause::new(legacy),
         ),
@@ -489,10 +491,10 @@ mod controlled_wipe_tests {
 #[cfg(test)]
 mod guard_original_projection_tests {
     use super::*;
+    use novarocks_connector_api::connector::KeyedDocumentReadError;
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_failure_types::FailureProjection;
     use novarocks_query::api::ExecutionFailurePresentation;
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-    use novarocks_connector_api::connector::KeyedDocumentReadError;
 
     #[test]
     fn keyed_invalid_and_mva_projection_keep_the_same_original_cause() {

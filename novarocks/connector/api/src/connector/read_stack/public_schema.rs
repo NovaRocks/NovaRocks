@@ -56,8 +56,7 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
         &mut self,
         layout: std::alloc::Layout,
     ) -> Result<(), novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
-        (self.request)(layout)
-            .map_err(novarocks_connector_types::PureProviderCompileError::Control)
+        (self.request)(layout).map_err(novarocks_connector_types::PureProviderCompileError::Control)
     }
     pub fn work(
         &mut self,
@@ -73,8 +72,7 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
     pub fn reserve<T>(
         &mut self,
         count: usize,
-    ) -> Result<Vec<T>, novarocks_connector_types::PureProviderCompileError<ConnectorError>>
-    {
+    ) -> Result<Vec<T>, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
         let layout = std::alloc::Layout::array::<T>(count).map_err(|_| creation_extent())?;
         if layout.size() != 0 {
             self.request(layout)?;
@@ -89,8 +87,7 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
     pub fn arc<T>(
         &mut self,
         value: T,
-    ) -> Result<Arc<T>, novarocks_connector_types::PureProviderCompileError<ConnectorError>>
-    {
+    ) -> Result<Arc<T>, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
         let layout = novarocks_scalar_types::owned_resources::layout::arc_layout(
             std::alloc::Layout::new::<T>(),
         )
@@ -102,8 +99,7 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
     pub fn arc_slice<T>(
         &mut self,
         values: Vec<T>,
-    ) -> Result<Arc<[T]>, novarocks_connector_types::PureProviderCompileError<ConnectorError>>
-    {
+    ) -> Result<Arc<[T]>, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
         // reserve() creates exact capacity; refuse unexpected excess backing
         // instead of hiding a Vec-to-Box shrink allocation from this owner.
         if values.len() != values.capacity() {
@@ -124,8 +120,7 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
     pub fn text(
         &mut self,
         source: &str,
-    ) -> Result<String, novarocks_connector_types::PureProviderCompileError<ConnectorError>>
-    {
+    ) -> Result<String, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
         let mut bytes = self.reserve::<u8>(source.len())?;
         self.work(source.len())?;
         bytes.extend_from_slice(source.as_bytes());

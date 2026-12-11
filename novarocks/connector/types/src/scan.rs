@@ -30,8 +30,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::{
-    ConnectorExpression, ConnectorReadRelationRecipeDraft,
-    ConnectorValueType, TupleDomain,
+    ConnectorExpression, ConnectorReadRelationRecipeDraft, ConnectorValueType, TupleDomain,
 };
 
 const MAX_SCAN_NAME_BYTES: usize = 256;
@@ -146,7 +145,6 @@ impl std::error::Error for StaticConnectorScanError {}
 
 /// Structurally checked frozen input carried by a physical FragmentPackage.
 pub type FrozenConnectorScan = ConnectorScan<ConnectorReadRelationRecipeDraft>;
-/// Provider-validated input consumed by a local program.
 
 impl<R: AsRef<ConnectorReadRelationRecipeDraft>> ConnectorScan<R> {
     pub fn try_new(

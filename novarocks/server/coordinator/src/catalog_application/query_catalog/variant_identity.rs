@@ -23,7 +23,10 @@
 
 use arrow::datatypes::{DataType, Field, TimeUnit};
 use novarocks_catalog_types::schema::SqlType;
-use novarocks_connector_types::{ConnectorTableColumnSemanticKind, ConnectorTableDefinitionFacts, ConnectorTableDefinitionType as D};
+use novarocks_connector_types::{
+    ConnectorTableColumnSemanticKind, ConnectorTableDefinitionFacts,
+    ConnectorTableDefinitionType as D,
+};
 
 fn invalid() -> String {
     "connector Variant declaration does not match its exact SQL read carrier".to_string()
@@ -163,7 +166,11 @@ mod tests {
     use super::*;
     use arrow::datatypes::Schema;
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
-    use novarocks_connector_types::{ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnVisibility, ConnectorTableDefinitionColumn, ConnectorTableDefinitionStructField, ConnectorTablePlanningFacts};
+    use novarocks_connector_types::{
+        ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnVisibility,
+        ConnectorTableDefinitionColumn, ConnectorTableDefinitionStructField,
+        ConnectorTablePlanningFacts,
+    };
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 

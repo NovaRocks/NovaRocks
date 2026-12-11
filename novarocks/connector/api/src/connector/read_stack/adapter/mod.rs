@@ -22,10 +22,13 @@
 //! use only `ConnectorRead*` trait objects and therefore cannot downcast a
 //! provider payload or acquire a typed accessor after installation.
 
-use novarocks_connector_types::{ConnectorExpression, Constraint, TupleDomain, ConnectorReadDistribution, ConnectorReadOrderingKey, ConnectorReadProperties, ConnectorReadStaticFacts};
-use novarocks_connector_types::ConnectorReadRelationVersion;
-use novarocks_connector_types::ConnectorReadRelationKind;
 use novarocks_connector_types::ConnectorReadBinding;
+use novarocks_connector_types::ConnectorReadRelationKind;
+use novarocks_connector_types::ConnectorReadRelationVersion;
+use novarocks_connector_types::{
+    ConnectorExpression, ConnectorReadDistribution, ConnectorReadOrderingKey,
+    ConnectorReadProperties, ConnectorReadStaticFacts, Constraint, TupleDomain,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::pin::Pin;
@@ -44,9 +47,9 @@ use super::page_stream::{
     ConnectorPageStream, ConnectorTurn, FileReaderFirstBatch, OwnedConnectorPageStream,
 };
 use super::runtime::{
-    ConnectorAdmittedReadProviderFactory, ConnectorReadChangeWindow,
-    ConnectorReadColumnBinding, ConnectorReadColumnHandle, ConnectorReadConstraint,
-    ConnectorReadDynamicFilter, ConnectorReadDynamicFilterSnapshot, ConnectorReadFilterApplication,
+    ConnectorAdmittedReadProviderFactory, ConnectorReadChangeWindow, ConnectorReadColumnBinding,
+    ConnectorReadColumnHandle, ConnectorReadConstraint, ConnectorReadDynamicFilter,
+    ConnectorReadDynamicFilterSnapshot, ConnectorReadFilterApplication,
     ConnectorReadLimitApplication, ConnectorReadMetadata, ConnectorReadPageSourceProvider,
     ConnectorReadRelation, ConnectorReadSplit, ConnectorReadSplitFacts, ConnectorReadSplitManager,
     ConnectorReadSplitSource, ConnectorReadSystemTablePlan, ConnectorReadTableHandle,
@@ -55,9 +58,11 @@ use super::runtime::{
     table_value, transaction_handle, transaction_value, type_error,
 };
 use super::{
-    Assignment, BoundsMatch, ColumnHandle, ColumnValueBounds, ConnectorMvTargetPartitionSelection, ConnectorReadPublicSchema, ConnectorSession,
-    ConnectorSplit, ConnectorSplitBatch, DynamicFilter, DynamicFilterSnapshot,
-    PageSourceMetrics, SchemaTableName, SourcePage, SystemTableUnitHint, };
+    Assignment, BoundsMatch, ColumnHandle, ColumnValueBounds, ConnectorMvTargetPartitionSelection,
+    ConnectorReadPublicSchema, ConnectorSession, ConnectorSplit, ConnectorSplitBatch,
+    DynamicFilter, DynamicFilterSnapshot, PageSourceMetrics, SchemaTableName, SourcePage,
+    SystemTableUnitHint,
+};
 use crate::connector::{
     CatalogHandle, ConnectorError, ConnectorExecutionResources, ConnectorInstanceDescriptor,
     ConnectorPinnedFileSet, ConnectorRequestContext,
@@ -2171,9 +2176,7 @@ mod tests {
                     // Explicit fixture declaration; source annotations do not
                     // author even this test provider's value identity.
                     let semantic = novarocks_scalar_types::ValueTypeRef::try_new(
-                        novarocks_scalar_types::ValueKind::Scalar(
-                            arrow_schema::DataType::Int64,
-                        ),
+                        novarocks_scalar_types::ValueKind::Scalar(arrow_schema::DataType::Int64),
                         true,
                         storage.clone(),
                     )
@@ -2302,8 +2305,10 @@ mod tests {
         fn current_predicate(&self) -> TupleDomain<ConnectorReadColumnHandle> {
             TupleDomain::with_column_domains(BTreeMap::from([(
                 self.bad.clone(),
-                novarocks_connector_types::Domain::single_value(novarocks_connector_types::ConnectorValue::BigInt(9))
-                    .expect("valid test domain"),
+                novarocks_connector_types::Domain::single_value(
+                    novarocks_connector_types::ConnectorValue::BigInt(9),
+                )
+                .expect("valid test domain"),
             )]))
             .expect("bounded test predicate")
         }

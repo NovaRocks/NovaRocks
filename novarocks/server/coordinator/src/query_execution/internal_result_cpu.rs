@@ -117,9 +117,9 @@ impl InternalResultRetention {
         // The guard must retain actual data-byte receipts as well as the
         // original responsibility pin. A pin alone is not byte authority.
         Ok(
-            novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::from_byte_budget(Arc::new(
-                self.clone(),
-            )),
+            novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::from_byte_budget(
+                Arc::new(self.clone()),
+            ),
         )
     }
     pub(crate) fn reserve_bytes(&self, additional: usize) -> Result<(), WorkError> {
@@ -151,7 +151,9 @@ impl InternalResultRetention {
         }
     }
     // Explicit old infallible bridge, as with SPI's existing Clone callers.
-    pub(crate) fn spi_guard(&self) -> novarocks_connector_api::connector::ConnectorPayloadRetentionGuard {
+    pub(crate) fn spi_guard(
+        &self,
+    ) -> novarocks_connector_api::connector::ConnectorPayloadRetentionGuard {
         self.try_spi_guard()
             .expect("original Internal payload retention pin clone failed")
     }
@@ -169,8 +171,8 @@ impl InternalResultRetention {
         novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
         novarocks_connector_types::ConnectorError,
     > {
-        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let bytes = u64::try_from(bytes).map_err(|_| {
             ConnectorError::from_domain(
                 ConnectorErrorKind::ResourceExhausted,
@@ -2246,8 +2248,12 @@ mod tests {
         novarocks_connector_api::connector::ProviderMetadataCpuInput,
         MetadataCanaryObservation,
     ) {
-        use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
-        use novarocks_connector_api::connector::{ProviderMetadataCpuInput, ProviderMetadataCpuSource};
+        use novarocks_connector_api::connector::{
+            ProviderMetadataCpuInput, ProviderMetadataCpuSource,
+        };
+        use novarocks_connector_types::{
+            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+        };
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let original: Arc<dyn ProviderMetadataCpuSource> = Arc::new(MetadataCanary {

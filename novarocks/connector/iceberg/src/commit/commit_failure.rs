@@ -19,6 +19,8 @@
 
 use std::{borrow::Cow, fmt, sync::Arc};
 
+use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::connector_reason::{
     COMMIT_TRANSACTION_CONFLICT, ICEBERG_COMMIT_ERROR, ICEBERG_COMMIT_STATE_UNKNOWN,
     ICEBERG_COMMIT_VALIDATION_CONFLICT,
@@ -26,8 +28,6 @@ use novarocks_failure_types::connector_reason::{
 use novarocks_failure_types::{
     BoundedDetail, FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause,
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
 
 use super::model::{CommitOperation, CommitStyle};
 

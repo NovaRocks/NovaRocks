@@ -21,9 +21,6 @@ use crate::commit::write_stack::control::{
 };
 use crate::commit::write_stack::test_support::FixtureByteAuthor;
 use crate::distributed_rewrite::FrozenRewritePlanContent;
-use novarocks_failure_types::{
-    FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
-};
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteAbortProduction, ConnectorWriteFinishPublication, ConnectorWriteFinishRequest,
     ConnectorWriteSessionAbortRequest,
@@ -32,6 +29,9 @@ use novarocks_connector_api::connector::{
     ConnectorMutationFailureKind, ConnectorOriginalResultScope, ConnectorOriginalResultScopeCheck,
     ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorProcessLocalPayload,
     ConnectorWriteIntent, OriginalResultCheckClass, OriginalResultCheckError,
+};
+use novarocks_failure_types::{
+    FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
 };
 
 struct OriginalRewriteFixture {
@@ -149,8 +149,12 @@ fn distributed_rewrite_begin_uses_the_exact_frozen_source_with_catalog_offline()
 
 fn truncate_table(lake: &FrozenRewriteLake) {
     use crate::catalog_control::data_mutation::IcebergDataMutationAdapter;
-    use novarocks_connector_api::connector::{ConnectorDataMutation, ConnectorDataMutationExecuteRequest, ConnectorDataMutationOperation, ConnectorDataMutationPlanningRequest, ConnectorMetadata, ConnectorTableRequest, ConnectorTableResolution};
-    use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorTableIdentity};
+    use novarocks_connector_api::connector::{
+        ConnectorDataMutation, ConnectorDataMutationExecuteRequest, ConnectorDataMutationOperation,
+        ConnectorDataMutationPlanningRequest, ConnectorMetadata, ConnectorTableRequest,
+        ConnectorTableResolution,
+    };
+    use novarocks_connector_types::ConnectorTableIdentity;
 
     let context = request_context();
     let key = lake.control.binding_key();

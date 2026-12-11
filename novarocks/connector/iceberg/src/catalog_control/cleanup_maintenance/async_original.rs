@@ -24,7 +24,11 @@ use std::{
     task::{Context, Poll},
 };
 
-use novarocks_connector_api::connector::{ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncOutput as Output, ConnectorCleanupAsyncSource, ConnectorCleanupAsyncStart as Start, ConnectorMetadata, ProviderMetadataCpuPort};
+use novarocks_connector_api::connector::{
+    ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncOutput as Output,
+    ConnectorCleanupAsyncSource, ConnectorCleanupAsyncStart as Start, ConnectorMetadata,
+    ProviderMetadataCpuPort,
+};
 use novarocks_connector_types::{ConnectorTableObjectBindingFailure, LakePublicationDisposition};
 
 use super::super::orphan_files::{Deletions, OrphanScan};

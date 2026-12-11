@@ -42,16 +42,16 @@ use arrow::array::{
 use arrow::datatypes::Fields;
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, SchemaRef, TimeUnit};
 use bytes::Bytes;
-use novarocks_connector_types::PureProviderCompileError;
-use novarocks_fs::{FileReadContext, FileReadRange};
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, FunctionValueType, ValueLogicalType, ValueTypeError,
-};
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadSchemaCreation, ConnectorTurn, OwnedConnectorPageStream, PageSourceMetrics,
     SourcePage,
 };
+use novarocks_connector_types::PureProviderCompileError;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_fs::{FileReadContext, FileReadRange};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, FunctionValueType, ValueLogicalType, ValueTypeError,
+};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::iceberg::spec::{
@@ -2160,8 +2160,9 @@ impl SingletonPages {
             .map_err(crate::file_reader::map_file_error)?;
         let mut end = self.position;
         let mut bytes = 0_u128;
-        let target =
-            u128::from(novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY.soft_target_new_column_bytes);
+        let target = u128::from(
+            novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY.soft_target_new_column_bytes,
+        );
         while end < self.len() && end - self.position < self.max_page_rows.get() {
             self.context
                 .check_active()

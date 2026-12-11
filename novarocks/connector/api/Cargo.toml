@@ -18,7 +18,6 @@ novarocks-failure-types.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true
-novarocks-config-value.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-secret.workspace = true
 novarocks-scalar-types.workspace = true

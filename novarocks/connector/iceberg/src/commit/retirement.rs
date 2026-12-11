@@ -165,8 +165,11 @@ mod tests {
     };
     use crate::iceberg::{TableIdent, TableRequirement, spec::TableMetadata};
     use bytes::Bytes;
-    use novarocks_connector_api::connector::{ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorMarkerKey, ConnectorMarkerValue, ConnectorSnapshotRecord};
-    use novarocks_connector_types::{ConnectorMutationOperationId, LakePublicationId};
+    use novarocks_connector_api::connector::{
+        ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorMarkerKey,
+        ConnectorMarkerValue, ConnectorSnapshotRecord,
+    };
+    use novarocks_connector_types::ConnectorMutationOperationId;
     use std::collections::BTreeMap;
 
     fn retired_parent(

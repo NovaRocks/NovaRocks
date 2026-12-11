@@ -23,8 +23,17 @@
 
 use arrow::datatypes::{DataType, Field};
 use bytes::Bytes;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ConnectorTableHandle, ConnectorWriteFieldToken};
-use novarocks_connector_api::connector::{ConnectorMutationEffectField, ConnectorMutationMatchContract, ConnectorMutationSourceField, ConnectorMutationTargetField, ConnectorOperationControl, ConnectorRowMutationEffect, ConnectorRowMutationPreparation, ConnectorRowMutationPreparationIdentity, ConnectorRowMutationPreparationOutcome, ConnectorRowMutationPreparationRequest, ConnectorRowMutationStrategy};
+use novarocks_connector_api::connector::{
+    ConnectorMutationEffectField, ConnectorMutationMatchContract, ConnectorMutationSourceField,
+    ConnectorMutationTargetField, ConnectorOperationControl, ConnectorRowMutationEffect,
+    ConnectorRowMutationPreparation, ConnectorRowMutationPreparationIdentity,
+    ConnectorRowMutationPreparationOutcome, ConnectorRowMutationPreparationRequest,
+    ConnectorRowMutationStrategy,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ConnectorTableHandle,
+    ConnectorWriteFieldToken,
+};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -590,7 +599,9 @@ pub(crate) fn preparation_for_test_source(
     source: ConnectorTableHandle,
     schema: arrow::datatypes::SchemaRef,
 ) -> ConnectorRowMutationPreparation {
-    use novarocks_connector_api::connector::{ConnectorRowMutationIntent, ConnectorWriteBaseVersion, ConnectorWriteTargetRef};
+    use novarocks_connector_api::connector::{
+        ConnectorRowMutationIntent, ConnectorWriteBaseVersion, ConnectorWriteTargetRef,
+    };
     use novarocks_connector_types::{ConnectorWriteOperationId, ProviderBindingEpoch};
     let owner = ConnectorProviderBindingKey {
         instance_id: source.owner().clone(),
@@ -648,8 +659,13 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorWriteOperationId, ProviderBindingEpoch};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorRowMutationIntent, ConnectorRowMutationStrategy, ConnectorWriteBaseVersion, ConnectorWriteTargetRef};
+    use novarocks_connector_api::connector::{
+        ConnectorRequestContext, ConnectorRowMutationIntent, ConnectorRowMutationStrategy,
+        ConnectorWriteBaseVersion, ConnectorWriteTargetRef,
+    };
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorWriteOperationId, ProviderBindingEpoch,
+    };
 
     use super::*;
     use crate::iceberg::spec::{

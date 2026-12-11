@@ -114,7 +114,8 @@ impl InternalResultCpu {
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>, WorkError> {
+    ) -> Result<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>, WorkError>
+    {
         let authorized_window = match window.class() {
             ResultWindowClass::Client | ResultWindowClass::Local => true,
             ResultWindowClass::Internal => window.is_root_backed_internal(),
@@ -167,7 +168,8 @@ impl InternalResultCpu {
         obligation: novarocks_connector_api::connector::ConnectorRequestContext,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>, WorkError> {
+    ) -> Result<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>, WorkError>
+    {
         if !window.is_for_scope(scope) || !window.is_root_backed_internal() {
             return Err(WorkError::Conflict);
         }
@@ -213,7 +215,8 @@ impl InternalResultCpu {
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>, WorkError> {
+    ) -> Result<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>, WorkError>
+    {
         if !window.is_for_scope(scope) || !window.is_root_backed_internal() {
             return Err(WorkError::Conflict);
         }

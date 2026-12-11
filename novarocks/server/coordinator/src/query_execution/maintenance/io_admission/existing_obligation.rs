@@ -7,11 +7,11 @@
 //! It is not a publication verdict, grant, or replacement physical owner.
 
 use super::MetadataIoAdmission;
-use novarocks_failure_types::SharedFailureCause;
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorOperationControlView, ConnectorRequestContext,
     ConnectorStopView,
 };
+use novarocks_failure_types::SharedFailureCause;
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     future::Future,

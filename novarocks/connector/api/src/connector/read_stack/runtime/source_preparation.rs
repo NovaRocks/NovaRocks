@@ -21,7 +21,6 @@
 //! executable callback. attempts still obtain their own access and
 //! perform the observations required by the selected immutable endpoints.
 
-use novarocks_connector_types::ConnectorReadBinding;
 use super::{ConnectorReadChangeWindow, OpaquePayload, SchemaTableName};
 use crate::connector::{
     ConnectorChangePartitionTransform, ConnectorChangePartitionValue, ConnectorChangeWindowFacts,
@@ -29,6 +28,7 @@ use crate::connector::{
     ConnectorProcessLocalPayload, ConnectorTableHandle, ConnectorTableMetadata,
     ConnectorTableObjectId,
 };
+use novarocks_connector_types::ConnectorReadBinding;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

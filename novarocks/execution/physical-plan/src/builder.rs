@@ -1245,10 +1245,8 @@ pub struct PlanBuilder {
     next_edge: u32,
     fragments: BTreeMap<FragmentId, Fragment>,
     edges: BTreeMap<EdgeId, Edge>,
-    write_layouts: BTreeMap<
-        (FragmentId, NodeId),
-        novarocks_connector_types::ConnectorWriteLayoutRecipeDraft,
-    >,
+    write_layouts:
+        BTreeMap<(FragmentId, NodeId), novarocks_connector_types::ConnectorWriteLayoutRecipeDraft>,
     runtime_filters: BTreeMap<RuntimeFilterId, RuntimeFilter>,
     result_port: Option<ResultPort>,
     annotations: Vec<PlanAnnotation>,

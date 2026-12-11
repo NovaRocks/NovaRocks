@@ -35,7 +35,6 @@ parquet = { workspace = true, features = ["arrow", "variant_experimental"] }
 novarocks-iceberg.workspace = true
 novarocks-fs.workspace = true
 novarocks-server-application = { workspace = true, default-features = true }
-novarocks-connector-api.workspace = true
 
 [lints]
 workspace = true

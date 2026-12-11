@@ -23,10 +23,14 @@ pub(crate) use join::estimate_join_amplification;
 use std::{fmt, sync::Arc};
 
 use arrow::datatypes::DataType;
+use novarocks_connector_api::connector::ConnectorChangeWindowFacts;
+use novarocks_connector_types::{
+    StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric,
+    StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
+    StatisticsRowCoverage,
+};
 use novarocks_execution::exec::hash_table::{ContentKeyIndexSizing, estimate_content_key_index};
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_connector_api::connector::ConnectorChangeWindowFacts;
-use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage};
 
 pub(crate) struct ContentEstimateColumn<'a> {
     pub(crate) storage_column: &'a str,
@@ -336,7 +340,11 @@ fn average_size(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_api::connector::{ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowNetZeroBasis, ConnectorChangeWindowNotIncrementalReason, ConnectorChangeWindowPartitionImpact, ConnectorChangeWindowVolume};
+    use novarocks_connector_api::connector::{
+        ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowNetZeroBasis,
+        ConnectorChangeWindowNotIncrementalReason, ConnectorChangeWindowPartitionImpact,
+        ConnectorChangeWindowVolume,
+    };
     use novarocks_connector_types::{StatisticsBasisRelation, StatisticsMetricObservation};
 
     fn difference(rows: u128) -> ConnectorChangeWindowFacts {

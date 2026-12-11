@@ -448,7 +448,8 @@ pub(crate) fn validate_document_expiry_update(update: &TableUpdate) -> Result<()
             if removals.iter().all(|key| {
                 key.strip_prefix("novarocks.doc.v2.rev.")
                     .is_some_and(|identity| {
-                        novarocks_connector_api::connector::DocumentIdentity::parse_hex(identity).is_ok()
+                        novarocks_connector_api::connector::DocumentIdentity::parse_hex(identity)
+                            .is_ok()
                     })
             }) =>
         {

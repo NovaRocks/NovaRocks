@@ -18,7 +18,10 @@
 use super::codec::*;
 use super::identity::*;
 use bytes::Bytes;
-use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId, IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode, ProviderSourceType};
+use novarocks_connector_types::{
+    ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId,
+    IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode, ProviderSourceType,
+};
 
 macro_rules! identity_fixture {
     ($name:ident, $kind:ty) => {

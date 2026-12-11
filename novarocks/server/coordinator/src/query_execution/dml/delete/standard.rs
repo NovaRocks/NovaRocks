@@ -44,10 +44,13 @@ use novarocks_sql_parser::ast::{Expr, FunctionCall, LiteralKind, Predicate, Quer
 
 use super::PreparedPredicateDelete;
 use novarocks_catalog_types::schema::{ColumnDef, SqlType};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationIntent,
+    ConnectorRowMutationStrategy,
+};
+use novarocks_connector_types::ConnectorWriteOperationId;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_scalar_types::TemporalType;
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationIntent, ConnectorRowMutationStrategy};
-use novarocks_connector_types::ConnectorWriteOperationId;
 use novarocks_sql::compiler::SqlPreparedParameters;
 use novarocks_sql::planning::dml::DmlWriteSinkMode;
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
@@ -399,8 +402,8 @@ fn delete_match_query(
 fn delete_input_request(
     deletion_vectors: bool,
 ) -> Result<novarocks_connector_api::connector::ConnectorWriteInputRequest, String> {
-    use novarocks_connector_types::ConnectorWriteFieldRequest;
     use novarocks_connector_api::connector::ConnectorWriteInputRequest;
+    use novarocks_connector_types::ConnectorWriteFieldRequest;
 
     let identity_fields = vec![
         ConnectorWriteFieldRequest::try_new_typed(

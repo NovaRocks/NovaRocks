@@ -29,14 +29,17 @@ use crate::mv::domain::{
     },
     staged_create::public_definition::PreparedMvPublicDefinition,
 };
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorOperationControl, ConnectorRequestContext,
+    ConnectorTableMetadata, ConnectorTableResolution, ConnectorViewRequest,
+};
+use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::connector_reason::CatalogDdlFailure;
 use novarocks_mv::{
     management::{PublicMvMutationKey, PublicMvMutationObligation},
     persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
 };
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorOperationControl, ConnectorRequestContext, ConnectorTableMetadata, ConnectorTableResolution, ConnectorViewRequest};
-use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::sync::Arc;
 
 fn unsupported_mv_create(message: &'static str) -> PreparationError {
@@ -332,8 +335,8 @@ impl NamedCreate {
         target: &crate::mv::domain::refresh::target::IcebergMvTarget,
         operation: novarocks_connector_types::ConnectorMutationOperationId,
     ) -> Self {
-        use novarocks_connector_types::{ConnectorStorageTableIdentifier, ConnectorViewIdentity};
         use novarocks_connector_api::connector::document_storage::mv_storage_table_name;
+        use novarocks_connector_types::{ConnectorStorageTableIdentifier, ConnectorViewIdentity};
         let namespace: Arc<str> = target.namespace.as_str().into();
         Self {
             view: ConnectorViewIdentity {
@@ -357,7 +360,9 @@ impl NamedCreate {
         replacement: Option<&ObservedMvReplacement>,
         io: &MvRefreshPreparationIo,
     ) -> Result<PreparedMvPublicDefinition, ConnectorError> {
-        use novarocks_connector_types::{ConnectorViewColumn, ConnectorViewDefinition, ConnectorViewDialect};
+        use novarocks_connector_types::{
+            ConnectorViewColumn, ConnectorViewDefinition, ConnectorViewDialect,
+        };
         let definition = ConnectorViewDefinition {
             dialect: ConnectorViewDialect::Trino,
             raw_sql: input.statement.select_sql.as_str().into(),

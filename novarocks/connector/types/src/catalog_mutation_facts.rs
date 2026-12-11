@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::{fmt, sync::Arc};
+use crate::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId};
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
-use crate::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId};
+use std::{fmt, sync::Arc};
 
 /// Largest provider-owned reconciliation payload accepted by the control plane.
 pub const MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES: usize = 64 * 1024;

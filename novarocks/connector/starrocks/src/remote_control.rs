@@ -29,8 +29,8 @@ use std::time::{Duration, Instant};
 
 use arrow::datatypes::{DataType, Field, Schema};
 use bytes::Bytes;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 

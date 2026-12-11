@@ -146,7 +146,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, StaticCredentialReference, StorageCredentialScopePrefix};
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceId, StaticCredentialReference,
+        StorageCredentialScopePrefix,
+    };
 
     use super::*;
     use crate::{

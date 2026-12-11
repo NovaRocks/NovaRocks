@@ -24,17 +24,22 @@ use crate::mv::domain::{
 use crate::query_execution::write_session::{
     ConnectorWriteSession, WriteBeginReceiving, WritePublicationCall,
 };
-use novarocks_mv::persistence::aggregate_state::AggregateStateBinding;
-use novarocks_mv::persistence::create_documents::MvCreateDocuments;
 use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementAdmission, KeyedCreateIntent,
 };
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteBeginRequest, ConnectorWriteNeededReady, ConnectorWriteSessionFlavor,
 };
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorStagedCreateSession,
+    ConnectorStagedTableHandle, ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof,
+    ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent,
+    ConnectorWriteTargetRef, ExternalMutationFinalization,
+};
 use novarocks_connector_types::ConnectorColumnDefinition;
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorStagedCreateSession, ConnectorStagedTableHandle, ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof, ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent, ConnectorWriteTargetRef, ExternalMutationFinalization};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, DdlPropertyValue};
+use novarocks_mv::persistence::aggregate_state::AggregateStateBinding;
+use novarocks_mv::persistence::create_documents::MvCreateDocuments;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -330,7 +335,9 @@ impl EmptyCreateWrite {
     }
 }
 
-fn seal_failure(failure: &novarocks_connector_api::connector::ConnectorMutationFailure) -> ConnectorError {
+fn seal_failure(
+    failure: &novarocks_connector_api::connector::ConnectorMutationFailure,
+) -> ConnectorError {
     failure.connector_source().cloned().unwrap_or_else(|| {
         ConnectorError::from_domain_static(
             ConnectorErrorKind::Internal,
@@ -346,18 +353,20 @@ mod tests {
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
     #[test]
     fn empty_seal_failure_keeps_actual_connector_fact_and_shared_cause_identity() {
-        let cause =
-            SharedFailureCause::new(novarocks_connector_api::connector::ConnectorMutationFailure::new(
+        let cause = SharedFailureCause::new(
+            novarocks_connector_api::connector::ConnectorMutationFailure::new(
                 novarocks_connector_api::connector::ConnectorMutationFailureKind::PermissionDenied,
                 "actual refusal",
-            ));
+            ),
+        );
         let original = ConnectorError::from_domain_static(
             ConnectorErrorKind::PermissionDenied,
             cause.clone(),
             "actual seal refusal",
         );
-        let failure =
-            novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(original.clone());
+        let failure = novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(
+            original.clone(),
+        );
         let retained = seal_failure(&failure);
         assert_eq!(retained, original);
         assert_eq!(retained.failure_fact(), cause.failure_fact());

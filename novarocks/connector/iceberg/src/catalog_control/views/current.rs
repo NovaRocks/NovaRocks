@@ -20,8 +20,14 @@
 use super::*;
 use crate::catalog::CatalogNamespaceName;
 use crate::rest_protocol::http::RequestContext;
-use novarocks_connector_types::{ConnectorClassifiedViewEntry, ConnectorClassifiedViewPage, ConnectorCurrentView, ConnectorIcebergViewVersion, ConnectorStorageTableIdentifier, ConnectorViewCapabilities, ConnectorViewListPage};
-use novarocks_connector_api::connector::{ConnectorListingCollector, ConnectorRequestContext, ConnectorViewPageRequest};
+use novarocks_connector_api::connector::{
+    ConnectorListingCollector, ConnectorRequestContext, ConnectorViewPageRequest,
+};
+use novarocks_connector_types::{
+    ConnectorClassifiedViewEntry, ConnectorClassifiedViewPage, ConnectorCurrentView,
+    ConnectorIcebergViewVersion, ConnectorStorageTableIdentifier, ConnectorViewCapabilities,
+    ConnectorViewListPage,
+};
 
 pub(super) async fn capabilities(
     provider: &IcebergMetadata,

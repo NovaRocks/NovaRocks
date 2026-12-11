@@ -799,8 +799,12 @@ mod original_admission_tests {
     use crate::rest_protocol::test_server::{
         CoordinatorFixture, Reply, Script, TestServer, oauth2_identity,
     };
+    use novarocks_connector_api::connector::{
+        ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoProgressSource,
+        ConnectorIoRequest, ConnectorIoRequestSource, ConnectorPayloadRetentionGuard,
+        ConnectorRequestContext, ConnectorStopOwner,
+    };
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-    use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoProgressSource, ConnectorIoRequest, ConnectorIoRequestSource, ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_resource_api::SharedDependency;
     use std::{
         future::Future,

@@ -24,7 +24,9 @@ use crate::document_storage::keyed::{
 };
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
-use novarocks_connector_types::{ConnectorErrorKind, ConnectorMutationOperationId, ConnectorTableObjectId};
+use novarocks_connector_types::{
+    ConnectorErrorKind, ConnectorMutationOperationId, ConnectorTableObjectId,
+};
 use std::collections::HashMap;
 
 fn evidence(parent: Option<i64>) -> UnknownCommitEvidence {

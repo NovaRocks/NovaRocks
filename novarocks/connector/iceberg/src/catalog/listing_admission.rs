@@ -20,8 +20,8 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use tokio::sync::Semaphore;
 
 pub(crate) const LISTING_CONCURRENCY: usize = 8;
@@ -155,8 +155,8 @@ fn expired() -> ConnectorError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_failure_types::{FailureEvidence, FailureProjection};
     use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_failure_types::{FailureEvidence, FailureProjection};
     use std::pin::Pin;
     use std::sync::Mutex as TestMutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

@@ -27,8 +27,17 @@ use std::time::Instant;
 
 #[cfg(test)]
 use bytes::Bytes;
-use novarocks_connector_api::connector::{ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorExecutionDistribution, ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest, ConnectorRequestContext, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult, ConnectorTableMetadata, ConnectorTableRequest};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle, ConnectorTableIdentity, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{
+    ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorExecutionDistribution,
+    ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest,
+    ConnectorRequestContext, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningRequest,
+    ConnectorSplitPlanningResult, ConnectorTableMetadata, ConnectorTableRequest,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle,
+    ConnectorTableIdentity, ProviderBindingEpoch,
+};
 
 use crate::domain::{StarRocksConnectorConfig, StarRocksResolvedTable, invalid};
 use crate::{STARROCKS_PROVIDER_ID, starrocks_read_unsupported};
@@ -168,7 +177,9 @@ impl ConnectorMetadata for Provider {
     fn load_table(
         &self,
         _request: ConnectorTableRequest,
-        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -216,7 +227,9 @@ impl ConnectorExecutionDistribution for Provider {
         context: &ConnectorRequestContext,
     ) -> Result<ConnectorProviderBinding, ConnectorError> {
         self.active(context)?;
-        ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("starrocks").expect("valid static provider identity"), 
+        ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("starrocks")
+                .expect("valid static provider identity"),
             self.descriptor.instance_id.as_str(),
             self.incarnation.to_bytes(),
             self.config.local_binding.as_str(),
@@ -236,8 +249,14 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    use novarocks_connector_api::connector::{ConnectorBatchBudget, ConnectorTableObjectCaptureRequest, ConnectorTableObjectRebindRequest, ConnectorTableResolution};
-    use novarocks_connector_types::{ConnectorReadSelector, ConnectorScanSelection, ConnectorTableObjectId, ConnectorTableObjectSelector};
+    use novarocks_connector_api::connector::{
+        ConnectorBatchBudget, ConnectorTableObjectCaptureRequest,
+        ConnectorTableObjectRebindRequest, ConnectorTableResolution,
+    };
+    use novarocks_connector_types::{
+        ConnectorReadSelector, ConnectorScanSelection, ConnectorTableObjectId,
+        ConnectorTableObjectSelector,
+    };
 
     use super::*;
     use crate::STARROCKS_READ_UNSUPPORTED;
@@ -396,7 +415,8 @@ mod tests {
                 .metadata()
                 .list_tables(ConnectorListTablesRequest {
                     namespace,
-                    page_size: novarocks_connector_api::connector::ConnectorListingPageSize::DEFAULT,
+                    page_size:
+                        novarocks_connector_api::connector::ConnectorListingPageSize::DEFAULT,
                     context: context(),
                 })
                 .expect("table listing")

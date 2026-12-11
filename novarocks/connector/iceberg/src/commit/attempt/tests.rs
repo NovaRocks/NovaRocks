@@ -1361,7 +1361,9 @@ impl Preparer for CancelAfterPreparation<'_> {
         intent: &OperationIntent,
     ) -> Result<PreparedChange> {
         let change = FastAppendPreparer.prepare(view, intent).await?;
-        use novarocks_connector_api::connector::{CatalogActivityPhase as P, CatalogActivityReader};
+        use novarocks_connector_api::connector::{
+            CatalogActivityPhase as P, CatalogActivityReader,
+        };
         let snapshot = self.1.snapshot();
         assert_eq!(snapshot.phases[P::PreDispatch as usize].inflight, 1);
         assert_eq!(snapshot.phases[P::Evidence as usize].started, 0);
@@ -1372,7 +1374,9 @@ impl Preparer for CancelAfterPreparation<'_> {
 
 #[tokio::test]
 async fn cancellation_after_artifact_exit_prevents_dispatch_and_cleans_preparation() {
-    use novarocks_connector_api::connector::{CatalogActivityPhase as P, CatalogActivityReader, CatalogScopeIdentity};
+    use novarocks_connector_api::connector::{
+        CatalogActivityPhase as P, CatalogActivityReader, CatalogScopeIdentity,
+    };
     use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
     let root = crate::activity::CatalogActivity::new(CatalogScopeIdentity::new(
         ConnectorProviderId::parse("iceberg").unwrap(),
@@ -3031,11 +3035,11 @@ async fn mv_fixed_main_diagnoses_only_a_definite_same_object_advance() {
 async fn mv_full_refresh_rejects_same_value_configuration_from_another_writer() {
     use super::super::model::{MvRefreshDependencies, MvRefreshMode};
     use crate::document_storage::keyed::{envelope::encode_slot, keys::slot_key};
-    use novarocks_failure_types::{
-        FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
-    };
     use novarocks_connector_api::connector::{
         ConnectorDocumentFormat, ConnectorSlotName, ConnectorSlotValue,
+    };
+    use novarocks_failure_types::{
+        FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
     };
 
     let fixture = Fixture::new();

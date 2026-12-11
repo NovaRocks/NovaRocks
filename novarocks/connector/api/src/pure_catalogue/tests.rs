@@ -17,9 +17,9 @@
 
 use super::*;
 use crate::*;
-use novarocks_connector_types::*;
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
+use novarocks_connector_types::*;
 use novarocks_scalar_types::ValueLogicalType;
 use std::sync::{
     Mutex,

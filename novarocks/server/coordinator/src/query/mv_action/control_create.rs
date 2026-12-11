@@ -45,6 +45,9 @@ use crate::{
     },
     state_store::execution::StateStoreOriginalOwner,
 };
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ExternalMutationEffect,
+};
 use novarocks_mv::{
     ports::{MvCreateProgressPort, MvProviderFailure, MvProviderFailureKind},
     product::{
@@ -58,9 +61,6 @@ use novarocks_query::{
     cancellation::QueryCancellationView,
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
-};
-use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorRequestContext, ExternalMutationEffect,
 };
 use novarocks_sql::planning::mv::SqlMvTarget;
 use novarocks_state_store::StateStoreExecutionRequests;

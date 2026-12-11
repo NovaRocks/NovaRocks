@@ -1108,7 +1108,6 @@ mod tests {
         use super::*;
         use crate::catalog::view_request::OPERATION_ID_SUMMARY_KEY;
         use crate::iceberg::spec::{SqlViewRepresentation, ViewRepresentation, ViewVersion};
-        use novarocks_connector_types::ConnectorMutationOperationId;
 
         fn summary() -> HashMap<String, String> {
             HashMap::from([("engine-name".to_string(), "novarocks".to_string())])

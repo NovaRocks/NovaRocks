@@ -2437,6 +2437,7 @@ mod typed_domain_creation_tests {
     }
 
     use super::*;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_execution::runtime::mem_tracker::MemTracker;
     use novarocks_functions::FunctionValueType;
     use novarocks_plan_codec::execution_type_table::{
@@ -2445,7 +2446,6 @@ mod typed_domain_creation_tests {
     use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
     };
-    use novarocks_connector_api::connector::ConnectorStopOwner;
     use std::sync::Arc;
 
     struct SourceControl;

@@ -23,13 +23,13 @@ use std::sync::Arc;
 use arrow::array::{ArrayData, ArrayRef, make_array};
 use arrow::datatypes::{DataType, Field, FieldRef};
 use bytes::Bytes;
+use novarocks_connector_types::ConnectorError;
 use novarocks_fs::{
     BoundFile, FileBatch, FileFormat, FileIdentity, FileProjection, FileReadContext, FileReadRange,
     FileReadRequest, FileResult, FsAccessHandle, MinMaxPredicateOp, MinMaxPredicateValue,
     PhysicalPruning, ReaderSizing, ScanPredicate, ScanPredicateDomain, ScanPredicateSource,
     open_file_reader, open_file_reader_async,
 };
-use novarocks_connector_types::ConnectorError;
 
 use crate::scan_model::{
     IcebergPhysicalPredicate, IcebergPhysicalPredicateDomain, IcebergPhysicalPredicateOp,

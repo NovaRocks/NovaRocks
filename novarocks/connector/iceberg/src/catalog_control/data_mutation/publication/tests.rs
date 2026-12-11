@@ -105,7 +105,8 @@ fn exercise_truncate(behavior: Behavior) {
                     namespace: "db".into(),
                     table: "t".into(),
                 },
-                resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
+                resolution:
+                    novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
                 context: table_context(),
             },
             &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(

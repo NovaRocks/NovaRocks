@@ -18,9 +18,9 @@
 //! Closed original errors of the Provider read creator. A diagnostic is never
 //! parsed back into a producer fact or a compilation/control authority.
 
+use novarocks_connector_types::{ConnectorCodecError, ConnectorError};
 use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
 use novarocks_query::execution_error::ExecutionFailureInput;
-use novarocks_connector_types::{ConnectorCodecError, ConnectorError};
 use novarocks_workload_control::WorkError;
 use std::{error::Error, fmt};
 

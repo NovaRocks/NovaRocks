@@ -21,9 +21,9 @@ use std::sync::Arc;
 
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey};
 use novarocks_functions::{ConstantValidation, ConstantValue, PureEngineFunctionCatalog};
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey};
 use novarocks_sql_parser::{
     Span,
     ast::{self, Visit},

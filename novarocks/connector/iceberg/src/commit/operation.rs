@@ -31,8 +31,8 @@ use crate::iceberg::spec::TableMetadata;
 use crate::iceberg::{Error, ErrorKind, Result};
 use crate::resources::IcebergCatalogRuntime;
 use futures::StreamExt;
-use novarocks_fs::{FileCancellation, FileIdentity, FileReadRange};
 use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_fs::{FileCancellation, FileIdentity, FileReadRange};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::RegisteredNewFiles;

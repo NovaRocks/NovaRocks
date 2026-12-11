@@ -28,7 +28,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_connector_api::connector::write_stack::{ConnectorMutationContributionGroup, ConnectorWriteLayoutPreference};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorMutationContributionGroup, ConnectorWriteLayoutPreference,
+};
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{ConnectorEncodedPayload, ConnectorWriteFieldToken};
 
@@ -292,7 +294,10 @@ mod tests {
     use crate::binding::SqlTableBindingScopeId;
 
     fn write_handle(byte: u8) -> ConnectorEncodedPayload {
-        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId};
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEnvelopeHeader,
+            ConnectorInstanceId, ConnectorProviderId,
+        };
 
         let instance = ConnectorInstanceId::parse("warehouse").unwrap();
         ConnectorEncodedPayload::new(

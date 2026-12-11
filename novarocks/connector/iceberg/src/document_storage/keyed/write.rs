@@ -23,7 +23,9 @@
 use super::{envelope, keys, limits, record, view};
 use crate::iceberg::TableUpdate;
 use crate::iceberg::spec::{Snapshot, TableMetadata};
-use novarocks_connector_api::connector::{ConnectorDocumentVersion, DocumentIdentity, KeyedCreate, KeyedMarkerWrite, KeyedPublication};
+use novarocks_connector_api::connector::{
+    ConnectorDocumentVersion, DocumentIdentity, KeyedCreate, KeyedMarkerWrite, KeyedPublication,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::collections::{BTreeMap, HashMap};
 

@@ -39,6 +39,11 @@ use std::task::{Context, Poll};
 use futures::Stream;
 use futures::future::BoxFuture;
 use futures::task::AtomicWaker;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorPreparationStart, ConnectorPreparedPageSource, ConnectorReadPageSourceProvider,
+    ConnectorTurn, Cooperate, OwnedConnectorPageStream, PageSourceFileMetrics, SourcePage,
+};
+use novarocks_connector_types::ConnectorError;
 use novarocks_execution::connector::{
     ScheduledSplitFacts, SourcePageConverter, SplitPoll, SplitQueue,
 };
@@ -50,11 +55,6 @@ use novarocks_execution::runtime::profile::{ProfileUnit, RuntimeProfile};
 use novarocks_execution::runtime::task::ExecutionResult;
 use novarocks_execution::runtime::task::connector_failure::{
     ConnectorCallFailure, ConnectorOperation,
-};
-use novarocks_connector_types::ConnectorError;
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorPreparationStart, ConnectorPreparedPageSource, ConnectorReadPageSourceProvider,
-    ConnectorTurn, Cooperate, OwnedConnectorPageStream, PageSourceFileMetrics, SourcePage,
 };
 
 use super::TypedConnectorScanShared;
@@ -664,8 +664,8 @@ impl ScanChunkStream for TypedConnectorScanStream {
             actual_exit: Box::pin(InScanRuntime {
                 runtime,
                 inner: Box::pin(async move {
-                    use novarocks_execution::exec::node::scan::ScanExitProof;
                     use novarocks_connector_api::connector::read_stack::ConnectorPreparationExit;
+                    use novarocks_execution::exec::node::scan::ScanExitProof;
                     match drained.await {
                         ConnectorPreparationExit::Exited => ScanExitProof::Exited,
                         ConnectorPreparationExit::Unresolved(error) => {

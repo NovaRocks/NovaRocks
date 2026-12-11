@@ -32,8 +32,8 @@ use arrow::{
     array::{ArrayRef, Int32Array},
     datatypes::DataType,
 };
-use novarocks_scalar_types::FunctionValueType;
 use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
 use std::{
     collections::BTreeSet,

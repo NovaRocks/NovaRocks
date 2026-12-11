@@ -48,14 +48,16 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use bytes::Bytes;
+use novarocks_connector_api::connector::{
+    StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+};
+use novarocks_connector_types::StatisticsScanColumn;
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding, api::ExecutionOutputObligation,
     cancellation::QueryCancellationView, coordination::LogicalExecutionSupervisor,
 };
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
-use novarocks_connector_types::{StatisticsScanColumn};
-use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 use novarocks_workload_control::{
     ResultCapacityConfig, ResultCapacityHandle, WorkloadControl, joint_admission as joint,
 };

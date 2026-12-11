@@ -35,9 +35,13 @@ fn ordinary_read_offers_folded_bigint_predicate() {
 
 fn check_mutation_provider_reads(folded_delete: bool, row_mutation_match: bool) {
     use novarocks_catalog_types::naming::DEFAULT_DATABASE;
-    use novarocks_connector_api::connector::{ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId};
+    use novarocks_connector_api::connector::write_stack::{
+        ConnectorWriteColocation, ConnectorWriteLayoutPreference, ConnectorWriteRouteRequirements,
+    };
+    use novarocks_connector_api::connector::{
+        ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
+    };
     use novarocks_connector_types::{ConnectorWriteFieldToken, WriteTargetOrdinal};
-    use novarocks_connector_api::connector::write_stack::{ConnectorWriteColocation, ConnectorWriteLayoutPreference, ConnectorWriteRouteRequirements};
     use novarocks_sql::compiler::{
         SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlOptimizeRequest,
         SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,

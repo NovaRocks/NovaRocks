@@ -38,9 +38,9 @@ use crate::persistence::validation::runtime::{
     RuntimeSourceFieldReference, RuntimeStateSlotFacts,
 };
 use bytes::Bytes;
-use novarocks_scalar_types::{CanonicalFactWriter, FunctionId};
 use novarocks_connector_api::connector::ConnectorPreparedCreateDocumentTarget;
 use novarocks_connector_types::ProviderSourceType;
+use novarocks_scalar_types::{CanonicalFactWriter, FunctionId};
 use novarocks_sql::mv_aggregate_layout::{MvAggregateRuntimeLayout, MvAggregateStateRole};
 use novarocks_sql::planning::mv::{
     SqlMvCreatePersistenceFacts, SqlMvPersistenceSourceFieldReference,
@@ -651,8 +651,11 @@ mod tests {
         },
         validate_interpretation,
     };
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorTableIdentity, ConnectorTableObjectId, ProviderBindingEpoch};
     use novarocks_connector_api::connector::ConnectorPreparedCreateFieldBinding;
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderBindingKey,
+        ConnectorTableIdentity, ConnectorTableObjectId, ProviderBindingEpoch,
+    };
     use novarocks_sql::mv_aggregate_layout::{MvAggregateRuntimeKind, MvAggregateStateColumn};
 
     fn aggregate_id() -> AggregateIdentity {

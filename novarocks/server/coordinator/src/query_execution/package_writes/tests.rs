@@ -30,15 +30,19 @@ use std::sync::Arc;
 
 use arrow::array::{Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorWriteTargetPlan, ProviderWriteRuntime, WriteRuntimeAdapter,
+};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+};
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_physical_plan as p;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType,
 };
-use novarocks_connector_api::connector::write_stack::{
-    ConnectorWriteTargetPlan, ProviderWriteRuntime, WriteRuntimeAdapter,
-};
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape};
 use novarocks_sql::compiler::SqlCompileControl;
 
 use super::*;
@@ -167,7 +171,9 @@ fn relation_fields(
     owner: p::NodeId,
     root: bool,
 ) -> Box<[p::WriterRelationField]> {
-    use novarocks_connector_api::connector::write_stack::{root_write_result_schema, writer_output_schema};
+    use novarocks_connector_api::connector::write_stack::{
+        root_write_result_schema, writer_output_schema,
+    };
     use p::WriterDerivedKind as K;
     use p::WriterRelationFieldRole as R;
     // The relation is the SPI's own schema, field by field; only the planner
@@ -845,13 +851,12 @@ fn a_compiled_root_relation_passes_the_coordinator_exact_schema_decoder() {
     let finish = packages
         .remove(&p::FragmentId::new(2))
         .expect("finish fragment package");
-    let providers =
-        novarocks_connector_api::PureProviderProgramCatalog::<std::io::Error>::try_new(
-            &[],
-            vec![],
-            &control,
-        )
-        .expect("empty provider catalog");
+    let providers = novarocks_connector_api::PureProviderProgramCatalog::<std::io::Error>::try_new(
+        &[],
+        vec![],
+        &control,
+    )
+    .expect("empty provider catalog");
     let validated = novarocks_local_compiler::validate_fragment_providers(
         Arc::new(finish),
         &providers,

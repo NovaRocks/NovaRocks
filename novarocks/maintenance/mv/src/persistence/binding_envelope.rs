@@ -3,7 +3,9 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
-use novarocks_connector_api::connector::{ConnectorDocumentVersion, DocumentIdentity, KeyedDocumentView};
+use novarocks_connector_api::connector::{
+    ConnectorDocumentVersion, DocumentIdentity, KeyedDocumentView,
+};
 
 use super::aggregate_state::{
     AGGREGATE_STATE_DOCUMENT_OWNER, BINDING_LAYOUT_REFERENCE, LAYOUT_FORMAT_VERSION, LAYOUT_NAME,

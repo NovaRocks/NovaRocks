@@ -23,8 +23,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorControlResolver};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey};
+use novarocks_connector_api::connector::{
+    ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorControlResolver,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey,
+};
 
 #[derive(Clone, Default)]
 pub struct FixtureConnectorRegistry {

@@ -31,10 +31,10 @@ use crate::query_execution::planning::write_sink::{
     admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
 };
 use novarocks_catalog_types::schema::{ColumnDef, ColumnDefault};
-use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_connector_api::connector::{
     ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent,
 };
+use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_sql::planning::dml::DmlWriteSinkMode;
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
 use novarocks_sql_parser::ast::Query;
@@ -66,7 +66,8 @@ pub(crate) async fn prepare_iceberg_write_async(
                 namespace: Arc::from(target.namespace.as_str()),
                 table: Arc::from(target.table.as_str()),
             },
-            resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
+            resolution:
+                novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
             context,
         },
     )
@@ -248,8 +249,10 @@ pub(crate) fn connector_write_begin_request_on_base(
         novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest {
             catalog_session: Default::default(),
             table: Arc::from(format!("{}.{}", target.namespace, target.table).as_str()),
-            target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::parse(target_ref)
-                .map_err(|error| format!("validate connector write target ref: {error}"))?,
+            target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::parse(
+                target_ref,
+            )
+            .map_err(|error| format!("validate connector write target ref: {error}"))?,
             intent,
             purpose,
             input,
@@ -371,15 +374,19 @@ pub(crate) fn build_iceberg_write_plan(
     // it cannot open writers, register a session, or perform an external effect.
     // Keep the original request for begin_write after shaping succeeds.
     match write_lease
-        .prepare_write(novarocks_connector_api::connector::ConnectorWritePreparationRequest {
-            table: metadata.table.clone(),
-            target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::parse(target_ref)
+        .prepare_write(
+            novarocks_connector_api::connector::ConnectorWritePreparationRequest {
+                table: metadata.table.clone(),
+                target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::parse(
+                    target_ref,
+                )
                 .map_err(|error| error.to_string())?,
-            intent,
-            purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
-            input: input.clone(),
-            context: connector_context.clone(),
-        })
+                intent,
+                purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
+                input: input.clone(),
+                context: connector_context.clone(),
+            },
+        )
         .map_err(|error| error.to_string())?
     {
         novarocks_connector_api::connector::ConnectorWritePreparationOutcome::Prepared(_) => (),
@@ -679,7 +686,10 @@ mod tests {
         fields: Vec<Field>,
         bindings: Vec<novarocks_scalar_types::FunctionValueType>,
     ) -> novarocks_connector_api::connector::ConnectorTableMetadata {
-        use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableDefinitionFacts, ConnectorTableIdentity, ConnectorTablePlanningFacts};
+        use novarocks_connector_types::{
+            ConnectorInstanceId, ConnectorTableDefinitionFacts, ConnectorTableIdentity,
+            ConnectorTablePlanningFacts,
+        };
 
         let instance = ConnectorInstanceId::parse("writer_domain_test").expect("instance");
         crate::connector::schema_creation::declared_test_metadata(
@@ -1319,8 +1329,13 @@ mod tests {
 #[cfg(test)]
 mod provider_admission_before_shaping_tests {
     use super::*;
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ProviderBindingEpoch};
-    use novarocks_connector_api::connector::{ConnectorWrite, ConnectorWriteControl, ConnectorWritePreparationOutcome, ConnectorWritePreparationRequest};
+    use novarocks_connector_api::connector::{
+        ConnectorWrite, ConnectorWriteControl, ConnectorWritePreparationOutcome,
+        ConnectorWritePreparationRequest,
+    };
+    use novarocks_connector_types::{
+        ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ProviderBindingEpoch,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Control {
         key: ConnectorProviderBindingKey,
@@ -1500,7 +1515,8 @@ mod provider_admission_before_shaping_tests {
         fn list_tables(
             &self,
             _: novarocks_connector_api::connector::ConnectorListTablesRequest,
-        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError> {
+        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError>
+        {
             unreachable!("write target load does not list tables")
         }
         fn load_table(
@@ -1525,10 +1541,12 @@ mod provider_admission_before_shaping_tests {
                 );
                 self.observed.fetch_add(1, Ordering::SeqCst);
                 self.release.notified().await;
-                Ok(novarocks_connector_api::connector::ConnectorTablePreparation::new(
-                    self.owner.clone(),
-                    request.table,
-                ))
+                Ok(
+                    novarocks_connector_api::connector::ConnectorTablePreparation::new(
+                        self.owner.clone(),
+                        request.table,
+                    ),
+                )
             })
         }
         fn create_prepared_table(
@@ -1588,7 +1606,8 @@ mod provider_admission_before_shaping_tests {
                 namespace: Arc::from("db"),
                 table: Arc::from("target"),
             },
-            resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
+            resolution:
+                novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
             context,
         };
         let load =

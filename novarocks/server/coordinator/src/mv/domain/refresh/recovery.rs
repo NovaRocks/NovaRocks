@@ -22,6 +22,11 @@ use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::query_execution::mv_assembly::refresh_preparation::{
     async_facts::PreparationError, io_gate::MvRefreshPreparationIo,
 };
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadChangeWindow, ConnectorReadSourcePreparationRequest, SchemaTableName,
+};
+use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorRequestContext};
+use novarocks_connector_types::ConnectorExactSemanticRevision;
 use novarocks_mv::persistence::{
     codec::Marker,
     exact_revision::restore_exact_query_revision,
@@ -30,11 +35,6 @@ use novarocks_mv::persistence::{
         resolve_historical_keyed_publication,
     },
 };
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadChangeWindow, ConnectorReadSourcePreparationRequest, SchemaTableName,
-};
-use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorRequestContext};
-use novarocks_connector_types::ConnectorExactSemanticRevision;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) struct StrictRecovery {

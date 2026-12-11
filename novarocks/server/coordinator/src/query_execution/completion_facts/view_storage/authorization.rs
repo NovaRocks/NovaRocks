@@ -6,11 +6,11 @@
 use std::sync::Arc;
 
 use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_mv::persistence::{
     codec::keyed::KeyedPublicationDocument, keyed_documents::MvPublicViewObservation,
 };
 use novarocks_scalar_types::StatementStartUtc;
-use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_sql::compiler::SqlCompileError;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]

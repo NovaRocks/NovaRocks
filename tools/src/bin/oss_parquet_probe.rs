@@ -23,6 +23,7 @@ use futures::TryStreamExt;
 use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 
+use novarocks_connector_types::{ConnectorInstanceId, StorageAccessDomainId};
 use novarocks_fs::{
     ObjectStoreAccessContext, ObjectStoreEndpointConfig, ObjectStoreProviderPool,
     ObjectStoreProviderPoolOptions,
@@ -32,7 +33,6 @@ use novarocks_server_application::{
     deployment_config::{PreparedCatalogDeployment, PreparedRoleCatalog},
     launch::{ResolvedServerLaunch, parse_launch_args, resolve_server_launch},
 };
-use novarocks_connector_types::{ConnectorInstanceId, StorageAccessDomainId};
 
 #[derive(Clone, Debug)]
 struct ParquetProbe {

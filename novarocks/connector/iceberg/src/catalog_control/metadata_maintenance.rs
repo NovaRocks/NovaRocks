@@ -44,8 +44,21 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId, ConnectorProviderBindingKey};
-use novarocks_connector_api::connector::{ConnectorMaxCompactableDataFiles, ConnectorMaxCompactableDataFilesRequest, ConnectorMetadataMaintenance, ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceExecution, ConnectorMetadataMaintenanceExecutionSource, ConnectorMetadataMaintenanceFuture, ConnectorMetadataMaintenanceOperation, ConnectorMetadataMaintenanceOutcome, ConnectorMetadataMaintenancePlan, ConnectorMetadataMaintenancePlanSummary, ConnectorMetadataMaintenancePlanningRequest, ConnectorMetadataMaintenanceReceipt, ConnectorMetadataMaintenanceReceiptSummary, ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
+use novarocks_connector_api::connector::{
+    ConnectorMaxCompactableDataFiles, ConnectorMaxCompactableDataFilesRequest,
+    ConnectorMetadataMaintenance, ConnectorMetadataMaintenanceExecuteRequest,
+    ConnectorMetadataMaintenanceExecution, ConnectorMetadataMaintenanceExecutionSource,
+    ConnectorMetadataMaintenanceFuture, ConnectorMetadataMaintenanceOperation,
+    ConnectorMetadataMaintenanceOutcome, ConnectorMetadataMaintenancePlan,
+    ConnectorMetadataMaintenancePlanSummary, ConnectorMetadataMaintenancePlanningRequest,
+    ConnectorMetadataMaintenanceReceipt, ConnectorMetadataMaintenanceReceiptSummary,
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationEffect,
+    ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId,
+    ConnectorProviderBindingKey,
+};
 
 use super::maintenance_admission::{RetentionProcedure, validate_retention_procedure};
 use super::maintenance_error::{CommitFailureDisposition, project_maintenance_commit_failure};
@@ -496,8 +509,8 @@ impl MaintenanceEngine {
                 "Iceberg maintenance table UUID was replaced",
             )));
         }
-        let is_rewrite =
-            plan.operation_kind() == novarocks_connector_api::connector::REWRITE_METADATA_LAYOUT_KIND;
+        let is_rewrite = plan.operation_kind()
+            == novarocks_connector_api::connector::REWRITE_METADATA_LAYOUT_KIND;
         let mv_root = crate::document_storage::keyed::keys::root_key(
             novarocks_connector_api::connector::MV_RESULT_DOCUMENT_OWNER,
         );
@@ -879,8 +892,10 @@ impl MaintenanceEngine {
 
 /// Pure first-party fixed geometry from the same metadata execution factory.
 /// No catalog instance, route, credential, lease, Work, or network is created.
-pub fn metadata_maintenance_io_geometry()
--> Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry, ConnectorError> {
+pub fn metadata_maintenance_io_geometry() -> Result<
+    novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry,
+    ConnectorError,
+> {
     // Exact original io_requests, not the cleanup object bound or a new
     // semaphore. Header/F costs exclude borrowed SDK/cache/private graphs.
     let io = std::num::NonZeroUsize::new(OperationLimits::default().io_requests as usize)
@@ -974,8 +989,10 @@ impl ConnectorMetadataMaintenance for IcebergMetadataMaintenanceAdapter {
 
     fn io_profile(
         &self,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
+        ConnectorError,
+    > {
         let geometry = metadata_maintenance_io_geometry()?;
         let dependencies = self.runtime.metadata_action_initial_dependencies()?;
         novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile::from_geometry(
@@ -1041,8 +1058,10 @@ impl ConnectorMetadataMaintenance for IcebergMetadataMaintenanceAdapter {
         &self,
         request: ConnectorMaxCompactableDataFilesRequest,
         cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
-    ) -> Result<novarocks_connector_api::connector::ConnectorMaxCompactableDataFilesExecution, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMaxCompactableDataFilesExecution,
+        ConnectorError,
+    > {
         if request.table.owner() != &self.key.instance_id {
             return Err(invalid("compaction observation has a foreign table owner"));
         }
@@ -1409,7 +1428,8 @@ fn validate_payload_for_plan(
 ) -> Result<(), ConnectorError> {
     if payload.version != PLAN_PAYLOAD_VERSION
         || (payload.clean_expired_metadata && !payload.sql_execute)
-        || (payload.operation_kind == novarocks_connector_api::connector::EXPIRE_TABLE_VERSIONS_KIND
+        || (payload.operation_kind
+            == novarocks_connector_api::connector::EXPIRE_TABLE_VERSIONS_KIND
             && payload.sql_execute
             && (payload.older_than_ms.is_none()
                 || !payload.retain_last.is_some_and(|count| count > 0)))

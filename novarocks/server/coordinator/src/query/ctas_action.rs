@@ -37,6 +37,16 @@ use crate::query_execution::{
     maintenance::io_admission::MetadataIoAdmission,
     write_session::{ConnectorWriteSession, WriteBeginReceiving, WritePublicationCall},
 };
+use novarocks_connector_api::connector::{
+    ConnectorMetadataCleanupResponsibility, ConnectorRequestContext, ConnectorStagedWriteProof,
+    ConnectorWriteAbortOutcome, ExternalMutationEffect, ExternalMutationEvidence,
+    ExternalMutationFinalization,
+};
+use novarocks_connector_types::CreatePolicy;
+use novarocks_connector_types::{
+    ConnectorError, LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
+    LakePublicationStatementTag, LakePublicationTarget,
+};
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::{
@@ -44,9 +54,6 @@ use novarocks_query::{
         StatementActionValue,
     },
 };
-use novarocks_connector_types::{ConnectorError, LakePublicationDisposition, LakePublicationFamily, LakePublicationId, LakePublicationStatementTag, LakePublicationTarget};
-use novarocks_connector_api::connector::{ConnectorMetadataCleanupResponsibility, ConnectorRequestContext, ConnectorStagedWriteProof, ConnectorWriteAbortOutcome, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization};
-use novarocks_connector_types::CreatePolicy;
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     sync::Mutex,
@@ -220,8 +227,9 @@ struct CtasSource {
     target_disposed: bool,
     target_disposal_observed: bool,
     worker_launch_attempted: bool,
-    target_abort:
-        PhaseSlot<Result<novarocks_connector_api::connector::ConnectorStagedCreateAbortOutcome, CtasFailure>>,
+    target_abort: PhaseSlot<
+        Result<novarocks_connector_api::connector::ConnectorStagedCreateAbortOutcome, CtasFailure>,
+    >,
     continuation_error: Option<WorkError>,
     cleanup_refusal: Option<CtasFailure>,
     target: Option<PreparedStandardCtasTarget>,

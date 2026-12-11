@@ -25,8 +25,10 @@ use crate::persistence::exact_revision::{
     persist_exact_connector_revision, restore_exact_query_revision,
 };
 use crate::persistence::identity::{NativeDataVersion, ObjectIdentity};
+use novarocks_connector_types::{
+    ConnectorCanonicalReadPoint, ConnectorError, ConnectorExactSemanticRevision,
+};
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_connector_types::{ConnectorCanonicalReadPoint, ConnectorError, ConnectorExactSemanticRevision};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 

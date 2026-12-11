@@ -765,6 +765,7 @@ impl Fixture {
         novarocks_query::sql::property_evaluation::EvaluatedDdlProperties,
         novarocks_query::session_error::QueryServiceError,
     > {
+        use novarocks_connector_types::{DdlPropertyDeclaration, DdlPropertyValue};
         use novarocks_query::sql::{
             property_admit::DdlPropertyScope,
             property_evaluation::{
@@ -772,7 +773,6 @@ impl Fixture {
                 evaluate_ddl_properties,
             },
         };
-        use novarocks_connector_types::{DdlPropertyDeclaration, DdlPropertyValue};
         let expression = novarocks_sql_parser::parser::parse_expression(source).unwrap();
         let declaration =
             DdlPropertyDeclaration::new("value", value_type, DdlPropertyValue::Null, false)
@@ -810,8 +810,8 @@ impl Fixture {
 
 #[test]
 fn required_ddl_property_port_runs_real_scalar_array_and_map_inputs() {
-    use novarocks_query::sql::property_evaluation::DdlPropertyChange;
     use novarocks_connector_types::{DdlPropertyType as T, DdlPropertyValue as V};
+    use novarocks_query::sql::property_evaluation::DdlPropertyChange;
     let fixture = Fixture::new();
     let control = SqlCompileControl::unbounded();
     for (source, target, expected) in [
@@ -1009,11 +1009,11 @@ fn required_array_child_buffers_keep_original_result_custody_until_last_alias_ex
 
 #[test]
 fn table_procedure_retention_uses_the_original_required_constant_interpreter() {
+    use novarocks_connector_types::{ConnectorProviderId, DdlPropertyValue};
     use novarocks_query::sql::{
         table_procedure::{BoundProcedureArgument, BoundProcedureValue},
         trino_table_command::bind_trino_table_execute,
     };
-    use novarocks_connector_types::{ConnectorProviderId, DdlPropertyValue};
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let fixture = Fixture::new();

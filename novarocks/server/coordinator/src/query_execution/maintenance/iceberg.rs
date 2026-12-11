@@ -42,8 +42,10 @@ pub(crate) async fn execute_automatic_metadata_action_with_ports(
     use crate::connector::metadata_maintenance::{
         MetadataMaintenanceDispatchState, MetadataMaintenanceIntent, ResolvedMetadataMaintenance,
     };
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorMutationOperationId, ConnectorTableIdentity};
     use novarocks_connector_api::connector::ExternalMutationFinalization;
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorMutationOperationId, ConnectorTableIdentity,
+    };
 
     let target = match &request {
         MaintenanceActionRequest::RewriteManifests { target, .. }
@@ -345,8 +347,8 @@ pub(crate) fn retention_format_error(
     procedure: &'static str,
     target: &MaintenanceTarget,
 ) -> TerminalError {
-    use novarocks_failure_types::{BoundedDetail, SharedFailureCause};
     use novarocks_connector_types::{ConnectorError, ConnectorTableFormatVersionUnsupported};
+    use novarocks_failure_types::{BoundedDetail, SharedFailureCause};
     use std::error::Error as _;
 
     if terminal.state

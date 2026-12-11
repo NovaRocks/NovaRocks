@@ -8,6 +8,8 @@ use std::time::Duration;
 use novarocks_cluster_types::NodeVersion;
 use novarocks_cluster_types::{AdvertiseEndpoint, RpcEndpoint, WorkerProcessId};
 use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::connector::ConnectorExecutionRoleBindingFactory;
+use novarocks_connector_types::CatalogProperties;
 use novarocks_execution::runtime::execution_runtime::{
     ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig,
 };
@@ -23,8 +25,6 @@ use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
 #[cfg(test)]
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_connector_types::CatalogProperties;
-use novarocks_connector_api::connector::ConnectorExecutionRoleBindingFactory;
 use novarocks_worker::{
     CatalogManager, CatalogManagerConfig, ConnectorExecutionRoleBindingFactorySet,
     WorkerAdmissionEpochAuthority, WorkerResultRetainedLimits,
@@ -2568,10 +2568,10 @@ mod tests {
             PureKernelAbi,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
-        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use novarocks_rpc_codec::identity::{
             encode_participation_ref, encode_task_identity, encode_task_operation_id,
         };
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use prost::Message;
 
         struct Unbounded;

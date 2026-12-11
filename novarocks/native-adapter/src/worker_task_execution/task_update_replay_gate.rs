@@ -22,11 +22,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use novarocks_connector_api::connector::ConnectorStopView;
 use novarocks_execution::connector::SplitQueues;
 use novarocks_execution::connector::scan_queue::TestSplitConsumptionGate;
 use novarocks_execution_types::{TaskDomainUpdate, TaskIdentity, TaskOperationId, UpdateTask};
 use novarocks_failpoint::scope::{ControlCancellation, ProcessBinding};
-use novarocks_connector_api::connector::ConnectorStopView;
 use novarocks_worker::TestTaskUpdateConsumptionReservation;
 use tokio::sync::Notify;
 
@@ -378,6 +378,7 @@ mod tests {
         Controlled, bind_fixture, controlled, controlled_replay, end_fixture, task,
     };
     use novarocks_cluster_types::UniqueId;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_execution::connector::{
         ScheduledSplitFacts, SplitPoll, SplitQueueConfig, SplitQueueKey, SplitQueueRegistry,
     };
@@ -386,7 +387,6 @@ mod tests {
         SplitSequence,
     };
     use novarocks_failpoint::QueryLifecycleFaultKind;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
 
     #[derive(Debug)]
     struct Content;

@@ -102,7 +102,9 @@ impl RefreshCtx {
         dead_code,
         reason = "Retained for staged materialized-view integration and recovery wiring."
     )]
-    pub fn new(connector_context: novarocks_connector_api::connector::ConnectorRequestContext) -> Self {
+    pub fn new(
+        connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Self {
         Self {
             refresh_id: None,
             expected_target_snapshot_id: None,

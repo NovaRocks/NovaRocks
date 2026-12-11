@@ -2067,10 +2067,8 @@ pub struct PhysicalPlan {
     version: PlanVersionId,
     fragments: BTreeMap<FragmentId, Fragment>,
     edges: BTreeMap<EdgeId, Edge>,
-    write_layouts: BTreeMap<
-        (FragmentId, NodeId),
-        novarocks_connector_types::ConnectorWriteLayoutRecipeDraft,
-    >,
+    write_layouts:
+        BTreeMap<(FragmentId, NodeId), novarocks_connector_types::ConnectorWriteLayoutRecipeDraft>,
     runtime_filters: BTreeMap<RuntimeFilterId, RuntimeFilter>,
     result_port: Option<ResultPort>,
     annotations: Box<[PlanAnnotation]>,
@@ -2127,10 +2125,8 @@ impl PhysicalPlan {
 
     pub fn write_layouts(
         &self,
-    ) -> &BTreeMap<
-        (FragmentId, NodeId),
-        novarocks_connector_types::ConnectorWriteLayoutRecipeDraft,
-    > {
+    ) -> &BTreeMap<(FragmentId, NodeId), novarocks_connector_types::ConnectorWriteLayoutRecipeDraft>
+    {
         &self.write_layouts
     }
 
@@ -2154,10 +2150,8 @@ pub(crate) struct PhysicalPlanParts {
     pub version: PlanVersionId,
     pub fragments: BTreeMap<FragmentId, Fragment>,
     pub edges: BTreeMap<EdgeId, Edge>,
-    pub write_layouts: BTreeMap<
-        (FragmentId, NodeId),
-        novarocks_connector_types::ConnectorWriteLayoutRecipeDraft,
-    >,
+    pub write_layouts:
+        BTreeMap<(FragmentId, NodeId), novarocks_connector_types::ConnectorWriteLayoutRecipeDraft>,
     pub runtime_filters: BTreeMap<RuntimeFilterId, RuntimeFilter>,
     pub result_port: Option<ResultPort>,
     pub annotations: Box<[PlanAnnotation]>,

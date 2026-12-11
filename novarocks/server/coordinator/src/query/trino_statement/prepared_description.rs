@@ -19,6 +19,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
+use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
 use novarocks_query::{
     api::{
         LocalResultBuffer, LocalResultProducer, LocalUtf8Column, OwnedLocalResult, QueryResult,
@@ -32,7 +33,6 @@ use novarocks_scalar_types::{
     CharacterKind, CharacterType, FunctionValueType, ValueKind, ValueLayout, ValueTypeRef,
     ValueTypeStorageLifetime,
 };
-use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
 use novarocks_sql::compiler::{
     ConstantValidation, SqlCapturedCatalogPreparation, SqlDescribedColumn, SqlFunctionCatalog,
     SqlPreparedParameters, SqlSessionContext, SqlWriteAssignments,

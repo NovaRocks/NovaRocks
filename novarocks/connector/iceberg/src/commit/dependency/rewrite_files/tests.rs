@@ -17,9 +17,9 @@
 
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::ConnectorMutationFailureKind;
 use novarocks_failure_types::FailureProjection;
 use novarocks_failure_types::connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT;
-use novarocks_connector_api::connector::ConnectorMutationFailureKind;
 use tempfile::TempDir;
 
 use super::*;

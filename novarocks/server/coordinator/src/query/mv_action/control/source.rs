@@ -34,6 +34,13 @@ use crate::query_execution::{
 };
 use crate::state_store::execution::StateStoreOriginalOwner;
 use call::CatalogCall;
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
+    ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorMutationFailure,
+    ConnectorRequestContext, ExternalMutationEffect, ExternalMutationFinalization,
+    ExternalMutationOutcome,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorMutationOperationId};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_mv::{
     activity::{MvActivityAdmissionError, MvActivityPermit},
@@ -49,8 +56,6 @@ use novarocks_query::{
     cancellation::QueryCancellationView,
     session_error::QueryServiceError,
 };
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorMutationFailure, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
-use novarocks_connector_types::{ConnectorError, ConnectorMutationOperationId};
 use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 pub(crate) use public_drop::{
     observed_drop_storage, public_drop_aggregate, public_name_no_longer_owns_storage,

@@ -19,8 +19,8 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use super::model::{ArtifactWriter, OperationIntent, ReusableStatisticsFile, StatisticsReuseBasis};
 use super::operation::IcebergCommitOperation;

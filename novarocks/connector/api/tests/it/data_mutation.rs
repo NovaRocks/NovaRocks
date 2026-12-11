@@ -20,10 +20,24 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use novarocks_connector_types::PureProviderCompileError;
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
-use novarocks_connector_api::connector::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutation, ConnectorDataMutationExecuteRequest, ConnectorDataMutationOperation, ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary, ConnectorDataMutationPlanningRequest, ConnectorDataMutationReceipt, ConnectorDataMutationReconcileRequest, ConnectorDataMutationSession, ConnectorListTablesRequest, ConnectorMetadata, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorNamespaceRequest, ConnectorRequestContext, ConnectorTableMetadata, ConnectorTableRequest, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome, MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES};
-use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableHandle, ConnectorTableIdentity, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{
+    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutation,
+    ConnectorDataMutationExecuteRequest, ConnectorDataMutationOperation, ConnectorDataMutationPlan,
+    ConnectorDataMutationPlanSummary, ConnectorDataMutationPlanningRequest,
+    ConnectorDataMutationReceipt, ConnectorDataMutationReconcileRequest,
+    ConnectorDataMutationSession, ConnectorListTablesRequest, ConnectorMetadata,
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorNamespaceRequest,
+    ConnectorRequestContext, ConnectorTableMetadata, ConnectorTableRequest, ExternalMutationEffect,
+    ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
+    MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES,
+};
+use novarocks_connector_types::PureProviderCompileError;
+use novarocks_connector_types::{
+    ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
+    ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderBindingKey,
+    ConnectorProviderId, ConnectorTableHandle, ConnectorTableIdentity, ProviderBindingEpoch,
+};
 
 fn context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
@@ -504,7 +518,9 @@ fn data_mutation_receipt_wire_rejects_trailing_data() {
 
 #[test]
 fn delete_request_binds_the_original_predicate_digest_and_generation() {
-    use novarocks_connector_api::connector::{ConnectorDeleteCondition, ConnectorProcessLocalPayload};
+    use novarocks_connector_api::connector::{
+        ConnectorDeleteCondition, ConnectorProcessLocalPayload,
+    };
     let instance_id = ConnectorInstanceId::parse("analytics").unwrap();
     let owner = ConnectorProviderBindingKey {
         instance_id: instance_id.clone(),

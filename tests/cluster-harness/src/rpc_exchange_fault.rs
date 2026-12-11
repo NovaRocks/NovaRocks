@@ -3369,7 +3369,9 @@ mod tests {
         let (root_reply, mut root_send) = root_sender.send_request(root, false)?;
         send_bytes(
             &mut root_send,
-            encoded(novarocks_rpc_codec::root_result::transport::encode_read(&read)),
+            encoded(novarocks_rpc_codec::root_result::transport::encode_read(
+                &read,
+            )),
         )
         .await?;
         root_send.send_data(Bytes::new(), true)?;
@@ -4670,7 +4672,9 @@ mod tests {
             )?;
             let (reply, mut send) = sender.send_request(request, false)?;
             send.send_data(
-                encoded(novarocks_rpc_codec::root_result::transport::encode_read(&read)),
+                encoded(novarocks_rpc_codec::root_result::transport::encode_read(
+                    &read,
+                )),
                 true,
             )?;
             ready_rx.await?;

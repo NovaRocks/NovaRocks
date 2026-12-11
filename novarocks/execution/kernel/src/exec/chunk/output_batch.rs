@@ -24,6 +24,7 @@ use arrow::{
     datatypes::DataType,
     record_batch::RecordBatch,
 };
+use novarocks_connector_api::connector::ScanOutputPolicy;
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_functions::{
     KernelEvaluationControl, ScalarResourceError, SourceBackingOwner,
@@ -39,7 +40,6 @@ use novarocks_scalar_types::{
         vec::original_resize_growth,
     },
 };
-use novarocks_connector_api::connector::ScanOutputPolicy;
 
 use super::{
     Chunk, ChunkConstructionFailure,

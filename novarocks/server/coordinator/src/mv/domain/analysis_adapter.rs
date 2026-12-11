@@ -17,7 +17,9 @@
 
 //! Stateful materialized-view analysis adapter.
 
-use novarocks_connector_types::{IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType};
+use novarocks_connector_types::{
+    IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType,
+};
 
 use crate::mv::domain::analysis::{MvAnalysis, prepare_mv_select_for_catalog_provider};
 /// Lightweight projection of the iceberg base table that

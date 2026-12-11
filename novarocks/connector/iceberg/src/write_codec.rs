@@ -23,8 +23,8 @@ use base64::Engine;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
-use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_api::connector::ConnectorWriteReceipt;
+use novarocks_connector_types::ConnectorCommittedVersion;
 
 use crate::commit::report::{IcebergColumnStats, IcebergWriterReport};
 use crate::delete_file::IcebergFileContent;
@@ -51,7 +51,8 @@ struct StagedSealFacts {
 pub(crate) struct StagedSeal {
     facts: StagedSealFacts,
     inventory: std::sync::Mutex<Option<StagedWriteInventory>>,
-    pub(crate) statistics: std::sync::Arc<[novarocks_connector_api::connector::StatisticsArtifactDraft]>,
+    pub(crate) statistics:
+        std::sync::Arc<[novarocks_connector_api::connector::StatisticsArtifactDraft]>,
 }
 
 impl std::fmt::Debug for StagedSeal {
@@ -130,8 +131,8 @@ pub(crate) fn seal_compact_staged_files(
     codec: crate::commit::write_stack::codec::CompactFragmentCodec,
     owner: &novarocks_connector_types::ConnectorProviderBindingKey,
 ) -> Result<ConnectorWriteReceipt, novarocks_connector_types::ConnectorError> {
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_connector_api::connector::ConnectorProcessLocalPayload;
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use sha2::{Digest, Sha256};
 
     let corrupt = |message: &str| ConnectorError::new(ConnectorErrorKind::CorruptData, message);
@@ -624,7 +625,9 @@ pub(crate) fn decode_write_receipt_output_facts(
 pub fn connector_write_receipt_with_partitioning(
     snapshot_id: i64,
     resulting_row_count: Option<u64>,
-    committed_partitioning: Option<novarocks_connector_api::connector::ConnectorCommittedPartitioning>,
+    committed_partitioning: Option<
+        novarocks_connector_api::connector::ConnectorCommittedPartitioning,
+    >,
 ) -> Result<ConnectorWriteReceipt, String> {
     connector_write_receipt_with_partitioning_and_output_facts(
         snapshot_id,
@@ -637,7 +640,9 @@ pub fn connector_write_receipt_with_partitioning(
 pub(crate) fn connector_write_receipt_with_partitioning_and_output_facts(
     snapshot_id: i64,
     resulting_row_count: Option<u64>,
-    committed_partitioning: Option<novarocks_connector_api::connector::ConnectorCommittedPartitioning>,
+    committed_partitioning: Option<
+        novarocks_connector_api::connector::ConnectorCommittedPartitioning,
+    >,
     output_facts: Option<IcebergWrittenOutputFacts>,
 ) -> Result<ConnectorWriteReceipt, String> {
     let payload = encode_write_receipt_with_output_facts(snapshot_id, output_facts)?;

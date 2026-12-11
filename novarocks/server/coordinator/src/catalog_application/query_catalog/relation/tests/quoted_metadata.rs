@@ -29,8 +29,16 @@ use novarocks_catalog::{
     CatalogDesiredStateSnapshot, CatalogDesiredStateSource, CatalogDesiredStateSourceMode,
     CatalogLogicalConfig, CatalogSourceEntryIdentity, ConnectorControlHost,
 };
-use novarocks_connector_types::{CatalogProperties, ConnectorProviderBinding, ConnectorProviderId};
-use novarocks_connector_api::connector::{CatalogScopeIdentity, ConnectorControlRoleBinding, ConnectorControlRoleBindingFactory, ConnectorExecutionDistribution, ConnectorMaterializationError, ConnectorMaterializationErrorClass, ConnectorMaterializationRetryDisposition, MaterializationContext, NormalizedCatalogProperties, ProviderCatalogControlFactory};
+use novarocks_connector_api::connector::{
+    CatalogScopeIdentity, ConnectorControlRoleBinding, ConnectorControlRoleBindingFactory,
+    ConnectorExecutionDistribution, ConnectorMaterializationError,
+    ConnectorMaterializationErrorClass, ConnectorMaterializationRetryDisposition,
+    MaterializationContext, NormalizedCatalogProperties, ProviderCatalogControlFactory,
+};
+use novarocks_connector_types::{
+    CatalogProperties, ConnectorControlRuntimeId, ConnectorProviderBinding,
+    ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch,
+};
 use novarocks_sql::{
     compiler::{
         CatalogRelationFact, CatalogRelationOutcome, SqlCapturedCatalogPreparation,
@@ -100,7 +108,13 @@ impl ConnectorExecutionDistribution for ObservedIcebergDistribution {
         &self,
         _: &ConnectorRequestContext,
     ) -> Result<ConnectorProviderBinding, ConnectorError> {
-        ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), self.instance.as_str(), self.epoch.to_bytes(), "fixture")
+        ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                .expect("valid static provider identity"),
+            self.instance.as_str(),
+            self.epoch.to_bytes(),
+            "fixture",
+        )
     }
 }
 
@@ -428,8 +442,8 @@ async fn installed_quoted_metadata_uses_one_exact_pin_and_a_separate_statement_m
 
 #[tokio::test(flavor = "current_thread")]
 async fn original_mv_metadata_alias_preserves_resource_failure_and_can_retry() {
-    use novarocks_failure_types::{FailureClass, FailureProjection};
     use novarocks_connector_types::ConnectorErrorKind;
+    use novarocks_failure_types::{FailureClass, FailureProjection};
 
     let installed = InstalledIcebergCatalog::new().await;
     let controls = CountedInstalledControls::new(&installed.controls);

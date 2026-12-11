@@ -17,8 +17,8 @@
 
 //! Render catalog definition facts through the Trino syntax tree.
 
-use novarocks_connector_types::{ConnectorTableDefinitionType, DdlPropertyValue};
 use novarocks_connector_api::connector::ConnectorTableMetadata;
+use novarocks_connector_types::{ConnectorTableDefinitionType, DdlPropertyValue};
 use novarocks_sql_parser::{
     SYNTHETIC,
     ast::{
@@ -194,8 +194,12 @@ mod tests {
     use super::build_iceberg_create_table_ddl;
     use arrow::datatypes::{DataType, Field, Schema};
     use bytes::Bytes;
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableDefinitionColumn, ConnectorTableDefinitionFacts, ConnectorTableDefinitionStructField, ConnectorTableDefinitionType, ConnectorTableHandle, ConnectorTableIdentity, ConnectorTablePlanningFacts};
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorTableMetadata};
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorTableDefinitionColumn, ConnectorTableDefinitionFacts,
+        ConnectorTableDefinitionStructField, ConnectorTableDefinitionType, ConnectorTableHandle,
+        ConnectorTableIdentity, ConnectorTablePlanningFacts,
+    };
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 

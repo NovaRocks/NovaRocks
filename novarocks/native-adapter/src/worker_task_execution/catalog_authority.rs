@@ -21,14 +21,17 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::{
+    ConnectorStorageResolver, CredentialLeaseDescriptor, ResolvedVendedS3Access,
+    StorageAccessRequest,
+};
+use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind};
 use novarocks_execution_types::failure::{
     FailureClass, FailureFact, FailureProjection, FailureReason, domain,
 };
 use novarocks_execution_types::{CatalogManagementMode, CodecOwnedContent, TaskFailureCategory};
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::catalog::ParticipationCatalogAssignment;
-use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorStorageResolver, CredentialLeaseDescriptor, ResolvedVendedS3Access, StorageAccessRequest};
 use novarocks_rpc_codec::domain::stored_message;
 use novarocks_worker::{DevMemoryCatalogDefinitions, HostRejection, StaticCatalogDefinitionError};
 
@@ -240,11 +243,11 @@ impl ConnectorStorageResolver for TaskCatalogStorageResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId};
     use novarocks_proto::catalog::{
         CatalogHandles, CatalogSet, ParticipationCatalogAssignment as WireAssignment,
         participation_catalog_assignment::Mode,
     };
-    use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId};
     use novarocks_rpc_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent};
     use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -16,11 +16,10 @@
 // under the License.
 
 use super::*;
-use crate::*;
-use novarocks_scalar_types::CompileControlError;
-use novarocks_connector_types::*;
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
+use novarocks_connector_types::*;
+use novarocks_scalar_types::CompileControlError;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, PureCompileControl, ValueLogicalType,
 };

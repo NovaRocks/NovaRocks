@@ -37,6 +37,14 @@ use crate::mv::domain::{
 use crate::query_execution::{
     internal_result_cpu::InternalResultCpu, maintenance::io_admission::MetadataIoAdmission,
 };
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
+    ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest,
+    ConnectorCatalogMutationRequest, ConnectorOperationControl, ConnectorRequestContext,
+    ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationOutcome,
+    MvStorageObservationPort, ProviderMetadataCpuPort,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_query::{
     api::{
         CatalogNamespacePropertyBinding, CatalogTablePropertyBinding, CommandContext, CommandError,
@@ -48,8 +56,6 @@ use novarocks_query::{
         StatementActionValue, StatementCommandCompletion,
     },
 };
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest, ConnectorOperationControl, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationOutcome, MvStorageObservationPort, ProviderMetadataCpuPort};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_workload_control::{ResultWindowAlias, WorkError};
 use std::{
     future::Future,
@@ -926,7 +932,11 @@ fn prepare_mutation_owned(
 mod tests {
     use super::*;
     use novarocks_connector_api::connector::*;
-    use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableIdentity, DdlPropertyChange, DdlPropertyValue, ProviderBindingEpoch};
+    use novarocks_connector_types::{
+        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey,
+        ConnectorProviderId, ConnectorTableIdentity, DdlPropertyChange, DdlPropertyValue,
+        ProviderBindingEpoch,
+    };
     use std::{
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
         task::Waker,
@@ -1005,7 +1015,7 @@ mod tests {
                         columns: Vec::new(),
                         comment: None,
                         properties: Vec::new(),
-                        policy: CreatePolicy::FailIfExists,
+                        policy: novarocks_connector_types::CreatePolicy::FailIfExists,
                     }
                 },
                 context: ConnectorRequestContext::try_new(

@@ -21,13 +21,13 @@ use super::construction::RowStage;
 mod metadata_provider;
 use super::source::{StatementSystemTableSource, SystemValueRef};
 use async_trait::async_trait;
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::ConnectorErrorKind;
 use novarocks_mv::freshness::mv_publication_freshness;
 use novarocks_query::system_tables::{
     SystemTableError, SystemTableProvider, SystemTableRegistry, SystemTableRequest,
     SystemTableSnapshot,
 };
-use novarocks_connector_types::ConnectorErrorKind;
-use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_sql::system_table::SystemTableBinding;
 use std::sync::Arc;
 

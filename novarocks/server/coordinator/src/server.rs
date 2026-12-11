@@ -33,14 +33,14 @@ use crate::capabilities as core_capabilities;
 use crate::workload_lifecycle::{
     CoordinatorServingSnapshotReader, LateBoundCoordinatorServingSnapshotReader,
 };
+use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
+use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_mv::service::MvKeyedProductService;
 use novarocks_native_adapter::CoordinatorRpcTransport;
 use novarocks_native_adapter::management_http::{ManagementWork, MetricsHttpServer};
 use novarocks_native_adapter::role_stop::RoleStop;
 use novarocks_query::cancellation::QueryCancellationReason;
 use novarocks_query::session::QuerySessionFactory;
-use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
-use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_state_store_runtime::{StateStoreHostInput, StateStoreProviderRegistry};
 
 use crate::{
@@ -1412,11 +1412,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
+    use novarocks_connector_api::connector::UnavailableMvStorageObservationPort;
     use novarocks_rpc_trust::{
         DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
-    use novarocks_connector_api::connector::UnavailableMvStorageObservationPort;
     use novarocks_workload_control::{WorkClass, WorkRequest};
 
     use super::{
@@ -1697,7 +1697,9 @@ mod tests {
     /// object store.
     struct EchoingControlRoleFactory;
 
-    impl novarocks_connector_api::connector::ConnectorControlRoleBindingFactory for EchoingControlRoleFactory {
+    impl novarocks_connector_api::connector::ConnectorControlRoleBindingFactory
+        for EchoingControlRoleFactory
+    {
         fn provider_id(&self) -> novarocks_connector_types::ConnectorProviderId {
             novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                 .expect("static provider ID")
@@ -1828,8 +1830,8 @@ mod tests {
                 "cp2-cutover",
             ))
             .expect("open coordinator query session");
-        let instance_id =
-            novarocks_connector_types::ConnectorInstanceId::parse("warehouse").expect("instance ID");
+        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse("warehouse")
+            .expect("instance ID");
 
         let result = session
             .execute_statement(
@@ -2116,6 +2118,9 @@ mod tests {
         use novarocks_catalog::{
             CatalogDesiredStateEntry, CatalogDesiredStateSnapshot, CatalogDesiredStateSourceMode,
         };
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+        };
         use novarocks_failure_types::connector_reason::CatalogDdlFailure;
         use novarocks_iceberg::{
             IcebergControlRoleBindingFactory, access_binding::IcebergReadBinding,
@@ -2124,7 +2129,6 @@ mod tests {
             testkit::rest_catalog::RestTestCatalog,
         };
         use novarocks_mv::{persistence::test_support::KeyedProjectionFixture, product::MvTarget};
-        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
         use novarocks_state_store::StateStoreProviderFactory;
         use novarocks_state_store_runtime::{
             StateStoreHostInput, StateStoreProviderRegistration, StateStoreProviderRegistry,

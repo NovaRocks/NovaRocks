@@ -46,7 +46,6 @@ use async_trait::async_trait;
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_cluster_types::ClusterRole;
 use novarocks_proto::novarocks;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
 use novarocks_query::api::{
     CatalogCommandConsumer, CommandContext, CommandError, CommandErrorKind, CommandFuture,
@@ -82,6 +81,7 @@ use novarocks_query::sql::session::{SessionExecutionSettings, SessionSqlState};
 use novarocks_query::sql::trino_admission::{TrinoSessionAction, UseAdmitError};
 use novarocks_query::sql::{PreparedMaintenanceCall, ProductCommandRouter, ProductSqlCommand};
 use novarocks_query::statement_kind::StatementKind;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_scalar_types::CompileControlError;
 use novarocks_sql_parser::ast;
 use novarocks_user_error::UserError;
@@ -459,8 +459,8 @@ impl StatisticsCommandConsumer for CoordinatorStatisticsCommandConsumer {
 pub(crate) const fn external_effect_from_lake(
     disposition: novarocks_connector_types::LakePublicationDisposition,
 ) -> novarocks_query::api::StatementExternalEffectDisposition {
-    use novarocks_query::api::StatementExternalEffectDisposition as E;
     use novarocks_connector_types::LakePublicationDisposition as D;
+    use novarocks_query::api::StatementExternalEffectDisposition as E;
     match disposition {
         D::KnownUncommitted => E::KnownUncommitted,
         D::CommitUnknown => E::CommitUnknown,
@@ -1950,8 +1950,10 @@ mod tests {
 
     #[test]
     fn compiled_dml_refusal_preserves_publication_terminal_at_the_client_boundary() {
+        use novarocks_connector_types::{
+            LakePublicationDisposition, LakePublicationFamily, LakePublicationTarget,
+        };
         use novarocks_failure_types::FailureProjection;
-        use novarocks_connector_types::{LakePublicationDisposition, LakePublicationFamily, LakePublicationId, LakePublicationTarget};
         let target =
             LakePublicationTarget::try_new("ice".into(), "db".into(), Some("orders".into()), None)
                 .unwrap();
@@ -2160,13 +2162,13 @@ mod tests {
     #[test]
     fn prepared_distributed_failure_route_keeps_selected_task_and_root_input() {
         use crate::query_execution::contract::DistributedQueryError;
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_execution_types::{SafeDetail, TaskFailurePhase, TaskIdentity};
         use novarocks_execution_types::{StageId, TaskId};
         use novarocks_failure_types::FailureProjection;
         use novarocks_query::execution_error::{
             ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
         };
-        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(91, 8), AttemptId::new(1).unwrap()).unwrap(),
@@ -2218,10 +2220,10 @@ mod tests {
     #[test]
     fn prepared_distributed_failure_route_uses_original_domain_and_control_projection() {
         use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
         use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
-        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
         let source = ConnectorError::new(ConnectorErrorKind::Unavailable, "private provider cause");
         let expected = source.failure_fact();
@@ -2269,8 +2271,11 @@ mod tests {
 
     #[test]
     fn caller_cancellation_keeps_publication_verdict_without_replacing_selected_input() {
+        use novarocks_connector_types::{
+            LakePublicationDisposition, LakePublicationFamily, LakePublicationMarkerHeader,
+            LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal,
+        };
         use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
-        use novarocks_connector_types::{LakePublicationDisposition, LakePublicationFamily, LakePublicationId, LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal};
 
         let control = CompileControlError::from_domain(LayoutResourceError::SourceModel);
         for reason in [
@@ -2340,11 +2345,13 @@ mod tests {
 
     #[test]
     fn selected_task_execution_survives_dml_publication_and_sql_descriptor() {
+        use novarocks_connector_types::{
+            ConnectorError, ConnectorErrorKind, LakePublicationFamily, LakePublicationTarget,
+        };
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_execution_types::{SafeDetail, TaskFailurePhase, identity::TaskIdentity};
         use novarocks_failure_types::FailureProjection;
         use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LakePublicationFamily, LakePublicationId, LakePublicationTarget};
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(91, 7), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
@@ -2432,11 +2439,11 @@ mod tests {
 
     #[test]
     fn original_control_failure_preserves_publication_verdict_and_is_not_cancellation() {
+        use novarocks_connector_types::{LakePublicationFamily, LakePublicationTarget};
         use novarocks_failure_types::FailureProjection;
         use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
-        use novarocks_connector_types::{LakePublicationFamily, LakePublicationId, LakePublicationTarget};
         let target = LakePublicationTarget::try_new(
             "catalog".into(),
             "namespace".into(),

@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use novarocks_connector_api::connector::ConnectorControlRegistry;
 
-use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_connector_api::connector::MvStorageObservationPort;
+use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 
 #[derive(Clone)]
 pub struct IcebergRefCommandExecutor {

@@ -23,8 +23,8 @@ use crate::exec::{
     operators::hashjoin::{build_fixture_work as work, captured_graph},
     pipeline::operator::{ConstructionFailure, InputConstructionOwner},
 };
-use novarocks_scalar_types::CompileControlError;
 use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use novarocks_scalar_types::CompileControlError;
 use std::{
     alloc::Layout,
     num::{NonZeroU32, NonZeroU64},

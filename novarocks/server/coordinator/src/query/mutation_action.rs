@@ -33,6 +33,10 @@ use crate::query_execution::{
     maintenance::io_admission::MetadataIoAdmission,
     write_session::{ConnectorWriteSession, WriteBeginReceiving},
 };
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorMetadataCleanupResponsibility, ConnectorRequestContext,
+};
+use novarocks_connector_types::ConnectorWriteOperationId;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::StatementBackendHealthFailure,
@@ -41,8 +45,6 @@ use novarocks_query::{
         StatementActionValue,
     },
 };
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorMetadataCleanupResponsibility, ConnectorRequestContext};
-use novarocks_connector_types::ConnectorWriteOperationId;
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::task::{Context, Poll};
 

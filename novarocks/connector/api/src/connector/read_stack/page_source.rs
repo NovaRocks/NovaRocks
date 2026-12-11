@@ -184,8 +184,6 @@ impl SourcePage {
         Ok(())
     }
 
-
-
     /// Bytes currently held by the page's channels.
     pub fn retained_size_in_bytes(&self) -> u64 {
         self.channels
@@ -420,6 +418,4 @@ mod tests {
         assert_eq!(page.channel_count(), 1);
         assert!(page.truncate_channels(2).is_err());
     }
-
-
 }

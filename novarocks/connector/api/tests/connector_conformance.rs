@@ -18,9 +18,34 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use novarocks_connector_api::connector::{ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorDataMutation, ConnectorDataMutationExecuteRequest, ConnectorDataMutationPlan, ConnectorDataMutationPlanningRequest, ConnectorDataMutationReceipt, ConnectorDataMutationReconcileRequest, ConnectorExecutionDistribution, ConnectorListTablesRequest, ConnectorListViewsRequest, ConnectorMetadata, ConnectorNamespaceRequest, ConnectorReadNamedReference, ConnectorReadReferenceFacts, ConnectorReadReferenceKind, ConnectorReadSnapshotLogEntry, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningMetrics, ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult, ConnectorStatistics, ConnectorTableMetadata, ConnectorTableRequest, ConnectorViewMetadata, ConnectorViewRequest, ExternalMutationOutcome, StatisticsReadRequest};
-use novarocks_connector_types::{ConnectorObjectKind, ConnectorViewIdentity, ConnectorViewMetadataValue, StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorProviderBinding, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorScalarType, ConnectorScalarValue, ConnectorScanHandle, ConnectorStaticComparisonOp, ConnectorStaticPredicate, ConnectorStaticPredicateColumn, ConnectorStaticPredicateId, ConnectorStaticPredicateKind, ConnectorTableHandle, ConnectorTableIdentity, ProviderBindingEpoch, normalize_predicate_dispositions, validate_static_predicates};
+use novarocks_connector_api::connector::{
+    ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorDataMutation,
+    ConnectorDataMutationExecuteRequest, ConnectorDataMutationPlan,
+    ConnectorDataMutationPlanningRequest, ConnectorDataMutationReceipt,
+    ConnectorDataMutationReconcileRequest, ConnectorExecutionDistribution,
+    ConnectorListTablesRequest, ConnectorListViewsRequest, ConnectorMetadata,
+    ConnectorNamespaceRequest, ConnectorReadNamedReference, ConnectorReadReferenceFacts,
+    ConnectorReadReferenceKind, ConnectorReadSnapshotLogEntry, ConnectorScan,
+    ConnectorScanPlanning, ConnectorSplitPlanningMetrics, ConnectorSplitPlanningRequest,
+    ConnectorSplitPlanningResult, ConnectorStatistics, ConnectorTableMetadata,
+    ConnectorTableRequest, ConnectorViewMetadata, ConnectorViewRequest, ExternalMutationOutcome,
+    StatisticsReadRequest,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorProviderBinding,
+    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorScalarType, ConnectorScalarValue,
+    ConnectorScanHandle, ConnectorStaticComparisonOp, ConnectorStaticPredicate,
+    ConnectorStaticPredicateColumn, ConnectorStaticPredicateId, ConnectorStaticPredicateKind,
+    ConnectorTableHandle, ConnectorTableIdentity, ProviderBindingEpoch,
+    normalize_predicate_dispositions, validate_static_predicates,
+};
+use novarocks_connector_types::{
+    ConnectorObjectKind, ConnectorViewIdentity, ConnectorViewMetadataValue,
+    StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision,
+    StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
+    StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
+};
 
 struct OwnerPlanning {
     instance_id: ConnectorInstanceId,
@@ -58,7 +83,9 @@ impl ConnectorExecutionDistribution for OwnerDistribution {
         &self,
         _: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<ConnectorProviderBinding, ConnectorError> {
-        ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), 
+        ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                .expect("valid static provider identity"),
             self.descriptor.instance_id.as_str(),
             self.incarnation.to_bytes(),
             "owner-fixture",
@@ -105,7 +132,9 @@ impl ConnectorMetadata for OwnerMetadata {
     fn load_table(
         &self,
         _request: ConnectorTableRequest,
-        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,

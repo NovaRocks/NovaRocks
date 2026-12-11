@@ -22,12 +22,12 @@ use std::time::{Duration, Instant};
 
 use arrow::array::{Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
+use novarocks_connector_api::connector::read_stack::SplitWeight;
+use novarocks_connector_types::TupleDomain;
 use novarocks_fs::{
     FileCancellation, FileIoRuntime, FileIoSpawner, FsAccessResolver, TokioFileIoRuntime,
     TokioFileIoSpawner,
 };
-use novarocks_connector_api::connector::read_stack::SplitWeight;
-use novarocks_connector_types::TupleDomain;
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 

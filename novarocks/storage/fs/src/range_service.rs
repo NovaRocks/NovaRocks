@@ -32,8 +32,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use bytes::{Bytes, BytesMut};
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorWorkDelivery, ConnectorWorkObservation,
+};
 use novarocks_connector_types::ConnectorRangeScope;
-use novarocks_connector_api::connector::read_stack::{ConnectorWorkDelivery, ConnectorWorkObservation};
 use tokio::sync::{Notify, oneshot};
 
 use crate::{

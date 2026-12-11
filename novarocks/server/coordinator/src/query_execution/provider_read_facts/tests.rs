@@ -16,8 +16,8 @@
 // under the License.
 
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_physical_plan::{ProviderReadOccurrenceId, ValueType};
 use novarocks_connector_types::TupleDomain;
+use novarocks_physical_plan::{ProviderReadOccurrenceId, ValueType};
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::fixtures;
 

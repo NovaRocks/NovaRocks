@@ -15,8 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorWriteRecipeDraft, PureProviderCompileError};
-use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorWriteRecipeDraft, PureProviderCompileError,
+};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+};
 use std::{error::Error, fmt};
 
 /// The caller selects the exact installed pure definition. This interface
@@ -122,14 +126,14 @@ fn invalid(message: impl Into<String>) -> ConnectorError {
 }
 #[cfg(test)]
 mod tests {
-    use novarocks_connector_types::*;
     use super::*;
+    use arrow_schema::{DataType, Field};
+    use novarocks_connector_types::*;
     use novarocks_connector_types::{
         CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
         ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldBinding,
         ConnectorWriteFieldToken,
     };
-    use arrow_schema::{DataType, Field};
 
     fn draft(input: ConnectorWriteInputShape) -> ConnectorWriteRecipeDraft {
         let instance = ConnectorInstanceId::try_from_canonical("lake").unwrap();
@@ -530,4 +534,3 @@ mod tests {
         }
     }
 }
-

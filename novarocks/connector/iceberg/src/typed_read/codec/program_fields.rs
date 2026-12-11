@@ -32,14 +32,16 @@ use crate::typed_read::{
     IcebergSystemTableType, IcebergTableHandle, TableChangesColumnRole, change_op_column_handle,
 };
 use arrow::datatypes::{DataType, Field, FieldRef, TimeUnit};
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadPublicSchema, ConnectorTableHandle, SchemaTableName,
+};
+use novarocks_connector_types::{
+    ConnectorCodecError, ConnectorCodecErrorKind, ConnectorError, ConnectorFieldPath,
+};
 use novarocks_connector_types::{ConnectorReadPublicFacts, PureProviderCompileError};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, ValueLogicalType,
 };
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadPublicSchema, ConnectorTableHandle, SchemaTableName,
-};
-use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind, ConnectorError, ConnectorFieldPath};
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -821,13 +823,15 @@ mod tests {
         IcebergSystemTableReference, IcebergSystemTableReferenceParams, IcebergSystemTableType,
         IcebergTableHandleParams,
     };
+    use novarocks_connector_api::connector::read_stack::{
+        ConnectorReadSchemaCreation, SchemaTableName,
+    };
+    use novarocks_connector_types::TupleDomain;
     use novarocks_connector_types::{
         ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadInputVersion,
         ConnectorReadProperties, ConnectorReadStaticFacts,
     };
     use novarocks_scalar_types::{CompilePhase, PureCompileControl};
-    use novarocks_connector_api::connector::read_stack::{ConnectorReadSchemaCreation, SchemaTableName};
-    use novarocks_connector_types::TupleDomain;
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -1334,8 +1338,8 @@ mod tests {
                 ValueLogicalType::Physical,
             ],
         );
-        use novarocks_scalar_types::ValueTypeStorageLifetime;
         use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
+        use novarocks_scalar_types::ValueTypeStorageLifetime;
         let storage = ValueTypeStorageLifetime::pure();
         let mut request = |_| Ok(());
         let mut observe = |_| Ok(());
@@ -1489,11 +1493,12 @@ mod tests {
         let mut request = |_| Ok(());
         let mut observe = |_| Ok(());
         let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            storage.clone(),
-            &mut request,
-            &mut observe,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                storage.clone(),
+                &mut request,
+                &mut observe,
+            );
         let mut publish = |relation: &IcebergRuntimeRelation, column: &IcebergColumnHandle| {
             public_read_schema(relation, &[column], &mut creation)
         };
@@ -2093,8 +2098,10 @@ mod tests {
 
     #[test]
     fn opaque_source_keeps_exact_resource_fact_and_original_source_before_late_control() {
+        use novarocks_connector_types::{
+            ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorErrorKind,
+        };
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        use novarocks_connector_types::{ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorErrorKind};
         use std::error::Error;
         let mut ledger =
             ConnectorDecodeLedger::new(ConnectorDecodeLimits::try_new(8, 8, 8, 8, 8).unwrap());

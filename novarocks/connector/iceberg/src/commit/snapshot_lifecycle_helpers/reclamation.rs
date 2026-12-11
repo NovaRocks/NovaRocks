@@ -42,8 +42,8 @@ use crate::iceberg::spec::{
     Snapshot, TableMetadata,
 };
 use crate::metadata_context::IcebergMetadataContext;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 const MARKER: &str = "novarocks.connector.maintenance.v2";
 

@@ -466,9 +466,18 @@ mod unified_tests {
     use arrow::datatypes::DataType;
     use bytes::Bytes;
     use novarocks_catalog_types::schema::ColumnDef;
-    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorExecutionDistribution, ConnectorMetadata, ConnectorRequestContext, ConnectorScan, ConnectorScanPlanning, ConnectorStatistics, ConnectorTableMetadata, ConnectorTableRequest, StatisticsReadRequest, StatisticsReader};
+    use novarocks_connector_api::connector::{
+        ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorExecutionDistribution,
+        ConnectorMetadata, ConnectorRequestContext, ConnectorScan, ConnectorScanPlanning,
+        ConnectorStatistics, ConnectorTableMetadata, ConnectorTableRequest, StatisticsReadRequest,
+        StatisticsReader,
+    };
+    use novarocks_connector_types::{
+        ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle,
+        ProviderBindingEpoch,
+    };
     use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidence, StatisticsMetric};
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch};
 
     use super::*;
 
@@ -544,7 +553,8 @@ mod unified_tests {
         fn list_tables(
             &self,
             _request: novarocks_connector_api::connector::ConnectorListTablesRequest,
-        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError> {
+        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError>
+        {
             Err(Self::unsupported())
         }
 

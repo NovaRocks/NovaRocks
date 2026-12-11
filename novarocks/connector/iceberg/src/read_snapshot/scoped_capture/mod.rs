@@ -17,8 +17,8 @@
 
 //! Prospective request-layout receipts for the actual scoped capture pipeline.
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::{ConnectorOriginalResultScope, ConnectorScopedBeginCause};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 #[derive(Debug)]
 pub(crate) enum ReadFailure {
     Semantic(String),

@@ -27,6 +27,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use novarocks_connector_api::connector::{CredentialLeaseDescriptor, DevMemoryCatalogDefinition};
+use novarocks_connector_types::CatalogHandle;
 use novarocks_execution::task_execution::domain::{
     CodecOwnedContent, CredentialDomainId, CredentialEpoch,
 };
@@ -35,15 +37,13 @@ use novarocks_execution::task_execution::operation::CredentialUpdate;
 use novarocks_execution_types::CatalogManagementMode;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::catalog::ParticipationCatalogAssignment;
-use novarocks_connector_types::CatalogHandle;
-use novarocks_connector_api::connector::{CredentialLeaseDescriptor, DevMemoryCatalogDefinition};
 
 use novarocks_cluster_types::WorkerProcessId;
 #[cfg(test)]
 use novarocks_proto::catalog::CatalogSet;
 use novarocks_proto::novarocks::{QueryOptions, RuntimeFilterContribution};
-use novarocks_rpc_codec::lifecycle::encode_credential_lease_descriptor;
 use novarocks_rpc_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent, WireCredential};
+use novarocks_rpc_codec::lifecycle::encode_credential_lease_descriptor;
 use novarocks_rpc_codec::operation::{
     ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
 };
@@ -685,9 +685,12 @@ mod tests {
 
     #[test]
     fn managed_establish_announces_only_its_catalogs_and_descriptor_owners() {
-        use novarocks_proto::catalog::{self, participation_catalog_assignment::Mode};
-        use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId, StorageAccessDomainId, StorageCredentialScopePrefix};
         use novarocks_connector_api::connector::{CredentialLeaseId, CredentialLeaseProvider};
+        use novarocks_connector_types::{
+            CatalogVersion, ConnectorInstanceId, StorageAccessDomainId,
+            StorageCredentialScopePrefix,
+        };
+        use novarocks_proto::catalog::{self, participation_catalog_assignment::Mode};
         use novarocks_rpc_codec::domain::{stored_credential, stored_message};
 
         let handle = |name| {

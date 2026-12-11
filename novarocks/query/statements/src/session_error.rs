@@ -777,8 +777,11 @@ mod publication_message_tests {
         api::{QueryExecutionError, QueryExecutionErrorKind},
         execution_error::{ExecutionFailureInput, ExecutionFailureSite},
     };
+    use novarocks_connector_types::{
+        ConnectorError, ConnectorErrorKind, LakePublicationFamily, LakePublicationMarkerHeader,
+        LakePublicationNextAction, LakePublicationStatementTag, LakePublicationTarget,
+    };
     use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LakePublicationFamily, LakePublicationId, LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationStatementTag, LakePublicationTarget};
 
     #[test]
     fn declared_match_message_keeps_publication_and_effect_only_in_sidecars() {
@@ -972,8 +975,10 @@ mod publication_message_tests {
 
     #[test]
     fn stage_noncommit_wire_message_keeps_source_descriptor_and_negative_fact() {
+        use novarocks_connector_api::connector::{
+            ConnectorMutationFailure, ConnectorMutationFailureKind,
+        };
         use novarocks_failure_types::SharedFailureCause;
-        use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
         for kind in [
             ConnectorMutationFailureKind::Unavailable,
             ConnectorMutationFailureKind::PermissionDenied,

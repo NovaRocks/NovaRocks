@@ -31,8 +31,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use novarocks_connector_api::connector::{
+    ConnectorVendedS3CredentialLeaseRefresher, CredentialRoutingContext,
+    VendedS3CredentialLeaseRefresh, VendedS3CredentialRefreshCallPolicy,
+};
 use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorVendedS3CredentialLeaseRefresher, CredentialRoutingContext, VendedS3CredentialLeaseRefresh, VendedS3CredentialRefreshCallPolicy};
 
 use crate::access_binding::IcebergRestAuthMaterial;
 use crate::catalog_config::{
@@ -171,7 +174,8 @@ impl ExecutionNodeAcquisitionPath {
         })?;
         match announced {
             novarocks_connector_api::connector::CredentialRenewalPath::CredentialsEndpoint {
-                table, ..
+                table,
+                ..
             } => Ok(Self::CredentialsEndpoint {
                 routing,
                 table: table.clone(),

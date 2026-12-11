@@ -21,12 +21,15 @@ use crate::query_execution::{
     completion_facts::{CompletionFactOwners, CoordinatorCompletionCustody, StatementFactScope},
     provider_read_facts::FrozenProviderRead,
 };
+use novarocks_connector_api::connector::{
+    ConnectorRequestContext, RewriteCpuInput, RewriteCpuPort, RewritePlanCpuSource,
+    SharedConnectorDistributedRewrite,
+};
+use novarocks_connector_types::{ConnectorInstanceDescriptor, ProviderBindingEpoch};
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
     preparation::{FinalPlanRuntimeAccess, ReadAccessSink},
 };
-use novarocks_connector_types::{ConnectorInstanceDescriptor, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorRequestContext, RewriteCpuInput, RewriteCpuPort, RewritePlanCpuSource, SharedConnectorDistributedRewrite};
 use std::sync::Mutex;
 
 type Access = FinalPlanRuntimeAccess<FrozenProviderRead>;
@@ -223,7 +226,9 @@ impl RewriteCohortCpuOriginal {
     }
     pub(crate) fn take_receipt_in(
         &self,
-        receiving: &mut Option<novarocks_connector_api::connector::ConnectorDistributedRewriteReceipt>,
+        receiving: &mut Option<
+            novarocks_connector_api::connector::ConnectorDistributedRewriteReceipt,
+        >,
     ) -> CompileResult<()> {
         if receiving.is_some() {
             return Err("Rewrite receipt receiver is occupied".into());

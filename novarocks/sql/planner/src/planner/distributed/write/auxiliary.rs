@@ -29,7 +29,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use arrow::datatypes::{DataType, Schema};
 use novarocks_connector_api::connector::StatisticsRequiredAggregation;
-use novarocks_connector_api::connector::write_stack::{ROOT_WRITE_RESULT_BODY_INDEX, ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX, ROOT_WRITE_RESULT_PROPERTIES_INDEX, ROOT_WRITE_RESULT_TARGET_INDEX, RootWriteResultSchema, WRITE_RELATION_TARGET_INDEX, WriterAuxiliaryChannel, WriterMultiplexSchema, root_write_result_column_id, write_relation_column_id};
+use novarocks_connector_api::connector::write_stack::{
+    ROOT_WRITE_RESULT_BODY_INDEX, ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX,
+    ROOT_WRITE_RESULT_PROPERTIES_INDEX, ROOT_WRITE_RESULT_TARGET_INDEX, RootWriteResultSchema,
+    WRITE_RELATION_TARGET_INDEX, WriterAuxiliaryChannel, WriterMultiplexSchema,
+    root_write_result_column_id, write_relation_column_id,
+};
 use novarocks_connector_types::WriteTargetOrdinal;
 
 use crate::analysis::{ExprKind, LiteralValue, TypedExpr, UnpivotConstant};
@@ -526,7 +531,8 @@ fn first_free_internal_slot(targets: &[WriterStatisticsTargetInput<'_>]) -> Resu
         .into_iter()
         .max()
         .unwrap_or(0);
-    let first_reserved = novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_FIRST_COLUMN_ID;
+    let first_reserved =
+        novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_FIRST_COLUMN_ID;
     if maximum >= first_reserved {
         return Err(
             "write input slot collides with the reserved write relation ranges".to_string(),
@@ -543,7 +549,8 @@ fn target_input_slot_id(ordinal: usize) -> Result<u32, String> {
         .checked_add(1)
         .and_then(|slot| u32::try_from(slot).ok())
         .filter(|slot| {
-            *slot < novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_FIRST_COLUMN_ID
+            *slot
+                < novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_FIRST_COLUMN_ID
         })
         .ok_or_else(|| "write aggregate target input slot ID overflowed".to_string())
 }
@@ -639,11 +646,13 @@ fn validate_plan(
 mod tests {
     use super::*;
     use crate::compiler::build_builtin_engine_function_catalog;
+    use novarocks_connector_api::connector::{
+        StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+    };
+    use novarocks_connector_types::StatisticsScanColumn;
     use novarocks_functions::{
         AggregateOverloadMetadata, EngineFunctionCatalog, FunctionVisibility,
     };
-    use novarocks_connector_types::{StatisticsScanColumn};
-    use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 
     fn binary_catalog() -> EngineFunctionCatalog {
         let overload = AggregateOverloadMetadata::try_new(

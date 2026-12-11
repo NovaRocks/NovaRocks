@@ -21,11 +21,18 @@ use crate::connector::mutation::{
     present_drop_namespace_result, reconcile_catalog_mutation_once_async_in,
     schema_not_empty_message,
 };
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
+    ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession, ConnectorControlPlanningPin,
+    ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorNamespaceRequest,
+    ConnectorOperationControl, ConnectorRequestContext, ProviderMetadataCpuPort,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorNamespaceIdentity,
+};
+use novarocks_connector_types::{ConnectorNamespaceOccupancy, DropPolicy};
 use novarocks_failure_types::{SharedFailureCause, connector_reason::CatalogDdlFailure};
 use novarocks_query::api::{CommandError, CommandErrorKind};
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorNamespaceRequest, ConnectorOperationControl, ConnectorRequestContext, ProviderMetadataCpuPort};
-use novarocks_connector_types::{ConnectorNamespaceOccupancy, DropPolicy};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorNamespaceIdentity};
 use std::sync::{Arc, Mutex};
 
 pub(super) fn original_request(

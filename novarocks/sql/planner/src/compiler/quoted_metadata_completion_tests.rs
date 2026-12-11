@@ -26,8 +26,8 @@ use crate::compiler::{CatalogQualification, SqlCompileControl};
 use crate::planner::table::{SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef};
 use arrow::datatypes::DataType;
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_scalar_types::FunctionValueType;
 use novarocks_connector_types::{ConnectorProviderBinding, ConnectorProviderId};
+use novarocks_scalar_types::FunctionValueType;
 use std::sync::Arc;
 
 fn query(sql: &str) -> ast::Query {

@@ -24,11 +24,14 @@ pub(crate) mod validation;
 use std::collections::{BTreeMap, LinkedList};
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
 use novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact;
-use novarocks_connector_api::connector::write_stack::{ConnectorCommitFragment, ConnectorWriteProductionProof, ConnectorWriteQueryIdentity, validate_query_target_ordinals, validate_write_fragment_targets};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorCommitFragment, ConnectorWriteProductionProof, ConnectorWriteQueryIdentity,
+    validate_query_target_ordinals, validate_write_fragment_targets,
+};
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
-use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
 
 use crate::commit::conflict_scope::{
     ConflictScope, IcebergRewrittenTargetFact, RewrittenTargetBinding, WrittenPartitionCollector,

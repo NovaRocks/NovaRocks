@@ -21,8 +21,12 @@ mod location;
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog_control::IcebergCatalogControlState;
 use crate::resources::IcebergMetadataResources;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
 use novarocks_connector_types::CreatePolicy;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorMutationOperationId,
+    ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId,
+    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+};
 
 fn context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
@@ -385,8 +389,8 @@ fn document_managed_target_cannot_publish_without_application_documents() {
 #[test]
 fn stateless_mv_output_declaration_preserves_nested_required_fields() {
     use arrow::datatypes::{DataType, Field};
-    use novarocks_scalar_types::FunctionValueType;
     use novarocks_connector_types::{ConnectorDataType, ConnectorStructField};
+    use novarocks_scalar_types::FunctionValueType;
 
     use crate::catalog_control::type_mapping::{
         schema_fields, schema_fields_with_output_declarations,
@@ -481,8 +485,8 @@ fn stateless_mv_output_declaration_preserves_nested_required_fields() {
 fn aggregate_state_exact_binary_width_is_private_to_its_staged_schema() {
     use crate::iceberg::spec::{PrimitiveType, Type};
     use arrow::datatypes::{DataType, Field};
-    use novarocks_scalar_types::FunctionValueType;
     use novarocks_connector_types::ConnectorDataType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let columns = [
         ConnectorColumnDefinition {
@@ -1085,7 +1089,9 @@ fn an_undeclared_routing_header_refuses_a_vended_ctas_before_staging() {
 fn ordinary_ctas_lease(
     adapter: &IcebergStagedCreateAdapter,
 ) -> novarocks_connector_api::connector::ConnectorStagedCreateSession {
-    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin};
+    use novarocks_connector_api::connector::{
+        ConnectorControlBinding, ConnectorControlPlanningPin,
+    };
 
     let descriptor = adapter.descriptor.clone();
     let incarnation = adapter.owner().incarnation;
@@ -1312,9 +1318,15 @@ fn ordinary_typed_ctas_preserves_pre_source_and_bound_schema_failures() {
 #[test]
 fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partition() {
     use crate::rest_protocol::test_server::{Script, TestServer};
-    use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, DdlPropertyValue, InvalidTableProperty};
-    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorDocumentStorageBinding};
+    use novarocks_connector_api::connector::{
+        ConnectorControlBinding, ConnectorControlPlanningPin,
+        ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
+        ConnectorDocumentStorageBinding,
+    };
     use novarocks_connector_types::ConnectorDataType;
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogProperties, CatalogVersion, DdlPropertyValue, InvalidTableProperty,
+    };
 
     let server = TestServer::start(Script::new());
     let (executor, adapter) = stage_http_adapter(&server);
@@ -1738,11 +1750,13 @@ fn binding_rejects_missing_changed_or_foreign_seal_before_catalog_and_preserves_
         data_branch_plan, paid_fragments, sample_partition, write_query_identity,
     };
     use crate::rest_protocol::test_server::{Script, TestServer};
-    use novarocks_connector_api::connector::write_stack::{ConnectorWriteControl, ConnectorWriteFinishRequest};
-    use novarocks_connector_types::WriteTargetOrdinal;
+    use novarocks_connector_api::connector::write_stack::{
+        ConnectorWriteControl, ConnectorWriteFinishRequest,
+    };
     use novarocks_connector_api::connector::{
         ConnectorWriteAdmissionPurpose, ConnectorWriteReceipt, ExternalMutationOutcome,
     };
+    use novarocks_connector_types::WriteTargetOrdinal;
     for case in [
         "missing",
         "wire",

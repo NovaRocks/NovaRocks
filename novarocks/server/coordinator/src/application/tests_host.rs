@@ -156,8 +156,9 @@ impl ViewEngine for SessionViewEngine {
 }
 
 fn view_context() -> ViewRequestContext<'static> {
-    static CONTEXT: std::sync::OnceLock<novarocks_connector_api::connector::ConnectorRequestContext> =
-        std::sync::OnceLock::new();
+    static CONTEXT: std::sync::OnceLock<
+        novarocks_connector_api::connector::ConnectorRequestContext,
+    > = std::sync::OnceLock::new();
     let connector_context = CONTEXT.get_or_init(|| {
         novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + Duration::from_secs(300),

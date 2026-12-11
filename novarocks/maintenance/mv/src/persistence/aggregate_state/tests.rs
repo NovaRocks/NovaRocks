@@ -4,9 +4,15 @@
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
 use arrow_schema::{DataType, Field};
+use novarocks_connector_api::connector::{
+    FullKeyedDocumentView, FullObservationToken, KeyedDocumentRoot, KeyedSnapshotObservation,
+    SnapshotFileTotals, aggregate_state_table_name,
+};
 use novarocks_connector_types::ConnectorCommittedVersion;
-use novarocks_connector_api::connector::{FullKeyedDocumentView, FullObservationToken, KeyedDocumentRoot, KeyedSnapshotObservation, SnapshotFileTotals, aggregate_state_table_name};
-use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorProviderId, IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode};
+use novarocks_connector_types::{
+    ConnectorExactSemanticRevision, ConnectorProviderId, IcebergSourcePrimitive, IcebergSourceType,
+    IcebergSourceTypeNode,
+};
 use std::sync::Arc;
 
 use super::*;

@@ -18,8 +18,8 @@
 //! Catalog-granted publication stages. Statement stop controls preparation;
 //! a possible external effect is observed with its own finite budget.
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::time::{Duration, Instant};
 
 pub const EVIDENCE_TIMEOUT: &str = "novarocks.publication.evidence-timeout-ms";

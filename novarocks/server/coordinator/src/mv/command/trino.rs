@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationSession, ConnectorControlPlanningPin,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorProviderBindingKey};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_mv::engine_properties::{
     MvEnginePropertyError, MvEnginePropertyErrorKind, engine_property_declarations,
@@ -19,8 +23,6 @@ use novarocks_query::{
     },
 };
 use novarocks_scalar_types::PureCompileControl;
-use novarocks_connector_api::connector::{ConnectorCatalogMutationSession, ConnectorControlPlanningPin};
-use novarocks_connector_types::{ConnectorError, ConnectorProviderBindingKey};
 use novarocks_sql_parser::ast::{ObjectName, StatementProperty, TrinoCreateMaterializedView};
 
 use crate::mv::domain::application::MvCreateStorage;

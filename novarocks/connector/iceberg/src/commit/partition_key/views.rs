@@ -24,8 +24,8 @@ use arrow::array::{Array, ArrayRef, StructArray, UInt64Array, new_null_array};
 use arrow::compute::take_record_batch;
 use arrow::datatypes::{DataType, Field, FieldRef, Fields, Schema as ArrowSchema};
 use arrow::record_batch::{RecordBatch, RecordBatchOptions};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::ConnectorExecutionResources;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_value_arrays::{
     ByteLayout, ValueError,
     build::{ValueBuilder, WriteFailure},

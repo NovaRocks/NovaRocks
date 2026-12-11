@@ -23,8 +23,11 @@
 
 use std::time::Instant;
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBinding, ProviderBindingEpoch};
 use novarocks_connector_api::connector::{ConnectorExecutionDistribution, ConnectorRequestContext};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBinding,
+    ProviderBindingEpoch,
+};
 
 const DEFAULT_ACCESS_BINDING: &str = "default";
 
@@ -79,7 +82,9 @@ impl ConnectorExecutionDistribution for IcebergInstanceDistribution {
                 "connector request deadline elapsed",
             ));
         }
-        ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), 
+        ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                .expect("valid static provider identity"),
             self.descriptor.instance_id.as_str(),
             self.incarnation.to_bytes(),
             DEFAULT_ACCESS_BINDING,
@@ -114,7 +119,10 @@ pub(crate) fn prepare_iceberg_execution_binding(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorProviderId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    };
 
     use super::*;
 
@@ -147,8 +155,14 @@ mod tests {
 
     #[test]
     fn prepare_rejects_another_provider_without_local_resources() {
-        let binding = ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("starrocks").expect("valid static provider identity"), "catalog", [7; 16], "local")
-            .expect("valid StarRocks provider binding");
+        let binding = ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("starrocks")
+                .expect("valid static provider identity"),
+            "catalog",
+            [7; 16],
+            "local",
+        )
+        .expect("valid StarRocks provider binding");
 
         let error = prepare_iceberg_execution_binding(&binding)
             .expect_err("another provider must not prepare as Iceberg");

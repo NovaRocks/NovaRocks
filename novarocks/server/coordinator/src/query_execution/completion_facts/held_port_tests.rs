@@ -20,9 +20,9 @@ use novarocks_catalog::{
     CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind, CatalogCreateCommand,
     CatalogDropCommand, CatalogRuntimeObservation,
 };
-use novarocks_mv::state_store_repository::StateStoreMvRepository;
-use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_connector_api::connector::ConnectorStopOwner;
+use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_mv::state_store_repository::StateStoreMvRepository;
 use novarocks_sql::compiler::CatalogLookupTarget;
 use novarocks_state_store::{
     AttemptSupervisor, Direction, Key, KeyRange, RangePage, RangeRequest, ReadTransaction,

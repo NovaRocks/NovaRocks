@@ -17,7 +17,10 @@
 
 use super::*;
 use novarocks_connector_api::connector::*;
-use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ConnectorTableIdentity, ProviderBindingEpoch};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderId, ConnectorTableIdentity, DropPolicy, ProviderBindingEpoch,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Waker;
 

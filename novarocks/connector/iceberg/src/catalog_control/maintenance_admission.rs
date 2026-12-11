@@ -17,7 +17,9 @@
 
 //! Validation shared by the two explicit retention procedures.
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMaintenanceRetention};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorMaintenanceRetention,
+};
 
 use crate::catalog_config::{
     EXPIRE_SNAPSHOTS_MIN_RETENTION, EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,

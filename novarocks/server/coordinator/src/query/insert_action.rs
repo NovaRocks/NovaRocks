@@ -31,8 +31,8 @@ use crate::query_execution::{
     maintenance::io_admission::MetadataIoAdmission,
     write_session::WriteBeginReceiving,
 };
-use novarocks_query::session_control::GovernedStatementAction;
 use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_query::session_control::GovernedStatementAction;
 
 struct InsertFamily;
 
@@ -47,8 +47,8 @@ impl WriteStatementFamily for InsertFamily {
     async fn prepare(
         input: Arc<PreparationInput>,
     ) -> Result<Arc<PreparedIcebergWrite>, crate::dml::error::DmlExecutionError> {
-        use novarocks_connector_types::ConnectorTableIdentity;
         use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution};
+        use novarocks_connector_types::ConnectorTableIdentity;
         let context =
             crate::connector::context_for_planning_pin(&input.planning_pin, input.context.clone())?;
         let table = crate::connector::schema_creation::load_coordinator_table_async(
@@ -116,9 +116,12 @@ pub(crate) async fn describe(
     novarocks_query::session_error::QueryServiceError,
 > {
     use crate::query_execution::dml::insert::PreparedInsertDescription;
-    use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
+    use novarocks_connector_api::connector::{
+        ConnectorTableRequest, ConnectorTableResolution, ConnectorWriteInputRequest,
+        ConnectorWriteIntent,
+    };
     use novarocks_connector_types::ConnectorTableIdentity;
-    use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution, ConnectorWriteInputRequest, ConnectorWriteIntent};
+    use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
     use novarocks_sql::analyze_error::AnalyzeError;
     use novarocks_sql::compiler::{SqlWriteAssignmentSite, SqlWriteAssignments};
 

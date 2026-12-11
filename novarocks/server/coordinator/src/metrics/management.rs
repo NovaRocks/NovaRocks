@@ -257,15 +257,17 @@ async fn catalog_activity_snapshot(
             };
             let mut phases = novarocks_connector_api::connector::CatalogActivityPhase::ALL
                 .into_iter()
-                .map(|phase| novarocks_connector_api::connector::CatalogPhaseActivity {
-                    phase,
-                    inflight: 0,
-                    started: 0,
-                    exited: 0,
-                    elapsed_count: 0,
-                    elapsed_sum_ns: 0,
-                    elapsed_max_ns: 0,
-                })
+                .map(
+                    |phase| novarocks_connector_api::connector::CatalogPhaseActivity {
+                        phase,
+                        inflight: 0,
+                        started: 0,
+                        exited: 0,
+                        elapsed_count: 0,
+                        elapsed_sum_ns: 0,
+                        elapsed_max_ns: 0,
+                    },
+                )
                 .collect::<Vec<_>>();
             let mut unsupported_catalogs = 0;
             // Provider snapshots run after the Catalog Application owner lock is released.
@@ -975,7 +977,10 @@ mod tests {
     #[tokio::test]
     async fn catalog_activity_management_distinguishes_blocked_scopes_and_unsupported_observation()
     {
-        use novarocks_connector_api::connector::{CatalogActivityEvents, CatalogActivityPhase as P, CatalogActivitySnapshot, CatalogActivitySource, CatalogPhaseActivity, CatalogScopeIdentity};
+        use novarocks_connector_api::connector::{
+            CatalogActivityEvents, CatalogActivityPhase as P, CatalogActivitySnapshot,
+            CatalogActivitySource, CatalogPhaseActivity, CatalogScopeIdentity,
+        };
         use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
         let mut sources = Vec::new();
         for (name, current, inflight, supported) in [

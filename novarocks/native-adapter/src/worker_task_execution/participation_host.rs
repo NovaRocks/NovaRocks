@@ -57,6 +57,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use novarocks_connector_api::connector::{ConnectorExecutionRoleBinding, ConnectorStorageResolver};
+use novarocks_connector_types::CatalogProperties;
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution_types::CatalogManagementMode;
 use novarocks_execution_types::QueryExecutionId;
@@ -65,11 +67,9 @@ use novarocks_execution_types::task_execution::identity::{ParticipationRef, Task
 use novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate;
 use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_proto::novarocks as proto;
+use novarocks_rpc_codec::domain::{WireCredential, stored_message};
 use novarocks_rpc_codec::lifecycle::QueryTerminationReason;
 use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
-use novarocks_connector_types::CatalogProperties;
-use novarocks_connector_api::connector::{ConnectorExecutionRoleBinding, ConnectorStorageResolver};
-use novarocks_rpc_codec::domain::{WireCredential, stored_message};
 use tracing::error;
 
 use super::catalog_authority::{
@@ -1894,8 +1894,10 @@ use novarocks_execution_types::task_execution::domain::{CodecOwnedContent, Domai
 use novarocks_proto::filter;
 
 use crate::worker_task_execution::execution_host::TaskParticipationFacts;
+use novarocks_connector_api::connector::{
+    ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding,
+};
 use novarocks_connector_types::CatalogHandle;
-use novarocks_connector_api::connector::{ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding};
 
 impl TaskParticipationFacts for RpcParticipationHost {
     fn validate_task_catalogs(
@@ -2270,6 +2272,18 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, Mutex};
 
+    use novarocks_connector_api::connector::{
+        ConnectorExecutionRoleBinding, ConnectorExecutionRoleBindingFactory,
+        ConnectorMaterializationError, ConnectorMaterializationErrorClass,
+        ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
+    };
+    use novarocks_connector_api::connector::{
+        CredentialLeaseDescriptor, CredentialLeaseProvider, StorageAccessRequest,
+    };
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+        StorageAccessDomainId, StorageCredentialScopePrefix,
+    };
     use novarocks_execution_types::ConfidentialContent;
     use novarocks_execution_types::task_execution::domain::{
         CodecOwnedContent, CredentialDomainId, CredentialEpoch, DomainVersion,
@@ -2283,15 +2297,8 @@ mod tests {
     use novarocks_proto::{filter, novarocks as proto};
     use novarocks_rpc_codec::FieldPath;
     use novarocks_rpc_codec::catalog::CatalogSet;
-    use novarocks_rpc_codec::lifecycle::encode_credential_lease_descriptor;
-    use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId, StorageAccessDomainId, StorageCredentialScopePrefix};
-    use novarocks_connector_api::connector::{CredentialLeaseDescriptor, CredentialLeaseProvider, StorageAccessRequest};
-    use novarocks_connector_api::connector::{
-        ConnectorExecutionRoleBinding, ConnectorExecutionRoleBindingFactory,
-        ConnectorMaterializationError, ConnectorMaterializationErrorClass,
-        ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
-    };
     use novarocks_rpc_codec::domain::{WireContent, WireCredential};
+    use novarocks_rpc_codec::lifecycle::encode_credential_lease_descriptor;
 
     use super::super::execution_host::TaskParticipationFacts;
     use crate::worker_task_execution::tests::node_fixture::{

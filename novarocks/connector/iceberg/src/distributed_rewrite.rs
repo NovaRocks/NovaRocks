@@ -33,8 +33,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use novarocks_connector_api::connector::{ConnectorDistributedRewrite, ConnectorDistributedRewriteCohortPlan, ConnectorDistributedRewriteOperation, ConnectorDistributedRewritePlan, ConnectorDistributedRewritePlanSummary, ConnectorDistributedRewritePlanningRequest, ConnectorDistributedRewriteReceipt, ConnectorDistributedRewriteReceiptSummary, ConnectorRequestContext, ConnectorRewriteCohortRead, ConnectorWriteBaseVersion, ConnectorWriteCohortId, ConnectorWriteIntent, ConnectorWritePreparation, ConnectorWriteReceipt, ConnectorWriteTargetRef};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorPinnedFileSet, ConnectorProviderBindingKey, ConnectorTableHandle, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{
+    ConnectorDistributedRewrite, ConnectorDistributedRewriteCohortPlan,
+    ConnectorDistributedRewriteOperation, ConnectorDistributedRewritePlan,
+    ConnectorDistributedRewritePlanSummary, ConnectorDistributedRewritePlanningRequest,
+    ConnectorDistributedRewriteReceipt, ConnectorDistributedRewriteReceiptSummary,
+    ConnectorRequestContext, ConnectorRewriteCohortRead, ConnectorWriteBaseVersion,
+    ConnectorWriteCohortId, ConnectorWriteIntent, ConnectorWritePreparation, ConnectorWriteReceipt,
+    ConnectorWriteTargetRef,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorPinnedFileSet,
+    ConnectorProviderBindingKey, ConnectorTableHandle, ConnectorWriteFieldBinding,
+    ConnectorWriteFieldToken, ConnectorWriteInputShape, ProviderBindingEpoch,
+};
 
 use crate::catalog::CatalogTableName;
 use crate::catalog::admission::{CatalogAdmissionRequest, CatalogOperation, connector_unsupported};
@@ -100,7 +112,9 @@ impl IcebergDistributedRewriteControl {
     fn build_plan(
         &self,
         request: &ConnectorDistributedRewritePlanningRequest,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorDistributedRewritePlan,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -157,8 +171,12 @@ impl IcebergDistributedRewriteControl {
         table: &crate::iceberg::table::Table,
         files: Vec<DataFileWithStats>,
         observed_entries: RewriteEntries,
-        removal_retention: Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        removal_retention: Option<
+            novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+        >,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorDistributedRewritePlan,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
@@ -328,7 +346,9 @@ impl ConnectorDistributedRewrite for IcebergDistributedRewriteControl {
     fn prepare_plan_source_in(
         &self,
         request: &mut Option<novarocks_connector_api::connector::ConnectorRewriteSourceRequest>,
-        receiving: &mut Option<Box<dyn novarocks_connector_api::connector::ConnectorRewritePlanSource>>,
+        receiving: &mut Option<
+            Box<dyn novarocks_connector_api::connector::ConnectorRewritePlanSource>,
+        >,
     ) -> Result<(), ConnectorError> {
         async_plan::prepare_source_in(self, request, receiving)
     }
@@ -343,7 +363,9 @@ impl ConnectorDistributedRewrite for IcebergDistributedRewriteControl {
     fn plan_rewrite(
         &self,
         request: ConnectorDistributedRewritePlanningRequest,
-        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorDistributedRewritePlan,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,

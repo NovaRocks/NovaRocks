@@ -28,10 +28,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 use novarocks_connector_api::connector::ConnectorReadWireEncoder;
-use novarocks_connector_api::connector::read_stack::{ConnectorReadColumnHandle, ConnectorReadSplitSource};
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadColumnHandle, ConnectorReadSplitSource,
+};
 use novarocks_connector_api::connector::read_stack::{ConnectorSplitBatch, SplitSourceProfile};
+use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 use super::driver::{
     AssignmentTarget, SplitAssignmentDriver, SplitAssignmentDriverError, SplitAssignmentStop,
@@ -119,7 +121,9 @@ impl RoundSplitEnumerationRequest {
 pub(crate) struct RoundSplitEnumerationResult {
     pub(crate) slot: usize,
     pub(crate) batch: Result<
-        Option<ConnectorSplitBatch<novarocks_connector_api::connector::read_stack::ConnectorReadSplit>>,
+        Option<
+            ConnectorSplitBatch<novarocks_connector_api::connector::read_stack::ConnectorReadSplit>,
+        >,
         SplitAssignmentDriverError,
     >,
     pub(crate) source: RoundSplitSource,
@@ -501,7 +505,9 @@ impl RoundSplitAssignment {
     pub(crate) fn deliver(
         &mut self,
         scan: super::ScanNodeKey,
-        batch: ConnectorSplitBatch<novarocks_connector_api::connector::read_stack::ConnectorReadSplit>,
+        batch: ConnectorSplitBatch<
+            novarocks_connector_api::connector::read_stack::ConnectorReadSplit,
+        >,
     ) -> Result<bool, SplitAssignmentDriverError> {
         let no_more_splits = batch.no_more_splits();
         let (splits, enumeration) = batch.into_parts();
@@ -668,12 +674,12 @@ pub(crate) type RoundSplitAssignmentStop = SplitAssignmentStop;
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use novarocks_execution_types::{AttemptId, QueryId};
-    use novarocks_connector_types::ConnectorError;
     use novarocks_connector_api::connector::read_stack::{
         ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorReadSplitSource,
         ConnectorSplitBatch,
     };
+    use novarocks_connector_types::ConnectorError;
+    use novarocks_execution_types::{AttemptId, QueryId};
 
     use crate::query_execution::connector_domain::TaskUpdateRequest;
     use crate::query_execution::split_assignment::{

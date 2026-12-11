@@ -13,12 +13,12 @@ use novarocks_cluster_types::NodeVersion;
 use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution_types::WorkerProcessDescriptor as FrozenBackendDescriptor;
+use novarocks_query::api::HeartbeatOutcome;
 use novarocks_rpc_codec::catalog::{
     PruneCatalogsOutcome, PruneCatalogsRequest, PruneCatalogsResponse,
 };
 use novarocks_rpc_codec::membership::{WorkerProcessDescriptor, parse_reported_state};
 use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod, RpcTrafficClass};
-use novarocks_query::api::HeartbeatOutcome;
 use novarocks_rpc_trust::RpcClientAuthInterceptor;
 
 use super::data_runtime::{
@@ -280,9 +280,9 @@ pub(crate) fn apply_operations_max_bytes(
 ) -> Option<usize> {
     let (request_max, _) = method_message_limits(limits, method);
     request_max.checked_sub(
-        novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(
-            apply_response_limit(limits, method),
-        ),
+        novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(apply_response_limit(
+            limits, method,
+        )),
     )
 }
 
@@ -368,8 +368,7 @@ impl Client {
             ));
         };
         let endpoint = self.endpoint_for(method)?.clone();
-        let registered = if lane == novarocks_rpc_codec::rpc::CoordinatorRpcLane::LifecycleControl
-        {
+        let registered = if lane == novarocks_rpc_codec::rpc::CoordinatorRpcLane::LifecycleControl {
             self.data_runtime.registered_heartbeat_channel(&endpoint)
         } else {
             None

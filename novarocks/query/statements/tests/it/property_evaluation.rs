@@ -25,6 +25,9 @@ use arrow::{
     },
     datatypes::Field,
 };
+use novarocks_connector_types::{
+    DdlPropertyDeclaration, DdlPropertyType as Type, DdlPropertyValue as Value,
+};
 use novarocks_constant_types::{ConstantPool, ConstantValue};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
@@ -34,7 +37,6 @@ use novarocks_query::{
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
 };
-use novarocks_connector_types::{DdlPropertyDeclaration, DdlPropertyType as Type, DdlPropertyValue as Value};
 use novarocks_sql::compiler::RequiredConstantTarget as Target;
 use novarocks_sql_parser::{SYNTHETIC, Span, ast::Expr, parser::parse_expression};
 use novarocks_user_error::{ErrorPhase, RetryClass};
@@ -857,8 +859,8 @@ fn ddl_property_name_policy_does_not_preempt_an_earlier_original_port_failure() 
 
 #[test]
 fn ddl_property_name_policy_returns_the_original_recognized_capability_cause() {
-    use novarocks_failure_types::FailureProjection;
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_failure_types::FailureProjection;
     let expression = parse_expression("not_computed").unwrap();
     let cause = SharedFailureCause::new(ConnectorError::new(
         ConnectorErrorKind::Unsupported,
@@ -1660,11 +1662,11 @@ fn trino_branch_uses_the_authentic_bigint_expression_and_original_ref_command() 
 
 #[test]
 fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments() {
+    use novarocks_connector_types::ConnectorProviderId;
     use novarocks_query::sql::{
         table_procedure::{BoundProcedureArgument, TableProcedureKind},
         trino_table_command::bind_trino_table_execute,
     };
-    use novarocks_connector_types::ConnectorProviderId;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let provider = ConnectorProviderId::parse("iceberg").unwrap();
@@ -1721,8 +1723,8 @@ fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments()
 
 #[test]
 fn iceberg_maintenance_rejects_the_retired_absolute_time_before_evaluation() {
-    use novarocks_query::sql::trino_table_command::bind_trino_table_execute;
     use novarocks_connector_types::ConnectorProviderId;
+    use novarocks_query::sql::trino_table_command::bind_trino_table_execute;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let provider = ConnectorProviderId::parse("iceberg").unwrap();
@@ -1757,8 +1759,8 @@ fn iceberg_maintenance_rejects_the_retired_absolute_time_before_evaluation() {
 
 #[test]
 fn add_files_enum_binding_preserves_trino_property_messages() {
-    use novarocks_query::sql::trino_table_command::bind_trino_table_execute;
     use novarocks_connector_types::ConnectorProviderId;
+    use novarocks_query::sql::trino_table_command::bind_trino_table_execute;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let provider = ConnectorProviderId::parse("iceberg").unwrap();

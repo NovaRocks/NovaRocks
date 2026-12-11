@@ -504,6 +504,10 @@ impl ConnectorControlBinding {
         })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The original generation and its independently optional capabilities are explicit."
+    )]
     pub fn try_new_with_all_capabilities_and_metadata_maintenance(
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,

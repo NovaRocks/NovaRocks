@@ -108,7 +108,8 @@ pub(crate) fn sql_compile_control_from_connector_request(
 pub(crate) struct PostCompilePlanningContext<'a> {
     pub(crate) table_bindings:
         Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
-    pub(crate) connector_controls: &'a dyn novarocks_connector_api::connector::ConnectorControlResolver,
+    pub(crate) connector_controls:
+        &'a dyn novarocks_connector_api::connector::ConnectorControlResolver,
     pub(crate) connector_context: &'a novarocks_connector_api::connector::ConnectorRequestContext,
 }
 
@@ -124,8 +125,8 @@ pub(crate) struct QueryPlanningInputs<'a> {
 #[cfg(test)]
 mod tests {
     use super::sql_compile_control_from_connector_request;
-    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use std::time::{Duration, Instant};
 
     #[test]

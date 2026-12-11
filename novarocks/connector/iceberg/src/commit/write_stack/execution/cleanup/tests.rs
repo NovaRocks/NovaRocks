@@ -15,12 +15,19 @@
 
 //! Original journal/files and control projection; no external service required.
 use super::*;
+use novarocks_connector_api::connector::ConnectorStopOwner;
+use novarocks_connector_api::connector::{
+    ConnectorIoAdmissionPort, ConnectorIoRequest, ConnectorPayloadRetentionGuard,
+    ConnectorRequestInitiation, ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink,
+    ResolvedVendedS3Access, StorageAccessRequest, VendedS3CredentialLeaseContribution,
+};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorRangeScope,
+};
 use novarocks_fs::{
     FsAccessResolver, ObjectStoreConfig, SecretValue, TokioFileIoRuntime, TokioFileIoSpawner,
 };
-use novarocks_connector_api::connector::ConnectorStopOwner;
-use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId, ConnectorRangeScope};
-use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorIoRequest, ConnectorPayloadRetentionGuard, ConnectorRequestInitiation, ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink, ResolvedVendedS3Access, StorageAccessRequest, VendedS3CredentialLeaseContribution};
 use novarocks_resource_api::SharedDependency;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
@@ -270,9 +277,9 @@ async fn cleanup_projection_preserves_original_scope_capabilities_and_restrictio
         .with_vended_credential_lease_collection(properties)
         .unwrap()
         .with_io_admission(io.clone())
-        .with_execution_source(novarocks_connector_api::connector::ConnectorScanBinding::for_test(
-            range,
-        ))
+        .with_execution_source(
+            novarocks_connector_api::connector::ConnectorScanBinding::for_test(range),
+        )
         .with_necessary_finalization_deadline_cap(cap)
         .with_initiation(ConnectorRequestInitiation::Statement);
     let marker = original.request_scope_extension_or_insert_with(|| String::from("same scope"));

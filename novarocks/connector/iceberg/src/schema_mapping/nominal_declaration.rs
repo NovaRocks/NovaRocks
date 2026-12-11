@@ -19,8 +19,8 @@
 //! This owner never reads Arrow annotations or derives a domain from bytes.
 
 use crate::iceberg::spec::{PrimitiveType, Schema, TableMetadata, Type};
-use novarocks_scalar_types::ValueLogicalType;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_scalar_types::ValueLogicalType;
 use std::collections::{BTreeMap, HashMap};
 
 pub(crate) const PROPERTY: &str = "novarocks.nominal-types.v1";

@@ -53,16 +53,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use arrow::datatypes::DataType;
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorWriteLayoutPreference, RootWriteResultSchema,
+};
+use novarocks_connector_types::ConnectorReadRelationKind;
 use novarocks_connector_types::ConnectorWriteLayoutRecipeDraft;
+use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_physical_plan::ProviderReadOccurrenceId;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, OrderedComparisonAlgorithm,
     PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId, PureCompileControl,
     SemanticParameterId, SemanticParameterValue, SemanticParameters,
 };
-use novarocks_connector_types::ConnectorReadRelationKind;
-use novarocks_connector_api::connector::write_stack::{ConnectorWriteLayoutPreference, RootWriteResultSchema};
-use novarocks_connector_types::WriteTargetOrdinal;
 use sha2::{Digest, Sha256};
 use {
     novarocks_expression_types::{BoundFunction, ExprKind as ContractExprKind},
@@ -14521,14 +14523,18 @@ mod tests {
     use std::collections::HashMap;
 
     use novarocks_catalog_types::naming::TableIdentity;
+    use novarocks_connector_types::ConnectorValueType;
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId, ConnectorReadRelationPayload,
+    };
+    use novarocks_connector_types::{ConnectorReadBinding, ConnectorReadRelationKind};
     use novarocks_physical_plan::{
         ExactInputVersion, NodeKind, PhysicalPlan, ProviderColumnReference, ProviderReadReference,
         ValueOrigin,
     };
     use novarocks_scalar_types::{BucketLayoutAlgorithm, PartitionHashAlgorithm};
-    use novarocks_connector_types::{ConnectorReadBinding, ConnectorReadRelationKind};
-    use novarocks_connector_types::ConnectorValueType;
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload};
 
     use super::*;
     use crate::analysis::{ProjectItem, SortItem};
@@ -16066,9 +16072,11 @@ mod tests {
             WriterStatisticsTargetInput, plan_writer_statistics,
         };
         use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
+        use novarocks_connector_api::connector::{
+            StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+        };
+        use novarocks_connector_types::StatisticsScanColumn;
         use novarocks_functions::{AggregateOverloadMetadata, FunctionVisibility};
-        use novarocks_connector_types::{StatisticsScanColumn};
-        use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 
         let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
         let input_schema = arrow::datatypes::Schema::new(vec![arrow::datatypes::Field::new(
@@ -16221,15 +16229,19 @@ mod tests {
             DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
         };
         use novarocks_catalog_types::schema::ColumnDef;
-        use novarocks_connector_types::ConnectorMutationContributionGroupId;
-        use novarocks_physical_plan::{ExchangePayloadContract, OutputRole, StagePlacementPolicy};
         use novarocks_connector_api::connector::write_stack::{
             ConnectorMutationContributionGroup, ConnectorWriteColocation,
             ConnectorWriteLayoutPreference, ConnectorWriteRouteFacts,
             ConnectorWriteRouteRequirements,
         };
-        use novarocks_connector_api::connector::{ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId};
-        use novarocks_connector_types::{ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape};
+        use novarocks_connector_api::connector::{
+            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
+        };
+        use novarocks_connector_types::ConnectorMutationContributionGroupId;
+        use novarocks_connector_types::{
+            ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+        };
+        use novarocks_physical_plan::{ExchangePayloadContract, OutputRole, StagePlacementPolicy};
 
         let partition = DataType::Struct(arrow::datatypes::Fields::empty());
         let layout = [
@@ -16533,7 +16545,9 @@ mod tests {
         use crate::planner::physical::{
             DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
         };
-        use novarocks_connector_api::connector::{ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId};
+        use novarocks_connector_api::connector::{
+            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
+        };
         use novarocks_connector_types::ConnectorWriteFieldToken;
 
         let input = column(1, "order_id", DataType::Int64, false);
@@ -16946,7 +16960,9 @@ mod tests {
         use crate::planner::physical::{
             DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
         };
-        use novarocks_connector_api::connector::{ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId};
+        use novarocks_connector_api::connector::{
+            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
+        };
         use novarocks_connector_types::ConnectorWriteFieldToken;
 
         let input = column(1, "order_id", DataType::Int64, false);

@@ -36,8 +36,12 @@ use arrow::array::{Array, BinaryArray, Int32Array, ListArray, MapArray, StringAr
 use arrow::datatypes::Schema;
 #[cfg(test)]
 use arrow::datatypes::{DataType, Field, Fields};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
-use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorPayloadRetentionGuard, StatisticsArtifactDraft,
+};
+use novarocks_connector_api::connector::{
+    StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorReadSelector};
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
@@ -736,9 +740,9 @@ mod tests {
     use arrow::array::{ArrayRef, BinaryArray, Int32Builder, ListBuilder, StringArray};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
+    use novarocks_connector_api::connector::StatisticsArtifactIdentity;
     use novarocks_execution::exec::chunk::Chunk;
     use novarocks_local_program::SlotId;
-    use novarocks_connector_api::connector::StatisticsArtifactIdentity;
 
     use super::{StatisticsDecodeFailure, StatisticsRootResultDecoder};
 
@@ -1256,8 +1260,8 @@ mod tests {
 
     #[test]
     fn arrow_identity_failure_retains_the_original_connector_source() {
-        use novarocks_failure_types::{FailureClass, FailureProjection};
         use novarocks_connector_types::ConnectorError;
+        use novarocks_failure_types::{FailureClass, FailureProjection};
         let expected = StatisticsArtifactIdentity::try_new(vec![-1], "theta-v1").unwrap_err();
         let mut decoder = StatisticsRootResultDecoder::for_test_local([identity(1, "theta-v1")]);
         let source = original_statistics_source(

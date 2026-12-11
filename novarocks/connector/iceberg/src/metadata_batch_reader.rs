@@ -69,9 +69,7 @@ pub fn metadata_table_output_columns(
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     Vec<MetadataOutputColumn>,
-    novarocks_connector_types::PureProviderCompileError<
-        novarocks_connector_types::ConnectorError,
-    >,
+    novarocks_connector_types::PureProviderCompileError<novarocks_connector_types::ConnectorError>,
 > {
     use crate::typed_read::IcebergSystemTableType;
     use crate::typed_read::system_page_source::output_columns;
@@ -234,9 +232,7 @@ pub(crate) fn metadata_alias_value_type(
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     novarocks_scalar_types::FunctionValueType,
-    novarocks_connector_types::PureProviderCompileError<
-        novarocks_connector_types::ConnectorError,
-    >,
+    novarocks_connector_types::PureProviderCompileError<novarocks_connector_types::ConnectorError>,
 > {
     typed::value(ty, nullable, creation)
 }
@@ -248,9 +244,7 @@ pub fn metadata_output_execution_schema(
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     novarocks_connector_types::ConnectorReadExecutionSchema,
-    novarocks_connector_types::PureProviderCompileError<
-        novarocks_connector_types::ConnectorError,
-    >,
+    novarocks_connector_types::PureProviderCompileError<novarocks_connector_types::ConnectorError>,
 > {
     typed::schema(columns, creation)
 }
@@ -269,11 +263,12 @@ mod tests {
     > {
         let mut request = |_| Ok(());
         let mut work = |_| Ok(());
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut request,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                &mut request,
+                &mut work,
+            );
         super::metadata_table_output_columns(kind, metadata, &mut creation)
     }
     use arrow::datatypes::{DataType, Field};

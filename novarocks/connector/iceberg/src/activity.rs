@@ -17,7 +17,10 @@
 
 //! Activity follows actual resource/work ownership. It is never publication state.
 
-use novarocks_connector_api::connector::{CatalogActivityEvents, CatalogActivityPhase as Phase, CatalogActivityReader, CatalogActivitySnapshot, CatalogGenerationActivity, CatalogPhaseActivity, CatalogScopeIdentity};
+use novarocks_connector_api::connector::{
+    CatalogActivityEvents, CatalogActivityPhase as Phase, CatalogActivityReader,
+    CatalogActivitySnapshot, CatalogGenerationActivity, CatalogPhaseActivity, CatalogScopeIdentity,
+};
 use novarocks_connector_types::ProviderBindingEpoch;
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
@@ -215,9 +218,9 @@ impl crate::resources::IcebergCatalogRuntime {
         prepare: impl FnOnce() -> Result<T, E>,
         classify: impl FnOnce(&E) -> novarocks_connector_api::connector::ConnectorMutationFailure,
     ) -> Result<T, E> {
-        let _preparing = self
-            .activity()
-            .map(|owner| owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::PreDispatch));
+        let _preparing = self.activity().map(|owner| {
+            owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::PreDispatch)
+        });
         let result = prepare();
         if let (Some(owner), Err(error)) = (self.activity(), &result) {
             owner.preparation_failed(&classify(error));
@@ -234,9 +237,9 @@ impl crate::resources::IcebergCatalogRuntime {
         preparation: impl std::future::Future<Output = Result<T, E>>,
         classify: impl FnOnce(&E) -> novarocks_connector_api::connector::ConnectorMutationFailure,
     ) -> Result<T, E> {
-        let _preparing = self
-            .activity()
-            .map(|owner| owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::PreDispatch));
+        let _preparing = self.activity().map(|owner| {
+            owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::PreDispatch)
+        });
         let result = preparation.await;
         if let (Some(owner), Err(error)) = (self.activity(), &result) {
             owner.preparation_failed(&classify(error));

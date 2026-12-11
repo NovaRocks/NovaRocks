@@ -29,6 +29,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::document_storage::{
+    ConnectorDocumentManagementAdmission, ConnectorDocumentManagementAdmissionRequest,
+    ConnectorDocumentManagementOperation, ConnectorDocumentPublicationSlotUpdate,
+    ConnectorDocumentStorage,
+};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
+use novarocks_connector_types::{
+    CatalogHandle, ConnectorExactSemanticRevision, ConnectorMutationOperationId,
+    ConnectorTableIdentity, ConnectorTableObjectId, LakePublicationId,
+};
 use novarocks_mv::management::{
     EffectDisposition, EffectIdentity, EffectResponsibility, EffectScope, ManagedMvTarget,
     ManagementDependencySet, ManagementEntrance, ManagementEntranceObligation, ManagementRequest,
@@ -38,13 +48,6 @@ use novarocks_mv::persistence::codec::{DefinitionDocument, InterpretationDocumen
 use novarocks_mv::persistence::definition::MvAcceleratorSourceRevision;
 use novarocks_mv::persistence::publication_facts::MvPublicationInputs;
 use novarocks_mv::readiness::MvCurrentProjectionRequest;
-use novarocks_connector_api::connector::document_storage::{
-    ConnectorDocumentManagementAdmission, ConnectorDocumentManagementAdmissionRequest,
-    ConnectorDocumentManagementOperation, ConnectorDocumentPublicationSlotUpdate,
-    ConnectorDocumentStorage,
-};
-use novarocks_connector_types::{CatalogHandle, ConnectorExactSemanticRevision, ConnectorMutationOperationId, ConnectorTableIdentity, ConnectorTableObjectId, LakePublicationId};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 
 #[path = "staged_create/create_original.rs"]
 pub(crate) mod create_original;
@@ -101,7 +104,8 @@ pub(crate) struct PublishedOutput {
 pub(crate) struct CurrentProjectionServices<'a> {
     pub(crate) entrance: &'a ManagementEntrance,
     pub(crate) readiness: &'a crate::mv::domain::readiness::MvReadinessExecution,
-    pub(crate) connector_control: &'a dyn novarocks_connector_api::connector::ConnectorControlResolver,
+    pub(crate) connector_control:
+        &'a dyn novarocks_connector_api::connector::ConnectorControlResolver,
     pub(crate) metadata_cpu: &'a CurrentProjectionMetadataCpu,
     pub(crate) registration: &'a CurrentProjectionCapture,
 }
@@ -550,7 +554,8 @@ pub(crate) struct AdmittedMvPublication {
     public_view: Option<novarocks_mv::persistence::keyed_documents::MvPublicViewObservation>,
     repartitioned: bool,
     replacement: Option<novarocks_mv::persistence::keyed_documents::MvKeyedVersions>,
-    markers_remove: std::collections::BTreeSet<novarocks_connector_api::connector::ConnectorMarkerKey>,
+    markers_remove:
+        std::collections::BTreeSet<novarocks_connector_api::connector::ConnectorMarkerKey>,
     content_pending: Option<Arc<super::refresh::pending_fence::PendingFence>>,
     full_refresh_markers: Option<novarocks_connector_api::connector::KeyedFullRefreshMarkers>,
     partition_replace:
@@ -619,11 +624,13 @@ impl AdmittedMvPublication {
         registration: &CurrentProjectionCapture,
     ) -> Result<(), super::application::MvApplicationError> {
         use super::application::{MvApplicationError, MvApplicationErrorKind};
+        use novarocks_connector_api::connector::{
+            ConnectorTableObjectCaptureRequest, ConnectorTableResolution,
+        };
+        use novarocks_connector_types::ConnectorTableObjectSelector;
         use novarocks_mv::persistence::{
             codec::RecoverySource, keyed_documents::resolve_rebuild_view_documents,
         };
-        use novarocks_connector_api::connector::{ConnectorTableObjectCaptureRequest, ConnectorTableResolution};
-        use novarocks_connector_types::ConnectorTableObjectSelector;
         let connector =
             |error| MvApplicationError::from_connector(MvApplicationErrorKind::Engine, error);
         let domain =
@@ -805,7 +812,9 @@ impl AdmittedMvPublication {
         public_view: &novarocks_mv::persistence::keyed_documents::MvPublicViewObservation,
         replacement: novarocks_mv::persistence::keyed_documents::MvKeyedVersions,
         interpretation: InterpretationDocument,
-        markers_remove: std::collections::BTreeSet<novarocks_connector_api::connector::ConnectorMarkerKey>,
+        markers_remove: std::collections::BTreeSet<
+            novarocks_connector_api::connector::ConnectorMarkerKey,
+        >,
     ) -> Result<(), String> {
         let admitted_binding = &self.versions.binding_document;
         let replacement_binding = &replacement.binding_document;
@@ -979,7 +988,8 @@ impl AdmittedMvDataPublication {
 
     pub(crate) fn partition_replace(
         &self,
-    ) -> Option<&novarocks_connector_api::connector::read_stack::ConnectorMvTargetPartitionSelection> {
+    ) -> Option<&novarocks_connector_api::connector::read_stack::ConnectorMvTargetPartitionSelection>
+    {
         self.publication.partition_replace.as_ref()
     }
 
@@ -1041,7 +1051,10 @@ impl AdmittedMvDataPublication {
     pub(crate) fn bind_refresh_record_inputs(
         &mut self,
         start_ms: u64,
-        view_sources: Vec<(novarocks_connector_api::connector::ConnectorMvSourceName, i32)>,
+        view_sources: Vec<(
+            novarocks_connector_api::connector::ConnectorMvSourceName,
+            i32,
+        )>,
     ) -> Result<(), String> {
         if self.refresh_start_ms.replace(start_ms).is_some() {
             return Err("MV write already carries its original refresh start".into());
@@ -1466,9 +1479,9 @@ mod tests {
         novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
         ConnectorRequestContext,
     ) {
+        use novarocks_connector_api::connector::*;
         use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
         use novarocks_mv::product::MvTarget;
-        use novarocks_connector_api::connector::*;
         let facts = super::super::test_admission::sample_keyed_projection(
             MvTarget::from_parts(Some("ice"), "sales", "mv"),
             Some(17),

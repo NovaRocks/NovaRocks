@@ -21,7 +21,12 @@ use super::{CatalogResolutionError, CatalogResolutionResult, ConnectorQueryTable
 use crate::connector::schema_creation::CoordinatorSchemaLoad;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
 use novarocks_connector_api::connector::*;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorNamespaceIdentity, ConnectorReadSelector, ConnectorSemanticFact, ConnectorTableIdentity};
+use novarocks_connector_types::{
+    ConnectorCurrentView, ConnectorError, ConnectorErrorKind, ConnectorInstanceId,
+    ConnectorNamespaceIdentity, ConnectorObjectKind, ConnectorReadSelector, ConnectorSemanticFact,
+    ConnectorTableIdentity, ConnectorViewDialect, ConnectorViewIdentity,
+    ConnectorViewMetadataValue,
+};
 use novarocks_sql::compiler::{
     CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed,
     CatalogTimeTravelResolution,

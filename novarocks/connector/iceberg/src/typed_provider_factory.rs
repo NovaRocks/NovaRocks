@@ -32,8 +32,13 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorAdmittedReadProviderFactory, ConnectorDataCacheOptions,
     ConnectorPageSourceProviderOptions,
 };
-use novarocks_connector_types::{CatalogHandle, CatalogProperties, ConnectorError, ConnectorInstanceDescriptor, ConnectorProviderId};
-use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorReadWireDecoder, ConnectorRequestContext};
+use novarocks_connector_api::connector::{
+    ConnectorExecutionResources, ConnectorReadWireDecoder, ConnectorRequestContext,
+};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, ConnectorError, ConnectorInstanceDescriptor,
+    ConnectorProviderId,
+};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::provider_types::IcebergReadCodecs;
@@ -255,12 +260,18 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use novarocks_connector_api::connector::{
+        ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest,
+    };
+    use novarocks_connector_types::{
+        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
+        CatalogProperties, CatalogProperty, CatalogVersion, ConnectorErrorKind,
+        ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole,
+    };
     use novarocks_fs::{
         FsAccessResolver, FsAccessResources, ObjectStoreProviderPool,
         ObjectStoreProviderPoolOptions, TokioFileIoRuntime, TokioFileIoSpawner,
     };
-    use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole};
-    use novarocks_connector_api::connector::{ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest};
 
     struct RejectingStaticResolver;
 

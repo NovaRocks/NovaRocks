@@ -23,11 +23,14 @@ use crate::mv::domain::staged_create::{
     },
 };
 use crate::query_execution::mv_assembly::refresh_preparation::pure_reader::capture_visible_refresh_analysis;
+use novarocks_connector_api::connector::{
+    ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
+    ConnectorRequestContext,
+};
+use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorTableObjectId};
 use novarocks_mv::persistence::keyed_documents::{
     MvKeyedObservedCurrentDocuments, decode_view_keyed_versions,
 };
-use novarocks_connector_api::connector::{ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorRequestContext};
-use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorTableObjectId};
 
 pub(super) fn requires_result_reset(
     current: &MvKeyedObservedCurrentDocuments,

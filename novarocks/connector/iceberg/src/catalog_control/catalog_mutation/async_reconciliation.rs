@@ -18,7 +18,9 @@
 //! Read-only asynchronous reconciliation of original catalog mutations.
 
 use super::*;
-use novarocks_connector_api::connector::{ConnectorCatalogMutationReceiving, ConnectorProcessLocalPayload};
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationReceiving, ConnectorProcessLocalPayload,
+};
 use novarocks_connector_types::ConnectorProviderBindingKey;
 use std::{future::Future, pin::Pin};
 
@@ -395,7 +397,9 @@ fn slot_writer_observation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_api::connector::{ConnectorSlotName, UnknownCommitEvidence, UnknownCommitIdentity};
+    use novarocks_connector_api::connector::{
+        ConnectorSlotName, UnknownCommitEvidence, UnknownCommitIdentity,
+    };
     use novarocks_connector_types::ConnectorTableObjectId;
 
     #[test]

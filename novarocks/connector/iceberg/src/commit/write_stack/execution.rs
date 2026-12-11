@@ -37,8 +37,14 @@ use novarocks_connector_api::connector::write_stack::{
     ConnectorPreparedWriterFinish, ConnectorWriteExecution, ConnectorWriteExecutionFactory,
     ConnectorWriterPhysicalContext,
 };
-use novarocks_connector_types::{CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor};
-use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorRequestContext, ConnectorResourceClass, ConnectorResourceReservation};
+use novarocks_connector_api::connector::{
+    ConnectorExecutionResources, ConnectorRequestContext, ConnectorResourceClass,
+    ConnectorResourceReservation,
+};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind,
+    ConnectorInstanceDescriptor,
+};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::commit::data_writer::{

@@ -28,6 +28,10 @@ use crate::query::statement_publication::StatementPublication;
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
 use crate::state_store::execution::StateStoreOriginalOwner;
 use aggregate::AggregatePhase;
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{
+    LakePublicationDisposition, LakePublicationFamily, LakePublicationTarget,
+};
 use novarocks_mv::{
     management::EffectDisposition,
     ports::{MvProviderFailure, MvProviderFailureKind, MvRefreshProgressPort},
@@ -41,8 +45,6 @@ use novarocks_query::{
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
 };
-use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_connector_types::{LakePublicationDisposition, LakePublicationFamily, LakePublicationTarget};
 use novarocks_state_store::StateStoreExecutionRequests;
 use source::{PhaseFuture, StepPreparedKind, StepSource};
 use std::{
@@ -1559,13 +1561,16 @@ mod publication_migration_tests {
     use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
     use crate::query_execution::write_result::DecodedPreparedWriteSet;
     use crate::query_execution::write_session::tests as write_session_tests;
+    use novarocks_connector_api::connector::{
+        ConnectorWriteReceipt, ExternalMutationEffect, ExternalMutationFinalization,
+        ExternalMutationOutcome,
+    };
+    use novarocks_connector_types::ConnectorCommittedVersion;
+    use novarocks_connector_types::ConnectorTableObjectId;
     use novarocks_mv::product::MvProductErrorKind;
     use novarocks_mv::publication::{
         MvRefreshPublicationBase, MvRefreshPublicationIntent, MvRefreshPublicationTechnique,
     };
-    use novarocks_connector_types::ConnectorCommittedVersion;
-    use novarocks_connector_api::connector::{ConnectorWriteReceipt, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
-    use novarocks_connector_types::{ConnectorTableObjectId, LakePublicationId};
     pub(super) fn committed_version(snapshot_id: i64) -> ConnectorCommittedVersion {
         ConnectorCommittedVersion::try_new(
             bytes::Bytes::from_static(b"mv-publication-receipt"),
@@ -1676,10 +1681,7 @@ mod publication_migration_tests {
         outcome: ExternalMutationOutcome<ConnectorWriteReceipt>,
         targets: usize,
         rows: u64,
-        fragments: Vec<(
-            novarocks_connector_types::WriteTargetOrdinal,
-            Vec<u8>,
-        )>,
+        fragments: Vec<(novarocks_connector_types::WriteTargetOrdinal, Vec<u8>)>,
     ) -> (write_session_tests::Fixture, StatementPublication) {
         let fixture = write_session_tests::fixture_with_outcome(targets, 16, outcome);
         fixture

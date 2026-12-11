@@ -16,12 +16,12 @@
 // under the License.
 
 use bytes::Bytes;
+use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
 use novarocks_fs::{
     FsAccessResolver, ObjectStoreAccessContext, ObjectStoreEndpointConfig, ObjectStoreProtocol,
     ObjectStoreProviderPool, ObjectStoreProviderPoolOptions, ObjectStoreSecretMaterial,
     SecretValue,
 };
-use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
 use opendal::ErrorKind;
 
 #[test]

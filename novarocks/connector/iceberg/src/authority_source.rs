@@ -27,9 +27,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use novarocks_fs::{AcquisitionFailure, AuthorityMaterial, AuthorityMaterialSource};
+use novarocks_connector_api::connector::{
+    ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialRefreshCallPolicy,
+    VendedS3CredentialRefreshDispatch, VendedS3CredentialRefreshDispatchGuard,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScopePrefix};
-use novarocks_connector_api::connector::{ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch, VendedS3CredentialRefreshDispatchGuard};
+use novarocks_fs::{AcquisitionFailure, AuthorityMaterial, AuthorityMaterialSource};
 
 /// The consumer-side authority needs no attempt fence.
 ///
@@ -227,8 +230,10 @@ mod tests {
         fn refresh_vended_s3_credentials(
             &self,
             _policy: VendedS3CredentialRefreshCallPolicy,
-        ) -> Result<novarocks_connector_api::connector::VendedS3CredentialLeaseRefresh, ConnectorError>
-        {
+        ) -> Result<
+            novarocks_connector_api::connector::VendedS3CredentialLeaseRefresh,
+            ConnectorError,
+        > {
             Err(self
                 .0
                 .lock()

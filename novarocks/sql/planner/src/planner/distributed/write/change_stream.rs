@@ -25,10 +25,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use novarocks_connector_api::connector::write_stack::ConnectorMutationContributionGroup;
-use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_api::connector::{
     ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
 };
+use novarocks_connector_types::WriteTargetOrdinal;
 
 use crate::analysis::OutputColumn;
 
@@ -51,7 +51,8 @@ pub(crate) struct ChangeStreamWriteLayoutRoute {
     /// ordinal. SQL never recovers that mapping from an internal column name.
     pub(crate) input_ordinals: Vec<ConnectorMutationRouteInput>,
     /// Independent provider colocation requirements and layout preferences.
-    pub(crate) requirements: novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements,
+    pub(crate) requirements:
+        novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements,
 
     pub(crate) sink: SqlWritePlanInput,
 }
@@ -74,7 +75,8 @@ pub(crate) struct ChangeStreamWriteRouteSpec {
     pub(crate) input_ordinals: Vec<ConnectorMutationRouteInput>,
     /// Requirements refer directly to exact input tokens, retaining field
     /// occurrences even when multiple fields read the same producer ordinal.
-    pub(crate) requirements: novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements,
+    pub(crate) requirements:
+        novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements,
 
     pub(crate) sink: SqlWritePlanInput,
 }
@@ -691,7 +693,9 @@ mod tests {
             ConnectorMutationRouteInput::new(second, 0),
         ];
         repeated.requirements.colocation =
-            novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(vec![second]);
+            novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(vec![
+                second,
+            ]);
 
         let dag = bind_change_stream_write_layout(ChangeStreamWriteLayoutRequest {
             producer_output_columns: &output_columns(),
@@ -703,7 +707,9 @@ mod tests {
         assert_eq!(route_output_ordinals(&dag.routes[0]), vec![0, 0]);
         assert_eq!(
             dag.routes[0].requirements.colocation,
-            novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(vec![second])
+            novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(vec![
+                second
+            ])
         );
         assert_eq!(dag.routes[0].input_ordinals[1].token(), second);
     }

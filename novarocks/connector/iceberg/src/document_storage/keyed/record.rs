@@ -18,8 +18,8 @@
 use super::keys::{DocumentKey, corrupt, parse_key};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
-use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::{ConnectorSnapshotRecord, DocumentIdentity};
+use novarocks_connector_types::ConnectorError;
 
 pub(crate) fn encode_record(record: &ConnectorSnapshotRecord) -> Result<String, ConnectorError> {
     record.validate()?;

@@ -66,6 +66,10 @@ use crate::query_execution::mv_assembly::refresh_artifact::{
 use crate::query_execution::mv_assembly::refresh_handoff::{
     MvRefreshPreparationRequest, PreparedMvRefresh, PreparedMvRefreshWork, PreparedMvRefreshWrite,
 };
+use novarocks_connector_api::connector::ConnectorManagedPartitionSpecPreviewRequest;
+use novarocks_connector_types::{
+    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorTableObjectId,
+};
 use novarocks_mv::persistence::exact_revision::persist_exact_connector_revision;
 use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
 use novarocks_mv::product::MvRefreshAttemptIdentity;
@@ -75,8 +79,6 @@ use novarocks_mv::product::{
 use novarocks_mv::publication::{
     MvRefreshPublicationBase, MvRefreshPublicationIntent, MvRefreshPublicationTechnique,
 };
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorTableObjectId};
-use novarocks_connector_api::connector::ConnectorManagedPartitionSpecPreviewRequest;
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 use novarocks_sql::planning::mv::MvRefreshFinalizeFacts;
 use novarocks_sql::planning::mv::{SqlMvAggregateLayoutScope, extract_aggregate_sql_calls};
@@ -127,8 +129,8 @@ fn execution_binding_key_for_target(
 fn managed_partition_transform(
     transform: &novarocks_mv::persistence::schema::MvPartitionTransformContract,
 ) -> novarocks_connector_api::connector::ConnectorManagedPartitionTransform {
-    use novarocks_mv::persistence::schema::MvPartitionTransformContract as Observed;
     use novarocks_connector_api::connector::ConnectorManagedPartitionTransform as Managed;
+    use novarocks_mv::persistence::schema::MvPartitionTransformContract as Observed;
     match transform {
         Observed::Identity => Managed::Identity,
         Observed::Year => Managed::Year,

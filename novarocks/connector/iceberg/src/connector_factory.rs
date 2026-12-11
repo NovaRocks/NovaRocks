@@ -41,8 +41,16 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorReadMetadata, ConnectorReadRegistrationPin, ConnectorReadRequestControlFactory,
     ConnectorReadSplitManager,
 };
-use novarocks_connector_types::{CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlCreation, ConnectorControlFactory, ConnectorControlFactoryRequest, ConnectorOperationControl, ConnectorReadWireEncoder, MaterializationContext};
+use novarocks_connector_api::connector::{
+    ConnectorControlBinding, ConnectorControlCreation, ConnectorControlFactory,
+    ConnectorControlFactoryRequest, ConnectorOperationControl, ConnectorReadWireEncoder,
+    MaterializationContext,
+};
+use novarocks_connector_types::{
+    CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, ConnectorError,
+    ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
+    ConnectorProviderId, ProviderBindingEpoch,
+};
 use std::sync::Arc;
 
 /// Fallible composition-root installation of one completed coordinator read
@@ -486,9 +494,13 @@ fn unavailable(error: String) -> ConnectorError {
 mod tests {
     use std::sync::{Arc, Mutex, Weak};
 
-    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
     use novarocks_connector_api::connector::read_stack::ConnectorReadRegistrationPin;
-    use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole, StaticCredentialReference};
+    use novarocks_connector_types::{
+        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
+        CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
+        ConnectorProviderId, CredentialConsumerRole, StaticCredentialReference,
+    };
+    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     use super::*;
 

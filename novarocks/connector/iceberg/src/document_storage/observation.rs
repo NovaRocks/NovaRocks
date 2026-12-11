@@ -16,9 +16,16 @@
 // under the License.
 
 use bytes::Bytes;
+use novarocks_connector_api::connector::{
+    ConnectorDocumentDiscoveryPage, ConnectorDocumentDiscoveryRequest,
+    ConnectorDocumentStorageObservation, KeyedDocumentDefinition, KeyedDocumentDefinitionRequest,
+    KeyedDocumentObservationRequest, KeyedDocumentReadError,
+};
 use novarocks_connector_types::ConnectorCommittedVersion;
-use novarocks_connector_api::connector::{ConnectorDocumentDiscoveryPage, ConnectorDocumentDiscoveryRequest, ConnectorDocumentStorageObservation, KeyedDocumentDefinition, KeyedDocumentDefinitionRequest, KeyedDocumentObservationRequest, KeyedDocumentReadError};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ProviderBindingEpoch};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
+    ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ProviderBindingEpoch,
+};
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CommittedVersionV1 {
@@ -139,7 +146,8 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         table: &novarocks_connector_api::connector::ConnectorTableMetadata,
         definition: &novarocks_connector_api::connector::ConnectorMvStorageResetDefinition,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<novarocks_connector_api::connector::ConnectorPreparedMvStorageReset, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::ConnectorPreparedMvStorageReset, ConnectorError>
+    {
         let observed = original_layout_observation(self, &base.admission, table, context)?;
         crate::catalog_control::staged_create::prepare_mv_storage_reset(
             base,
@@ -156,8 +164,10 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         table: &novarocks_connector_api::connector::ConnectorTableMetadata,
         definition: &novarocks_connector_api::connector::ConnectorAggregateStateLayoutDefinition,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<novarocks_connector_api::connector::ConnectorPreparedAggregateStateLayout, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorPreparedAggregateStateLayout,
+        ConnectorError,
+    > {
         let observed = original_layout_observation(self, declaration.admission(), table, context)?;
         crate::commit::write_stack::aggregate_state_layout::prepare_replacement(
             declaration,
@@ -172,10 +182,14 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         declaration: &novarocks_connector_api::connector::ConnectorDocumentPublicationDeclaration,
         table: &novarocks_connector_api::connector::ConnectorTableMetadata,
         fields: &[novarocks_connector_api::connector::ConnectorAggregateStateFieldReplacement],
-        partitioning: Option<&novarocks_connector_api::connector::ConnectorManagedPartitionSpecReplacement>,
+        partitioning: Option<
+            &novarocks_connector_api::connector::ConnectorManagedPartitionSpecReplacement,
+        >,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<novarocks_connector_api::connector::ConnectorPreparedAggregateStateLayout, ConnectorError>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorPreparedAggregateStateLayout,
+        ConnectorError,
+    > {
         let observed = original_layout_observation(self, declaration.admission(), table, context)?;
         crate::commit::write_stack::aggregate_state_layout::prepare(
             declaration,
@@ -350,7 +364,9 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         Result<novarocks_connector_api::connector::ConnectorMvPartitionRemoval, ConnectorError>,
     > {
         use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
-        use novarocks_connector_api::connector::{ConnectorMvPartitionRemoval, ConnectorProcessLocalPayload};
+        use novarocks_connector_api::connector::{
+            ConnectorMvPartitionRemoval, ConnectorProcessLocalPayload,
+        };
         use novarocks_connector_types::ConnectorProviderBindingKey;
 
         Box::pin(async move {
@@ -406,8 +422,10 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         snapshot_id: i64,
         include_private_records: bool,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<Option<novarocks_connector_api::connector::KeyedSnapshotObservation>, KeyedDocumentReadError>
-    {
+    ) -> Result<
+        Option<novarocks_connector_api::connector::KeyedSnapshotObservation>,
+        KeyedDocumentReadError,
+    > {
         use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
         use novarocks_connector_types::ConnectorProviderBindingKey;
 
@@ -792,7 +810,10 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
-                    Output = Result<novarocks_connector_api::connector::CommitConclusion, ConnectorError>,
+                    Output = Result<
+                        novarocks_connector_api::connector::CommitConclusion,
+                        ConnectorError,
+                    >,
                 > + Send
                 + '_,
         >,
@@ -1055,9 +1076,9 @@ pub(crate) fn keyed_read_error(
 ) -> ConnectorError {
     match error {
         novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error) => error,
-        legacy @ novarocks_connector_api::connector::KeyedDocumentReadError::LegacyFormat { .. } => {
-            ConnectorError::new(ConnectorErrorKind::Unsupported, legacy.to_string())
-        }
+        legacy @ novarocks_connector_api::connector::KeyedDocumentReadError::LegacyFormat {
+            ..
+        } => ConnectorError::new(ConnectorErrorKind::Unsupported, legacy.to_string()),
     }
 }
 

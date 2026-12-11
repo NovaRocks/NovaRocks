@@ -9,9 +9,9 @@ use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_native_adapter::rpc_lane::{RpcLaneChannel, coordinator_lane_connections};
 use novarocks_native_adapter::rpc_transport_admission::RpcTransportAdmission;
+use novarocks_rpc_codec::TransportBudget;
 use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
 use novarocks_rpc_trust::RpcTrust;
-use novarocks_rpc_codec::TransportBudget;
 use tokio::runtime::Handle;
 
 use super::apply_send_owner::{ApplySendOwner, ApplySendPort, DrainObservation};
@@ -1030,11 +1030,11 @@ mod tests {
     use std::sync::Arc;
 
     use novarocks_cluster_types::RpcEndpoint;
+    use novarocks_rpc_codec::TransportBudget;
     use novarocks_rpc_trust::{
         DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
-    use novarocks_rpc_codec::TransportBudget;
 
     use super::{CoordinatorDataRuntime, RpcChannelKey, RpcChannelSlot};
     use novarocks_native_adapter::CoordinatorRpcTransport;

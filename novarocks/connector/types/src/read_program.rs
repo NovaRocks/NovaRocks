@@ -18,8 +18,8 @@
 //! A complete frozen read and its sealed pure provider compilation result.
 use crate::{
     ConnectorError, ConnectorErrorKind, ConnectorReadPublicFacts, ConnectorReadRelationKind,
-    FrozenConnectorScan,
-    MAX_STATIC_SCAN_RETAINED_BYTES, ConnectorReadRelationRecipeDraft, StaticConnectorScanError,
+    ConnectorReadRelationRecipeDraft, FrozenConnectorScan, MAX_STATIC_SCAN_RETAINED_BYTES,
+    StaticConnectorScanError,
 };
 use novarocks_scalar_types::ValueLogicalType;
 
@@ -78,20 +78,26 @@ impl FrozenConnectorRead {
         &self,
         canonical: ConnectorReadRelationRecipeDraft,
     ) -> Result<Self, ConnectorError> {
-        let scan = self.scan.try_replace_private_recipe(canonical).map_err(|error| {
-            match error {
-                StaticConnectorScanError::TooManyRetainedBytes => exhausted(),
-                _ => invalid(error.to_string()),
-            }
-        })?;
-        let retained_bytes = scan.retained_bytes()
+        let scan =
+            self.scan
+                .try_replace_private_recipe(canonical)
+                .map_err(|error| match error {
+                    StaticConnectorScanError::TooManyRetainedBytes => exhausted(),
+                    _ => invalid(error.to_string()),
+                })?;
+        let retained_bytes = scan
+            .retained_bytes()
             .checked_add(self.public.charged_bytes())
             .and_then(|bytes| bytes.checked_add(std::mem::size_of::<Self>()))
             .ok_or_else(exhausted)?;
         if retained_bytes > MAX_STATIC_SCAN_RETAINED_BYTES {
             return Err(exhausted());
         }
-        Ok(Self { scan, public: self.public.clone(), retained_bytes })
+        Ok(Self {
+            scan,
+            public: self.public.clone(),
+            retained_bytes,
+        })
     }
 
     pub const fn scan(&self) -> &FrozenConnectorScan {
@@ -104,7 +110,6 @@ impl FrozenConnectorRead {
         self.retained_bytes
     }
 }
-
 
 fn invalid(message: impl Into<String>) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::InvalidRequest, message)

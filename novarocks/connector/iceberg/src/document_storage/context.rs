@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 pub(crate) fn check_context(context: &ConnectorRequestContext) -> Result<(), ConnectorError> {
     if context.is_cancelled() {

@@ -19,12 +19,12 @@
 //! host polls it, with one fresh turn per read.
 
 use futures::StreamExt;
-use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::read_stack::testkit::ConnectorTurnTestControl;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorPreparationProgress, ConnectorTurn, OwnedConnectorPageStream, PageSourceMetrics,
     SourcePage,
 };
+use novarocks_connector_types::ConnectorError;
 
 pub(crate) fn begin_test_turn(host: &mut ConnectorTurnTestControl) {
     host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));

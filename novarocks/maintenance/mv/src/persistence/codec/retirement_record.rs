@@ -4,8 +4,8 @@
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
 use bytes::Bytes;
-use novarocks_connector_types::ConnectorMutationOperationId;
 use novarocks_connector_api::connector::ConnectorSnapshotRecord;
+use novarocks_connector_types::ConnectorMutationOperationId;
 use prost::Message;
 
 use super::{PersistenceCodecError, encode_message, proto, required, wire};

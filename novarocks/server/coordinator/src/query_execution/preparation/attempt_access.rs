@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::query_execution::artifact::FragmentId;
-use novarocks_connector_types::CatalogProperties;
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorReadAttemptAccess};
+use novarocks_connector_types::CatalogProperties;
 
 /// The single owner of everything that may open the immutable scans across
 /// replacement attempts of one logical execution. It contains no attempt
@@ -208,7 +208,9 @@ impl LogicalExecutionAccessScope {
     pub(crate) fn rewritten_target_fact(
         &self,
     ) -> Result<
-        Option<&novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact>,
+        Option<
+            &novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact,
+        >,
         String,
     > {
         let mut matches = self.entries.values().filter_map(|entry| {

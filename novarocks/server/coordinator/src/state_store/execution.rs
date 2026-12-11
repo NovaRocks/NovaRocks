@@ -1337,9 +1337,7 @@ pub(crate) struct StateStoreOriginalBinding {
     pub(crate) policy: StateStoreRunPolicy,
 }
 impl StateStoreOriginalBinding {
-    pub(crate) fn blocking_dependency_facts(
-        &self,
-    ) -> &[novarocks_resource_api::SharedDependency] {
+    pub(crate) fn blocking_dependency_facts(&self) -> &[novarocks_resource_api::SharedDependency] {
         &self.dependencies
     }
     pub(crate) fn for_root(&self, root: WorkScope) -> Result<StateStoreOriginalOwner, Failure> {

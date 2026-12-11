@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use arrow_schema::Field;
 use crate::{ConnectorError, ConnectorErrorKind};
+use arrow_schema::Field;
 
 #[derive(Clone, Debug)]
 pub struct ConnectorWriteFieldRequest {
@@ -80,11 +80,9 @@ impl ConnectorWriteFieldRequest {
                 "writer storage projection requires its complete input declaration",
             )
         })?;
-        crate::validate_write_input_projection_observed(
-            input,
-            Some(&storage_type),
-            || Ok::<(), ConnectorError>(()),
-        )?;
+        crate::validate_write_input_projection_observed(input, Some(&storage_type), || {
+            Ok::<(), ConnectorError>(())
+        })?;
         self.storage_type = Some(storage_type);
         Ok(self)
     }
@@ -100,4 +98,3 @@ impl ConnectorWriteFieldRequest {
         &self.field
     }
 }
-

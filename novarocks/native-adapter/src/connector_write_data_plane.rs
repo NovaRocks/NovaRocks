@@ -21,6 +21,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_connector_api::connector::ConnectorWriteFragmentWireEncoder;
+use novarocks_connector_api::connector::write_stack::ConnectorCommitFragment;
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_execution::exec::node::table_write_relation::{
     ConnectorCommitFragmentCarrierValidator, ConnectorCommitFragmentEncoder,
 };
@@ -34,10 +38,6 @@ use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::connector_write::{
     ConnectorWriteFragmentEncoder, ValidatedCommitFragment,
 };
-use novarocks_connector_api::connector::ConnectorWriteFragmentWireEncoder;
-use novarocks_connector_api::connector::write_stack::ConnectorCommitFragment;
-use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_worker::connector_write_runtime::{
     ConnectorWriteObservation, ConnectorWriteObservationPort, ConnectorWriterAbortOutcome,
     ConnectorWriterObservation,
@@ -536,14 +536,19 @@ pub fn claim_write_fault(
 
 #[cfg(test)]
 mod tests {
+    use novarocks_connector_api::connector::ConnectorWriteFragmentWireEncoder;
+    use novarocks_connector_api::connector::write_stack::{
+        ProviderWriteRuntime, WriteRuntimeAdapter,
+    };
+    use novarocks_connector_types::{
+        CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId,
+    };
     use novarocks_execution::exec::node::table_write_relation::{
         ConnectorCommitFragmentCarrierValidator, ConnectorCommitFragmentEncoder,
     };
     use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_proto::connector_write as dto;
-    use novarocks_connector_api::connector::ConnectorWriteFragmentWireEncoder;
-    use novarocks_connector_api::connector::write_stack::{ProviderWriteRuntime, WriteRuntimeAdapter};
-    use novarocks_connector_types::{CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
     use prost::Message;
 
     use super::*;
@@ -608,8 +613,8 @@ mod tests {
             ConnectorBatchWriter, ConnectorOpenWriterRequest, ConnectorWriteExecution,
             ConnectorWriterPhysicalContext,
         };
-        use novarocks_connector_types::CatalogHandle;
         use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_types::CatalogHandle;
         use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
         use std::{
             future::Future,

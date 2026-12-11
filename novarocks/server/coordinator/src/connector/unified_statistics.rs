@@ -33,9 +33,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use novarocks_connector_types::{ConnectorError, ConnectorInstanceId, ConnectorTableHandle, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorProcessLocalPayload, ConnectorRequestContext, ConnectorStatistics, StatisticsReadRequest};
-use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricRequest};
+use novarocks_connector_api::connector::{
+    ConnectorProcessLocalPayload, ConnectorRequestContext, ConnectorStatistics,
+    StatisticsReadRequest,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorInstanceId, ConnectorTableHandle, ProviderBindingEpoch,
+};
+use novarocks_connector_types::{
+    StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric,
+    StatisticsMetricRequest,
+};
 
 /// Application-side classification of a statistics read that cannot be
 /// represented as conservative missing evidence.  The SQL projection maps
@@ -53,7 +61,8 @@ pub enum StatisticsResolutionFailure {
 #[derive(Clone)]
 pub struct ResolvedStatisticsTable {
     pub table: ConnectorTableHandle,
-    pub row_mutation_current: Option<novarocks_connector_api::connector::ConnectorRowMutationCurrent>,
+    pub row_mutation_current:
+        Option<novarocks_connector_api::connector::ConnectorRowMutationCurrent>,
     pub observed_source: Option<ConnectorProcessLocalPayload>,
     pub data_version: StatisticsDataVersion,
     pub incarnation: ProviderBindingEpoch,
@@ -169,9 +178,13 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use bytes::Bytes;
-    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
-    use novarocks_connector_types::{StatisticsEvidenceRevision, StatisticsMetricState, StatisticsRowCoverage};
     use novarocks_connector_api::connector::StatisticsReader;
+    use novarocks_connector_types::{
+        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    };
+    use novarocks_connector_types::{
+        StatisticsEvidenceRevision, StatisticsMetricState, StatisticsRowCoverage,
+    };
 
     use super::*;
 

@@ -317,7 +317,9 @@ fn runtime_for_properties(
 #[test]
 fn same_generation_rewrite_and_write_begin_declare_the_same_original_rest_route() {
     use novarocks_connector_api::connector::write_stack::session::ConnectorWriteControl;
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+    };
     use novarocks_resource_api::{NetworkServiceOrigin, SharedDependency};
 
     let (_executor, warehouse, runtime, listener) = admission_runtime("rest");
@@ -469,11 +471,12 @@ fn rewrite_preparation_retains_complete_input_declarations() {
         .unwrap();
         let mut layout = |_| Ok(());
         let mut work = |_| Ok(());
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut layout,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                &mut layout,
+                &mut work,
+            );
         let physical = Arc::new(
             crate::iceberg::arrow::schema_to_arrow_schema(metadata.current_schema()).unwrap(),
         );
@@ -517,8 +520,8 @@ fn rewrite_preparation_retains_complete_input_declarations() {
             freeze_rewrite_write_input_request, freeze_write_input_request,
             validate_session_write_input_request,
         };
-        use novarocks_connector_types::ConnectorWriteFieldRequest;
         use novarocks_connector_api::connector::ConnectorWriteInputRequest;
+        use novarocks_connector_types::ConnectorWriteFieldRequest;
         let requests = |fields: &[ConnectorWriteFieldBinding]| {
             fields
                 .iter()
@@ -611,7 +614,7 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
     use crate::iceberg::spec::{
         FormatVersion, NestedField, PrimitiveType, Schema, Type, VariantType,
     };
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId, ConnectorWriteOperationId};
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
     fn files(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
         fn walk(
             path: &std::path::Path,
@@ -675,8 +678,9 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
                 .unwrap();
         let table = ConnectorTableHandle::try_new(adapter.key.instance_id.clone(), Bytes::from_static(br#"{"namespace":"db","table":"t","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).unwrap();
         let mut context = admission_context("rest");
-        context = context
-            .with_initiation(novarocks_connector_api::connector::ConnectorRequestInitiation::Statement);
+        context = context.with_initiation(
+            novarocks_connector_api::connector::ConnectorRequestInitiation::Statement,
+        );
         let observed = adapter
             .runtime
             .observe_table_for_request("db", "t", &context)
@@ -698,11 +702,12 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
             .len();
         let mut layout = |_| Ok(());
         let mut work = |_| Ok(());
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut layout,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                &mut layout,
+                &mut work,
+            );
         let error = adapter.plan_rewrite(request, &mut creation).unwrap_err();
         let novarocks_connector_types::PureProviderCompileError::Provider(error) = error else {
             panic!("provider denial")
@@ -725,7 +730,7 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
 
 #[test]
 fn planning_refuses_hms_before_rewrite_artifacts() {
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId, ConnectorWriteOperationId};
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
     let (_executor, warehouse, runtime, listener) = admission_runtime("hive");
     let descriptor = ConnectorInstanceDescriptor {
         provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
@@ -753,11 +758,12 @@ fn planning_refuses_hms_before_rewrite_artifacts() {
         .expect("request");
         let mut layout = |_| Ok(());
         let mut work = |_| Ok(());
-        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut layout,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                &mut layout,
+                &mut work,
+            );
         let error = adapter
             .plan_rewrite(request, &mut creation)
             .expect_err("catalog admission must refuse planning");

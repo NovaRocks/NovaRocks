@@ -27,9 +27,14 @@ use crate::commit::attempt::observation::PublicationReceipts;
 use crate::rest_protocol::endpoints::LoadedViewDocument;
 use crate::rest_protocol::mutation::CommitViewRequest;
 use crate::rest_protocol::view_metadata::{ViewMetadata, ViewObjectKind};
-use novarocks_connector_api::connector::{ConnectorCatalogMutationReceiving, ConnectorViewMetadata, ConnectorViewRequest};
-use novarocks_connector_types::{ConnectorCurrentView, ConnectorStorageTableIdentifier, ConnectorViewCapabilities, ConnectorViewIdentity};
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationReceiving, ConnectorViewMetadata, ConnectorViewRequest,
+};
 use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_types::{
+    ConnectorCurrentView, ConnectorStorageTableIdentifier, ConnectorViewCapabilities,
+    ConnectorViewIdentity,
+};
 use uuid::Uuid;
 
 type Outcome = ExternalMutationOutcome<ConnectorCatalogMutationReceipt>;

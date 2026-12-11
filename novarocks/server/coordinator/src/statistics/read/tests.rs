@@ -151,8 +151,8 @@ fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
     use crate::query_execution::maintenance::io_admission::fixtures::{
         drive_original, original_governor,
     };
-    use novarocks_resource_api::SharedDependency;
     use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
+    use novarocks_resource_api::SharedDependency;
     let (control, mut driver, root) = original_governor();
     let io = MetadataIoAdmission::new(
         root.owner.scope(),

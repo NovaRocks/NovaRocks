@@ -112,7 +112,10 @@ struct FixtureCatalogs {
 }
 impl FixtureCatalogs {
     fn new(registry: &SessionPropertyRegistry) -> Self {
-        use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch};
+        use novarocks_connector_types::{
+            ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
+            ProviderBindingEpoch,
+        };
         let instance_id = ConnectorInstanceId::parse("input_lake").unwrap();
         let identity = CatalogPropertyIdentity {
             attachment_id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),

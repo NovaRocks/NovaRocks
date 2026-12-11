@@ -24,7 +24,15 @@ use super::{
 use crate::management::{DeploymentOwner, ManagedMvTarget, ProcessIncarnation};
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectBindingFailure, ConnectorTableObjectId, LakePublicationDisposition, LakePublicationFamily, LakePublicationId, LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal, ProviderBindingEpoch};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCommittedVersion, ConnectorControlRuntimeId,
+    ConnectorCurrentView, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
+    ConnectorIcebergViewVersion, ConnectorInstanceId, ConnectorObjectKind,
+    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableIdentity,
+    ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ConnectorViewDialect,
+    ConnectorViewIdentity, LakePublicationDisposition, LakePublicationFamily,
+    LakePublicationTerminal, ProviderBindingEpoch,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MV_DOCUMENT_OWNER: &str = "novarocks.mv";
@@ -702,7 +710,8 @@ impl MvKeyedObservedCurrentDocuments {
             && self.view.current_snapshot_file_totals.is_empty()
             && self.view.current_records.iter().any(|record| {
                 record.owner == MV_DOCUMENT_OWNER
-                    && record.name == novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME
+                    && record.name
+                        == novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME
                     && record.binding == Some(public.root_binding)
                     && record.payload.is_empty()
             })
@@ -1997,6 +2006,9 @@ fn keyed_view_from_fixture(
 pub(crate) mod tests {
     pub(crate) use super::keyed_view_fixture as fixture;
     use super::*;
+    use novarocks_connector_types::{
+        LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget,
+    };
     #[test]
     fn pending_release_requires_the_original_refusal_and_exact_attempt_and_scope() {
         use crate::persistence::identity::{
@@ -2518,6 +2530,10 @@ pub(crate) mod tests {
 mod view_document_tests {
     use super::*;
     use crate::persistence::test_support::MvDocumentFixture;
+    use novarocks_connector_types::{
+        ConnectorStorageTableIdentifier, ConnectorViewColumn, ConnectorViewDefinition,
+        ConnectorViewMetadataValue,
+    };
     use std::sync::Arc;
 
     #[test]

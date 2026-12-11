@@ -28,13 +28,13 @@ use crate::query_execution::kernels::{
     QueryPreparationKernel, SystemTableQueryKernel, ViewExecutionKernel,
 };
 use crate::query_execution::planning::sql_compile_control_from_execution;
-use novarocks_physical_plan::PipelineDopDomain;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
-use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
-use novarocks_query::cpu::DispatchExecutor;
 use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorPlanningContext, MvStorageObservationPort,
 };
+use novarocks_physical_plan::PipelineDopDomain;
+use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
+use novarocks_query::cpu::DispatchExecutor;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::analyze_error::AnalyzeError;
 use novarocks_sql::compiler::{
     ExplainLevel, SqlCompileError, SqlCompileIntent, SqlPlanningEnvironment, SqlSessionContext,

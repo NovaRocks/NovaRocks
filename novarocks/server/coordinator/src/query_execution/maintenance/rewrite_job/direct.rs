@@ -504,9 +504,11 @@ mod tests {
 
     #[test]
     fn optimize_gate_follows_residual_until_actual_metadata_work_and_alias_exit() {
-        use novarocks_resource_api::SharedDependency;
+        use novarocks_connector_api::connector::{
+            ConnectorIoAdmissionPort, ConnectorIoCleanupFuture,
+        };
         use novarocks_connector_types::ConnectorError;
-        use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorIoCleanupFuture};
+        use novarocks_resource_api::SharedDependency;
         use novarocks_table_maintenance::activity::TableMaintenanceActivity;
         use novarocks_workload_control::{
             CancellationReason, ControlStorageConfig, ResponsibilityConfig,

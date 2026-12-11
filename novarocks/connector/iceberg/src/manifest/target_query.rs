@@ -27,8 +27,11 @@ use std::num::NonZeroU64;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 
+use novarocks_connector_api::connector::{
+    ConnectorExecutionResources, ConnectorRequestContext, ConnectorResourceClass,
+    ConnectorResourceReservation,
+};
 use novarocks_connector_types::ConnectorErrorKind;
-use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorRequestContext, ConnectorResourceClass, ConnectorResourceReservation};
 
 use crate::access_binding::IcebergReadBinding;
 

@@ -22,8 +22,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::{ConnectorListingCollector, ConnectorListingPageSize};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use super::admission::{CatalogAdmissionTarget, CatalogOperation};
 use super::error::CatalogOutcome;
@@ -1158,8 +1158,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_connector_api::connector::ConnectorListingPageSize;
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
     use super::NovaRocksRestCatalog;
     use crate::catalog::{CatalogNamespaceName, NovaRocksCatalog};
@@ -1639,8 +1639,14 @@ mod tests {
         use novarocks_connector_api::connector::write_stack::session::{
             ConnectorWriteBeginRequest, ConnectorWriteControl, ConnectorWriteSessionFlavor,
         };
-        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldRequest, ProviderBindingEpoch};
-        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner, ConnectorWriteInputRequest, ConnectorWriteTargetRef};
+        use novarocks_connector_api::connector::{
+            ConnectorRequestContext, ConnectorStopOwner, ConnectorWriteInputRequest,
+            ConnectorWriteTargetRef,
+        };
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
+            ConnectorProviderId, ConnectorWriteFieldRequest,
+        };
         let response = serde_json::json!({
             "metadata-location": "file:///tmp/novarocks-insert-admission/metadata.json",
             "metadata": metadata,
@@ -1729,7 +1735,9 @@ mod tests {
     #[test]
     fn ordinary_insert_session_keeps_supported_v2_append_admissible() {
         use crate::iceberg::spec::FormatVersion;
-        use novarocks_connector_api::connector::{ConnectorWriteAdmissionPurpose, ConnectorWriteIntent};
+        use novarocks_connector_api::connector::{
+            ConnectorWriteAdmissionPurpose, ConnectorWriteIntent,
+        };
 
         let plan = begin_insert_admission(
             insert_admission_metadata(FormatVersion::V2, false),
@@ -1744,7 +1752,9 @@ mod tests {
     #[test]
     fn ordinary_insert_session_keeps_generic_support_error_kind_and_precedence() {
         use crate::iceberg::spec::FormatVersion;
-        use novarocks_connector_api::connector::{ConnectorWriteAdmissionPurpose, ConnectorWriteIntent};
+        use novarocks_connector_api::connector::{
+            ConnectorWriteAdmissionPurpose, ConnectorWriteIntent,
+        };
         // The v2 target also requests a branch write. The generic support
         // error for the unresolved sort source must retain its precedence.
         let mut json = serde_json::to_value(insert_admission_metadata(FormatVersion::V2, false))
@@ -1809,7 +1819,10 @@ mod tests {
         use crate::access_binding::IcebergReadBinding;
         use crate::catalog_control::IcebergCatalogControlState;
         use crate::resources::IcebergMetadataResources;
-        use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
+        use novarocks_connector_types::{
+            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+            ProviderBindingEpoch,
+        };
         let executor = tokio::runtime::Runtime::new().unwrap();
         // This real REST owner deliberately has no StorageFactory. A SDK
         // materialization during an existence probe would therefore fail.
@@ -1851,9 +1864,16 @@ mod tests {
 
     #[test]
     fn vended_create_and_drop_prechecks_without_head_declaration_do_not_materialize_file_io() {
-        use novarocks_connector_api::connector::{ConnectorCatalogMutation, ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorDropTableDataDisposition, ConnectorRequestContext, ConnectorStopOwner, ExternalMutationEffect, ExternalMutationOutcome};
-        use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType, CreatePolicy, DropPolicy};
-        use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorTableIdentity};
+        use novarocks_connector_api::connector::{
+            ConnectorCatalogMutation, ConnectorCatalogMutationOperation,
+            ConnectorCatalogMutationRequest, ConnectorDropTableDataDisposition,
+            ConnectorRequestContext, ConnectorStopOwner, ExternalMutationEffect,
+            ExternalMutationOutcome,
+        };
+        use novarocks_connector_types::{
+            ConnectorColumnDefinition, ConnectorDataType, CreatePolicy, DropPolicy,
+        };
+        use novarocks_connector_types::{ConnectorProviderBindingKey, ConnectorTableIdentity};
         let response = existence_response();
         let server = PagedTablesServer::start_http_response(move |request| {
             assert!(
@@ -2023,7 +2043,7 @@ mod evidence_tests {
         Option<Vec<u8>>,
     ) {
         use novarocks_connector_api::connector::*;
-        use novarocks_connector_types::{ProviderBindingEpoch};
+        use novarocks_connector_types::ProviderBindingEpoch;
         let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = request.freeze(operation.to_bytes()).unwrap();
         let context = ConnectorRequestContext::try_new(
@@ -2713,9 +2733,10 @@ impl super::publication_dispatch::PreparedCatalogDispatch for PreparedRestTableP
         let result = match self.0.dispatch(evidence).await {
             Ok(result) => result.dispatch_evidence(),
             Err(original) => crate::commit::attempt::observation::DispatchEvidence::NotDispatched {
-                failure: novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(
-                    original,
-                ),
+                failure:
+                    novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(
+                        original,
+                    ),
             },
         };
         super::publication_dispatch::DispatchCompletion::evidence(result)

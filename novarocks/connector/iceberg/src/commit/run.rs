@@ -197,8 +197,23 @@ mod keyed_publication_trace_tests {
         ConnectorWriteFinishRequest, ConnectorWriteSessionFlavor,
         ConnectorWriteSessionReconcileRequest,
     };
-    use novarocks_connector_types::{CatalogProperties, ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorWriteFieldRequest, ConnectorWriteOperationId, LakePublicationId};
-    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorDocumentFormat, ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorDocumentPublicationDeclaration, ConnectorDocumentStorageBinding, ConnectorDocumentStorageManagement, ConnectorManagedPartitionField, ConnectorManagedPartitionSpecObservation, ConnectorManagedPartitionSpecReplacement, ConnectorManagedPartitionTransform, ConnectorManagedPublicationEmptyInputDisposition, ConnectorManagedPublicationTechnique, ConnectorRequestContext, ConnectorWriteAdmissionPurpose, ConnectorWriteBaseVersion, ConnectorWriteInputRequest, ConnectorWriteIntent, ConnectorWriteTargetRef, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
+    use novarocks_connector_api::connector::{
+        ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorDocumentFormat,
+        ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
+        ConnectorDocumentPublicationDeclaration, ConnectorDocumentStorageBinding,
+        ConnectorDocumentStorageManagement, ConnectorManagedPartitionField,
+        ConnectorManagedPartitionSpecObservation, ConnectorManagedPartitionSpecReplacement,
+        ConnectorManagedPartitionTransform, ConnectorManagedPublicationEmptyInputDisposition,
+        ConnectorManagedPublicationTechnique, ConnectorRequestContext,
+        ConnectorWriteAdmissionPurpose, ConnectorWriteBaseVersion, ConnectorWriteInputRequest,
+        ConnectorWriteIntent, ConnectorWriteTargetRef, ExternalMutationEffect,
+        ExternalMutationFinalization, ExternalMutationOutcome,
+    };
+    use novarocks_connector_types::{
+        CatalogProperties, ConnectorMutationOperationId, ConnectorProviderBindingKey,
+        ConnectorTableIdentity, ConnectorTableObjectId, ConnectorWriteFieldRequest,
+        ConnectorWriteOperationId,
+    };
 
     use super::*;
     use crate::commit::write_stack::control::ICEBERG_WRITE_SESSION_MARKER_PROPERTY;

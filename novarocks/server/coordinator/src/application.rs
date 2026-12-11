@@ -56,9 +56,9 @@ use novarocks_workload_control::{
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_cluster_types::CoordinatorProcessId;
+use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
 use novarocks_execution_types::QueryProcessNamespace;
 use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
-use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
 use novarocks_state_store::{StateStore, StateStoreProviderId};
 use novarocks_state_store_runtime::{
     PreparedStateStoreHost, StateStoreHost, StateStoreHostInput, StateStoreProviderRegistry,
@@ -2991,8 +2991,8 @@ mod tests {
             )
             .await
             .expect("host opens with a role-local catalog projection");
-        let instance_id =
-            novarocks_connector_types::ConnectorInstanceId::parse("warehouse").expect("instance id");
+        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse("warehouse")
+            .expect("instance id");
         assert!(matches!(
             novarocks_catalog::CatalogApplicationPort::admit_catalog(
                 host.catalog_application_port().as_ref(),

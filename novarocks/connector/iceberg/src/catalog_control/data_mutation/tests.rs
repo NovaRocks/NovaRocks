@@ -19,8 +19,15 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use novarocks_connector_api::connector::{ConnectorDataMutationExecuteRequest, ConnectorDataMutationPlanningRequest, ConnectorDataMutationReconcileRequest, ConnectorMetadata, ConnectorRequestContext, ConnectorTableRequest, ConnectorTableResolution};
-use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorTableHandle, ConnectorTableIdentity, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{
+    ConnectorDataMutationExecuteRequest, ConnectorDataMutationPlanningRequest,
+    ConnectorDataMutationReconcileRequest, ConnectorMetadata, ConnectorRequestContext,
+    ConnectorTableRequest, ConnectorTableResolution,
+};
+use novarocks_connector_types::{
+    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorTableHandle,
+    ConnectorTableIdentity, ProviderBindingEpoch,
+};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog_control::IcebergCatalogControlState;
@@ -860,7 +867,8 @@ fn unknown_outcome_reconciliation_uses_a_fresh_owner_after_client_cancellation()
             "main",
         ))
         .expect("plan");
-    let original_cancellation = Arc::new(novarocks_connector_api::connector::ConnectorStopOwner::new());
+    let original_cancellation =
+        Arc::new(novarocks_connector_api::connector::ConnectorStopOwner::new());
     let original_context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         original_cancellation.view(),
@@ -1190,8 +1198,9 @@ fn registration_switch_and_required_arguments_are_admitted_in_order_without_io()
                 None,
                 ConnectorAddFilesRecursion::Fail,
             ),
-            admission_context("rest")
-                .with_initiation(novarocks_connector_api::connector::ConnectorRequestInitiation::Statement),
+            admission_context("rest").with_initiation(
+                novarocks_connector_api::connector::ConnectorRequestInitiation::Statement,
+            ),
         )
         .unwrap();
         let error = adapter.plan_mutation(request).unwrap_err();

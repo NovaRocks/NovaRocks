@@ -68,7 +68,10 @@ pub(crate) fn safe_target_fingerprint(terminal: &LakePublicationTerminal) -> Str
 
 #[cfg(test)]
 mod tests {
-    use novarocks_connector_types::{LakePublicationDisposition, LakePublicationFamily, LakePublicationId, LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal};
+    use novarocks_connector_types::{
+        LakePublicationDisposition, LakePublicationFamily, LakePublicationMarkerHeader,
+        LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal,
+    };
 
     use super::*;
 

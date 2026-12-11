@@ -23,6 +23,15 @@
 
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorCatalogMutationSession,
+    ConnectorControlPlanningPin, ConnectorRefAction, ConnectorRequestContext,
+    ExternalMutationFinalization, MvStorageObservationPort,
+};
+use novarocks_connector_types::{
+    ConnectorInstanceId, ConnectorProviderId, ConnectorTableIdentity, DdlPropertyValue,
+};
+use novarocks_connector_types::{ConnectorRefKind, CreateOrReplacePolicy, DropPolicy};
 use novarocks_query::{
     api::{CommandError, CommandErrorKind},
     protocol_delivery::QuerySessionOutput as StatementResult,
@@ -32,9 +41,6 @@ use novarocks_query::{
         TableProcedureArgument, TableProcedureKind, invalid_procedure_argument,
     },
 };
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorRefAction, ConnectorRequestContext, ExternalMutationFinalization, MvStorageObservationPort};
-use novarocks_connector_types::{ConnectorRefKind, CreateOrReplacePolicy, DropPolicy};
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId, ConnectorTableIdentity, DdlPropertyValue};
 use novarocks_sql::semantic::ObjectName;
 use novarocks_sql::semantic::command::{
     AlterIcebergTableSqlCommand, IcebergReferenceKindSql, IcebergReferenceSqlAction,
@@ -442,8 +448,8 @@ mod tests {
 
     #[test]
     fn semantic_create_ref_preserves_anchor_and_policy() {
-        use novarocks_query::sql::trino_table_command::prepare_trino_create_branch;
         use novarocks_connector_types::{DdlPropertyDeclaration, DdlPropertyType};
+        use novarocks_query::sql::trino_table_command::prepare_trino_create_branch;
         use novarocks_sql::semantic::CatalogSqlCommand;
         use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 

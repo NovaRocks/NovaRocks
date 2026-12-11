@@ -739,9 +739,9 @@ impl ManagementObservationFailure {
             }
             // The codec now authors the legacy format's own fact; capture the
             // actual typed error instead of maintaining another raw sidecar.
-            legacy @ novarocks_connector_api::connector::KeyedDocumentReadError::LegacyFormat { .. } => {
-                novarocks_failure_types::SharedFailureCause::new(legacy)
-            }
+            legacy @ novarocks_connector_api::connector::KeyedDocumentReadError::LegacyFormat {
+                ..
+            } => novarocks_failure_types::SharedFailureCause::new(legacy),
         };
         Self {
             kind,
@@ -783,7 +783,9 @@ fn document_observation_kind(
     match error {
         novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error)
             if error.table_object_binding_failure()
-                == Some(novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced) =>
+                == Some(
+                    novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced,
+                ) =>
         {
             ManagementObservationError::Ownership(ManagementOwnershipError::TargetReplaced)
         }

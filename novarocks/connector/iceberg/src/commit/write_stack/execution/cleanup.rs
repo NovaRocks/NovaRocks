@@ -21,8 +21,8 @@
 use super::{StagedPathJournal, error};
 use crate::access_binding::IcebergReadBinding;
 use crate::iceberg::io::FileIO;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 pub(super) struct UnsealedWriterCleanup {
     binding: IcebergReadBinding,
