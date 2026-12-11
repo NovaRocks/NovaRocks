@@ -18,6 +18,7 @@
 mod aggregate_values;
 mod approximate_aggregates;
 mod assert_true;
+mod calendar_functions;
 mod cast;
 mod collection_functions;
 mod comparison;
@@ -27,6 +28,7 @@ mod kernel_control;
 mod listagg;
 mod public_function_metadata;
 mod scalar_rows;
+mod string_reverse;
 mod synopse;
 mod temporal_fields;
 mod time_text_cast;

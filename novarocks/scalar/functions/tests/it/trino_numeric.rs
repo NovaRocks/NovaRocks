@@ -664,6 +664,68 @@ mod binary_runtime {
     }
 
     #[test]
+    fn binary_numeric_selected_rows_keep_nulls_and_ieee_values() {
+        let catalog = shared_installed_builtin_owner_catalogue();
+        let ty = FunctionValueType::new(DataType::Float64, true);
+        let arguments = [(); 2].map(|_| FunctionArgument::Value {
+            value_type: ty.clone(),
+            constant: None,
+        });
+        let first: ArrayRef = Arc::new(Float64Array::from(vec![
+            Some(2.0),
+            None,
+            Some(f64::NAN),
+            Some(-0.0),
+            Some(f64::INFINITY),
+            None,
+        ]));
+        let second: ArrayRef = Arc::new(Float64Array::from(vec![
+            Some(3.0),
+            Some(1.0),
+            Some(0.0),
+            Some(3.0),
+            Some(1.0),
+            Some(2.0),
+        ]));
+        let runtime = [
+            EvaluatedArgument::Column(&first),
+            EvaluatedArgument::Column(&second),
+        ];
+        for (name, ordinary, nan, infinity) in [
+            (
+                "atan2",
+                0.5880026035475675,
+                f64::NAN,
+                std::f64::consts::FRAC_PI_2,
+            ),
+            ("power", 8.0, 1.0, f64::INFINITY),
+            ("pow", 8.0, 1.0, f64::INFINITY),
+        ] {
+            let call = CallCase::scalar(name, &catalog, CallBinding::User(name), &arguments);
+            let expected: ArrayRef = Arc::new(Float64Array::from(vec![
+                Some(ordinary),
+                None,
+                Some(nan),
+                Some(-0.0),
+                Some(infinity),
+                None,
+            ]));
+            let rows = [
+                ExpectedRow::Value,
+                ExpectedRow::SqlNull,
+                ExpectedRow::Value,
+                ExpectedRow::Value,
+                ExpectedRow::Value,
+                ExpectedRow::SqlNull,
+            ];
+            let mut case = ScalarCase::new(call, rows.len(), &runtime, &ty, Some(&expected), &rows);
+            case.additional_selection = Some(&[0, 2, 3, 4, 5]);
+            case.compare_values = Some(float_value_matches);
+            check_scalar(&case).unwrap();
+        }
+    }
+
+    #[test]
     fn binary_numeric_loop_reports_work_and_replays_every_callback() {
         for (name, expected) in [("atan2", 0.5880026035475675), ("power", 8.0), ("pow", 8.0)] {
             let report = check_binary(name, [2.0, 3.0], expected, 320, true);
