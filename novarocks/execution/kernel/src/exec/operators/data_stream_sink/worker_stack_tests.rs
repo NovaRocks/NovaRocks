@@ -256,9 +256,9 @@ fn runtime() -> Arc<ExecutionRuntime> {
                 driver_threads: 1,
                 driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 64 * 1024 * 1024,
-                // Flush the actual one-row batch during push, before the source waits.
-                partitioning_buffer_bytes:
-                    crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
+                // Seal a nonempty payload on append so the driver can publish
+                // it while the source waits to exercise real cancellation.
+                partitioning_buffer_bytes: 1,
                 operator_buffer_chunks: 1,
                 local_exchange_buffer_mem_limit_per_driver: 1024,
                 local_exchange_max_buffered_rows: 1024,

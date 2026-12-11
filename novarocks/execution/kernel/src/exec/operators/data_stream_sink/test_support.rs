@@ -133,6 +133,7 @@ pub(super) fn share_factory_binding(
     second: &mut DataStreamSinkOperator,
 ) {
     second.send_group = first.send_group.clone();
+    second.send_buffer = first.send_buffer.clone();
     second.send_observable = first.send_observable.clone();
     second.transmitter = first.transmitter.clone();
     second.edge_gates = first.edge_gates.clone();

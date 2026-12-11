@@ -3311,10 +3311,11 @@ impl DataStreamSinkOperator {
         } else {
             Some(self.partition_rows(ctx, &chunk, compiled_keys.as_ref())?)
         };
-        let mut output = self.project_output(&chunk)?.unwrap_or(chunk);
+        let mut chunk = chunk;
         if let Some(tracker) = &self.pending_chunks_mem_tracker {
-            output.transfer_to(tracker);
+            chunk.transfer_to(tracker);
         }
+        let output = self.project_output(&chunk)?.unwrap_or(chunk);
         let row_count = output.len();
         let mut output = Some(output);
         let Some(partitions) = projected_rows else {
@@ -3983,9 +3984,9 @@ fn project_chunk_by_slot_ids_with_creation(
         return Ok(chunk.clone());
     }
     let owner = factory.begin_input_construction(chunk)?;
-    let storage = chunk.source_storage_lifetime_observed(owner.storage_lifetime(), |layout| {
-        owner.request(layout)
-    })?;
+    let schema_storage = owner.storage_lifetime();
+    let storage = chunk
+        .source_storage_lifetime_observed(schema_storage.clone(), |layout| owner.request(layout))?;
     owner.request(
         std::alloc::Layout::array::<ChunkSlotSchema>(slot_ids.len())
             .map_err(|_| LayoutResourceError::Arithmetic)
@@ -4023,7 +4024,7 @@ fn project_chunk_by_slot_ids_with_creation(
     }
     let schema = ChunkSchema::try_new_typed_observed::<ConstructionFailure>(
         slots,
-        storage.clone(),
+        schema_storage,
         |layout| owner.request(layout),
         |units| {
             owner.observe(
@@ -4036,16 +4037,17 @@ fn project_chunk_by_slot_ids_with_creation(
     owner.request(
         arc_layout(std::alloc::Layout::new::<ChunkSchema>()).map_err(ConstructionFailure::from)?,
     )?;
-    Ok(Chunk::try_new_typed_with_columns_owned_observed::<
-        ConstructionFailure,
-        _,
-    >(
+    let mut output = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
         Arc::new(schema),
         columns,
         chunk.len(),
         storage,
         |step| owner.observe(0, &[], step),
-    )?)
+    )?;
+    if let Some(source) = chunk.position_shard_source() {
+        output.set_position_shard_source(source.clone());
+    }
+    Ok(output)
 }
 
 #[cfg(test)]
