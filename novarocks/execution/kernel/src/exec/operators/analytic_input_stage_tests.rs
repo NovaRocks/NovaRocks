@@ -26,7 +26,7 @@ use novarocks_functions::{
     EvaluationCheckpoints, KernelControlObservation, KernelDiagnostic, KernelEvaluationControl,
     KernelFailure, MAX_UNOBSERVED_KERNEL_WORK,
 };
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},

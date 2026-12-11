@@ -21,10 +21,10 @@ use arrow::{
     array::{Array, StringArray},
     datatypes::DataType,
 };
-use novarocks_constant_contract::{ConstantError, ConstantPool, ConstantValidation};
+use novarocks_constant_types::{ConstantError, ConstantPool, ConstantValidation};
 use novarocks_failure_types::FailureProjection;
+use novarocks_scalar_types::DecimalOverflowPolicy;
 use novarocks_sql_parser::ast::AstBox;
-use novarocks_type_contract::DecimalOverflowPolicy;
 use std::sync::Mutex;
 
 const CAUSES: [CompileControlError; 3] = [
@@ -241,7 +241,7 @@ fn standalone_selected_cv_and_nullability_keep_actual_sources_and_every_control_
     }
     let cast = TypedExpr {
         kind: ExprKind::Cast {
-            cast_mode: Some(novarocks_type_contract::TrinoCastMode::Try),
+            cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Try),
             expr: AstBox::new(text("not-an-integer")),
             target: DataType::Int64,
             decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
@@ -287,7 +287,7 @@ fn standalone_selected_cv_and_nullability_keep_actual_sources_and_every_control_
     }
     // This limit originates at lowering, before any ordinary finishing footer.
     // Arming the next callback must not replace the actual source Limit.
-    let small = ConstantValidation::bounded(novarocks_constant_contract::ConstantPolicy {
+    let small = ConstantValidation::bounded(novarocks_constant_types::ConstantPolicy {
         max_retained_buffer_bytes: 1,
         ..crate::constant::test_constant_fixture()
     });
@@ -374,7 +374,7 @@ fn standalone_runtime_dead_branch_still_admits_its_actual_static_call_source() {
         .emission(&control, &mut work)
         .root_definition(
             definition,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             novarocks_expression_types::RootScope::AllPorts,
         )
         .unwrap();

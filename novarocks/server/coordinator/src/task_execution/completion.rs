@@ -259,13 +259,12 @@ impl WriteCompletionTracker {
 mod tests {
     use super::{PerKind, SummaryKind, WriteCompletionTracker, WriteVerdict};
     use crate::task_execution::error::TaskExecutionError;
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::task_execution::{
         AbortCause, CancelReason, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
         TaskStatusVersion, TaskWriterFacts, TerminationDetail,
     };
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::collections::BTreeSet;
 
     fn summaries(
@@ -318,7 +317,7 @@ mod tests {
 
     #[test]
     fn root_and_writers_cannot_replace_a_missing_summary_source_terminal() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let root = identity(1, 1, backend);
         let writer = identity(2, 2, backend);
         let source = identity(3, 3, backend);
@@ -350,11 +349,11 @@ mod tests {
 
     #[test]
     fn a_foreign_process_status_cannot_satisfy_an_exact_summary_source() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let root = identity(1, 1, backend);
         let writer = identity(2, 2, backend);
         let source = identity(3, 3, backend);
-        let foreign = identity(3, 3, WorkerProcessId::new_v7());
+        let foreign = identity(3, 3, novarocks_cluster_types::testkit::worker_process_id());
         let mut tracker =
             WriteCompletionTracker::try_new(root, [writer], summaries([source])).unwrap();
         tracker.observe_status(&status(root, 2, TaskState::Finished));
@@ -386,7 +385,7 @@ mod tests {
 
     #[test]
     fn a_summary_source_is_not_an_undeclared_writer_exemption() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let root = identity(1, 1, backend);
         let writer = identity(2, 2, backend);
         let source = identity(3, 3, backend);
@@ -405,7 +404,7 @@ mod tests {
 
     #[test]
     fn one_exact_task_status_can_satisfy_multiple_declared_roles() {
-        let root = identity(1, 1, WorkerProcessId::new_v7());
+        let root = identity(1, 1, novarocks_cluster_types::testkit::worker_process_id());
         let mut tracker = WriteCompletionTracker::try_new(root, [root], summaries([root])).unwrap();
         tracker.observe_status(&status(root, 2, TaskState::Finished));
         assert_eq!(tracker.execution_verdict(false), WriteVerdict::Complete);
@@ -413,7 +412,7 @@ mod tests {
 
     #[test]
     fn summary_sources_use_the_original_success_compatible_terminal_rule() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let root = identity(1, 1, backend);
         let writer = identity(2, 2, backend);
         let source = identity(3, 3, backend);
@@ -427,7 +426,7 @@ mod tests {
 
     #[test]
     fn a_write_needs_every_declared_writer_and_the_root_finish_task() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let writer_one = identity(2, 1, backend);
         let writer_two = identity(2, 2, backend);
         let root = identity(1, 3, backend);
@@ -476,7 +475,7 @@ mod tests {
 
     #[test]
     fn a_success_compatible_writer_cancel_is_accepted_by_the_task_half() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let writer = identity(2, 1, backend);
         let root = identity(1, 3, backend);
         let mut tracker = WriteCompletionTracker::try_new(root, [writer], PerKind::empty())
@@ -502,7 +501,7 @@ mod tests {
 
     #[test]
     fn a_writer_cancel_with_redundant_output_evidence_is_also_accepted() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let writer = identity(2, 1, backend);
         let root = identity(1, 3, backend);
         let mut tracker = WriteCompletionTracker::try_new(root, [writer], PerKind::empty())
@@ -526,7 +525,7 @@ mod tests {
 
     #[test]
     fn a_task_that_wrote_rows_without_being_declared_invalidates_the_writer_set() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let writer = identity(2, 1, backend);
         let undeclared = identity(2, 7, backend);
         let root = identity(1, 3, backend);
@@ -551,7 +550,7 @@ mod tests {
 
     #[test]
     fn a_write_with_no_declared_writer_is_refused_rather_than_trivially_complete() {
-        let root = identity(1, 3, WorkerProcessId::new_v7());
+        let root = identity(1, 3, novarocks_cluster_types::testkit::worker_process_id());
         assert!(matches!(
             WriteCompletionTracker::try_new(root, [], PerKind::empty()),
             Err(TaskExecutionError::Schedule(_))
@@ -560,7 +559,7 @@ mod tests {
 
     #[test]
     fn a_latched_failure_refuses_a_write_whose_tasks_all_finished() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let writer = identity(2, 1, backend);
         let root = identity(1, 3, backend);
         let mut tracker = WriteCompletionTracker::try_new(root, [writer], PerKind::empty())
@@ -576,7 +575,7 @@ mod tests {
 
     #[test]
     fn original_writer_status_distinguishes_complete_pending_and_refused() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let writer = identity(2, 1, backend);
         let root = identity(1, 1, backend);
         for state in [TaskState::Finished, TaskState::Running, TaskState::Aborted] {
@@ -603,7 +602,7 @@ mod tests {
 
     #[test]
     fn only_live_or_absent_task_states_are_pending_write_verdicts() {
-        let task = identity(2, 1, WorkerProcessId::new_v7());
+        let task = identity(2, 1, novarocks_cluster_types::testkit::worker_process_id());
         for state in [
             TaskState::Planned,
             TaskState::Running,
@@ -644,7 +643,7 @@ mod tests {
 
     #[test]
     fn each_summary_kind_requires_its_own_exact_sources_and_keeps_repeated_status_idempotent() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let root = identity(1, 1, backend);
         let writer = identity(2, 2, backend);
         let source = identity(3, 3, backend);
@@ -663,7 +662,7 @@ mod tests {
         };
         assert_eq!(tracker.execution_verdict(false), pending);
         assert!(pending.to_string().contains("delete-verification"));
-        let foreign = identity(3, 3, WorkerProcessId::new_v7());
+        let foreign = identity(3, 3, novarocks_cluster_types::testkit::worker_process_id());
         tracker.observe_status(&status(foreign, 2, TaskState::Finished));
         assert_eq!(tracker.execution_verdict(false), pending);
         tracker.observe_status(&status(source, 2, TaskState::Canceled));
@@ -672,7 +671,7 @@ mod tests {
 
     #[test]
     fn one_task_can_finish_both_summary_kinds_without_granting_writer_authority() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let root = identity(1, 1, backend);
         let writer = identity(2, 2, backend);
         let source = identity(3, 3, backend);
@@ -698,7 +697,7 @@ mod tests {
 
     #[test]
     fn a_present_summary_kind_requires_a_real_source_but_absent_kinds_are_legal() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let root = identity(1, 1, backend);
         let writer = identity(2, 2, backend);
         for kind in SummaryKind::ALL {

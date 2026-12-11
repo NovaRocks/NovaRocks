@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::column_value_type::ColumnValueType;
 use arrow::datatypes::DataType;
 use novarocks_sql_parser::ast;
 
@@ -262,7 +263,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     };
                     using_output.push((col_name, left_id, right_id, output));
                     conds.push(self.analyze_binary_operator(
-                        novarocks_type_contract::OperatorFunction::Equal,
+                        novarocks_scalar_types::OperatorFunction::Equal,
                         left_key,
                         right_key,
                         col_obj.span,
@@ -275,7 +276,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     while let Some(prev) = conds.pop() {
                         self.check_control()?;
                         result = TypedExpr {
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Boolean,
                                 false,
                             ),
@@ -741,7 +742,7 @@ impl<'a> super::AnalyzerContext<'a> {
     pub(super) fn describe_table_origin(
         &self,
         columns: &[ColumnId],
-        origin: &novarocks_types::naming::TableIdentity,
+        origin: &novarocks_catalog_types::naming::TableIdentity,
     ) {
         if let Some(description) = &mut self.factory.borrow_mut().prepared_description {
             let origin = std::sync::Arc::new(origin.clone());
@@ -768,7 +769,7 @@ impl<'a> super::AnalyzerContext<'a> {
             .collect::<Result<Vec<_>, AnalyzeError>>()?;
         if self.factory.borrow().prepared_description.is_some() {
             let crate::planner::table::ScanSource::Sql(source) = &table.source;
-            let origin = novarocks_types::naming::TableIdentity::new(
+            let origin = novarocks_catalog_types::naming::TableIdentity::new(
                 &source.table.catalog,
                 &database,
                 &table.name,
@@ -903,7 +904,7 @@ impl<'a> super::AnalyzerContext<'a> {
             )?;
         }
         if self.factory.borrow().prepared_description.is_some() {
-            let origin = novarocks_types::naming::TableIdentity::new(
+            let origin = novarocks_catalog_types::naming::TableIdentity::new(
                 declaration.binding.catalog_name(),
                 &declaration.schema,
                 &declaration.table,
@@ -1298,7 +1299,7 @@ impl<'a> super::AnalyzerContext<'a> {
         let output_column_id = scope.add_column(
             alias_name.as_deref(),
             &column_name,
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
 
         let relation = Relation::GenerateSeries(GenerateSeriesRelation {

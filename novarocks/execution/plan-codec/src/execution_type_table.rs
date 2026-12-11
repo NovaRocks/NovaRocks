@@ -28,8 +28,8 @@ use crate::{
 };
 use novarocks_proto::{common, plan as wire, value_type as logical_wire};
 #[cfg(test)]
-use novarocks_type_contract::ValueLayout;
-use novarocks_type_contract::{
+use novarocks_scalar_types::ValueLayout;
+use novarocks_scalar_types::{
     ArrowTypeDepth, CompileCheckpoints, CompileControlError, FunctionValueType, TypedValueBinding,
     ValueTypeStorageLifetime,
 };
@@ -39,8 +39,8 @@ mod scalars;
 #[cfg(test)]
 mod tests;
 type Failure<H> = ProjectionFailure<LogicalTypeCodecError, H>;
-impl<H> From<novarocks_type_contract::ExecutionValueTypeError> for Failure<H> {
-    fn from(error: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl<H> From<novarocks_scalar_types::ExecutionValueTypeError> for Failure<H> {
+    fn from(error: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::Codec(error.into())
     }
 }
@@ -276,7 +276,7 @@ pub fn decode_execution_type_table_observed<H>(
 /// metadata, process context or transported grant participates in this owner.
 pub fn decode_execution_type_table_with_factory_in<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     table: &wire::ExecutionTypeTable,
     limits: ExecutionTypeTableLimits,
@@ -303,7 +303,7 @@ pub fn decode_execution_type_table_with_factory_in<
 /// No synthetic ExecutionTypeTable or cloned physical DTO is constructed.
 pub fn decode_execution_schema_roots_with_factory_in<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     columns: &[wire::ArrowPhysicalColumn],
     logical_types: &[logical_wire::LogicalTypeDefinition],
@@ -390,10 +390,7 @@ impl<'a> BorrowedBinding<'a> {
     }
 }
 
-fn decode_execution_type_table_core<
-    H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
->(
+fn decode_execution_type_table_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     source: BindingSource<'_>,
     limits: ExecutionTypeTableLimits,
     storage: ValueTypeStorageLifetime,
@@ -519,7 +516,7 @@ fn decode_execution_type_table_core<
                                 let value = FunctionValueType::try_from_typed_binding(typed)
                                     .map_err(|error| {
                                         Failure::Codec(LogicalTypeCodecError::ValueType(
-                                    novarocks_type_contract::ExecutionValueTypeError::Logical(
+                                    novarocks_scalar_types::ExecutionValueTypeError::Logical(
                                         error,
                                     ),
                                 ))

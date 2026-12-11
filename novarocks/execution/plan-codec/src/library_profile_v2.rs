@@ -19,4 +19,4 @@
 //! this request model. Runtime hooks inspect only its fixed-size build receipt;
 //! they never scan Cargo metadata or claim live bytes, allocator cost or MEM.
 
-pub(crate) use novarocks_type_contract::owned_resources::profile::require_locked_bytes_request_model;
+pub(crate) use novarocks_scalar_types::owned_resources::profile::require_locked_bytes_request_model;

@@ -28,7 +28,7 @@ use novarocks_functions::{
     AggregateStateAllocator, KernelEvaluationControl,
     selected_copy::{CopyConstructionError, copy_nested_values_construction},
 };
-use novarocks_type_contract::{FunctionValueType, ValueSchemaCreation, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueSchemaCreation, ValueTypeStorageLifetime};
 use novarocks_value_arrays::ValueViolation;
 use std::sync::Arc;
 

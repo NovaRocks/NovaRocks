@@ -21,7 +21,7 @@ use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::compiler::SqlCompileError;
 use crate::planner::logical::*;
 use crate::planner::payload::*;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 /// Extract ColumnId from a TypedExpr, or allocate a new one from the factory.
 pub(super) fn expr_column_id(
@@ -257,8 +257,8 @@ fn substitute_expr_in_place(
 }
 
 fn validate_group_output_relation(
-    source: &novarocks_type_contract::FunctionValueType,
-    output: &novarocks_type_contract::FunctionValueType,
+    source: &novarocks_scalar_types::FunctionValueType,
+    output: &novarocks_scalar_types::FunctionValueType,
     control: &dyn PureCompileControl,
 ) -> Result<(), SqlCompileError> {
     group_target_work(control, |work| {
@@ -282,7 +282,7 @@ fn validate_group_output_relation(
 fn authored_group_column_matches(
     actual: &TypedExpr,
     source: &TypedExpr,
-    output: &novarocks_type_contract::FunctionValueType,
+    output: &novarocks_scalar_types::FunctionValueType,
     control: &dyn PureCompileControl,
 ) -> Result<bool, SqlCompileError> {
     let same_column = matches!((&actual.kind, &source.kind),
@@ -844,7 +844,7 @@ fn group_by_output_column(
 pub(super) struct GroupByRewriteTarget {
     expr: TypedExpr,
     pub(super) column_id: ColumnId,
-    output_value_type: novarocks_type_contract::FunctionValueType,
+    output_value_type: novarocks_scalar_types::FunctionValueType,
     display_name: String,
 }
 
@@ -1215,7 +1215,7 @@ pub(super) fn collect_aggregates(
                 .value_type
                 .exactly_equals_checked_observed(expected, || {
                     control
-                        .checkpoint(novarocks_type_contract::CompilePhase::Validate, 1)
+                        .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
                         .map_err(SqlCompileError::from)
                 })?
             {
@@ -1421,7 +1421,7 @@ fn collect_non_agg_column_refs_inner(
 mod call_policy_tests {
     use super::*;
     use arrow::datatypes::DataType;
-    use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType};
+    use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
 
     #[test]
     fn aggregate_collection_and_reference_rewrite_preserve_distinct_call_policies() {
@@ -1762,14 +1762,14 @@ mod call_policy_tests {
     struct EqualityControl {
         trace: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
         refuse: Option<usize>,
-        cause: novarocks_type_contract::CompileControlError,
+        cause: novarocks_scalar_types::CompileControlError,
     }
     impl PureCompileControl for EqualityControl {
         fn checkpoint(
             &self,
             phase: CompilePhase,
             units: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             let mut trace = self.trace.lock().unwrap();
             trace.push((phase, units));
             if self.refuse == Some(trace.len() - 1) {
@@ -1782,7 +1782,7 @@ mod call_policy_tests {
 
     #[test]
     fn aggregate_constant_equality_keeps_original_control_and_false_completion_tail() {
-        use novarocks_type_contract::CompileControlError as Cause;
+        use novarocks_scalar_types::CompileControlError as Cause;
         let first = constant_expr(vec![91, 42], 1);
         for right in [constant_expr(vec![42, 9], 0), constant_expr(vec![43], 0)] {
             let recording = EqualityControl {
@@ -1974,7 +1974,7 @@ mod call_policy_tests {
         );
         assert!(rewritten.value_type.nullable());
         let mut wrong_type = source.clone();
-        wrong_type.value_type = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+        wrong_type.value_type = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
             DataType::Int32,
             wrong_type.value_type.nullable(),
             wrong_type.value_type.logical_type(),
@@ -2019,7 +2019,7 @@ mod call_policy_tests {
 
     #[test]
     fn aggregate_output_rendering_preserves_control_without_partial_publication() {
-        use novarocks_type_contract::CompileControlError as Cause;
+        use novarocks_scalar_types::CompileControlError as Cause;
         let admitted = crate::compiler::SqlCompileControl::unbounded();
         let mut calls = Vec::new();
         let mut factory = ColumnRefFactory::new();
@@ -2135,7 +2135,7 @@ mod call_policy_tests {
 
     #[test]
     fn group_target_helpers_observe_empty_and_nonmatching_repeat_completion() {
-        use novarocks_type_contract::CompileControlError as Cause;
+        use novarocks_scalar_types::CompileControlError as Cause;
         let empty = LogicalAggregateNode {
             group_by: vec![],
             aggregates: vec![],
@@ -2215,7 +2215,7 @@ mod call_policy_tests {
 
     #[test]
     fn grouping_target_relation_refuses_domain_drift_before_any_equal_source_fallback() {
-        use novarocks_type_contract::{CompileControlError as Cause, ValueLogicalType};
+        use novarocks_scalar_types::{CompileControlError as Cause, ValueLogicalType};
         let control = crate::compiler::SqlCompileControl::unbounded();
         let selected = constant_expr(vec![-99, 42], 1);
         let mut widened = selected.value_type.clone();

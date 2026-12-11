@@ -19,7 +19,7 @@
 //! physical owners and share this method classification.
 // Design: ADR-0297 (docs/adr/ADR-0297-name-engine-concepts-by-responsibility.md)
 
-use novarocks_execution_contract::operation::OperationShape;
+use novarocks_execution_types::operation::OperationShape;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum CoordinatorRpcLane {

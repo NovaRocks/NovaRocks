@@ -67,7 +67,7 @@ pub(super) fn build_table_writer(
             )
         })?;
         use novarocks_local_program::CompiledExchangeRouting;
-        use novarocks_type_contract::PartitionHashAlgorithm;
+        use novarocks_scalar_types::PartitionHashAlgorithm;
         let partitions = build.pipeline.dop as usize;
         match receiver.routing {
             CompiledExchangeRouting::ConditionalKey { applies, .. } => {
@@ -226,7 +226,7 @@ fn build_logical_finish(
             .receiver_port
             .receiver_pin(
                 crate::runtime::task::io::ExchangeReceiverKey {
-                    task_key: novarocks_types::identity::UniqueId::new(
+                    task_key: novarocks_cluster_types::UniqueId::new(
                         receiver.key.task_key_hi,
                         receiver.key.task_key_lo,
                     ),

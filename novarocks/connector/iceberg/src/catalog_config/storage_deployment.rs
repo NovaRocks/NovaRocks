@@ -17,11 +17,11 @@
 
 use std::fmt;
 
+use novarocks_cluster_types::ClusterRole;
 use novarocks_fs::{
     AliyunEcsRamRoleConfig, ObjectStoreProtocol, ObjectStoreSecretMaterial, SecretValue,
     normalize_s3_endpoint,
 };
-use novarocks_types::ClusterRole;
 
 use super::IcebergEcsStorageScopes;
 

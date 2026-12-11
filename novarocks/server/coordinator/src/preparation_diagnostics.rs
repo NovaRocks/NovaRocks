@@ -29,10 +29,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::query_execution::lifecycle_diagnostics::QueryLifecycleConvergenceSnapshot;
-use novarocks_execution_contract::{TaskIdentity, TaskStatusVersion};
+use novarocks_execution_types::{QueryExecutionId, QueryId};
+use novarocks_execution_types::{TaskIdentity, TaskStatusVersion};
 use novarocks_query::api::StatementExternalEffectDisposition;
 use novarocks_query::session_control::{ClientQueryId, SessionToken, StatementToken};
-use novarocks_types::{QueryExecutionId, QueryId};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ControlRequest {
@@ -876,7 +876,7 @@ impl StatementObservationHandle {
     /// An absent or foreign Installed observation remains absent in this fact.
     pub(crate) fn observe_first_root_read(
         &self,
-        request: &novarocks_execution_contract::root_result::RootResultRead,
+        request: &novarocks_execution_types::root_result::RootResultRead,
     ) {
         let root = request.root_task();
         let execution = root.query_execution_id();
@@ -1036,7 +1036,7 @@ mod statement_observation_tests {
     use crate::query_execution::lifecycle_diagnostics::{
         RuntimeFilterTerminalRollupSnapshot, RuntimeFilterTerminalRollupUnavailable,
     };
-    use novarocks_types::AttemptId;
+    use novarocks_execution_types::AttemptId;
 
     fn arm_request(token: &str, connection_id: u32, sql: &str) -> StatementObservationArmRequest {
         StatementObservationArmRequest {
@@ -1086,9 +1086,9 @@ mod statement_observation_tests {
         StatementRootStatusObservation {
             root: TaskIdentity::new(
                 execution,
-                novarocks_types::StageId::new(2).unwrap(),
-                novarocks_types::TaskId::new(3).unwrap(),
-                novarocks_types::WorkerProcessId::new_v7(),
+                novarocks_execution_types::StageId::new(2).unwrap(),
+                novarocks_execution_types::TaskId::new(3).unwrap(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             installed,
             status_version: TaskStatusVersion::new(version).unwrap(),
@@ -1491,7 +1491,7 @@ mod session_owner_tests {
         let mut runner = RunnerSession::start(declaration).unwrap();
         let mut role = prepared
             .bind(ProcessBinding::Coordinator(
-                novarocks_types::CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
             ))
             .unwrap();
         assert!(
@@ -1596,7 +1596,7 @@ mod session_owner_tests {
             let runner = RunnerSession::start(declaration).unwrap();
             let role = prepared
                 .bind(ProcessBinding::Coordinator(
-                    novarocks_types::CoordinatorProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
                 ))
                 .unwrap();
             let owner = StatementObservationOwner::from_grants(
@@ -1837,7 +1837,7 @@ mod session_owner_tests {
         let execution = |low, attempt| {
             QueryExecutionId::new(
                 QueryId::new(-19, low),
-                novarocks_types::AttemptId::new(attempt).unwrap(),
+                novarocks_execution_types::AttemptId::new(attempt).unwrap(),
             )
             .unwrap()
         };
@@ -1987,7 +1987,7 @@ mod session_owner_tests {
                 0 => foreign.target_session_id.push_str("-foreign"),
                 1 => {
                     foreign.coordinator_process_id =
-                        novarocks_types::CoordinatorProcessId::new_v7().to_string()
+                        novarocks_cluster_types::testkit::coordinator_process_id().to_string()
                 }
                 2 => foreign.session_key += 1,
                 3 => foreign.statement_generation += 1,
@@ -2167,7 +2167,7 @@ mod session_owner_tests {
             .unwrap();
         let execution = QueryExecutionId::new(
             QueryId::new(-19, 41),
-            novarocks_types::AttemptId::new(1).unwrap(),
+            novarocks_execution_types::AttemptId::new(1).unwrap(),
         )
         .unwrap();
         let diagnostics =
@@ -2183,9 +2183,9 @@ mod session_owner_tests {
         let fact = StatementRootStatusObservation {
             root: TaskIdentity::new(
                 execution,
-                novarocks_types::StageId::new(2).unwrap(),
-                novarocks_types::TaskId::new(3).unwrap(),
-                novarocks_types::WorkerProcessId::new_v7(),
+                novarocks_execution_types::StageId::new(2).unwrap(),
+                novarocks_execution_types::TaskId::new(3).unwrap(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             installed: false,
             status_version: TaskStatusVersion::FIRST,

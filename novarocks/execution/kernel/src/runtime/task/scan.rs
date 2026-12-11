@@ -206,8 +206,9 @@ mod tests {
         ExchangeInputAssignments, InstanceOrdinal, ScanAssignments, TaskKey, TaskRuntimeOptions,
         TaskSinkAssignment,
     };
-    use novarocks_execution_contract::FragmentContractVersion;
-    use novarocks_types::{QueryId, UniqueId};
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::FragmentContractVersion;
+    use novarocks_execution_types::QueryId;
     use std::num::NonZeroUsize;
 
     // Each bind creates an independent operation, while the pure compiled

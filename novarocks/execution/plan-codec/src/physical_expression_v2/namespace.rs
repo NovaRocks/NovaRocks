@@ -33,7 +33,7 @@ use novarocks_expression_types::BoundExprSet;
 use novarocks_expression_types::{ExprKind, ExprNode};
 use novarocks_physical_plan::{ConstantPools, ExprId};
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, PureCompileControl, SemanticParameters,
     arrow_data_types_exact_borrowed_with_profile_observed,
 };
@@ -238,14 +238,14 @@ impl<'loan, 'source, 'control> EncodedExpressions<'loan, 'source, 'control> {
     }
     pub(crate) fn retained_floor_header_in(
         &self,
-    ) -> Result<usize, novarocks_type_contract::CompileControlError> {
+    ) -> Result<usize, novarocks_scalar_types::CompileControlError> {
         self.source
             .source_retained_bytes
             .checked_add(std::mem::size_of::<Self>())
             .and_then(|n| {
                 n.checked_add(bytes::<wire::ExpressionDefinition>(self.wire.capacity()).ok()?)
             })
-            .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)
+            .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)
     }
     pub fn source_id(&self, source: &ExprNode) -> Result<u32, Error> {
         let mut work = CompileCheckpoints::try_new(self.original_control(), CompilePhase::Encode)?;
@@ -463,8 +463,8 @@ pub(crate) fn tree_lookup_work(entries: usize) -> Result<usize, Error> {
     crate::btree_resources_v2::lookup_work(entries).map_err(shape)
 }
 pub(super) fn compare_types(
-    left: &novarocks_type_contract::FunctionValueType,
-    right: &novarocks_type_contract::FunctionValueType,
+    left: &novarocks_scalar_types::FunctionValueType,
+    right: &novarocks_scalar_types::FunctionValueType,
     facts: &mut ExpressionNamespaceWriteFacts,
     admission: &mut Admission<'_, '_>,
     work: &mut CompileCheckpoints<'_>,
@@ -497,8 +497,8 @@ pub(super) fn compare_types(
     }
 }
 pub(super) fn preflight_types(
-    left: &novarocks_type_contract::FunctionValueType,
-    right: &novarocks_type_contract::FunctionValueType,
+    left: &novarocks_scalar_types::FunctionValueType,
+    right: &novarocks_scalar_types::FunctionValueType,
     facts: &mut ExpressionNamespaceWriteFacts,
     admission: &mut Admission<'_, '_>,
     work: &mut CompileCheckpoints<'_>,
@@ -561,7 +561,7 @@ fn compare_scalar(
             &mut |prefix| {
                 facts.cumulative_work_upper_bound = base
                     .checked_add(prefix)
-                    .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+                    .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
                 admission.gate(facts).map_err(|error| match error {
                     Error::Control(cause) => {
                         crate::physical_binding_v2::BindingCodecError::Control(cause)
@@ -621,7 +621,7 @@ fn signature_source_floor(
             *floor = numeric.add(
                 *floor,
                 numeric
-                    .bytes::<novarocks_type_contract::FunctionValueType>(parameter_types.len())?,
+                    .bytes::<novarocks_scalar_types::FunctionValueType>(parameter_types.len())?,
             )?;
             cap(*floor, source, work)?;
         }
@@ -826,7 +826,7 @@ fn prepare_core<'loan, 'source, 'control>(
                 ExprKind::Lambda {
                     parameter_types, ..
                 } => numeric
-                    .bytes::<novarocks_type_contract::FunctionValueType>(parameter_types.len())?,
+                    .bytes::<novarocks_scalar_types::FunctionValueType>(parameter_types.len())?,
                 ExprKind::Case { when_then, .. } => {
                     numeric.bytes::<(ExprId, ExprId)>(when_then.len())?
                 }
@@ -1004,7 +1004,7 @@ fn prepare_core<'loan, 'source, 'control>(
                 let matched = arrow_data_types_exact_borrowed_with_profile_observed(
                     node.ty.data_type(),
                     target,
-                    novarocks_type_contract::ArrowTypeProfile::CanonicalValue,
+                    novarocks_scalar_types::ArrowTypeProfile::CanonicalValue,
                     || {
                         work.step()
                             .map_err(crate::physical_type_v2::TypeCodecError::from)
@@ -1143,7 +1143,7 @@ fn count_kind(
 ) -> Result<(), Error> {
     let numeric = |r: Result<(), Error>| {
         if observed {
-            r.map_err(|_| novarocks_type_contract::CompileControlError::ResourceExhausted.into())
+            r.map_err(|_| novarocks_scalar_types::CompileControlError::ResourceExhausted.into())
         } else {
             r
         }
@@ -1151,7 +1151,7 @@ fn count_kind(
     let numeric_add = |a, b| {
         if observed {
             add(a, b)
-                .map_err(|_| novarocks_type_contract::CompileControlError::ResourceExhausted.into())
+                .map_err(|_| novarocks_scalar_types::CompileControlError::ResourceExhausted.into())
         } else {
             add(a, b)
         }
@@ -1159,7 +1159,7 @@ fn count_kind(
     let numeric_mul = |a, b| {
         if observed {
             mul(a, b)
-                .map_err(|_| novarocks_type_contract::CompileControlError::ResourceExhausted.into())
+                .map_err(|_| novarocks_scalar_types::CompileControlError::ResourceExhausted.into())
         } else {
             mul(a, b)
         }

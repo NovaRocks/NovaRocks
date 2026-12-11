@@ -39,8 +39,8 @@ use crate::{
 };
 use arrow::array::ArrayRef;
 #[cfg(test)]
-use novarocks_type_contract::FunctionValueType;
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::FunctionValueType;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{ops::Range, sync::Arc};
 
 #[cfg(test)]
@@ -259,7 +259,7 @@ impl PayloadPageLoan<'_> {
     /// Continue the original finite holders without retaining this page's
     /// RecordBatch or the entire build artifact in an output alias.
     pub(crate) fn source_storage_lifetime_observed<
-        E: From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>,
+        E: From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>,
     >(
         &self,
         storage: ValueTypeStorageLifetime,

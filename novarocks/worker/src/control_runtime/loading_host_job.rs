@@ -113,13 +113,13 @@ mod tests {
         loading::TaskCreatePayload,
         task::{LoadingSubmission, TaskHostRecord},
     };
+    use novarocks_cluster_types::UniqueId;
     use novarocks_control_runtime::actor_turn::InputPhase;
     use novarocks_control_runtime_core::{completion::ReturnState, identity::Tick};
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         CreateTask, CreationContent, ExchangeTopology, FrozenBytes, OperationOutcome,
         TaskCreationInput, TaskDescriptor,
     };
-    use novarocks_types::UniqueId;
     use novarocks_worker_decisions::creation::PayloadId;
     use std::{
         any::Any,
@@ -401,7 +401,7 @@ mod tests {
     }
 
     fn executor(
-        _backend: novarocks_types::WorkerProcessId,
+        _backend: novarocks_cluster_types::WorkerProcessId,
     ) -> HostExecutor<LoadingHostJob, fn(LoadingHostJob)> {
         let limits =
             HostExecutorLimits::for_loading(1, 1, 1).expect("the same actual fixed-Task inventory");

@@ -24,8 +24,8 @@ use novarocks_control_runtime_core::{
     completion::ConsumerKind,
     identity::{ConsumerId, Generation},
 };
-use novarocks_execution_contract::{CreationContent, FrozenBytes};
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{CreationContent, FrozenBytes};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn generation() -> Generation {
@@ -42,7 +42,7 @@ fn identity(n: u32) -> TaskIdentity {
         QueryExecutionId::new(QueryId::new(7401, 7402), AttemptId::new(1).unwrap()).unwrap(),
         StageId::new(1).unwrap(),
         TaskId::new(n).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }
 struct Pending;

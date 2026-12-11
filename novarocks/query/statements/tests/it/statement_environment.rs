@@ -14,17 +14,17 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+use novarocks_cluster_types::ClusterRole;
 use novarocks_query::{
     admitted_query_context::{RequestAdmission, RequestContext, StatementAdmissionContext},
     api::WorkerTopologySnapshot,
     cancellation::{QueryCancellationReason, QueryCancellationSource},
 };
+use novarocks_scalar_types::{StatementStartUtc, StatementTimeEnvironment, TimeZoneKey};
 use novarocks_sql::{
     compiler::SessionOptimizerSettings,
     sql_mode::{SqlSemanticSettings, StatementSessionEnvironment},
 };
-use novarocks_type_contract::{StatementStartUtc, StatementTimeEnvironment, TimeZoneKey};
-use novarocks_types::ClusterRole;
 use std::{
     sync::Arc,
     time::{Duration, Instant},

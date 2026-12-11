@@ -18,7 +18,7 @@
 use super::*;
 use arrow::datatypes::{IntervalUnit, TimeUnit, UnionFields, UnionMode};
 use novarocks_proto::{plan, value_type as logical};
-use novarocks_type_contract::{MAX_VALUE_TYPE_DEPTH, NR_LOGICAL_TYPE_KEY};
+use novarocks_scalar_types::{MAX_VALUE_TYPE_DEPTH, NR_LOGICAL_TYPE_KEY};
 use prost::Message;
 use std::{collections::HashMap, sync::Mutex};
 use wire::carrier_type_definition::Kind;
@@ -138,7 +138,7 @@ fn decode_source(
     projection: TypeProjectionLimits,
 ) -> Result<DecodedSourceFieldTable, TypeCodecError> {
     use crate::host_projection_v2::ProjectionFailure;
-    use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
     let shape = table.shape.as_ref().unwrap();
     // These fixtures create fresh public Vec/String backing; count its actual capacity.
     let source = std::mem::size_of_val(table)
@@ -228,7 +228,7 @@ fn handauthored_sparse_list_resolves_exact_separate_namespaces() {
     let expected = FunctionValueType::new(DataType::List(child.clone()), true);
     assert_eq!(decoded.value_type(u32::MAX), Some(&expected));
     assert_eq!(decoded.carrier(0), Some(&DataType::Int32));
-    assert!(novarocks_type_contract::arrow_fields_exact(
+    assert!(novarocks_scalar_types::arrow_fields_exact(
         decoded.field(0).unwrap(),
         &child
     ));
@@ -371,7 +371,7 @@ fn normalized_value_layout_strips_encoding_and_source_metadata_preserving_union_
     let DataType::Struct(fields) = decoded.value_type(5).unwrap().data_type() else {
         panic!("expected struct");
     };
-    assert!(novarocks_type_contract::arrow_fields_exact(
+    assert!(novarocks_scalar_types::arrow_fields_exact(
         &fields[0], &fields[2]
     ));
 }

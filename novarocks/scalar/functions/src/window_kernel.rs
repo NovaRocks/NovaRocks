@@ -27,9 +27,7 @@ use crate::{
     PreparedAggregateKernel, PureAggregateImplementation, ScopedRelationalEffects, SelectedValues,
     Selection, WindowCallContract, WindowCallOptions,
 };
-use novarocks_type_contract::{
-    CallEffects, CompilePhase, PureCompileControl, WindowFrameExclusion,
-};
+use novarocks_scalar_types::{CallEffects, CompilePhase, PureCompileControl, WindowFrameExclusion};
 use std::{fmt, sync::Arc};
 
 /// Half-open local partition row coordinates. Empty frames are legal; peer

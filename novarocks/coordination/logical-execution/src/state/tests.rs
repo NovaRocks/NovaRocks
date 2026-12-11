@@ -16,15 +16,16 @@
 // under the License.
 
 use super::*;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
     ExecutionFailureSite, IdSeed, OperationIds, PreReadyProcessReplacementWitness,
     QueryFailureReason, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::AttemptId;
+use novarocks_execution_types::{
     OperationKind, ParticipationRef, SafeDetail,
     failure::{FailureClass, FailureFact, FailureProjection},
 };
-use novarocks_types::{AttemptId, CoordinatorProcessId, WorkerProcessId};
 
 fn execution(attempt: u64) -> QueryExecutionId {
     QueryExecutionId::new(QueryId::new(21, 22), AttemptId::new(attempt).unwrap()).unwrap()

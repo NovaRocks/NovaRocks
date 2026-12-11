@@ -97,11 +97,11 @@ impl PreparedAggregateKernel for AnyValueKernel {
     fn clone_for_local_phase(
         &self,
         contract: Arc<AggregateCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<Self>, KernelFailure> {
         control
             .checkpoint(
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 0,
             )
             .map_err(crate::kernel_control::compile_failure)?;
@@ -262,14 +262,14 @@ impl PreparedAggregateKernel for AnyValueKernel {
         self.build(
             states,
             self.contract.call().function_id().as_str()
-                == novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_ID,
+                == novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_ID,
             control,
         )
     }
 }
 pub(super) fn supported(
     ty: &DataType,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<bool, KernelFailure> {
     work.step().map_err(compile_failure)?;
     Ok(match ty {
@@ -318,7 +318,7 @@ pub(super) fn supported(
 pub(super) fn matches_nullable_source(
     source: &FunctionValueType,
     actual: &FunctionValueType,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<bool, KernelFailure> {
     work.step().map_err(compile_failure)?;
     if !actual.nullable() {
@@ -333,13 +333,13 @@ pub(super) fn matches_nullable_source(
 /// type author. This comparison owns neither an expected FVT nor a layout.
 pub(super) fn matches_nullable_binary(
     actual: &FunctionValueType,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<bool, KernelFailure> {
     crate::aggregate_types::AggregateTypeRecipe::Scalar(DataType::Binary)
         .matches_value_observed(
             actual.typed_binding().borrowed(),
             true,
-            novarocks_type_contract::ValueLogicalType::Physical,
+            novarocks_scalar_types::ValueLogicalType::Physical,
             work,
         )
         .map_err(|error| match error {
@@ -350,7 +350,7 @@ pub(super) fn matches_nullable_binary(
 
 pub(super) fn validate_contract(
     contract: &AggregateCallContract,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
     let [FunctionArgumentType::Value(source)] = contract.call().selected().argument_types.as_ref()
     else {
@@ -360,7 +360,7 @@ pub(super) fn validate_contract(
         return Err(invalid("any_value requires a scalar result"));
     };
     let representative = contract.call().function_id().as_str()
-        == novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_ID;
+        == novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_ID;
     if !supported(source.data_type(), work)? {
         return Err(invalid(&format!(
             "{} has no installed input profile for {:?}",
@@ -371,7 +371,7 @@ pub(super) fn validate_contract(
     let matches_output = if representative {
         matches!(
             source.value_type().kind(),
-            novarocks_type_contract::ValueKind::Struct(_)
+            novarocks_scalar_types::ValueKind::Struct(_)
         ) && !source.nullable()
             && !output.nullable()
             && source.same_physical_binding_ignoring_root_nullability_observed(output, || {
@@ -393,7 +393,7 @@ mod failure_tests {
     use super::*;
     use crate::aggregate_scalar::AggScalarValue as V;
     use arrow_schema::{Field, Fields};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionUseId,
         PureCompileControl, SemanticParameters,
     };
@@ -514,8 +514,8 @@ mod failure_tests {
             .resolve_bound_user("any_value", FunctionKind::Aggregate, request, &Compile)
             .unwrap();
         let selected = Arc::new(bound.selected);
-        let context = novarocks_type_contract::RelationEffectContext::call(
-            novarocks_type_contract::RelationCallId::new(331),
+        let context = novarocks_scalar_types::RelationEffectContext::call(
+            novarocks_scalar_types::RelationCallId::new(331),
         );
         let parameters = SemanticParameters::try_new([]).unwrap();
         let uses = [Some(ExpressionUseId::new(332))];
@@ -567,7 +567,7 @@ mod failure_tests {
         // The genuine installed owner is still prepared from the original
         // full source. The borrowed checker sees its actual final/state ports.
         let prepared = kernel(source.clone());
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             &Compile,
             CompilePhase::FunctionSpecialization,
         )
@@ -589,7 +589,7 @@ mod failure_tests {
         let json = FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             false,
-            novarocks_type_contract::ValueLogicalType::Json,
+            novarocks_scalar_types::ValueLogicalType::Json,
         )
         .unwrap();
         let binary = FunctionValueType::new(DataType::LargeBinary, true);
@@ -614,7 +614,7 @@ mod failure_tests {
         let opaque = FunctionValueType::try_with_logical_type(
             DataType::Binary,
             true,
-            novarocks_type_contract::ValueLogicalType::Percentile,
+            novarocks_scalar_types::ValueLogicalType::Percentile,
         )
         .unwrap();
         assert!(!matches_nullable_binary(&opaque, &mut work).unwrap());
@@ -651,7 +651,7 @@ mod failure_tests {
         );
         let target = source.with_nullable(true).unwrap();
         let compare = |control: &Observe| {
-            let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+            let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
                 control,
                 CompilePhase::FunctionSpecialization,
             )

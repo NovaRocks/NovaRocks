@@ -20,7 +20,7 @@
 use arrow_array::{Array, ArrayRef, ListArray, MapArray, StructArray, make_array};
 use arrow_buffer::NullBufferBuilder;
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, TemporalMicros, TemporalType, TemporalValue, TimeZoneKey, ValueKind,
     ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
 };
@@ -38,8 +38,8 @@ use crate::temporal_value::{LiteralError, ParsedTemporal, cast_precision};
 use crate::{KernelFailure, RowDataError};
 
 pub(in crate::builtin) fn matches<E>(
-    source: &novarocks_type_contract::FunctionValueType,
-    target: &novarocks_type_contract::FunctionValueType,
+    source: &novarocks_scalar_types::FunctionValueType,
+    target: &novarocks_scalar_types::FunctionValueType,
     work: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
     if !matches!(
@@ -153,8 +153,8 @@ enum AssignmentRowFailure {
 
 pub(super) fn convert(
     array: &ArrayRef,
-    source: &novarocks_type_contract::FunctionValueType,
-    target: &novarocks_type_contract::FunctionValueType,
+    source: &novarocks_scalar_types::FunctionValueType,
+    target: &novarocks_scalar_types::FunctionValueType,
     errors: &mut Vec<RowDataError>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<ArrayRef, KernelFailure> {
@@ -444,7 +444,7 @@ mod tests {
     use super::*;
     use arrow_array::Int32Array;
     use arrow_buffer::OffsetBuffer;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, TemporalPrecision, ValueLayout, ValueTypeStorageLifetime,
     };
     use std::sync::Arc;

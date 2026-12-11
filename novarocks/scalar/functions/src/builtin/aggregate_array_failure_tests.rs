@@ -20,7 +20,7 @@ use super::*;
 
 use arrow_array::{LargeBinaryArray, StringArray};
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
     SemanticParameters, ValueKind, ValueLayout, ValueTypeStorageLifetime,
@@ -160,8 +160,8 @@ fn kernel_source_with_distinct(
         .resolve_bound_trusted(name, FunctionKind::Aggregate, request, &Compile)
         .unwrap();
     let selected = Arc::new(bound.selected);
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(641),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(641),
     );
     let state_context = ExpressionEffectContext {
         use_id: ExpressionUseId::new(644),
@@ -203,10 +203,10 @@ fn kernel_source_with_distinct(
             arguments: ScopedRelationalEffects::pure_value(context),
             options: AggregatePreparationOptions {
                 state_interpretation: receipt.then(|| {
-                    Arc::new(novarocks_type_contract::AggregateStateInterpretation {
+                    Arc::new(novarocks_scalar_types::AggregateStateInterpretation {
                         distinct,
                         order_keys:
-                            novarocks_type_contract::AggregateStateOrderKeys::from_pure_boxed(
+                            novarocks_scalar_types::AggregateStateOrderKeys::from_pure_boxed(
                                 Box::new([]),
                             ),
                     })
@@ -735,8 +735,8 @@ fn ordered_kernel_source(
         .resolve_bound_trusted(name, FunctionKind::Aggregate, request, &Compile)
         .unwrap();
     let selected = Arc::new(bound.selected);
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(641),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(641),
     );
     let state_context = ExpressionEffectContext {
         use_id: ExpressionUseId::new(644),
@@ -778,11 +778,11 @@ fn ordered_kernel_source(
             arguments: ScopedRelationalEffects::pure_value(context),
             options: AggregatePreparationOptions {
                 state_interpretation: receipt.then(|| {
-                    Arc::new(novarocks_type_contract::AggregateStateInterpretation {
+                    Arc::new(novarocks_scalar_types::AggregateStateInterpretation {
                         distinct: false,
                         order_keys:
-                            novarocks_type_contract::AggregateStateOrderKeys::from_pure_boxed(
-                                Box::new([novarocks_type_contract::AggregateStateOrderKey {
+                            novarocks_scalar_types::AggregateStateOrderKeys::from_pure_boxed(
+                                Box::new([novarocks_scalar_types::AggregateStateOrderKey {
                                     ascending: true,
                                     nulls_first: false,
                                 }]),
@@ -843,7 +843,7 @@ fn array_ordered_single_rejects_merge_phases_and_legacy_receipts() {
 // Complete installed-owner evidence preserves the original phases and order
 // channels, rejects full-type drift, and keeps the primary control cause.
 fn full_list(item: &FunctionValueType, nullable: bool) -> FunctionValueType {
-    use novarocks_type_contract::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let layout = DataType::List(Arc::new(Field::new(
         "item",
@@ -865,7 +865,7 @@ fn full_largeint(nullable: bool) -> FunctionValueType {
     FunctionValueType::try_with_logical_type(
         DataType::FixedSizeBinary(16),
         nullable,
-        novarocks_type_contract::ValueLogicalType::LargeInt,
+        novarocks_scalar_types::ValueLogicalType::LargeInt,
     )
     .unwrap()
 }
@@ -914,7 +914,7 @@ fn array_complete_selected_ports_refuse_same_carrier_wrong_domain_child_null_and
                  arguments: &[FunctionArgumentType],
                  output: &FunctionValueType,
                  state: &FunctionValueType| {
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             &Compile,
             CompilePhase::FunctionSpecialization,
         )
@@ -936,7 +936,7 @@ fn array_complete_selected_ports_refuse_same_carrier_wrong_domain_child_null_and
         FunctionValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
             true,
-            novarocks_type_contract::ValueLogicalType::Uuid,
+            novarocks_scalar_types::ValueLogicalType::Uuid,
         )
         .unwrap(),
     ] {
@@ -987,7 +987,7 @@ fn array_complete_selected_ports_refuse_same_carrier_wrong_domain_child_null_and
     )
     .unwrap();
     let order_arguments = &ordered.contract.call().selected().argument_types;
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &Compile,
         CompilePhase::FunctionSpecialization,
     )
@@ -1050,7 +1050,7 @@ fn array_complete_selected_port_control_is_primary_and_has_no_tail() {
     )
     .unwrap();
     let execute = |control: &Trace| -> Result<(), KernelFailure> {
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             control,
             CompilePhase::FunctionSpecialization,
         )

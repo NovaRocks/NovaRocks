@@ -178,14 +178,14 @@ fn eligible_not_null(
 fn is_not_null(
     arena: &mut ScalarArena,
     operand: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, SqlCompileError> {
     arena.intern_observed(
         ScalarNode::IsNull {
             child: operand,
             negated: true,
         },
-        novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         control,
     )
 }
@@ -193,7 +193,7 @@ fn is_not_null(
 fn combine_and_scalar(
     arena: &mut ScalarArena,
     mut exprs: Vec<ScalarId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, SqlCompileError> {
     assert!(!exprs.is_empty());
     let mut result = exprs.pop().unwrap();
@@ -205,7 +205,7 @@ fn combine_and_scalar(
                 op: crate::common::BooleanOp::And,
                 right: result,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, nullable),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, nullable),
             control,
         )?;
     }
@@ -216,7 +216,7 @@ fn wrap_not_null(
     child: OptExpr,
     operands: Vec<ScalarId>,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<OptExpr, SqlCompileError> {
     if operands.is_empty() {
         return Ok(child);
@@ -333,7 +333,7 @@ mod tests {
     use crate::optimizer::rewrite::context::RewriteContext;
     use crate::optimizer::scalar::ScalarArena;
     use crate::planner::table::TableDef;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     fn make_ctx(arena: ScalarArena) -> RewriteContext<'static> {
         let mut ctx = RewriteContext::for_query(std::iter::empty::<String>());
@@ -368,7 +368,7 @@ mod tests {
                 .map(|(name, id, nullable)| OutputColumn {
                     column_id: ColumnId::new_for_test(*id),
                     name: name.to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int32,
                         *nullable,
                     ),
@@ -390,7 +390,7 @@ mod tests {
                 qualifier: Some(qualifier.to_string()),
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, nullable),
         }
     }
 
@@ -399,7 +399,7 @@ mod tests {
             BinOp::Eq,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -410,7 +410,7 @@ mod tests {
                 op: crate::common::BooleanOp::And,
                 right: novarocks_sql_parser::ast::AstBox::new(right),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
         }
     }
 
@@ -729,14 +729,14 @@ mod tests {
                 expr: novarocks_sql_parser::ast::AstBox::new(col_typed("l", "a", 1, true)),
                 negated: true,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         };
         let not_null_pred_r = TypedExpr {
             kind: ExprKind::IsNull {
                 expr: novarocks_sql_parser::ast::AstBox::new(col_typed("r", "b", 2, true)),
                 negated: true,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         };
         let pred_l_id = crate::planner::optimizer_bridge::scalar::intern_typed(
             &mut arena,
@@ -772,7 +772,7 @@ mod tests {
             columns: vec![OutputColumn {
                 column_id: ColumnId::new_for_test(1),
                 name: "a".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
 
                 is_internal: false,
             }],
@@ -801,7 +801,7 @@ mod tests {
             columns: vec![OutputColumn {
                 column_id: ColumnId::new_for_test(2),
                 name: "b".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
 
                 is_internal: false,
             }],
@@ -842,7 +842,7 @@ mod tests {
             BinOp::Div,
             right.clone(),
             right.clone(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let on = and_expr(eq_expr(checked, right.clone()), eq_expr(left, right));
         let plan = join_opt(
@@ -892,7 +892,7 @@ mod tests {
                 BinOp::Gt,
                 col_typed("l", "a", 1, true),
                 col_typed("r", "b", 2, true),
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             );
             let plan = join_opt(
                 &mut arena,

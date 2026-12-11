@@ -723,7 +723,7 @@ mod tests {
 
     #[test]
     fn table_metadata_authors_only_declared_opaque_source_domains() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType, field_logical_type};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType, field_logical_type};
         let storage = opaque_source_schema();
         let metadata = crate::iceberg::spec::TableMetadataBuilder::new(
             storage,
@@ -793,7 +793,7 @@ mod tests {
     #[test]
     #[allow(deprecated)]
     fn source_domain_authoring_keeps_actual_field_annotations_and_dictionary_identity() {
-        use novarocks_type_contract::{NR_LOGICAL_TYPE_KEY, ValueLogicalType, field_logical_type};
+        use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType, field_logical_type};
         let storage = opaque_source_schema();
         let declarations = crate::schema_mapping::nominal_declaration::from_properties(
             &storage,
@@ -858,7 +858,7 @@ mod tests {
 
     #[test]
     fn source_domain_declarations_reject_wrong_storage_carrier_and_explicit_metadata() {
-        use novarocks_type_contract::NR_LOGICAL_TYPE_KEY;
+        use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
         let storage = opaque_source_schema();
         let declarations = crate::schema_mapping::nominal_declaration::from_properties(
             &storage,
@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn current_field_id_declarations_do_not_invent_other_historical_or_json_domains() {
-        use novarocks_type_contract::{ValueLogicalType, field_logical_type};
+        use novarocks_scalar_types::{ValueLogicalType, field_logical_type};
         let historical = Schema::builder()
             .with_fields(vec![
                 Arc::new(NestedField::optional(

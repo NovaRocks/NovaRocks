@@ -43,7 +43,7 @@ use novarocks_functions::{
     KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
     array_projection::normalize_execution_array,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ControlShape, FunctionArgumentType, FunctionValueType, NR_LOGICAL_TYPE_KEY, ValueField,
     ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
 };

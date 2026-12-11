@@ -23,16 +23,16 @@
 
 use crate::{FragmentCompileError, assert_rows::reserve_vec, channels::UnionChannelBranch};
 use novarocks_expression::MAX_STATIC_EXPRESSIONS;
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     DiagnosticSourceNodeId, MAX_PROGRAM_NODES, MAX_PROGRAM_TYPED_CHANNELS,
     ProgramChannelLayoutRole, ProgramChannelSite, ProgramNode, ProgramNodeId, ProgramNodeKind,
     ProgramRootRef, SetOpKind, StaticLayout,
 };
 use novarocks_physical_plan::{FragmentPackage, NodeKind, PhysicalNode, SetOperationKind};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
-use novarocks_types::SlotId;
 use std::alloc::Layout;
 
 /// Emit ordered subordinate normalizers followed by the set operation.
@@ -48,7 +48,7 @@ pub(crate) fn lower_set_operation_with_creation<H>(
     definitions: &[Vec<ProgramRootRef>],
     slots: &[SlotId],
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<Vec<ProgramNode>, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = lower_core_with_creation(
@@ -72,7 +72,7 @@ fn lower_core_with_creation<H>(
     definitions: &[Vec<ProgramRootRef>],
     slots: &[SlotId],
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<Vec<ProgramNode>, crate::FragmentCreationError<H>> {
     let fragment = package.fragment();
     let original = fragment.nodes().get(&node.id);
@@ -276,7 +276,7 @@ fn output_layout_with_creation<H>(
     local: ProgramNodeId,
     slots: &[SlotId],
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<StaticLayout, crate::FragmentCreationError<H>> {
     if let Some(layout) =
         crate::writer::finish_input_layout_with_creation(package, node, slots, work, creation)?
@@ -360,7 +360,7 @@ fn source_diagnostic(
 fn copy_name_with_creation<H>(
     source: &str,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<String, crate::FragmentCreationError<H>> {
     crate::typed_layout::copy_name_with_creation(source, work, creation).map_err(Into::into)
 }

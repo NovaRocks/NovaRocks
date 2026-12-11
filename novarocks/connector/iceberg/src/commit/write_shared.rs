@@ -101,7 +101,7 @@ pub(crate) fn exact_requested_write_fields_from_declaration(
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let arrow_schema =
         crate::scalar_integer_domain::sql_schema_from_document(iceberg_schema, document)?;
-    let mut scratch = [None; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH];
+    let mut scratch = [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
     requested
         .iter()
         .map(|request| {
@@ -218,7 +218,7 @@ fn data_write_fields_from_declaration(
     let original = crate::scalar_integer_domain::sql_schema_from_document(schema, document)?;
     let integers = crate::scalar_integer_domain::of_schema(schema, &document.integers)?;
     // Reuse one fixed cursor for the original clone grammar across all fields.
-    let mut scratch = [None; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH];
+    let mut scratch = [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
     let mut fields = creation
         .reserve(schema.as_struct().fields().len())
         .map_err(crate::metadata::metadata_creation_error)?;
@@ -271,7 +271,7 @@ fn project_write_field<'source>(
     source: &'source arrow::datatypes::Field,
     target: &arrow::datatypes::DataType,
     temporal: &crate::temporal::TemporalReadProjection,
-    scratch: &mut novarocks_type_contract::owned_resources::type_validation::TypeValidationScratch<
+    scratch: &mut novarocks_scalar_types::owned_resources::type_validation::TypeValidationScratch<
         'source,
     >,
     creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
@@ -358,7 +358,7 @@ fn project_write_field<'source>(
 
 fn clone_write_field<'source>(
     source: &'source arrow::datatypes::Field,
-    scratch: &mut novarocks_type_contract::owned_resources::type_validation::TypeValidationScratch<
+    scratch: &mut novarocks_scalar_types::owned_resources::type_validation::TypeValidationScratch<
         'source,
     >,
     creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
@@ -370,7 +370,7 @@ fn clone_write_field<'source>(
         }
         Ok::<(), WriteValueFailure>(())
     };
-    novarocks_type_contract::owned_resources::metadata_materialization::plain_field_clone_allocation_requests_observed(
+    novarocks_scalar_types::owned_resources::metadata_materialization::plain_field_clone_allocation_requests_observed(
         source,scratch,&mut ||work(1).map_err(WriteValueFailure::Control),&mut Some(&mut allocations),
     ).map_err(WriteValueFailure::into_error)?;
     work(source.name().len())
@@ -395,7 +395,7 @@ fn rebuild_write_field(
         }
         Ok::<(), WriteValueFailure>(())
     };
-    novarocks_type_contract::owned_resources::metadata_materialization::plain_field_header_allocation_requests_observed(
+    novarocks_scalar_types::owned_resources::metadata_materialization::plain_field_header_allocation_requests_observed(
         source,&mut ||work(1).map_err(WriteValueFailure::Control),&mut Some(&mut allocations),
     ).map_err(WriteValueFailure::into_error)?;
     work(source.name().len())
@@ -426,23 +426,23 @@ fn rebuild_write_field(
 }
 
 enum WriteValueFailure {
-    Metadata(novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError),
-    Type(novarocks_type_contract::ValueTypeError),
-    Control(novarocks_type_contract::CompileControlError),
-    Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    Metadata(novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError),
+    Type(novarocks_scalar_types::ValueTypeError),
+    Control(novarocks_scalar_types::CompileControlError),
+    Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
 }
-impl From<novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError> for WriteValueFailure {
-    fn from(cause:novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError)->Self {Self::Metadata(cause)}
+impl From<novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError> for WriteValueFailure {
+    fn from(cause:novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError)->Self {Self::Metadata(cause)}
 }
-impl From<novarocks_type_contract::ValueTypeError> for WriteValueFailure {
-    fn from(cause: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for WriteValueFailure {
+    fn from(cause: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Type(cause)
     }
 }
-impl From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for WriteValueFailure
 {
-    fn from(value: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(value: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::Resource(value)
     }
 }
@@ -450,7 +450,7 @@ impl WriteValueFailure {
     fn into_error(self) -> ConnectorError {
         match self {
             Self::Metadata(cause)=>ConnectorError::new(
-                if matches!(cause,novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError::Arithmetic) {ConnectorErrorKind::ResourceExhausted} else {ConnectorErrorKind::Internal},
+                if matches!(cause,novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError::Arithmetic) {ConnectorErrorKind::ResourceExhausted} else {ConnectorErrorKind::Internal},
                 format!("writer Field clone request is invalid: {cause:?}"),
             ),
             Self::Type(cause)=>ConnectorError::new(ConnectorErrorKind::Internal,format!("writer Field clone source is invalid: {cause:?}")),
@@ -458,7 +458,7 @@ impl WriteValueFailure {
                 novarocks_connector_contract::PureProviderCompileError::Control(cause),
             ),
             Self::Resource(cause) => ConnectorError::new(
-                if matches!(cause, novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel) {
+                if matches!(cause, novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel) {
                     novarocks_spi::connector::ConnectorErrorKind::Internal
                 } else { novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted },
                 format!("writer value root construction failed: {cause:?}"),
@@ -468,10 +468,10 @@ impl WriteValueFailure {
 }
 
 pub(crate) fn writer_value_with_nullable(
-    value: &novarocks_type_contract::FunctionValueType,
+    value: &novarocks_scalar_types::FunctionValueType,
     nullable: bool,
     creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-) -> Result<novarocks_type_contract::FunctionValueType, ConnectorError> {
+) -> Result<novarocks_scalar_types::FunctionValueType, ConnectorError> {
     if value.nullable() == nullable {
         return Ok(value.clone());
     }
@@ -639,7 +639,7 @@ mod tests {
     )]
     fn field_clone_case(
         changed: bool,
-        stop: Option<(usize, novarocks_type_contract::CompileControlError)>,
+        stop: Option<(usize, novarocks_scalar_types::CompileControlError)>,
     ) -> (
         Result<arrow::datatypes::Field, ConnectorError>,
         Vec<FieldCloneEvent>,
@@ -684,12 +684,12 @@ mod tests {
         };
         let mut work = |units| observe(FieldCloneEvent::Work(units));
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,
         );
         let result = (|| {
-            let mut scratch = [None; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH];
+            let mut scratch = [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
             let output = if changed {
                 project_write_field(
                     &source,
@@ -770,9 +770,9 @@ mod tests {
             assert!(result.is_ok());
             for at in 0..trace.len() {
                 for cause in [
-                    novarocks_type_contract::CompileControlError::Cancelled,
-                    novarocks_type_contract::CompileControlError::DeadlineExceeded,
-                    novarocks_type_contract::CompileControlError::ResourceExhausted,
+                    novarocks_scalar_types::CompileControlError::Cancelled,
+                    novarocks_scalar_types::CompileControlError::DeadlineExceeded,
+                    novarocks_scalar_types::CompileControlError::ResourceExhausted,
                 ] {
                     let (result, actual) = field_clone_case(changed, Some((at, cause.clone())));
                     let error = result.expect_err("original caller refuses");
@@ -791,7 +791,7 @@ mod tests {
         Type,
     };
     use arrow::datatypes::{DataType, Field};
-    use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
     fn context() -> novarocks_spi::connector::ConnectorRequestContext {
         novarocks_spi::connector::ConnectorRequestContext::try_new(
@@ -981,7 +981,7 @@ mod tests {
 
     #[test]
     fn equality_fields_preserve_original_zoned_decimal_and_ordinary_text_bindings() {
-        use novarocks_type_contract::{TemporalPrecision, TemporalType};
+        use novarocks_scalar_types::{TemporalPrecision, TemporalType};
 
         let schema = Schema::builder()
             .with_fields(vec![

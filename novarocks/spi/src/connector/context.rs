@@ -275,9 +275,9 @@ impl ConnectorRequestScope {
     /// entries/payloads remain their actual creators' admitted backing.
     pub fn fixed_backing_layout() -> Result<
         std::alloc::Layout,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
-        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
             Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
         >())
     }

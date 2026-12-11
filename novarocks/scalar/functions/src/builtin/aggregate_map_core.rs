@@ -29,8 +29,8 @@ use arrow_cast::cast;
 use arrow_schema::{DataType, Field, Fields};
 use hashbrown::{HashMap, hash_map::DefaultHashBuilder};
 #[cfg(test)]
-use novarocks_type_contract::FunctionValueType;
-use novarocks_type_contract::ValueTypeRef;
+use novarocks_scalar_types::FunctionValueType;
+use novarocks_scalar_types::ValueTypeRef;
 use std::sync::Arc;
 
 mod key;

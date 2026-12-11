@@ -33,15 +33,12 @@ use novarocks_execution::runtime::{
     execution_runtime::ExecutionRuntime, node_memory::PoolNotificationPump,
     query_memory::QueryMemoryBinding,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_functions::FunctionValueType;
 use novarocks_local_program::{LocalProgram, ProgramNodeKind};
 use novarocks_memory::{
     AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
     lane::{RecordRef, global_store},
-};
-use novarocks_types::{
-    QueryId,
-    identity::{AttemptId, QueryExecutionId},
 };
 use std::sync::Arc;
 

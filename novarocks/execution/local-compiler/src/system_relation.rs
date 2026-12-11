@@ -17,11 +17,11 @@
 
 //! Lower a frozen snapshot without concatenation or SQL constant materialization.
 use crate::{FragmentCompileError, FragmentCreationError};
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{ProgramNodeKind, StaticBatchSequence, StaticLayout};
 use novarocks_physical_plan::{FragmentPackage, NodeKind, PhysicalNode, SystemRelationData};
-use novarocks_type_contract::owned_resources::layout::arc_layout;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, ValueSchemaCreation};
-use novarocks_types::SlotId;
+use novarocks_scalar_types::owned_resources::layout::arc_layout;
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, ValueSchemaCreation};
 use std::{alloc::Layout, sync::Arc};
 
 pub(crate) fn lower<H>(

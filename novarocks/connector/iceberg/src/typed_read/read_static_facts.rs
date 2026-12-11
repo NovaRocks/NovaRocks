@@ -19,13 +19,13 @@
 //!
 //! This owner never opens metadata, enumerates splits or acquires runtime access.
 
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+};
 use novarocks_spi::connector::ConnectorError;
 use novarocks_spi::connector::read_stack::{
     ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadInputVersion,
     ConnectorReadProperties, ConnectorReadStaticFacts,
-};
-use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use prost::Message;
 use sha2::{Digest, Sha256};

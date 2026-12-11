@@ -29,7 +29,7 @@ use arrow::{
     datatypes::DataType,
     record_batch::RecordBatch,
 };
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
 };
@@ -38,7 +38,7 @@ use novarocks_functions::{
     FunctionKind, FunctionOverloadId, InstalledPureKernel, KernelEvaluationControl, KernelFailure,
     PureEngineFunctionCatalog, PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     MAX_CONTROL_DEPTH, PureCompileControl, SemanticParameters, ValueTypeStorageLifetime,
 };
@@ -126,8 +126,8 @@ fn author(
     )
 }
 fn constant_policy() -> ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 16,
             max_array_nodes: 128,
             max_logical_elements: 1024,
@@ -196,7 +196,7 @@ pub fn program(shape: Shape) -> Program {
                 None,
                 bound_type.clone(),
                 ExprKind::Cast {
-                    cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
+                    cast_mode: novarocks_scalar_types::TrinoCastMode::Explicit,
                     expr: decimal_input,
                     target: DataType::Int64,
                 },
@@ -214,7 +214,7 @@ pub fn program(shape: Shape) -> Program {
                 None,
                 floating.clone(),
                 ExprKind::Cast {
-                    cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
+                    cast_mode: novarocks_scalar_types::TrinoCastMode::Explicit,
                     expr: call,
                     target: DataType::Float64,
                 },

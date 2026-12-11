@@ -48,7 +48,7 @@ impl Rule for MergeConsecutiveTopN {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -69,7 +69,7 @@ impl Rule for MergeConsecutiveTopN {
         &self,
         binding: &Binding,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -105,7 +105,7 @@ impl Rule for RemoveRedundantSortUnderTopN {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -126,7 +126,7 @@ impl Rule for RemoveRedundantSortUnderTopN {
         &self,
         binding: &Binding,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -171,7 +171,7 @@ impl Rule for PushTopNThroughProject {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -192,7 +192,7 @@ impl Rule for PushTopNThroughProject {
         &self,
         binding: &Binding,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -228,7 +228,7 @@ impl Rule for PushTopNIntoScan {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -249,7 +249,7 @@ impl Rule for PushTopNIntoScan {
         &self,
         binding: &Binding,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -284,7 +284,7 @@ impl Rule for PushTopNThroughSetOp {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -305,7 +305,7 @@ impl Rule for PushTopNThroughSetOp {
         &self,
         binding: &Binding,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -603,7 +603,7 @@ fn push_one_scan(topn: &TopNOp, topn_children: &[GroupId]) -> Vec<NewExpr> {
 fn push_topn_through_setop(
     expr: &MExpr,
     memo: &mut Memo,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
     let Operator::LogicalTopN(topn) = &expr.op else {
         return Ok(vec![]);
@@ -655,7 +655,7 @@ fn push_one_setop(
     union: &UnionOp,
     union_children: &[GroupId],
     memo: &mut Memo,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
     if !matches!(topn.phase, TopNPhase::Final) || topn.is_split {
         return Ok(vec![]);
@@ -724,7 +724,7 @@ fn build_union_branch_topn_ops(
     union: &crate::optimizer::operator::UnionOp,
     branch_groups: &[usize],
     memo: &mut Memo,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<Vec<TopNOp>>, crate::compiler::SqlCompileError> {
     let mut branch_topn_ops = Vec::with_capacity(branch_groups.len());
     for branch_group in branch_groups {
@@ -762,11 +762,11 @@ fn remap_sort_keys_through_union(
     items: &[ScalarSortKey],
     union_outputs: &[OutputColumn],
     branch_outputs: &[OutputColumn],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<Vec<ScalarSortKey>>, crate::compiler::SqlCompileError> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )?;
     let result = (|| {
         let mut remapped = Vec::with_capacity(items.len());
@@ -890,7 +890,7 @@ mod tests {
                 qualifier: None,
                 column: format!("c{id}"),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         }
     }
 
@@ -905,7 +905,7 @@ mod tests {
     fn literal_expr(value: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(value)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -952,7 +952,7 @@ mod tests {
         crate::analysis::OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
 
             is_internal: false,
         }

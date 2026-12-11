@@ -345,7 +345,7 @@ pub fn decode_optional_scalar_tracked_observed<A: ScalarStateAllocator>(
         work: &mut ScalarWork<'_, '_>,
         depth: usize,
     ) -> Result<TrackedAggScalarValue<A>, KernelFailure> {
-        if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+        if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
             return Err(failure::malformed(
                 "approx_top_k decode value exceeds maximum nesting depth",
             ));

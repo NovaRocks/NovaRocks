@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::api::logical_runtime::LogicalExit;
-use novarocks_types::{QueryId, identity::AttemptId};
+use novarocks_execution_types::{AttemptId, QueryId};
 
 #[test]
 fn abandoning_the_unique_supervision_observer_releases_its_original_waker_captures() {
@@ -66,7 +66,7 @@ fn abandoning_the_unique_supervision_observer_releases_its_original_waker_captur
 
 #[test]
 fn isolated_failure_wake_is_independent_of_physical_exit_wait_and_read_only_weak_custody() {
-    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_execution_types::failure::FailureProjection;
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct WakeCount(AtomicUsize);
     impl std::task::Wake for WakeCount {

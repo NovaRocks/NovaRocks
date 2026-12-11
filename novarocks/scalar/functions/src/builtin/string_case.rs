@@ -31,7 +31,7 @@ use arrow_array::{Array, ArrayRef, StringArray, StringViewArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::sync::Arc;
 

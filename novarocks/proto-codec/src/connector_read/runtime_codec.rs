@@ -661,8 +661,8 @@ impl DecodedConnectorReadScan {
     }
 }
 
-impl novarocks_execution_contract::failure::FailureProjection for ConnectorReadCodecError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for ConnectorReadCodecError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         self.protocol.failure_fact()
     }
 }
@@ -670,11 +670,11 @@ impl novarocks_execution_contract::failure::FailureProjection for ConnectorReadC
 #[cfg(test)]
 mod compile_control_tests {
     use super::*;
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
 
     #[test]
     fn provider_domain_adapter_keeps_exact_resource_and_original_codec_path() {
-        use novarocks_execution_contract::failure::{FailureProjection, SharedFailureCause};
+        use novarocks_execution_types::failure::{FailureProjection, SharedFailureCause};
         use novarocks_spi::connector::{
             ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath,
         };
@@ -711,7 +711,7 @@ mod compile_control_tests {
 
     #[test]
     fn nominal_capacity_and_unsupported_keep_original_fact_quantities_and_source() {
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureProjection, SharedFailureCause,
         };
         use novarocks_spi::connector::{
@@ -796,7 +796,7 @@ mod compile_control_tests {
                 Some(&cause)
             );
         }
-        use novarocks_execution_contract::failure::{FailureProjection, SharedFailureCause};
+        use novarocks_execution_types::failure::{FailureProjection, SharedFailureCause};
         let original = ConnectorCodecError::new(
             novarocks_spi::connector::ConnectorFieldPath::root("payload"),
             ConnectorCodecErrorKind::Capacity,

@@ -25,11 +25,14 @@ fn retire_empty_participation(fixture: &Fixture, ordinal: i64) {
         fixture.participation.coordinator_process_id(),
         fixture.participation.worker_process_id(),
     );
-    let ticket = AdmissionTicketId::try_from_bytes(TaskOperationId::new_v7().to_bytes()).unwrap();
+    let ticket = AdmissionTicketId::try_from_bytes(
+        novarocks_execution_types::testkit::task_operation_id().to_bytes(),
+    )
+    .unwrap();
     let lease = LeaseValidFor::new(Duration::from_secs(10)).unwrap();
     let acquired = await_original(fixture.control.acquire(
         AcquireParticipationAdmissionTicket::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation,
             lease,
             fixture.control.admission_epoch_capability(),
@@ -45,7 +48,7 @@ fn retire_empty_participation(fixture: &Fixture, ordinal: i64) {
     drop(acquired);
     let established = await_original(fixture.control.establish(
         EstablishParticipation::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation,
             ticket,
             Arc::new(Content),
@@ -71,7 +74,10 @@ fn retire_empty_participation(fixture: &Fixture, ordinal: i64) {
 
 fn release_empty_participation(fixture: &Fixture, participation: ParticipationRef) {
     let quiesced = await_original(fixture.control.quiesce(
-        QuiesceParticipation::new(TaskOperationId::new_v7(), participation),
+        QuiesceParticipation::new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            participation,
+        ),
         deadline(&fixture.control),
     ))
     .unwrap();
@@ -84,7 +90,10 @@ fn release_empty_participation(fixture: &Fixture, participation: ParticipationRe
     ));
     drop(quiesced);
     let released = await_original(fixture.control.release(
-        ReleaseParticipation::new(TaskOperationId::new_v7(), participation),
+        ReleaseParticipation::new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            participation,
+        ),
         deadline(&fixture.control),
     ))
     .unwrap();
@@ -221,7 +230,7 @@ fn retained_owner_panic_forgets_the_original_participation_at_its_original_horiz
     let halfway = horizon / 2;
     advance(halfway);
     assert_eq!(fixture.control.now(), t0.saturating_add(halfway));
-    let operation = TaskOperationId::new_v7();
+    let operation = novarocks_execution_types::testkit::task_operation_id();
     let failed = await_original(fixture.control.renew_with_participation_owner_panic(
         RenewParticipationLease::new(
             operation,

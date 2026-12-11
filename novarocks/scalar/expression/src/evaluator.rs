@@ -37,7 +37,7 @@ use novarocks_functions::{
     ScopedExpressionEffects, SelectedValues, Selection, validate_evaluated_argument_observed,
     validate_required_input_rows_observed, visit_selected_nulls,
 };
-use novarocks_type_contract::{ControlShape, ExpressionUseId, FunctionNullBehavior};
+use novarocks_scalar_types::{ControlShape, ExpressionUseId, FunctionNullBehavior};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -342,13 +342,13 @@ fn materialized_source_values<'a>(
     errors: Box<[RowDataError]>,
     work: &mut Work<'_, '_, impl Sized>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
-    if !novarocks_type_contract::arrow_data_types_exact_with_profile_and_nullability_observed::<
+    if !novarocks_scalar_types::arrow_data_types_exact_with_profile_and_nullability_observed::<
         KernelFailure,
     >(
         expected,
         array.data_type(),
-        novarocks_type_contract::ArrowTypeProfile::Physical,
-        novarocks_type_contract::CarrierNullabilityPolicy::Permissive,
+        novarocks_scalar_types::ArrowTypeProfile::Physical,
+        novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
         || work.step(),
     )? {
         return Err(novarocks_functions::EvaluationContractError::ResultType.into());
@@ -452,7 +452,7 @@ impl CompiledExpressionInstance {
                             simple: true, arms, ..
                         } = invocation.control
                         {
-                            let mut own = novarocks_type_contract::ExpressionEffects::PURE_VALUE;
+                            let mut own = novarocks_scalar_types::ExpressionEffects::PURE_VALUE;
                             for arm in 0..arms {
                                 work.step()?;
                                 let recipe = program
@@ -991,7 +991,7 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
     let effects = prepared.contract().effects();
     // Ordered arguments arrive on the leaf's already narrowed selection.
     let arguments_already_screened =
-        effects.argument_control == novarocks_type_contract::ArgumentControl::OrderedNull;
+        effects.argument_control == novarocks_scalar_types::ArgumentControl::OrderedNull;
     for (position, child) in children.iter().enumerate() {
         for error in child.errors() {
             let ordinal = error.selected_ordinal();

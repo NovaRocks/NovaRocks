@@ -44,8 +44,8 @@ use novarocks_physical_plan::{
     Fragment, NodeKind, PhysicalNode, PhysicalPlan, ProviderReadOccurrenceId, Relation,
     RuntimeFilterId, ValueId,
 };
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use novarocks_spi::connector::read_stack::ConnectorReadColumnHandle;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use crate::query_execution::package_freeze::PackageFreezeError;
 use crate::query_execution::provider_read_facts::FrozenReadEncoding;

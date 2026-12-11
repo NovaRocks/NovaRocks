@@ -76,7 +76,7 @@ pub struct OperatorFailureSite {
 /// an independently retained inner handle cannot leave its source unguarded.
 struct FailureOccurrence {
     cause: ExecutionFailureCause,
-    retention: Mutex<Vec<Box<dyn novarocks_execution_contract::SourceRetentionCapability>>>,
+    retention: Mutex<Vec<Box<dyn novarocks_execution_types::SourceRetentionCapability>>>,
 }
 impl FailureOccurrence {
     fn new(cause: ExecutionFailureCause) -> Arc<Self> {
@@ -101,7 +101,7 @@ impl Eq for FailureOccurrence {}
 #[derive(Debug)]
 struct TaskMemoryLimitFailure {
     source: TaskMemoryLimitSource,
-    consumers: novarocks_execution_contract::status::SafeDetail,
+    consumers: novarocks_execution_types::status::SafeDetail,
 }
 
 #[derive(Debug)]
@@ -212,7 +212,7 @@ impl ExecutionFailure {
         allocated: i64,
         source: TaskMemoryLimitSource,
     ) -> TaskMemoryLimitFailure {
-        use novarocks_execution_contract::local_memory::{
+        use novarocks_execution_types::local_memory::{
             LocalMemoryConsumer, LocalMemoryConsumerBytes, LocalMemoryConsumers,
         };
         let consumers: Vec<_> = scope
@@ -222,7 +222,7 @@ impl ExecutionFailure {
             .map(|entry| {
                 let consumer = match entry.consumer {
                     novarocks_memory::MemoryConsumer::Stage(stage) => LocalMemoryConsumer::Stage(
-                        novarocks_types::StageId::new(stage)
+                        novarocks_execution_types::StageId::new(stage)
                             .expect("task memory scope carries its original nonzero stage"),
                     ),
                     novarocks_memory::MemoryConsumer::Named(name) => {
@@ -251,12 +251,12 @@ impl ExecutionFailure {
     /// Destruction remains supervised if the original source unwinds.
     pub fn retain_source_lifetime(
         &self,
-        custody: Box<dyn novarocks_execution_contract::SourceRetentionCapability>,
+        custody: Box<dyn novarocks_execution_types::SourceRetentionCapability>,
     ) {
         use crate::exec::chunk::CompiledSchemaRequestFailure as Schema;
         use crate::runtime::preparation_memory::PreparationMemoryRefusal as Host;
         use crate::runtime::preparation_metadata::PreparationMetadataFailure as Metadata;
-        use novarocks_type_contract::MetadataRequestError as Request;
+        use novarocks_scalar_types::MetadataRequestError as Request;
         let custody = match &self.cause.cause {
             ExecutionFailureCause::Domain(source)
             | ExecutionFailureCause::Construction(ConstructionFailure::Source(source))
@@ -383,7 +383,7 @@ impl ExecutionFailure {
 
     /// Render neutral facts, typed locations and explicitly public row facts.
     /// A provider's arbitrary Display is local source material even when bounded.
-    pub fn safe_detail(&self) -> novarocks_execution_contract::status::SafeDetail {
+    pub fn safe_detail(&self) -> novarocks_execution_types::status::SafeDetail {
         use novarocks_failure_types::FailureProjection;
         self.safe_detail_for_fact(self.failure_fact())
     }
@@ -393,12 +393,12 @@ impl ExecutionFailure {
     pub fn safe_detail_for_fact(
         &self,
         fact: novarocks_failure_types::FailureFact,
-    ) -> novarocks_execution_contract::status::SafeDetail {
+    ) -> novarocks_execution_types::status::SafeDetail {
         if fact.reason() == novarocks_failure_types::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
             && let ExecutionFailureCause::Connector(source) = self.cause()
             && let Some(detail) = source.cause().public_failure_detail()
         {
-            return novarocks_execution_contract::status::SafeDetail::truncating(detail);
+            return novarocks_execution_types::status::SafeDetail::truncating(detail);
         }
         if fact.reason() == novarocks_failure_types::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
             && let ExecutionFailureCause::Kernel(KernelFailure::Source(source)) = self.cause()
@@ -412,7 +412,7 @@ impl ExecutionFailure {
             && let ExecutionFailureCause::Domain(source) = self.cause()
         {
             if let Some(detail) = source.prefixed_public_detail() {
-                return novarocks_execution_contract::status::SafeDetail::truncating(detail);
+                return novarocks_execution_types::status::SafeDetail::truncating(detail);
             }
             if let Some(memory) = source.downcast_ref::<TaskMemoryLimitFailure>() {
                 return memory.consumers.clone();
@@ -426,7 +426,7 @@ impl ExecutionFailure {
                 ),
             )) = source.downcast_ref::<novarocks_memory_failure::PooledFundingFailure>()
             {
-                return novarocks_execution_contract::local_memory::LocalMemoryConsumers::encode_with_allocated(&[], *allocated)
+                return novarocks_execution_types::local_memory::LocalMemoryConsumers::encode_with_allocated(&[], *allocated)
                     .expect("empty consumer list fits the Task failure carrier");
             }
         }
@@ -490,7 +490,7 @@ impl ExecutionFailure {
                 Ok(())
             }
         }
-        novarocks_execution_contract::status::SafeDetail::truncating_display(Summary(self, fact))
+        novarocks_execution_types::status::SafeDetail::truncating_display(Summary(self, fact))
     }
 
     /// Attach the exact driver-local operation without formatting the cause
@@ -1184,7 +1184,7 @@ mod required_row_source_properties {
 #[cfg(test)]
 mod source_retention_tests {
     use super::*;
-    use novarocks_execution_contract::SourceRetentionCapability;
+    use novarocks_execution_types::SourceRetentionCapability;
     use novarocks_failure_types::{
         FailureClass, FailureFact, FailureProjection, FailureReason, domain,
     };
@@ -1243,7 +1243,7 @@ mod source_retention_tests {
         use crate::exec::chunk::CompiledSchemaRequestFailure as Schema;
         use crate::runtime::preparation_memory::PreparationMemoryRefusal as Host;
         use crate::runtime::preparation_metadata::PreparationMetadataFailure as Metadata;
-        use novarocks_type_contract::{CompileControlError, MetadataRequestError};
+        use novarocks_scalar_types::{CompileControlError, MetadataRequestError};
         for route in 0..9 {
             for early in [false, true] {
                 for panic_on_drop in [false, true] {

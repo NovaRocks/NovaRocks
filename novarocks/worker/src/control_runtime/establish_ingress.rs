@@ -36,7 +36,7 @@ use novarocks_control_runtime_core::{
     identity::{ConsumerId, Generation, ScopeId, WorkId},
     scope::WorkKind,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AdmissionTicketId, CodecOwnedContent, CredentialUpdate, EstablishParticipation,
     EstablishParticipationParts, LeaseValidFor, ParticipationRef, TaskOperationId,
 };

@@ -4,8 +4,8 @@
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
 use bytes::Bytes;
+use novarocks_scalar_types::CanonicalFactWriter;
 use novarocks_spi::connector::ProviderSourceType;
-use novarocks_type_contract::CanonicalFactWriter;
 use prost::Message;
 
 use super::keyed::DataVersionFormat;

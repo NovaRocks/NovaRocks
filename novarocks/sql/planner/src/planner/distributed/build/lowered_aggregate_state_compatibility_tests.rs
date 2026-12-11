@@ -43,7 +43,7 @@ fn assert_actual_root_widening(owner: &SqlAuthoredPhysicalPlan, original: &Value
     let final_entry = entry(owner, false);
     let canonical = partial.canonical().unwrap();
     let contract =
-        novarocks_type_contract::AggregateStateArgumentContract::ValueRootNullabilityIndependent;
+        novarocks_scalar_types::AggregateStateArgumentContract::ValueRootNullabilityIndependent;
     assert_eq!(
         partial
             .source()
@@ -301,7 +301,7 @@ fn assert_original_root_widening(
     )?;
     let canonical = partial.canonical();
     let contract =
-        novarocks_type_contract::AggregateStateArgumentContract::ValueRootNullabilityIndependent;
+        novarocks_scalar_types::AggregateStateArgumentContract::ValueRootNullabilityIndependent;
     assert_eq!(
         partial
             .source
@@ -549,7 +549,7 @@ fn state_compat_any_value_preserves_nominal_json() {
     let json = ValueType::try_with_logical_type(
         DataType::LargeBinary,
         false,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     let source = typed_chain("any_value", json.clone(), false);
@@ -578,7 +578,7 @@ fn state_compat_any_value_preserves_nominal_json() {
                 .as_ref()
                 .unwrap()
                 .state_argument_contract,
-            novarocks_type_contract::AggregateStateArgumentContract::ExactSignature
+            novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature
         );
         assert_eq!(value(&entry.captured().request().arguments[0]).0, &json);
         assert_eq!(value(&canonical.request().arguments[0]).0, &json);
@@ -650,7 +650,7 @@ fn state_compat_nested_drift_and_nominal_drift_still_refuse_original_state_domai
         ValueType::try_with_logical_type(
             DataType::LargeBinary,
             false,
-            novarocks_type_contract::ValueLogicalType::Json,
+            novarocks_scalar_types::ValueLogicalType::Json,
         )
         .unwrap(),
     );
@@ -712,7 +712,7 @@ fn state_compat_stateformat_result_logical_count_phase_and_orphan_remain_exact()
     let mut format = good();
     mutate_final_binding(&mut format, |binding| {
         binding.selected.aggregate.as_mut().unwrap().state_format =
-            novarocks_type_contract::AggregateStateFormatId::try_new("test.count/foreign-state-v1")
+            novarocks_scalar_types::AggregateStateFormatId::try_new("test.count/foreign-state-v1")
                 .unwrap()
     });
     require_sequence_refusal(&format);
@@ -725,7 +725,7 @@ fn state_compat_stateformat_result_logical_count_phase_and_orphan_remain_exact()
             .as_mut()
             .unwrap()
             .state_argument_contract =
-            novarocks_type_contract::AggregateStateArgumentContract::ExactSignature;
+            novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature;
     });
     require_sequence_refusal(&contract);
 
@@ -739,7 +739,7 @@ fn state_compat_stateformat_result_logical_count_phase_and_orphan_remain_exact()
     };
     let output = column(92, "final_result", DataType::Utf8, true);
     spec.aggregates[0].result_type =
-        novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true);
+        novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true);
     spec.output_layout = AggregateOutputLayout::new(vec![], vec![output.clone()]);
     spec.output_columns = vec![output.clone()];
     result.output_columns = vec![output];
@@ -818,7 +818,7 @@ fn state_compat_actual_repeat_lowerer_and_stateformat_refusal_keep_every_origina
     let mut bad = good.clone();
     mutate_final_binding(&mut bad, |binding| {
         binding.selected.aggregate.as_mut().unwrap().state_format =
-            novarocks_type_contract::AggregateStateFormatId::try_new("test.count/foreign-state-v1")
+            novarocks_scalar_types::AggregateStateFormatId::try_new("test.count/foreign-state-v1")
                 .unwrap()
     });
     for (positive, source) in [(true, &good), (false, &bad)] {

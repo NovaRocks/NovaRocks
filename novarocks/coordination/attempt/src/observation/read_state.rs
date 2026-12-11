@@ -23,7 +23,7 @@ use crate::{
     input::{ReadStateSnapshot, ReceptionCoverage},
 };
 use novarocks_coordination_types::{AttemptRequestToken, MonotonicInstant};
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

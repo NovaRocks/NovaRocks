@@ -30,10 +30,10 @@ use crate::{
     resource_source_model::{LOCKED_FAMILY, LOCKED_TOOLCHAIN},
 };
 use novarocks_arrow_ipc_frame::VerifierOptions;
-use novarocks_constant_contract::{ConstantError, ConstantPolicy, ConstantPool};
+use novarocks_constant_types::{ConstantError, ConstantPolicy, ConstantPool};
 use novarocks_physical_plan::{ConstantPoolId, ConstantPools, ConstantReferenceError};
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
     ValueSchemaCreationFactory, ValueSchemaCreationScope, ValueSchemaScopeBeginFailure,
     ValueTypeStorageLifetime,
@@ -52,7 +52,7 @@ pub struct ConstantNamespaceProjectionLimits {
 }
 
 type SourceMetadata =
-    novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace;
+    novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace;
 
 #[derive(Clone, Copy)]
 struct BoundedNamespace<'a> {
@@ -96,19 +96,19 @@ trait NamespaceFailure:
     crate::ipc_flat_stream_v2::ReaderFailure
     + From<Error>
     + From<ConstantReferenceError>
-    + From<novarocks_constant_contract::ConstantTableError>
+    + From<novarocks_constant_types::ConstantTableError>
 {
 }
 impl<E> NamespaceFailure for E where
     E: crate::ipc_flat_stream_v2::ReaderFailure
         + From<Error>
         + From<ConstantReferenceError>
-        + From<novarocks_constant_contract::ConstantTableError>
+        + From<novarocks_constant_types::ConstantTableError>
 {
 }
 struct NamespaceCreation<'a,'port,E> {
-    creation:&'a mut novarocks_type_contract::ValueSchemaCreation<'port,E>,
-    metadata:Option<&'a novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
+    creation:&'a mut novarocks_scalar_types::ValueSchemaCreation<'port,E>,
+    metadata:Option<&'a novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
 }
 type HostFailure<H> = crate::host_projection_v2::ProjectionFailure<Error, H>;
 struct MappedNamespaceFactory<'a, F, H> {
@@ -264,7 +264,7 @@ struct PreparedRecord<'raw, 'table, 'control> {
 enum PreparedRecordReader<'raw, 'table, 'control> {
     Original {
         reader: PreparedReader<'raw, 'table, 'control>,
-        source: Option<novarocks_constant_contract::ConstantSourceOwner>,
+        source: Option<novarocks_constant_types::ConstantSourceOwner>,
     },
     Scoped {
         reader: ScopedPreparedConstantRecord<'raw, 'table, 'control>,
@@ -415,7 +415,7 @@ impl PreparedConstantNamespace<'_, '_, '_> {
     }
     pub fn materialize_with_creator_in<H>(
         self,
-        creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+        creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
         admit: &mut dyn FnMut(
             &ConstantNamespaceResourceFacts,
         )
@@ -479,7 +479,7 @@ impl PreparedConstantNamespace<'_, '_, '_> {
     fn materialize_core<E: NamespaceFailure, F: ValueSchemaCreationFactory<E>>(
         mut self,
         mut admit: Option<&mut Admit<'_, E>>,
-        mut creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, E>>,
+        mut creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, E>>,
         factory: Option<&F>,
         limits: Option<ConstantNamespaceProjectionLimits>,
         work: &mut CompileCheckpoints<'_>,
@@ -925,12 +925,12 @@ pub fn prepare_constant_namespace_with_creator_in<'raw, 'table, 'control, H>(
     records: &'raw [wire::IpcConstantPool],
     types: &'table DecodedTypeTable,
     source_retained_bytes: usize,
-    source_metadata:Option<&novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
+    source_metadata:Option<&novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
     policy: ConstantPolicy,
     record_limits: ConstantDecodeProjectionLimits,
     limits: ConstantNamespaceProjectionLimits,
     verifier: &VerifierOptions,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     admit: &mut dyn FnMut(
         &ConstantNamespaceResourceFacts,
     ) -> Result<(), crate::host_projection_v2::AdmissionRefusal<H>>,
@@ -988,7 +988,7 @@ pub fn prepare_constant_namespace_with_factory_in<
     records: &'raw [wire::IpcConstantPool],
     types: &'table DecodedTypeTable,
     source_retained_bytes: usize,
-    source_metadata: Option<&novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
+    source_metadata: Option<&novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
     policy: ConstantPolicy,
     record_limits: ConstantDecodeProjectionLimits,
     limits: ConstantNamespaceProjectionLimits,
@@ -1044,7 +1044,7 @@ pub fn prepare_constant_namespace_input_derived_with_creator_in<'raw, 'table, 'c
     records: &'raw [wire::IpcConstantPool],
     types: &'table DecodedTypeTable,
     source_metadata: Option<&SourceMetadata>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     admit: &mut dyn FnMut(
         &ConstantNamespaceResourceFacts,
     ) -> Result<(), crate::host_projection_v2::AdmissionRefusal<H>>,
@@ -1121,7 +1121,7 @@ fn prepare_core<'raw, 'table, 'control, E: NamespaceFailure, F: ValueSchemaCreat
     mut admit: Option<&mut Admit<'_, E>>,
     mut creation: Option<NamespaceCreation<'_, '_, E>>,
     factory: Option<&F>,
-    source_metadata: Option<&novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
+    source_metadata: Option<&novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
     work: &mut CompileCheckpoints<'control>,
 ) -> Result<PreparedConstantNamespace<'raw, 'table, 'control>, E> {
     (|| {
@@ -1499,7 +1499,7 @@ fn prepare_record_reader_observed<'raw, 'table, 'control, E: NamespaceFailure>(
 ) -> Result<
     (
         PreparedReader<'raw, 'table, 'control>,
-        Option<novarocks_constant_contract::ConstantSourceOwner>,
+        Option<novarocks_constant_types::ConstantSourceOwner>,
     ),
     E,
 > {
@@ -1522,7 +1522,7 @@ fn prepare_record_reader_observed<'raw, 'table, 'control, E: NamespaceFailure>(
                     work,
                 )?;
                 let source =
-                    novarocks_constant_contract::ConstantSourceOwner::try_new_with_creator_in(
+                    novarocks_constant_types::ConstantSourceOwner::try_new_with_creator_in(
                         original_field,
                         creator.metadata.ok_or_else(||shape("constant source metadata is missing its original creator namespace"))?,
                         original_source.unwrap_or_else(|| record.arrow_ipc.capacity()),
@@ -1557,8 +1557,8 @@ fn prepare_record_reader_observed<'raw, 'table, 'control, E: NamespaceFailure>(
     })
 }
 
-impl From<novarocks_constant_contract::ConstantTableError> for Error {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+impl From<novarocks_constant_types::ConstantTableError> for Error {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(ConstantReferenceError::from(error))
     }
 }

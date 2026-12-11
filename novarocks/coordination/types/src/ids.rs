@@ -17,7 +17,7 @@
 
 //! Seeded operation identity and reconnect jitter. No clock or random source is read.
 
-use novarocks_execution_contract::TaskOperationId;
+use novarocks_execution_types::TaskOperationId;
 
 /// Initial random counter and original wall-clock timestamp supplied by the host.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

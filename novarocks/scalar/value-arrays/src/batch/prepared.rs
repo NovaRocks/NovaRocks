@@ -23,7 +23,7 @@ use crate::{
     reachability::SelectionSet,
 };
 use arrow_array::{Array, Int32Array};
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{convert::Infallible, sync::Arc};
 
 /// Borrows a decoded owner and its admitted logical selection. No conversion

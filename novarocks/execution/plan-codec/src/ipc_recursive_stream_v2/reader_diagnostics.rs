@@ -30,7 +30,7 @@ use crate::ipc_flat_stream_v2::{
     },
 };
 use arrow::datatypes::{DataType, Field};
-use novarocks_type_contract::MAX_CANONICAL_ARROW_TYPE_PATH_DEPTH;
+use novarocks_scalar_types::MAX_CANONICAL_ARROW_TYPE_PATH_DEPTH;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Render {

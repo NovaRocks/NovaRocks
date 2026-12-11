@@ -18,7 +18,7 @@
 //! Scoped summaries retain their real scalar or relational call identity.
 // Design: ADR-0238-self-contained-expression-units-and-explicit-environments.md
 use crate::{CallEffectInput, RefinedCallEffects, ScopedExpressionEffects};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallEffectContext, CallEffects, EffectContractError, ExpressionEffects, FunctionInstanceState,
     FunctionIntrinsicRowError, RelationEffectContext,
 };

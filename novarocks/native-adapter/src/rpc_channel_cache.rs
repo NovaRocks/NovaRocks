@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
+use novarocks_execution_types::result_support::ResultSupportGeometry;
 
 use crate::rpc_channel_identity::InlineRpcChannelIdentity;
 use crate::rpc_lane::RpcLaneChannel;

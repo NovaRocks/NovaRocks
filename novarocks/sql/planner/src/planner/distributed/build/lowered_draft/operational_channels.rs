@@ -23,7 +23,7 @@ use std::{alloc::Layout, sync::Arc};
 use novarocks_functions::{
     ConstantError, ConstantValue, FunctionArgument, MAX_CALL_EFFECT_ARGUMENTS,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
     ValueTypeError,
 };
@@ -588,7 +588,7 @@ impl Projection<'_> {
         work.step()?;
         work.flush()?;
         let parameter_types =
-            novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(parameter_types);
+            novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(parameter_types);
         work.step()?;
         work.flush()?;
         Ok(FunctionArgument::Lambda {
@@ -705,8 +705,8 @@ fn completed_delegate<T>(
     outcome
 }
 
-impl From<novarocks_constant_contract::ConstantTableError> for SqlOperationalProjectionError {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+impl From<novarocks_constant_types::ConstantTableError> for SqlOperationalProjectionError {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(ConstantReferenceError::from(error))
     }
 }

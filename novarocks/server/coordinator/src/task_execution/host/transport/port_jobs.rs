@@ -44,7 +44,7 @@ use novarocks_coordination_types::{
     AttemptRequestToken,
     logical_port::{AttemptToLogical, AttemptToLogicalBody},
 };
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use std::sync::{Arc, Weak};
 
 type Position = CausalInputObligation<CoordinatorActor>;

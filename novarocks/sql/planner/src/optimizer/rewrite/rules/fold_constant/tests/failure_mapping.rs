@@ -16,7 +16,7 @@
 // under the License.
 use crate::common::LiteralValue;
 use crate::optimizer::scalar::HashableLiteral;
-use novarocks_type_contract::{DecimalOverflowPolicy::OutputNull, FunctionValueType};
+use novarocks_scalar_types::{DecimalOverflowPolicy::OutputNull, FunctionValueType};
 
 use super::{fixtures::*, *};
 
@@ -99,7 +99,7 @@ fn invalid_frozen_type_is_fatal_in_the_real_fold_rule() {
             cast_mode: None,
             child: malformed,
             target: DataType::Boolean,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         },
         FunctionValueType::new(DataType::Boolean, false),
     );

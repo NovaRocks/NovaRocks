@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::CompilePhase;
+use novarocks_scalar_types::CompilePhase;
 use prost::encoding::{WireType, encode_key, encode_varint};
 use std::sync::Mutex;
 

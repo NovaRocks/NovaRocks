@@ -22,7 +22,7 @@ use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::statistics::Confidence;
 use crate::optimizer::stats::derive_opt_expr_statistics;
 use crate::optimizer::stats_input::OptimizerStatsInput;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use super::context::PushPlan;
 
@@ -148,7 +148,7 @@ mod tests {
                 qualifier: None,
                 column: name.into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         }
     }
 
@@ -175,7 +175,7 @@ mod tests {
             columns: vec![OutputColumn {
                 column_id: test_col_id(col),
                 name: col.into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: false,
             }],
@@ -318,9 +318,9 @@ mod tests {
             col_ref_typed("k"),
             crate::analysis::TypedExpr {
                 kind: ExprKind::Literal(LiteralValue::Int(7)),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             },
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         scan_op.predicates.push(
             intern_typed(

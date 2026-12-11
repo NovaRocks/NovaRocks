@@ -19,8 +19,8 @@
 
 use crate::FragmentCompileError;
 use novarocks_local_program::{LayoutCompileError, LayoutCreationFailure};
-use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ValueSchemaCreation, ValueSchemaCreationScope,
 };
 use std::{alloc::Layout, error::Error, fmt};
@@ -166,7 +166,7 @@ macro_rules! compiler_cause {
     };
 }
 compiler_cause!(novarocks_functions::array_projection::ArrayProjectionFailure);
-compiler_cause!(novarocks_type_contract::ValueTypeError);
+compiler_cause!(novarocks_scalar_types::ValueTypeError);
 compiler_cause!(crate::repeat::RepeatLoweringError);
 compiler_cause!(crate::unpivot::UnpivotLoweringError);
 compiler_cause!(crate::channels::ChannelLoweringError);
@@ -202,7 +202,7 @@ pub(crate) fn pure<T>(
     let mut request = |_: Layout| Ok::<(), std::convert::Infallible>(());
     let mut opaque = |_: usize| Ok::<(), std::convert::Infallible>(());
     let mut creation = ValueSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut opaque,
     );
@@ -247,16 +247,15 @@ pub(crate) fn before_vec_push<T, H>(
     let Some(creation) = creation else {
         return Ok(());
     };
-    let facts = novarocks_type_contract::owned_resources::vec::push_growth(values).map_err(
-        |e| match e {
-            novarocks_type_contract::ControlResourceError::Control(c) => {
+    let facts =
+        novarocks_scalar_types::owned_resources::vec::push_growth(values).map_err(|e| match e {
+            novarocks_scalar_types::ControlResourceError::Control(c) => {
                 FragmentCreationError::Control(c)
             }
-            novarocks_type_contract::ControlResourceError::SourceModel(_) => {
+            novarocks_scalar_types::ControlResourceError::SourceModel(_) => {
                 FragmentCreationError::Resource(LayoutResourceError::SourceModel)
             }
-        },
-    )?;
+        })?;
     if let Some(l) = facts.requested_backing {
         request(l, creation, work)?;
     }
@@ -292,7 +291,7 @@ pub(crate) fn before_tree_insert<K, V, H>(
     let Some(creation) = creation else {
         return Ok(());
     };
-    use novarocks_type_contract::owned_resources::btree;
+    use novarocks_scalar_types::owned_resources::btree;
     let error = |e| match e {
         btree::BTreeResourceError::SourceModel(_) => LayoutResourceError::SourceModel,
         btree::BTreeResourceError::Arithmetic(_) => LayoutResourceError::Arithmetic,
@@ -317,8 +316,8 @@ pub(crate) fn before_tree_insert<K, V, H>(
 /// Compile-time absence of a factory in the pure adapter. This uninhabited
 /// type cannot create a scope, callback, authority or successful grant.
 pub(crate) enum NoFactory {}
-impl<H> novarocks_type_contract::ValueSchemaCreationScope<H> for NoFactory {
-    fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+impl<H> novarocks_scalar_types::ValueSchemaCreationScope<H> for NoFactory {
+    fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         match *self {}
     }
     fn request_layout(&mut self, _: Layout) -> Result<(), H> {
@@ -328,7 +327,7 @@ impl<H> novarocks_type_contract::ValueSchemaCreationScope<H> for NoFactory {
         match *self {}
     }
 }
-impl<H> novarocks_type_contract::ValueSchemaCreationFactory<H> for NoFactory {
+impl<H> novarocks_scalar_types::ValueSchemaCreationFactory<H> for NoFactory {
     type Scope<'a> = NoFactory;
     fn begin_scope(&self) -> Result<Self::Scope<'_>, H> {
         match *self {}
@@ -336,7 +335,7 @@ impl<H> novarocks_type_contract::ValueSchemaCreationFactory<H> for NoFactory {
     fn begin_scope_observed<O>(
         &self,
         _: &mut dyn FnMut(Layout) -> Result<(), O>,
-    ) -> Result<Self::Scope<'_>, novarocks_type_contract::ValueSchemaScopeBeginFailure<O, H>> {
+    ) -> Result<Self::Scope<'_>, novarocks_scalar_types::ValueSchemaScopeBeginFailure<O, H>> {
         match *self {}
     }
 }
@@ -352,8 +351,8 @@ pub(crate) fn borrow_scope<'borrow, H>(
     }
 }
 
-impl<H> From<novarocks_constant_contract::ConstantTableError> for FragmentCreationError<H> {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+impl<H> From<novarocks_constant_types::ConstantTableError> for FragmentCreationError<H> {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(novarocks_physical_plan::ConstantReferenceError::from(error))
     }
 }
@@ -387,7 +386,7 @@ impl<H> From<novarocks_expression_types::UnitConstructionFailure<H>> for Fragmen
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompilePhase, PureCompileControl, ValueTypeStorageHold, ValueTypeStorageLifetime,
     };
     use std::sync::{
@@ -429,7 +428,7 @@ mod tests {
             ArrayProjectionFailure, ArrayProjectionOperation,
         };
         for original in [
-            ArrayProjectionFailure::ValueType(novarocks_type_contract::ValueTypeError::TooDeep),
+            ArrayProjectionFailure::ValueType(novarocks_scalar_types::ValueTypeError::TooDeep),
             ArrayProjectionFailure::RequestArithmetic,
             ArrayProjectionFailure::Arrow {
                 operation: ArrayProjectionOperation::RebuildArray,
@@ -479,7 +478,7 @@ mod tests {
                 .unwrap();
         builder
             .push_with_creation(
-                &novarocks_type_contract::FunctionValueType::new(
+                &novarocks_scalar_types::FunctionValueType::new(
                     arrow_schema::DataType::Int64,
                     false,
                 ),
@@ -489,7 +488,11 @@ mod tests {
             )
             .unwrap();
         let layout = builder
-            .finish_with_creation(&[novarocks_types::SlotId::new(1)], &mut work, &mut creation)
+            .finish_with_creation(
+                &[novarocks_local_program::SlotId::new(1)],
+                &mut work,
+                &mut creation,
+            )
             .unwrap();
         let cloned = layout.clone();
         drop(layout);
@@ -513,7 +516,7 @@ mod tests {
         let mut creation =
             ValueSchemaCreation::new(ValueTypeStorageLifetime::pure(), &mut request, &mut opaque);
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::LowerProgram).unwrap();
-        let mut types = Vec::<novarocks_type_contract::FunctionArgumentType>::new();
+        let mut types = Vec::<novarocks_scalar_types::FunctionArgumentType>::new();
         assert!(matches!(
             reserve_vec(&mut types, 1, Some(&mut creation), &mut work),
             Err(FragmentCreationError::Creator(Refusal(79)))

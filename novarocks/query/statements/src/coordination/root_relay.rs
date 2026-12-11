@@ -41,8 +41,8 @@ pub use runtime::{RootRelayBinding, RootResultFetchFailure, StreamedRowsComputed
 
 use std::num::NonZeroU64;
 
-use novarocks_execution_contract::TaskIdentity;
-use novarocks_execution_contract::root_result::{
+use novarocks_execution_types::TaskIdentity;
+use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadOutcome, RootReadRefusal, RootReadResponse, RootResultEnd,
 };
 use novarocks_result_types::{
@@ -93,7 +93,7 @@ impl std::fmt::Display for RootRelayError {
 impl std::error::Error for RootRelayError {}
 
 impl RootRelayError {
-    pub fn safe_detail(&self) -> novarocks_execution_contract::SafeDetail {
+    pub fn safe_detail(&self) -> novarocks_execution_types::SafeDetail {
         // These diagnostics contain only this owner's fixed protocol wording.
         // Body validation retains its producer's safe detail without row bytes.
         let detail = match self {
@@ -106,12 +106,12 @@ impl RootRelayError {
             Self::ReceiptOrder => "root delivery receipt is out of order",
             Self::Body(error) => error.safe_detail(),
         };
-        novarocks_execution_contract::SafeDetail::truncating(detail)
+        novarocks_execution_types::SafeDetail::truncating(detail)
     }
 }
 
-impl novarocks_execution_contract::failure::FailureProjection for RootRelayError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for RootRelayError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         match self {
             Self::Body(error) => error.failure_fact(),
             Self::Identity
@@ -408,16 +408,16 @@ impl RootRelayFrontier {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use novarocks_execution_contract::root_result::{RootResultData, RootResultReply};
+    use novarocks_execution_types::root_result::{RootResultData, RootResultReply};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_result_types::RootProfileId;
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 
     fn root() -> TaskIdentity {
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     fn seq(value: u64) -> NonZeroU64 {
@@ -562,14 +562,14 @@ mod tests {
         let error = exchange(&mut frontier, end(2, 2)).unwrap_err();
         assert_eq!(error, RootRelayError::EndMismatch);
         {
-            use novarocks_execution_contract::failure::FailureProjection;
+            use novarocks_execution_types::failure::FailureProjection;
             assert_eq!(
                 error.failure_fact(),
                 crate::execution_error::QueryFailureReason::ResultProtocol.failure_fact(),
             );
             assert_eq!(
                 error.safe_detail(),
-                novarocks_execution_contract::SafeDetail::truncating(
+                novarocks_execution_types::SafeDetail::truncating(
                     "root End differs from the rows delivered before it",
                 ),
             );
@@ -606,7 +606,7 @@ mod tests {
     }
 
     fn assert_body_projection(error: RootRelayError, source: ClientBodyError) {
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             SafeDetail,
             failure::{FailureClass, FailureEvidence, FailureProjection},
         };
@@ -865,7 +865,7 @@ mod tests {
     }
     #[test]
     fn deferred_response_keeps_the_exact_original_cumulative_read_replayable() {
-        use novarocks_execution_contract::root_result::{RootReadDeferred, RootResultRead};
+        use novarocks_execution_types::root_result::{RootReadDeferred, RootResultRead};
         let mut frontier = frontier(root());
         exchange(&mut frontier, data(1, &[1, 0, 0, 0, b'a'], None)).unwrap();
         frontier.receipt(seq(1)).unwrap();

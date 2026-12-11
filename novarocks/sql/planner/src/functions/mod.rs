@@ -52,7 +52,7 @@ use novarocks_functions::{
     FunctionResultType, FunctionValueType, FunctionVisibility, HigherOrderBindingCandidate,
     ResolvedAggregateSignature, ResolvedFunctionBinding, aggregate_types::DistinctAggregate,
 };
-use novarocks_type_contract::{ValueKind, trino_can_coerce_scalar};
+use novarocks_scalar_types::{ValueKind, trino_can_coerce_scalar};
 
 pub(crate) use resolver::{ResolveError, ResolvedScalarFunction};
 
@@ -69,7 +69,7 @@ pub(crate) const ASSERT_TRUE_ID: &str = "builtin.scalar/assert_true/v1";
 pub(crate) fn bind_assert_true(
     catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arguments: &[FunctionArgument],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
     let function = novarocks_functions::FunctionId::try_new(ASSERT_TRUE_ID)
         .expect("frozen assertion identity");
@@ -94,9 +94,9 @@ pub(crate) fn bind_assert_true(
 #[cfg(test)]
 fn declared_output_logical_type(
     result: &FunctionValueType,
-) -> Option<novarocks_types::schema::SqlType> {
-    use novarocks_type_contract::ValueLogicalType as V;
-    use novarocks_types::schema::SqlType as S;
+) -> Option<novarocks_catalog_types::schema::SqlType> {
+    use novarocks_catalog_types::schema::SqlType as S;
+    use novarocks_scalar_types::ValueLogicalType as V;
     match result.logical_type() {
         V::Object => Some(S::Object),
         V::Percentile => Some(S::Percentile),
@@ -108,7 +108,7 @@ fn declared_output_logical_type(
 #[cfg(test)]
 pub(crate) fn scalar_output_logical_type(
     binding: &ResolvedFunctionBinding,
-) -> Option<novarocks_types::schema::SqlType> {
+) -> Option<novarocks_catalog_types::schema::SqlType> {
     if binding.kind != FunctionKind::Scalar {
         return None;
     }
@@ -145,7 +145,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
     fn scalar_time_dependencies(
         &self,
         binding: &ResolvedFunctionBinding,
-    ) -> &[novarocks_type_contract::SemanticParameterKey] {
+    ) -> &[novarocks_scalar_types::SemanticParameterKey] {
         self.definition_by_id(&binding.function_id)
             .and_then(|definition| definition.binding_declaration())
             .and_then(|declaration| {
@@ -162,7 +162,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         kind: novarocks_functions::FunctionKind,
         overload: &novarocks_functions::FunctionOverloadId,
         request: novarocks_functions::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         Arc<novarocks_functions::FunctionBindingSelection>,
         novarocks_functions::FunctionBindingError,
@@ -177,7 +177,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         function_id: &novarocks_functions::FunctionId,
         kind: novarocks_functions::FunctionKind,
         overload: &novarocks_functions::FunctionOverloadId,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::PureOverloadDeclaration<'a>,
         novarocks_functions::FunctionSpecializationFailure,
@@ -196,7 +196,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         input: novarocks_functions::CallEffectInput<'_>,
         selected: Arc<novarocks_functions::FunctionBindingSelection>,
         options: novarocks_functions::PureCallPreparation,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::PureCallSpecialization,
         novarocks_functions::FunctionSpecializationFailure,
@@ -208,15 +208,15 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         &self,
         name: &str,
         arg_types: &[DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedScalarFunction, ResolveError> {
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             control,
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
         )?;
         let result = (|| {
             if arg_types.len() > novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(novarocks_type_contract::CompileControlError::ResourceExhausted.into());
+                return Err(novarocks_scalar_types::CompileControlError::ResourceExhausted.into());
             }
             let mut arguments = Vec::with_capacity(arg_types.len());
             for data_type in arg_types {
@@ -292,11 +292,11 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         &self,
         name: &str,
         _arg_types: &[DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<bool, ResolveError> {
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             control,
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
         )?;
         let known = self.definition(name, FunctionKind::Scalar).is_some();
         work.step()?;
@@ -308,7 +308,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         &self,
         name: &str,
         arguments: &[FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_bound_user(
             name,
@@ -329,7 +329,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         ordinary: &FunctionArgument,
         lambda_ordinal: usize,
         lambda_arity: usize,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<HigherOrderBindingCandidate, FunctionBindingError> {
         EngineFunctionCatalog::begin_higher_order_binding(
             self,
@@ -346,16 +346,16 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         &self,
         candidate: &HigherOrderBindingCandidate,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         EngineFunctionCatalog::finish_higher_order_binding(self, candidate, request, control)
     }
 
     fn resolve_scalar_operator_binding(
         &self,
-        operator: novarocks_type_contract::OperatorFunction,
+        operator: novarocks_scalar_types::OperatorFunction,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_trusted_scalar_binding(&operator.function_id(), request, control)
     }
@@ -364,7 +364,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         &self,
         function: &novarocks_functions::FunctionId,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_bound_trusted_by_id(function, FunctionKind::Scalar, request, control)
     }
@@ -374,7 +374,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         function: &novarocks_functions::FunctionId,
         overload: &novarocks_functions::FunctionOverloadId,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_bound_trusted_at_overload(
             function,
@@ -390,7 +390,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         name: &str,
         arguments: &[FunctionArgument],
         expected: &FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_bound_user(
             name,
@@ -408,7 +408,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         &self,
         argument: &FunctionArgument,
         target: &FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         novarocks_functions::builtin::value_conversion::resolve_array_common_coercion_binding(
             self, argument, target, control,
@@ -419,7 +419,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         &self,
         argument: &FunctionArgument,
         target: &FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_bound_trusted(
             novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_NAME,
@@ -436,7 +436,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
     fn resolve_json_canonical_key_binding(
         &self,
         argument: &FunctionArgument,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_bound_trusted(
             novarocks_functions::json_canonical::FUNCTION_NAME,
@@ -453,7 +453,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
     fn resolve_json_canonical_key_view_binding(
         &self,
         argument: &FunctionArgument,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_bound_trusted(
             novarocks_functions::json_canonical::VIEW_FUNCTION_NAME,
@@ -471,7 +471,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         &self,
         name: &str,
         arguments: &[FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_window_syntax_binding(
             name,
@@ -488,7 +488,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         &self,
         name: &str,
         arguments: &[FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_bound_user(
             name,
@@ -516,7 +516,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         &self,
         aggregate: DistinctAggregate,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         if matches!(aggregate, DistinctAggregate::Sum | DistinctAggregate::Avg) {
             require_sql_aggregate_input(request.arguments, DataType::Float64)?;
@@ -529,7 +529,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         name: &str,
         logical_argument_count: usize,
         arguments: &[FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         if let Some(declaration) = self
             .definition(name, FunctionKind::Aggregate)
@@ -564,7 +564,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         name: &str,
         logical_argument_count: usize,
         arguments: &[FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_bound_trusted(
             name,
@@ -582,7 +582,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         &self,
         name: &str,
         arg_types: &[DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
         resolve_bound_aggregate(self, name, arg_types, arg_types, false, control)
     }
@@ -592,7 +592,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         name: &str,
         logical_arg_types: &[DataType],
         update_arg_types: &[DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
         resolve_bound_aggregate(
             self,
@@ -608,7 +608,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         &self,
         name: &str,
         arg_types: &[DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
         resolve_bound_aggregate(self, name, arg_types, arg_types, true, control)
     }
@@ -628,7 +628,7 @@ pub(crate) fn resolve_sql_aggregate_binding(
     order_by: &[crate::analysis::SortItem],
     trusted: bool,
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
     bind_aggregate_arguments(args, order_by, constant_policy, control, |request| {
         if trusted {
@@ -670,7 +670,7 @@ pub(crate) fn resolve_sql_aggregate_call(
     args: &[crate::analysis::TypedExpr],
     order_by: &[crate::analysis::SortItem],
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
     bind_aggregate_arguments(args, order_by, constant_policy, control, |request| {
         let bound = match public_aggregate_target(name, distinct) {
@@ -704,7 +704,7 @@ pub(crate) fn resolve_sql_aggregate_window_call(
     args: &[crate::analysis::TypedExpr],
     order_by: &[crate::analysis::SortItem],
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
     use novarocks_functions::PureCallLifecycle;
 
@@ -774,21 +774,21 @@ fn bind_aggregate_arguments(
     args: &[crate::analysis::TypedExpr],
     order_by: &[crate::analysis::SortItem],
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     bind: impl FnOnce(
         FunctionBindingRequest<'_>,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError>,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::FunctionSpecialization,
+        novarocks_scalar_types::CompilePhase::FunctionSpecialization,
     )?;
     let result = (|| {
         let count = args
             .len()
             .checked_add(order_by.len())
             .filter(|count| *count <= novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS)
-            .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+            .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
         let mut arguments = Vec::with_capacity(count);
         for argument in args.iter().chain(order_by.iter().map(|item| &item.expr)) {
             work.step()?;
@@ -856,7 +856,7 @@ pub(crate) fn test_resolved_aggregate(
     .unwrap_or_else(|error| panic!("test aggregate `{name}` must resolve exactly: {error}"));
     crate::binding::SqlFunctionBinding::from_test(
         exact,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
 }
 
@@ -900,7 +900,7 @@ impl TestExactAggregateBindingResolver {
         Ok(FunctionBindingSelection {
             overload: FunctionOverloadId::try_new(overload.identity.as_str())
                 .map_err(|error| FunctionBindingError::InvalidBinding(error.to_string().into()))?,
-            argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+            argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                 request
                     .arguments
                     .iter()
@@ -914,7 +914,7 @@ impl TestExactAggregateBindingResolver {
             )),
             aggregate: Some(novarocks_functions::AggregateBindingSelection {
                 state_argument_contract:
-                    novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                    novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                 intermediate_type: FunctionValueType::new(overload.intermediate_type.clone(), true),
                 state_format: overload.state_format.clone(),
             }),
@@ -927,7 +927,7 @@ impl FunctionBindingResolver for TestExactAggregateBindingResolver {
     fn resolve(
         &self,
         request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         self.resolve_exact(request)
     }
@@ -936,9 +936,9 @@ impl FunctionBindingResolver for TestExactAggregateBindingResolver {
         &self,
         supplied: &FunctionOverloadId,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
-        use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+        use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
         let result = (|| {
             let mut exact = None;
@@ -961,7 +961,7 @@ impl FunctionBindingResolver for TestExactAggregateBindingResolver {
                 let FunctionArgument::Value { value_type, .. } = argument else {
                     return Err(FunctionBindingError::NoMatchingOverload);
                 };
-                let exact = novarocks_type_contract::arrow_data_types_exact_observed(
+                let exact = novarocks_scalar_types::arrow_data_types_exact_observed(
                     value_type.data_type(),
                     expected,
                     || work.step().map_err(FunctionBindingError::from),
@@ -986,7 +986,7 @@ impl FunctionBindingResolver for TestExactAggregateBindingResolver {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         if &self.select_at_overload_observed(&selected.overload, request, _control)? == selected {
             Ok(())
@@ -1057,7 +1057,7 @@ pub(crate) fn test_exact_aggregate_catalog(
                     argument_evaluation: FunctionArgumentEvaluation::Eager,
                     failure_behavior: FunctionFailureBehavior::Propagate,
                     intrinsic_row_error:
-                        novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated,
+                        novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated,
                 },
                 identity: FunctionOverloadId::try_new(overload.identity.as_str())
                     .expect("test aggregate overload identity"),
@@ -1065,7 +1065,7 @@ pub(crate) fn test_exact_aggregate_catalog(
                 result_pattern: format!("exact:{}:output", overload.identity.as_str()).into(),
                 aggregate: Some(AggregateBindingDeclaration {
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     intermediate_pattern: format!(
                         "exact:{}:intermediate",
                         overload.identity.as_str()
@@ -1103,7 +1103,7 @@ mod tests {
         fn resolve(
             &self,
             _: FunctionBindingRequest<'_>,
-            _control: &dyn novarocks_type_contract::PureCompileControl,
+            _control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<FunctionBindingSelection, FunctionBindingError> {
             Ok(self.0.clone())
         }
@@ -1111,7 +1111,7 @@ mod tests {
             &self,
             selected: &FunctionBindingSelection,
             _: FunctionBindingRequest<'_>,
-            _control: &dyn novarocks_type_contract::PureCompileControl,
+            _control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<(), FunctionBindingError> {
             if selected == &self.0 {
                 Ok(())
@@ -1139,7 +1139,7 @@ mod tests {
             ty,
             value,
             crate::constant::test_constant_policy(),
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .unwrap()
@@ -1152,7 +1152,7 @@ mod tests {
             ty,
             value,
             crate::constant::test_constant_policy(),
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .unwrap()
@@ -1191,7 +1191,7 @@ mod tests {
         let bound = resolve_exact_scalar(&builtin, "json_parse", &args);
         assert_eq!(
             scalar_output_logical_type(&bound),
-            Some(novarocks_types::schema::SqlType::Json)
+            Some(novarocks_catalog_types::schema::SqlType::Json)
         );
 
         let overload = FunctionOverloadId::try_new("test.shadow.json_parse/0/v1").unwrap();
@@ -1233,7 +1233,7 @@ mod tests {
     #[test]
     fn builtin_snapshot_distinguishes_volatile_calls_and_frozen_statement_clocks() {
         use novarocks_functions::builtin::temporal_context::{FUNCTION_NAME, TemporalSyntax};
-        use novarocks_type_contract::SemanticParameterKey as Key;
+        use novarocks_scalar_types::SemanticParameterKey as Key;
 
         let catalog = builtin_sql_function_catalog();
         for name in ["rand", "random", "uuid", "sleep"] {
@@ -1329,7 +1329,7 @@ mod tests {
         let bound = resolve_exact_scalar(&builtin, "json_parse", &args);
         assert_eq!(
             scalar_output_logical_type(&bound),
-            Some(novarocks_types::schema::SqlType::Json)
+            Some(novarocks_catalog_types::schema::SqlType::Json)
         );
 
         let signatures = novarocks_functions::builtin::registry::builtin_scalar_declarations()
@@ -1509,7 +1509,7 @@ mod tests {
         assert_eq!(binding.kind, FunctionKind::Table);
         assert_eq!(
             binding.semantics.intrinsic_row_error,
-            novarocks_type_contract::FunctionIntrinsicRowError::NoRowError
+            novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
         );
         catalog
             .validate_bound(
@@ -1530,7 +1530,7 @@ mod tests {
         );
         assert_eq!(
             binding.selected.result_type,
-            FunctionResultType::Relation(novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+            FunctionResultType::Relation(novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                 vec![FunctionValueType::new(DataType::Int64, true)].into_boxed_slice()
             ))
         );
@@ -1663,7 +1663,7 @@ mod tests {
     fn abs_exact_bindings_freeze_same_input_and_output_widths() {
         let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let negate = novarocks_type_contract::OperatorFunction::Negation.function_id();
+        let negate = novarocks_scalar_types::OperatorFunction::Negation.function_id();
         for input in [
             DataType::Int8,
             DataType::Int16,
@@ -1723,7 +1723,7 @@ mod tests {
                 FunctionValueType::try_with_logical_type(
                     DataType::FixedSizeBinary(16),
                     true,
-                    novarocks_type_contract::ValueLogicalType::LargeInt,
+                    novarocks_scalar_types::ValueLogicalType::LargeInt,
                 )
                 .unwrap(),
             ),
@@ -1750,7 +1750,7 @@ mod tests {
 
     #[test]
     fn selected_builtin_row_effects_follow_exact_implementation_contract() {
-        use novarocks_type_contract::FunctionIntrinsicRowError as Own;
+        use novarocks_scalar_types::FunctionIntrinsicRowError as Own;
         let catalog = build_builtin_engine_function_catalog().unwrap();
         for (name, arguments, expected) in [
             (
@@ -1802,7 +1802,7 @@ mod tests {
     #[test]
     fn array_ordering_binding_closes_comparator_domain() {
         use arrow::datatypes::Field;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TemporalPrecision, TemporalType, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
         };
 
@@ -1983,7 +1983,7 @@ mod tests {
         let bound = resolve_exact_scalar(&catalog, "arrays_overlap", &arguments);
         assert_eq!(
             bound.semantics.intrinsic_row_error,
-            novarocks_type_contract::FunctionIntrinsicRowError::NoRowError
+            novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
         );
     }
 
@@ -2034,7 +2034,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 bound.semantics.intrinsic_row_error,
-                novarocks_type_contract::FunctionIntrinsicRowError::NoRowError
+                novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
             );
         }
     }

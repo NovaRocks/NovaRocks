@@ -18,8 +18,8 @@
 use super::*;
 use crate::exec::chunk::ChunkSchema;
 use crate::runtime::exchange::online_unit::prepare_recipe;
-use novarocks_execution_contract::ExchangeSource;
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::ExchangeSource;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
@@ -53,7 +53,7 @@ impl Fixture {
         let registry = ExchangeSlotRegistry::with_directory_observation(limits, None);
         let query =
             QueryExecutionId::new(QueryId::new(101, 102), AttemptId::new(1).unwrap()).unwrap();
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let task = |id| {
             TaskIdentity::new(
                 query,
@@ -80,7 +80,7 @@ impl Fixture {
         let schema = Arc::new(
             ChunkSchema::try_new_typed(
                 Vec::new(),
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             )
             .unwrap(),
         );

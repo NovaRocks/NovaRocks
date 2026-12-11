@@ -20,7 +20,7 @@
 
 use super::*;
 use novarocks_control_runtime::actor_turn::{ActorRuntime, Clock, InputPhase};
-use novarocks_execution_contract::{AbortCause, TaskConclusionProposal};
+use novarocks_execution_types::{AbortCause, TaskConclusionProposal};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 struct BeforeRequestStep {
@@ -88,7 +88,7 @@ fn task_rpc_consumes_its_actual_proposal_prefix_before_its_control_event() {
             work,
             ParticipationCommand::GetFinalInfo {
                 task,
-                stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
             },
         )
         .unwrap();

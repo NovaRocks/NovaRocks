@@ -23,7 +23,7 @@ use super::{
 };
 use crate::testkit::{ClaimAuthor, HarnessControl, add_call};
 use arrow::datatypes::DataType;
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{BoundExprSetBuilder, ExprId, ExprKind, RootScope, ValueId};
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBindingError, FunctionBindingRequest, FunctionId,
@@ -34,9 +34,7 @@ use novarocks_functions::{
         value_conversion_definition,
     },
 };
-use novarocks_type_contract::{
-    ControlShape, EvaluationDemand, FunctionValueType, ValueLogicalType,
-};
+use novarocks_scalar_types::{ControlShape, EvaluationDemand, FunctionValueType, ValueLogicalType};
 use std::collections::BTreeMap;
 
 fn conversion_catalogue() -> PureEngineFunctionCatalog {

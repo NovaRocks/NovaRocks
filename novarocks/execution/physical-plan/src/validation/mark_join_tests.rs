@@ -70,13 +70,13 @@ fn mark_fragment(
         let key_left = builder.root_definition(
             join,
             key_left,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         let key_right = builder.root_definition(
             join,
             key_right,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(1),
         );
         NodeKind::HashJoin {
@@ -88,7 +88,7 @@ fn mark_fragment(
                     left: key_left,
                     right: key_right,
                     null_safe: false,
-                    match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                    match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                 }]),
                 scope_keys: Box::default(),
                 eligibility: None,
@@ -112,7 +112,7 @@ fn mark_fragment(
         let predicate = builder.root_definition(
             join,
             predicate,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::AllPorts,
         );
         NodeKind::NestLoopJoin {

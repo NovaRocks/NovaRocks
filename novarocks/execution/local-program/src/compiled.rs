@@ -19,16 +19,16 @@
 //! its compiled unit table. Relation calls, typed channels, provider recipes and
 //! provenance are validated against those exact inputs before publication.
 
+use crate::SlotId;
 use crate::{
     BindingRequirement, CompiledOriginsError, DiagnosticSourceNodeId, LocalOperatorProvenance,
     LocalProgramGraph, ProgramCallSite, ProgramNodeId, ProgramNodeKind, ProgramProvenance,
     ProgramResolvedCalls, ProgramStateTemplate, ProgramTypedChannels, ProviderLinkError,
 };
 use novarocks_connector_contract::ConnectorWriteRecipe;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
-use novarocks_types::SlotId;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -42,14 +42,14 @@ pub enum CompiledExchangeRouting {
     Unpartitioned,
     RoundRobin,
     Hash {
-        algorithm: novarocks_type_contract::PartitionHashAlgorithm,
+        algorithm: novarocks_scalar_types::PartitionHashAlgorithm,
     },
     ConditionalKey {
         applies: SlotId,
-        algorithm: novarocks_type_contract::PartitionHashAlgorithm,
+        algorithm: novarocks_scalar_types::PartitionHashAlgorithm,
     },
     BucketShuffle {
-        algorithm: novarocks_type_contract::PartitionHashAlgorithm,
+        algorithm: novarocks_scalar_types::PartitionHashAlgorithm,
     },
 }
 
@@ -61,7 +61,7 @@ pub struct CompiledExchangeInput {
     /// write-layout key. The local writer shuffle consumes and removes the key.
     pub routing_layout: Option<crate::StaticLayout>,
     pub role: crate::ProgramOutputRole,
-    pub delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+    pub delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     pub order: crate::ExchangeInputOrder,
     pub routing: CompiledExchangeRouting,
     /// Physical NodeId of the receiving ExchangeSource; senders address it.
@@ -132,7 +132,7 @@ pub struct LocalProgram {
     units: Box<[std::sync::Arc<novarocks_expression::CompiledExprSet>]>,
     calls: ProgramResolvedCalls,
     channels: ProgramTypedChannels,
-    _unit_storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _unit_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     provenance: ProgramProvenance,
     writes: BTreeMap<ProgramNodeId, ConnectorWriteRecipe>,
     exchange_inputs: BTreeMap<ProgramNodeId, CompiledExchangeInput>,
@@ -295,7 +295,7 @@ impl LocalProgram {
         calls: Vec<(ProgramCallSite, novarocks_functions::PureCallSpecialization)>,
         channels: Vec<(
             crate::ProgramChannelSite,
-            novarocks_type_contract::FunctionValueType,
+            novarocks_scalar_types::FunctionValueType,
         )>,
         operators: Vec<LocalOperatorProvenance>,
         allowed_sources: &BTreeSet<DiagnosticSourceNodeId>,
@@ -326,18 +326,18 @@ impl LocalProgram {
             crate::ProgramCreationFailure::Creator(never) => match never {},
         })
     }
-    pub fn try_new_with_creator_in<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+    pub fn try_new_with_creator_in<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
         graph: LocalProgramGraph,
         units: Vec<std::sync::Arc<novarocks_expression::CompiledExprSet>>,
         calls: Vec<(ProgramCallSite, novarocks_functions::PureCallSpecialization)>,
         channels: Vec<(
             crate::ProgramChannelSite,
-            novarocks_type_contract::FunctionValueType,
+            novarocks_scalar_types::FunctionValueType,
         )>,
         operators: Vec<LocalOperatorProvenance>,
         allowed_sources: &BTreeSet<DiagnosticSourceNodeId>,
         facts: CompiledProgramFacts,
-        temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         retained_factory: &F,
         control: &dyn PureCompileControl,
     ) -> Result<Self, crate::ProgramCreationFailure<LocalProgramCompileError, H>> {
@@ -354,18 +354,18 @@ impl LocalProgram {
             control,
         )
     }
-    fn try_new_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+    fn try_new_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
         graph: LocalProgramGraph,
         units: Vec<std::sync::Arc<novarocks_expression::CompiledExprSet>>,
         calls: Vec<(ProgramCallSite, novarocks_functions::PureCallSpecialization)>,
         channels: Vec<(
             crate::ProgramChannelSite,
-            novarocks_type_contract::FunctionValueType,
+            novarocks_scalar_types::FunctionValueType,
         )>,
         operators: Vec<LocalOperatorProvenance>,
         allowed_sources: &BTreeSet<DiagnosticSourceNodeId>,
         facts: CompiledProgramFacts,
-        temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
         retained_factory: Option<&F>,
         control: &dyn PureCompileControl,
     ) -> Result<Self, crate::ProgramCreationFailure<LocalProgramCompileError, H>> {
@@ -463,7 +463,7 @@ impl LocalProgram {
                     calls,
                     channels,
                     units.into_boxed_slice(),
-                    novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                    novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 )
             }
         };
@@ -614,7 +614,7 @@ fn validate_exchange_inputs(
                             && slots.starts_with(layout.slots())
                             && slots.last() == Some(key)
                             && matches!(input.routing, CompiledExchangeRouting::Hash {
-                        algorithm: novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
+                        algorithm: novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1
                     });
                     if !exact
                         || !matches!(graph.nodes()[graph.root().index()].kind(),
@@ -628,7 +628,7 @@ fn validate_exchange_inputs(
                 if requirement != Some((input.role, input.delivery, input.order))
                     || (input.role != crate::ProgramOutputRole::Relational
                         && input.delivery
-                            != novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain)
+                            != novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain)
                 {
                     return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
                 }
@@ -639,17 +639,17 @@ fn validate_exchange_inputs(
                         !input.hash_partition_slots.is_empty()
                             && matches!(
                         algorithm,
-                        novarocks_type_contract::PartitionHashAlgorithm::ExchangeV1
-                            | novarocks_type_contract::PartitionHashAlgorithm::ExchangeV2
-                            | novarocks_type_contract::PartitionHashAlgorithm::VariantV1
-                            | novarocks_type_contract::PartitionHashAlgorithm::VariantGroupingV1
-                            | novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
+                        novarocks_scalar_types::PartitionHashAlgorithm::ExchangeV1
+                            | novarocks_scalar_types::PartitionHashAlgorithm::ExchangeV2
+                            | novarocks_scalar_types::PartitionHashAlgorithm::VariantV1
+                            | novarocks_scalar_types::PartitionHashAlgorithm::VariantGroupingV1
+                            | novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1
                     )
                     }
                     CompiledExchangeRouting::BucketShuffle { algorithm } => {
                         !input.hash_partition_slots.is_empty()
                             && algorithm
-                                == novarocks_type_contract::PartitionHashAlgorithm::BucketCrc32V1
+                                == novarocks_scalar_types::PartitionHashAlgorithm::BucketCrc32V1
                     }
                     CompiledExchangeRouting::ConditionalKey { applies, algorithm } => {
                         let mut ordinal = None;
@@ -661,7 +661,7 @@ fn validate_exchange_inputs(
                         }
                         !input.hash_partition_slots.is_empty()
                             && algorithm
-                                == novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
+                                == novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1
                             && ordinal.is_some_and(|i| {
                                 layout.schema().field(i).data_type()
                                     == &arrow_schema::DataType::Boolean
@@ -698,7 +698,7 @@ fn validate_exchange_inputs(
                                 if let Some((semantic, _)) = transport.slot_metadata_at(ordinal) {
                                     if algorithm.is_variant() {
                                         variant_leaf |=
-                                            novarocks_type_contract::contains_variant(semantic);
+                                            novarocks_scalar_types::contains_variant(semantic);
                                     }
                                     algorithm.supports_partition_binding(semantic, data_type)
                                 } else {

@@ -31,7 +31,7 @@ use std::thread::{self, JoinHandle};
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 #[cfg(test)]
 use novarocks_execution::runtime::task::io::{ResultWriteAdmission, ResultWriteCredit};
-use novarocks_execution_contract::failure::FailureProjection;
+use novarocks_execution_types::failure::FailureProjection;
 use novarocks_memory::LaneShards;
 #[cfg(test)]
 use novarocks_worker::result_buffer::ResultRetainedBudget;
@@ -319,8 +319,8 @@ impl std::fmt::Display for RootProducerPoolFailure {
 }
 impl std::error::Error for RootProducerPoolFailure {}
 impl FailureProjection for RootProducerPoolFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let (class, code) = match self {
             Self::Turn => (FailureClass::Unexpected, 611),
             Self::Cancel => (FailureClass::Unexpected, 612),
@@ -480,9 +480,9 @@ impl std::error::Error for RootProducerReserveFailure {
         }
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for RootProducerReserveFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for RootProducerReserveFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         if let Self::Control(cause) = self {
             return cause.failure_fact();
         }
@@ -548,9 +548,9 @@ impl std::fmt::Display for RootProducerControlFailure {
     }
 }
 impl std::error::Error for RootProducerControlFailure {}
-impl novarocks_execution_contract::failure::FailureProjection for RootProducerControlFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for RootProducerControlFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let (class, code) = match self {
             Self::Exited => (FailureClass::Control, 600),
             Self::Stopping => (FailureClass::Control, 601),
@@ -1753,11 +1753,9 @@ mod tests {
     }
     fn prefix_channel() -> Arc<novarocks_worker::root_result_channel::RootResultChannel> {
         use novarocks_execution::runtime::task::io::RootResultWriteSpec;
-        use novarocks_execution_contract::TaskIdentity;
+        use novarocks_execution_types::TaskIdentity;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-        };
         let limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
             256 * 1024 * 1024,
             4 * 1024 * 1024 * 1024,
@@ -1771,7 +1769,7 @@ mod tests {
                         .unwrap(),
                     StageId::new(1).unwrap(),
                     TaskId::new(1).unwrap(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
                 contract: Arc::new(RootOutputContract::new(
                     RootProfileId::V1,
@@ -2401,7 +2399,7 @@ mod tests {
             exit.poll(RootExitOwner::Preparation, &pw).unwrap(),
             RootProducerExitStatus::Pending
         );
-        for _ in 0..novarocks_execution_contract::result_support::ResultSupportGeometry::V1
+        for _ in 0..novarocks_execution_types::result_support::ResultSupportGeometry::V1
             .root_maximum_root_drivers
         {
             assert_eq!(

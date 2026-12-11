@@ -19,7 +19,7 @@ use super::*;
 use crate::physical_binding_v2::finish;
 use arrow::datatypes::{DataType, Field};
 use novarocks_expression_types::LegacyBindingMetadata;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionArgumentEvaluation, FunctionFailureBehavior,
     FunctionIntrinsicRowError, FunctionVolatility, PureCompileControl, ValueLogicalType,
 };
@@ -86,7 +86,7 @@ fn fixture(kind: FunctionKind) -> BoundFunction {
         FunctionId::try_new("test/f").unwrap(),
         FunctionOverloadId::try_new("test/o").unwrap(),
         kind,
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
             vec![
                 FunctionArgumentType::Value(FunctionValueType::new(
                     DataType::Dictionary(Box::new(DataType::Int8), Box::new(DataType::Utf8)),
@@ -94,7 +94,7 @@ fn fixture(kind: FunctionKind) -> BoundFunction {
                 )),
                 FunctionArgumentType::Lambda {
                     parameter_types:
-                        novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                        novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                             vec![
                                 FunctionValueType::new(DataType::Int64, false),
                                 FunctionValueType::new(DataType::Struct(vec![field].into()), true),
@@ -339,9 +339,9 @@ fn wide_lambda_reference_gate_precedes_clone_and_keeps_ordered_full_parameters()
         FunctionId::try_new("test/wide").unwrap(),
         FunctionOverloadId::try_new("test/wide/o").unwrap(),
         FunctionKind::Scalar,
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
             vec![FunctionArgumentType::Lambda {
-                parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                     (0..320)
                         .map(|ordinal| FunctionValueType::new(DataType::Int64, ordinal % 2 == 1))
                         .collect::<Box<[_]>>(),
@@ -405,7 +405,7 @@ fn table_fixture() -> BoundTableFunction {
         scalar.function_id,
         scalar.overload,
         scalar.argument_types,
-        novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+        novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
             vec![
                 FunctionValueType::new(
                     DataType::Dictionary(Box::new(DataType::Int16), Box::new(DataType::Utf8)),
@@ -493,8 +493,8 @@ fn table_signature_copy_empty_roots_and_all_actual_refusal_prefixes() {
     let empty = BoundTableFunction::from_exact_signature(
         FunctionId::try_new("test/f").unwrap(),
         FunctionOverloadId::try_new("test/o").unwrap(),
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::new([])),
-        novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(Box::new([])),
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::new([])),
+        novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(Box::new([])),
     );
     let control = Control::default();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();

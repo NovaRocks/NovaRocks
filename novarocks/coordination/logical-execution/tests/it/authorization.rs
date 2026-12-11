@@ -16,14 +16,14 @@
 // under the License.
 
 use super::support::*;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
     AttemptAuthorizationDecision, logical_port::AttemptAuthorization,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     LeaseValidFor, OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationRef,
 };
-use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use std::{num::NonZeroU64, time::Duration};
 fn participation(index: u128) -> ParticipationRef {
     ParticipationRef::new(

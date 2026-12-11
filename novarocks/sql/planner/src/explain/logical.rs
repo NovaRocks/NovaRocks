@@ -41,7 +41,7 @@ pub(super) fn render_observed(
     plan: &LogicalPlanNode,
     level: ExplainLevel,
     budget: ExplainRenderBudget,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<String>, crate::compiler::SqlCompileError> {
     let mut output = ExplainRenderOutput::new_observed(budget, control)?;
     let diagnostic = RenderDiagnostic::new(control);
@@ -681,8 +681,8 @@ fn expression(
     if let Some((operator, mut operands)) = crate::common::binary_operator::typed_operands(expr) {
         if matches!(
             operator,
-            novarocks_type_contract::OperatorFunction::Equal
-                | novarocks_type_contract::OperatorFunction::Identical
+            novarocks_scalar_types::OperatorFunction::Equal
+                | novarocks_scalar_types::OperatorFunction::Identical
         ) && matches!(
             operands[0].kind,
             ExprKind::Literal(_) | ExprKind::Constant(_)
@@ -1026,7 +1026,7 @@ mod tests {
         let pointer = (text.as_ptr(), text.len());
         let literal = TypedExpr {
             kind: ExprKind::Literal(LiteralValue::String(text)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         };
         let mut probe = SourceProbe {
             remaining: 8,
@@ -1045,7 +1045,7 @@ mod tests {
         );
         let binary = TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Binary(vec![0xab; 4096])),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Binary, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Binary, false),
         };
         let mut probe = SourceProbe {
             remaining: 8,

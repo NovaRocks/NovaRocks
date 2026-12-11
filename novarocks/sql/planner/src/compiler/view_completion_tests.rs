@@ -25,7 +25,7 @@ use crate::compiler::{
     SqlCapturedCatalogPreparation, SqlCompilation, SqlCompileProgress, SqlCompileProgressError,
     SqlFactBatch, SqlNeedBatch,
 };
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 use std::sync::Arc;
 
 fn definition(need: &crate::compiler::CatalogRelationNeed, sql: &str) -> Arc<SqlViewDefinition> {
@@ -124,9 +124,9 @@ fn rewrite_catalog_dependencies_follow_the_executable_view_closure() {
         0,
     )
     .unwrap()
-    .with_deferred_rewrite_relations(vec![novarocks_types::naming::TableIdentity::new(
-        "ice", "test", "optional",
-    )]);
+    .with_deferred_rewrite_relations(vec![
+        novarocks_catalog_types::naming::TableIdentity::new("ice", "test", "optional"),
+    ]);
     let [root] = state.needs() else {
         panic!("expected the executable query root");
     };
@@ -291,7 +291,7 @@ fn implicit_local_and_explicit_external_view_facts_keep_distinct_actual_identiti
     };
     assert_eq!(needs.len(), 2);
     let mut local = (*definition(&needs[0], "SELECT 1 AS x")).clone();
-    local.identity.catalog = novarocks_types::naming::DEFAULT_CATALOG.into();
+    local.identity.catalog = novarocks_catalog_types::naming::DEFAULT_CATALOG.into();
     local.default_catalog = local.identity.catalog.as_str().into();
     assert!(needs[0].allows_local_view_shadow());
     assert!(!needs[1].allows_local_view_shadow());
@@ -406,7 +406,7 @@ fn legacy_schema_only_terminal_cannot_bypass_incoming_fact_bytes() {
 #[test]
 fn definition_capture_freezes_exact_context_and_recognizes_replacement_before_old_body_io() {
     use super::super::SqlCapturedCatalogPreparation;
-    let target = novarocks_types::naming::TableIdentity {
+    let target = novarocks_catalog_types::naming::TableIdentity {
         catalog: "iceberg".into(),
         namespace: "db".into(),
         table: "v0".into(),
@@ -578,7 +578,7 @@ fn selection_table(
         &need.relation().namespace,
         TableDef {
             name: need.relation().table.clone(),
-            columns: vec![novarocks_types::schema::ColumnDef {
+            columns: vec![novarocks_catalog_types::schema::ColumnDef {
                 name: "x".into(),
                 data_type,
                 nullable: false,

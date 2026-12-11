@@ -46,6 +46,7 @@ use novarocks_attempt::{
     split_delivery::SplitDeliverySettlement,
     start::PayloadRef,
 };
+use novarocks_cluster_types::UniqueId;
 use novarocks_control_runtime::{
     actor_turn::ActorTurnError,
     causal_input::CausalInputObligation,
@@ -53,16 +54,15 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     PlanNodeId, SplitAssignmentIntent, TaskDomainUpdate, TaskIdentity, TaskOperationId,
 };
 use novarocks_proto::connector_read as wire;
 use novarocks_proto_codec::{FieldPath, lifecycle::QueryExecutionId};
 use novarocks_query::execution_error::ExecutionFailureInput;
+use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use novarocks_spi::connector::read_stack::SplitSourceProfile;
 use novarocks_task_codec::domain::{WireContent, split_offer, wire_split_assignment};
-use novarocks_type_contract::owned_resources::layout::arc_layout;
-use novarocks_types::UniqueId;
 use std::{
     alloc::Layout,
     collections::{BTreeMap, VecDeque},
@@ -945,7 +945,7 @@ async fn dormant_split_cleanup_keeps_the_original_provider_close_and_work_exit()
         owned_storage::OwnedSlotNeed,
         scope::{WorkAdmission, WorkKind},
     };
-    use novarocks_types::{AttemptId, QueryId};
+    use novarocks_execution_types::{AttemptId, QueryId};
     use std::{
         sync::{atomic::Ordering, mpsc},
         time::Duration,

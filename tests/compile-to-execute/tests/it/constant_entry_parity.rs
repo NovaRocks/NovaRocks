@@ -44,11 +44,11 @@ use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef, Pro
 use novarocks_sql_testkit::{sql_source_with_folding_and_semantics, sql_source_with_semantics};
 use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
 
-use novarocks_sql::sql_mode::{SqlMode, SqlSemanticSettings};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, CharacterType, CompileControlError, CompilePhase, ExpressionUseId,
     OperatorFunction, PureCompileControl, ValueKind,
 };
+use novarocks_sql::sql_mode::{SqlMode, SqlSemanticSettings};
 use std::{sync::Arc, time::Duration};
 
 struct Control;
@@ -734,7 +734,7 @@ fn constant_entry_decimal_policy_cross_allow_matrix_matches_independent_row_erro
         else {
             panic!("actual decimal carrier cast")
         };
-        assert_eq!(*cast_mode, novarocks_type_contract::TrinoCastMode::Explicit);
+        assert_eq!(*cast_mode, novarocks_scalar_types::TrinoCastMode::Explicit);
         assert_eq!(
             fixture.ty(fixture.occurrence).data_type(),
             &DataType::Decimal128(4, 1)

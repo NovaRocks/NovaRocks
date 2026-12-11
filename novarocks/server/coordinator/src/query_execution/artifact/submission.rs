@@ -30,9 +30,9 @@ use crate::query_execution::contract::{DistributedQueryError, DistributedQueryEr
 use crate::query_execution::schedule::SchedulingPlan;
 use crate::query_execution::static_fragment::FragmentAttachment;
 use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_proto_codec::lifecycle::QueryExecutionId;
-use novarocks_types::UniqueId;
 
 fn contract_error(message: impl Into<String>) -> DistributedQueryError {
     DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)
@@ -315,8 +315,8 @@ impl SubmissionAttachment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_execution_types::QueryId;
     use novarocks_proto_codec::lifecycle::AttemptId;
-    use novarocks_types::QueryId;
 
     #[allow(
         dead_code,

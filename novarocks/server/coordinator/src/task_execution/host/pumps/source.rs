@@ -515,10 +515,7 @@ impl AttemptPumpSource {
                     .register(DiagnosticRegistration {
                         request,
                         task,
-                        key: novarocks_execution_contract::FinalTaskInfoKey::new(
-                            task,
-                            stop_version,
-                        ),
+                        key: novarocks_execution_types::FinalTaskInfoKey::new(task, stop_version),
                         failure,
                         custody,
                         #[cfg(test)]
@@ -1002,10 +999,10 @@ mod tests {
     };
     use novarocks_control_runtime::transaction::RuntimeLedger;
     use novarocks_control_runtime_core::scope::WorkAdmission;
-    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_execution_types::failure::FailureProjection;
+    use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_proto_codec::lifecycle::QueryExecutionId;
     use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-    use novarocks_types::{AttemptId, QueryId};
     use std::{
         collections::BTreeMap,
         sync::{atomic::Ordering, mpsc},
@@ -1039,7 +1036,7 @@ mod tests {
         }
     }
 
-    fn provider_resource_fact() -> novarocks_execution_contract::failure::FailureFact {
+    fn provider_resource_fact() -> novarocks_execution_types::failure::FailureFact {
         ConnectorError::new(ConnectorErrorKind::ResourceExhausted, "fixture").failure_fact()
     }
 
@@ -1212,13 +1209,13 @@ mod tests {
             },
             publication::SplitDiagnosticObservation,
         };
+        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_coordination_types::{AttemptFailureClass, MonotonicInstant};
-        use novarocks_execution_contract::OperationKind;
+        use novarocks_execution_types::OperationKind;
         use novarocks_query::{
             api::AttemptTopologyRequirement,
             execution_error::{ExecutionFailurePresentation, QueryFailureReason},
         };
-        use novarocks_types::WorkerProcessId;
 
         struct Units;
         impl StepContext for Units {

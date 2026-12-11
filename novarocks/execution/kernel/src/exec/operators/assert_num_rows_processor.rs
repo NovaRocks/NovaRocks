@@ -165,7 +165,7 @@ use crate::runtime::runtime_state::RuntimeState;
 use allocator_api2::boxed::Box as AllocBox;
 use arrow::array::{ArrayRef, BooleanArray};
 use novarocks_functions::KernelEvaluationControl;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_value_arrays::batch::hash::HashScratch;
 use novarocks_value_arrays::reachability::ReachableRows;
 use std::sync::Arc;
@@ -185,7 +185,7 @@ use crate::exec::pipeline::{
     shape::{Transform, TransformKernel},
     step::{NextStep, StepResult},
 };
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 /// Factory for processors that enforce ASSERT NUM ROWS runtime constraints.
 pub struct AssertNumRowsProcessorFactory {
@@ -652,7 +652,7 @@ impl AssertNumRowsProcessorKernel {
         owner.request(
             std::alloc::Layout::array::<usize>(chunk.len()).map_err(|_| {
                 ConstructionFailure::from(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic)
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic)
             })?,
         )?;
         let mut selected = Vec::new();
@@ -683,7 +683,7 @@ impl AssertNumRowsProcessorKernel {
         if selected.is_empty() {
             return Ok(());
         }
-        owner.request(std::alloc::Layout::array::<ArrayRef>(key_slots.len()).map_err(|_| ConstructionFailure::from(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
+        owner.request(std::alloc::Layout::array::<ArrayRef>(key_slots.len()).map_err(|_| ConstructionFailure::from(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
         let mut columns = Vec::new();
         let mut types = AggregateVec::new_in(allocator.clone());
         columns
@@ -920,7 +920,7 @@ mod tests {
     use std::sync::Arc;
 
     use crate::runtime::runtime_state::RuntimeState;
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     fn make_key_chunk(values: Vec<i32>) -> Chunk {
         let schema = Arc::new(Schema::new(vec![Field::new(

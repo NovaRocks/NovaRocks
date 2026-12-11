@@ -31,7 +31,7 @@ use crate::control_runtime::{
 use novarocks_control_runtime::actor_turn::{ActorRuntime, EffectTicket};
 use novarocks_control_runtime_core::identity::{Generation, ScopeId, WorkId};
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
-use novarocks_execution_contract::{AbortCause, ParticipationRef};
+use novarocks_execution_types::{AbortCause, ParticipationRef};
 use novarocks_worker_decisions::participation::ParticipationEffect;
 use std::{
     any::Any,
@@ -90,8 +90,8 @@ impl ParticipationAdmissionCloseJob {
     fn fail(&self) {
         self.0.health.report_unresolved(
             ExecutionExitOrigin::Process,
-            novarocks_execution_contract::failure::FailureFact::new(
-                novarocks_execution_contract::failure::FailureClass::Invariant,
+            novarocks_execution_types::failure::FailureFact::new(
+                novarocks_execution_types::failure::FailureClass::Invariant,
                 crate::failure_reason::WorkerFailureReason::CompletionWorkUnresolved.reason(),
             ),
         );

@@ -44,7 +44,7 @@ use novarocks_cluster_harness::rpc_root_reply_fault::{
 use novarocks_cluster_harness::{
     CrossProcessRootReplyFaultConfig, LaunchProfile, TestClusterOwner,
 };
-use novarocks_execution_contract::{TaskIdentity, root_result::RootResultRead};
+use novarocks_execution_types::{TaskIdentity, root_result::RootResultRead};
 use novarocks_proto_codec::FieldPath;
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_task_codec::root_result::{decode_read, encode_read};

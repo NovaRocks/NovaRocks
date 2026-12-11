@@ -5,6 +5,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use novarocks_failure_types::SharedFailureCause;
+use novarocks_scalar_types::PureCompileControl;
 use novarocks_spi::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationSession, ConnectorError,
     DdlPropertyDeclaration, DdlPropertyValue,
@@ -21,7 +22,6 @@ use novarocks_sql_parser::{
         TrinoTableElement,
     },
 };
-use novarocks_type_contract::PureCompileControl;
 
 use super::{
     DdlPropertyChange, DdlPropertyConstantPort, DdlPropertyEvaluationMode, DdlPropertyNamePolicy,
@@ -410,14 +410,14 @@ fn into_table_changes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_constant_contract::ConstantValue;
+    use novarocks_catalog_types::schema::SqlType;
+    use novarocks_constant_types::ConstantValue;
     use novarocks_spi::connector::DdlPropertyType;
     use novarocks_sql::{
         compiler::{RequiredConstantTarget, SqlCompileControl},
         semantic::command::CommandLiteral,
     };
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
-    use novarocks_types::schema::SqlType;
 
     use crate::sql::property_evaluation::{ClosedNames, DdlPropertyConstantError};
 

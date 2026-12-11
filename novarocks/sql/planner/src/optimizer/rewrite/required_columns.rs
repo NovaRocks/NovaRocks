@@ -944,7 +944,7 @@ mod tests {
     use crate::optimizer::scalar::{ScalarArena, SortKey};
     use crate::planner::table::TableDef;
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -960,7 +960,7 @@ mod tests {
         OutputColumn {
             column_id: id,
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
             is_internal: false,
         }
@@ -973,7 +973,7 @@ mod tests {
                 qualifier: None,
                 column: format!("c{}", id.0),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         };
         crate::planner::optimizer_bridge::scalar::intern_typed(
             arena,
@@ -986,7 +986,7 @@ mod tests {
     fn int_literal_scalar(arena: &mut ScalarArena, v: i64) -> crate::optimizer::scalar::ScalarId {
         let expr = crate::analysis::TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         };
         crate::planner::optimizer_bridge::scalar::intern_typed(
             arena,
@@ -1006,7 +1006,7 @@ mod tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -2445,7 +2445,7 @@ mod tests {
                 database: "db".to_string(),
                 table: crate::planner::table::TableDef {
                     name: "t".to_string(),
-                    columns: vec![novarocks_types::schema::ColumnDef {
+                    columns: vec![novarocks_catalog_types::schema::ColumnDef {
                         name: "a".to_string(),
                         data_type: arrow::datatypes::DataType::Int32,
                         nullable: false,
@@ -2597,15 +2597,15 @@ mod tests {
 
     #[test]
     fn ordered_array_agg_window_retains_function_ordering_dependencies_and_error_effect() {
-        use novarocks_type_contract::DecimalOverflowPolicy::ReportError;
+        use novarocks_scalar_types::DecimalOverflowPolicy::ReportError;
         let mut arena = ScalarArena::new();
         let arg = arena.intern(
             ScalarNode::ColumnRef(ColumnId::new_for_test(11)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
         );
         let key = arena.intern(
             ScalarNode::ColumnRef(ColumnId::new_for_test(12)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Decimal128(38, 0), true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Decimal128(38, 0), true),
         );
         let order = arena.intern(
             ScalarNode::Cast {
@@ -2614,21 +2614,21 @@ mod tests {
                 target: DataType::Decimal128(9, 0),
                 decimal_overflow_policy: ReportError,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Decimal128(9, 0), true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Decimal128(9, 0), true),
         );
         let partition = arena.intern(
             ScalarNode::ColumnRef(ColumnId::new_for_test(13)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
         );
         let over_order = arena.intern(
             ScalarNode::ColumnRef(ColumnId::new_for_test(14)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
         );
         let binding =
             crate::functions::test_resolved_aggregate("array_agg", &[DataType::Int32], false);
         assert_eq!(
             binding.semantics.intrinsic_row_error,
-            novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated
+            novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated
         );
         let sort = |expr| SortKey {
             expr,
@@ -2649,7 +2649,7 @@ mod tests {
                 window_frame: None,
                 ignore_nulls: false,
             },
-            novarocks_type_contract::FunctionValueType::new(
+            novarocks_scalar_types::FunctionValueType::new(
                 DataType::List(std::sync::Arc::new(arrow::datatypes::Field::new(
                     "item",
                     DataType::Int32,
@@ -2669,7 +2669,7 @@ mod tests {
         );
         let unset = arena.intern(
             ScalarNode::ColumnRef(ColumnId::UNSET),
-            novarocks_type_contract::FunctionValueType::new(DataType::Decimal128(9, 0), true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Decimal128(9, 0), true),
         );
         let mut invalid = arena.node(window).clone();
         let ScalarNode::WindowCall {
@@ -2681,7 +2681,7 @@ mod tests {
         *function_order_by = vec![sort(unset)];
         let invalid = arena.intern(
             invalid,
-            novarocks_type_contract::FunctionValueType::new(arena.data_type(window).clone(), true),
+            novarocks_scalar_types::FunctionValueType::new(arena.data_type(window).clone(), true),
         );
         assert_eq!(
             crate::optimizer::scalar_expr::collect_column_ids_strict(&arena, invalid),

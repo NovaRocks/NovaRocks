@@ -17,7 +17,7 @@
 
 //! Carrier-neutral typed failures and observed kernel evaluation control.
 
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 use std::{fmt, sync::Mutex, time::Duration};
 
 /// Bounded diagnostics on outer failures. Only RowDataError enters the
@@ -327,13 +327,13 @@ impl std::error::Error for KernelFailure {
 /// Runs a kernel during the caller's explicit compilation phase.
 /// Compilation never acquires a waiting capability through this adapter.
 pub struct CompileKernelControl<'a> {
-    control: &'a dyn novarocks_type_contract::PureCompileControl,
-    phase: novarocks_type_contract::CompilePhase,
+    control: &'a dyn novarocks_scalar_types::PureCompileControl,
+    phase: novarocks_scalar_types::CompilePhase,
 }
 impl<'a> CompileKernelControl<'a> {
     pub fn new(
-        control: &'a dyn novarocks_type_contract::PureCompileControl,
-        phase: novarocks_type_contract::CompilePhase,
+        control: &'a dyn novarocks_scalar_types::PureCompileControl,
+        phase: novarocks_scalar_types::CompilePhase,
     ) -> Self {
         Self { control, phase }
     }
@@ -453,17 +453,17 @@ pub(crate) fn internal(message: &str) -> KernelFailure {
 pub(crate) fn compile_failure(error: CompileControlError) -> KernelFailure {
     KernelFailure::CompileControl(error)
 }
-pub(crate) fn type_failure(error: novarocks_type_contract::ValueTypeError) -> KernelFailure {
+pub(crate) fn type_failure(error: novarocks_scalar_types::ValueTypeError) -> KernelFailure {
     KernelFailure::from_domain(error)
 }
 
-impl From<novarocks_type_contract::ValueTypeError> for KernelFailure {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for KernelFailure {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         type_failure(error)
     }
 }
-impl From<novarocks_type_contract::CarrierParameterError> for KernelFailure {
-    fn from(error: novarocks_type_contract::CarrierParameterError) -> Self {
+impl From<novarocks_scalar_types::CarrierParameterError> for KernelFailure {
+    fn from(error: novarocks_scalar_types::CarrierParameterError) -> Self {
         Self::from_domain(error)
     }
 }
@@ -526,7 +526,7 @@ pub(crate) mod test_contract {
 mod compile_source_tests {
     use super::*;
     use novarocks_failure_types::{FailureClass, FailureProjection};
-    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
     #[test]
     fn compile_interruption_keeps_its_author_and_is_unmaskable_even_when_invariant() {
         let raw = LayoutResourceError::SourceModel;
@@ -557,7 +557,7 @@ mod source_retention_tests {
         FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause,
         SourceRetentionCapability, domain,
     };
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
     use std::{
         error::Error,
         fmt,

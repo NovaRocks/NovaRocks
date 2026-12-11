@@ -87,14 +87,14 @@ fn column_ref_scalar(
     arena: &mut ScalarArena,
     column_id: ColumnId,
     name: String,
-    value_type: novarocks_type_contract::FunctionValueType,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    value_type: novarocks_scalar_types::FunctionValueType,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     arena.remember_source_column_display(column_id, None, name);
     arena.intern_observed(ScalarNode::ColumnRef(column_id), value_type, control)
 }
 
-fn aggregate_result_type(spec: &ScalarAggregateSpec) -> novarocks_type_contract::FunctionValueType {
+fn aggregate_result_type(spec: &ScalarAggregateSpec) -> novarocks_scalar_types::FunctionValueType {
     let mut value_type = crate::functions::aggregate_result_type(spec.source.binding()).clone();
     // Preserve the existing pushdown-output root nullability widening.
     value_type = value_type
@@ -155,7 +155,7 @@ pub(crate) fn rewrite(
     column_ref_factory: &mut ColumnRefFactory,
     arena: &mut ScalarArena,
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<OptExpr, crate::compiler::SqlCompileError> {
     let PushPlan {
         side: plan_side,
@@ -399,7 +399,7 @@ fn exposure_project_items(
     final_output_cols: &[OutputColumn],
     group_by_len: usize,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<ScalarProjectItem>, crate::compiler::SqlCompileError> {
     let mut items: Vec<ScalarProjectItem> = original
         .group_by
@@ -501,7 +501,7 @@ mod tests {
                 qualifier: None,
                 column: name.into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(ty, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(ty, true),
         }
     }
 
@@ -538,7 +538,7 @@ mod tests {
                 .map(|(n, id, ty)| OutputColumn {
                     column_id: *id,
                     name: (*n).into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(ty.clone(), false),
+                    value_type: novarocks_scalar_types::FunctionValueType::new(ty.clone(), false),
 
                     is_internal: false,
                 })
@@ -554,7 +554,7 @@ mod tests {
             BinOp::Eq,
             col_ref_typed(a, DataType::Int64),
             col_ref_typed(b, DataType::Int64),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -649,7 +649,7 @@ mod tests {
                 .map(|spec| OutputColumn {
                     column_id: spec.output_column_id,
                     name: agg_spec_display_name(spec, arena),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -758,7 +758,7 @@ mod tests {
                     crate::optimizer::BindingAuthority(()),
                 ),
                 count.source.binding().resolved().clone(),
-                novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             ),
         );
         let original = make_agg(
@@ -768,7 +768,7 @@ mod tests {
                 OutputColumn {
                     column_id: ColumnId::UNSET,
                     name: "k".into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -778,7 +778,7 @@ mod tests {
                 OutputColumn {
                     column_id: ColumnId::UNSET,
                     name: "count(v)".into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -814,7 +814,7 @@ mod tests {
         assert_eq!(top.aggregates[0].name, "sum");
         assert_eq!(
             top.aggregates[0].source.binding().decimal_overflow_policy(),
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError
         );
         let join_plan = top_plan.children.first().expect("final agg child");
         assert!(matches!(&join_plan.op, Operator::LogicalJoin(_)));
@@ -829,14 +829,14 @@ mod tests {
                 .source
                 .binding()
                 .decimal_overflow_policy(),
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError
         );
     }
 
     #[test]
     fn pushdown_preserves_selected_domains_in_partial_final_and_exposure() {
         use arrow::datatypes::Field;
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         use std::sync::Arc;
 
         for (name, source) in [
@@ -910,7 +910,7 @@ mod tests {
                 &[arg],
                 &[],
                 true,
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
             .unwrap();
@@ -1058,7 +1058,7 @@ mod tests {
                 OutputColumn {
                     column_id: ColumnId::UNSET,
                     name: "k".into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -1068,7 +1068,7 @@ mod tests {
                 OutputColumn {
                     column_id: ColumnId::UNSET,
                     name: "total".into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -1120,17 +1120,17 @@ mod tests {
         let c_key = factory.create(
             Some("t1".into()),
             "c_key".into(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         );
         let c_bigint = factory.create(
             Some("t1".into()),
             "c_bigint".into(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let c_int = factory.create(
             Some("t2".into()),
             "c_int".into(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
         );
 
         let left = scan_opt_with_alias(
@@ -1150,14 +1150,14 @@ mod tests {
                     qualifier: Some(qualifier.into()),
                     column: name.into(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(ty, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(ty, true),
             };
 
         let join_cond = crate::common::binary_operator::test_operator(
             BinOp::Eq,
             qualified_col("t1", "c_bigint", c_bigint, DataType::Int64),
             qualified_col("t2", "c_int", c_int, DataType::Int32),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let join = join_opt(left.clone(), right, Some(join_cond), &mut arena);
 
@@ -1188,14 +1188,14 @@ mod tests {
             OutputColumn {
                 column_id: c_bigint,
                 name: "c_bigint".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: false,
             },
             OutputColumn {
                 column_id: c_key,
                 name: "sum(t1.c_key)".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: false,
             },
@@ -1275,22 +1275,22 @@ mod tests {
         let call_center = factory.create(
             Some("cs".into()),
             "cs_call_center_sk".into(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let sold_date = factory.create(
             Some("cs".into()),
             "cs_sold_date_sk".into(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let sales_price = factory.create(
             Some("cs".into()),
             "cs_sales_price".into(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let date_sk = factory.create(
             Some("d".into()),
             "d_date_sk".into(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
 
         let qualified_col =
@@ -1300,7 +1300,7 @@ mod tests {
                     qualifier: Some(qualifier.into()),
                     column: name.into(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(ty, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(ty, true),
             };
 
         let left = scan_opt_with_alias(
@@ -1321,7 +1321,7 @@ mod tests {
             BinOp::Eq,
             qualified_col("cs", "cs_sold_date_sk", sold_date, DataType::Int64),
             qualified_col("d", "d_date_sk", date_sk, DataType::Int64),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let join = join_opt(left.clone(), right, Some(join_cond), &mut arena);
 
@@ -1352,14 +1352,14 @@ mod tests {
             OutputColumn {
                 column_id: call_center,
                 name: "cs_call_center_sk".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: false,
             },
             OutputColumn {
                 column_id: sales_price,
                 name: "sum(cs.cs_sales_price)".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: false,
             },
@@ -1436,17 +1436,17 @@ mod tests {
         let c_key = factory.create(
             Some("t1".into()),
             "c_key".into(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         );
         let c_bigint = factory.create(
             Some("t1".into()),
             "c_bigint".into(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let c_int = factory.create(
             Some("t2".into()),
             "c_int".into(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
         );
 
         let qualified_col =
@@ -1456,7 +1456,7 @@ mod tests {
                     qualifier: Some(qualifier.into()),
                     column: name.into(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(ty, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(ty, true),
             };
 
         let left = scan_opt_with_alias(
@@ -1472,7 +1472,7 @@ mod tests {
             BinOp::Eq,
             qualified_col("t1", "c_bigint", c_bigint, DataType::Int64),
             qualified_col("t2", "c_int", c_int, DataType::Int32),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let join = join_opt(left.clone(), right, Some(join_cond), &mut arena);
 
@@ -1505,14 +1505,14 @@ mod tests {
             vec![OutputColumn {
                 column_id: c_bigint,
                 name: "c_bigint".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: false,
             }],
             vec![OutputColumn {
                 column_id: count_spec.output_column_id,
                 name: expected_count_display.clone(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: false,
             }],
@@ -1574,7 +1574,7 @@ mod tests {
                 input.source.arguments(),
                 &[],
                 false,
-                novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
                 &control,
             )
             .unwrap();
@@ -1631,7 +1631,7 @@ mod tests {
             );
             assert_eq!(
                 final_call.source.binding().decimal_overflow_policy(),
-                novarocks_type_contract::DecimalOverflowPolicy::ReportError
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError
             );
             let join_plan = top_plan.children.first().expect("final join child");
             let partial_plan = join_plan.children.first().expect("partial child");
@@ -1648,7 +1648,7 @@ mod tests {
             ));
             assert_eq!(
                 partial_call.source.binding().decimal_overflow_policy(),
-                novarocks_type_contract::DecimalOverflowPolicy::ReportError
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError
             );
             // The final call reads the new selected partial result, not the original input.
             assert_ne!(

@@ -38,11 +38,11 @@ use novarocks_control_runtime_core::identity::ConsumerId;
 #[cfg(test)]
 use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_coordination_types::{AttemptActionId, RecoveryMode};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, LeaseValidFor, OperationOutcome, ParticipationRef,
     TaskOperationId,
 };
-use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_proto_codec::lifecycle::QueryOptions as ProtocolQueryOptions;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 #[cfg(test)]
@@ -125,9 +125,12 @@ use novarocks_query::api::{
 #[derive(Clone, Debug)]
 struct ReplacementCandidate {
     topology_revision: u64,
-    targets: BTreeMap<novarocks_types::WorkerProcessId, novarocks_query::api::LiveWorkerTarget>,
-    observations:
-        BTreeMap<novarocks_types::WorkerProcessId, Arc<dyn WorkerProcessObservationBinding>>,
+    targets:
+        BTreeMap<novarocks_cluster_types::WorkerProcessId, novarocks_query::api::LiveWorkerTarget>,
+    observations: BTreeMap<
+        novarocks_cluster_types::WorkerProcessId,
+        Arc<dyn WorkerProcessObservationBinding>,
+    >,
 }
 
 #[derive(Clone)]
@@ -137,7 +140,7 @@ struct LogicalReplacementQualificationPort {
 
 struct LogicalReplacementQualificationState {
     runtime: CoordinatorBackendLogicalExecutionRuntime,
-    candidates: Mutex<BTreeMap<novarocks_types::QueryExecutionId, ReplacementCandidate>>,
+    candidates: Mutex<BTreeMap<novarocks_execution_types::QueryExecutionId, ReplacementCandidate>>,
     busy: AtomicBool,
     capacity_epoch: watch::Sender<u64>,
     worker_closed_participations: Arc<Mutex<BTreeSet<ParticipationRef>>>,
@@ -174,7 +177,7 @@ impl LogicalReplacementQualificationPort {
 
     fn register_candidate(
         &self,
-        execution: novarocks_types::QueryExecutionId,
+        execution: novarocks_execution_types::QueryExecutionId,
         snapshot: &novarocks_query::api::WorkerTopologySnapshot,
     ) -> Result<(), AttemptPreparationError> {
         let mut targets = BTreeMap::new();
@@ -513,7 +516,7 @@ impl AttemptIsolationReservation for CoordinatorAttemptIsolationReservation {
 struct CoordinatorActiveIsolationOwner {
     #[cfg(all(test, novarocks_dev_controls))]
     original_probe: Option<Weak<original_install_fixture::OriginalInstallProbe>>,
-    execution: novarocks_types::QueryExecutionId,
+    execution: novarocks_execution_types::QueryExecutionId,
     runtime: CoordinatorDataRuntime,
     admissions: Option<Box<[QualifiedWorkerAdmission]>>,
 }
@@ -532,7 +535,7 @@ impl std::fmt::Debug for CoordinatorActiveIsolationOwner {
 }
 
 impl ActiveAttemptIsolationOwner for CoordinatorActiveIsolationOwner {
-    fn execution(&self) -> novarocks_types::QueryExecutionId {
+    fn execution(&self) -> novarocks_execution_types::QueryExecutionId {
         self.execution
     }
 
@@ -620,7 +623,8 @@ async fn acquire_replacement_admissions(
                 return Err(ReplacementQualificationFailure::Rejected);
             }
             let request = AcquireParticipationAdmissionTicket::new(
-                TaskOperationId::new_v7(),
+                TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
+                    .expect("fresh UUIDv7 is a valid TaskOperationId"),
                 *participation,
                 valid_for,
                 candidate
@@ -1424,7 +1428,7 @@ pub(crate) trait CoordinatorDormantAttemptFactory: std::fmt::Debug + Send + 'sta
 
     fn register_candidate(
         &mut self,
-        _execution: novarocks_types::QueryExecutionId,
+        _execution: novarocks_execution_types::QueryExecutionId,
         _snapshot: &novarocks_query::api::WorkerTopologySnapshot,
     ) -> Result<(), AttemptPreparationError> {
         Ok(())
@@ -1685,7 +1689,7 @@ struct DormantManifestHost {
 }
 
 impl DormantManifestHost {
-    fn root(&self) -> novarocks_execution_contract::TaskIdentity {
+    fn root(&self) -> novarocks_execution_types::TaskIdentity {
         self.prepared
             .as_ref()
             .expect("original dormant host")
@@ -2057,7 +2061,7 @@ impl CoordinatorDormantAttemptFactory for ProductionDormantAttemptFactory {
 
     fn register_candidate(
         &mut self,
-        execution: novarocks_types::QueryExecutionId,
+        execution: novarocks_execution_types::QueryExecutionId,
         snapshot: &novarocks_query::api::WorkerTopologySnapshot,
     ) -> Result<(), AttemptPreparationError> {
         self.replacements.register_candidate(execution, snapshot)
@@ -2562,7 +2566,7 @@ impl ProductionManifestAttemptProjection {
             projection_message("backend placement has no catalog management mode")
         })?;
         let options = match (catalog_mode, write_session.as_ref()) {
-            (novarocks_execution_contract::CatalogManagementMode::Static, _) => options,
+            (novarocks_execution_types::CatalogManagementMode::Static, _) => options,
             (_, Some(session)) => {
                 let catalogs = crate::query_execution::artifact::merge_write_session_catalog(
                     options.catalog_set(),
@@ -2926,11 +2930,11 @@ where
 trait RetainedAttemptInputs: std::fmt::Debug + Send + 'static {
     type Manifest: std::fmt::Debug + Send + 'static;
 
-    fn eligible_backends(&self) -> &[novarocks_types::identity::WorkerProcessId];
+    fn eligible_backends(&self) -> &[novarocks_cluster_types::WorkerProcessId];
 
     fn manifest_eligible_backends(
         manifest: &Self::Manifest,
-    ) -> &[novarocks_types::identity::WorkerProcessId];
+    ) -> &[novarocks_cluster_types::WorkerProcessId];
 
     fn validate_bound_schedule(
         manifest: &Self::Manifest,
@@ -2995,13 +2999,13 @@ impl RetainedAttemptInputs for SnapshotBoundDormantAttemptInputs {
             .map_err(projection_failure)
     }
 
-    fn eligible_backends(&self) -> &[novarocks_types::identity::WorkerProcessId] {
+    fn eligible_backends(&self) -> &[novarocks_cluster_types::WorkerProcessId] {
         self.eligible_backends()
     }
 
     fn manifest_eligible_backends(
         manifest: &Self::Manifest,
-    ) -> &[novarocks_types::identity::WorkerProcessId] {
+    ) -> &[novarocks_cluster_types::WorkerProcessId] {
         manifest.eligible_backends()
     }
 
@@ -3076,7 +3080,7 @@ where
         }
     }
 
-    fn retained_eligible_backends(&self) -> &[novarocks_types::identity::WorkerProcessId] {
+    fn retained_eligible_backends(&self) -> &[novarocks_cluster_types::WorkerProcessId] {
         match &self.dormant_inputs {
             Some(inputs) => inputs.eligible_backends(),
             None => I::manifest_eligible_backends(
@@ -3155,8 +3159,8 @@ where
     #[cfg(novarocks_dev_controls)]
     fn test_preferred_worker_process(
         &self,
-        execution: novarocks_types::QueryExecutionId,
-    ) -> Result<Option<novarocks_types::WorkerProcessId>, String> {
+        execution: novarocks_execution_types::QueryExecutionId,
+    ) -> Result<Option<novarocks_cluster_types::WorkerProcessId>, String> {
         match &self.test_placement {
             Some((controls, nomination)) => {
                 controls.preferred_worker_process(nomination, execution)
@@ -3164,7 +3168,7 @@ where
             None => Ok(None),
         }
     }
-    fn eligible_backends(&self) -> &[novarocks_types::identity::WorkerProcessId] {
+    fn eligible_backends(&self) -> &[novarocks_cluster_types::WorkerProcessId] {
         self.retained_eligible_backends()
     }
 
@@ -3532,9 +3536,9 @@ mod tests {
     fn unit_activation_identity() -> novarocks_coordination_types::AttemptActivationIdentity {
         novarocks_coordination_types::AttemptActivationIdentity::from_parts(
             91,
-            novarocks_types::QueryExecutionId::new(
-                novarocks_types::QueryId::new(0x7788, 0x9900),
-                novarocks_types::AttemptId::new(3).unwrap(),
+            novarocks_execution_types::QueryExecutionId::new(
+                novarocks_execution_types::QueryId::new(0x7788, 0x9900),
+                novarocks_execution_types::AttemptId::new(3).unwrap(),
             )
             .unwrap(),
             73,
@@ -3545,15 +3549,14 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use futures::FutureExt;
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_query::api::{
         AttemptActivationFailure, AttemptActivationFuture, AttemptConvergenceFuture,
         AttemptPreparationError, CancellationView,
     };
     use novarocks_query::coordination::AttemptSchedule;
-    use novarocks_types::identity::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
     use novarocks_workload_control::{
         CancellationReason, ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig,
         WorkloadControl,
@@ -3565,7 +3568,7 @@ mod tests {
         failed_participation_allows_successor, wait_for_failed_participation_isolation,
     };
     use novarocks_execution::task_execution::AdmissionEpochCapability;
-    use novarocks_execution_contract::WorkerProcessDescriptor;
+    use novarocks_execution_types::WorkerProcessDescriptor;
     use novarocks_query::api::{
         LiveWorkerTarget, WorkerProcessObservation, WorkerProcessObservationPort,
         WorkerProcessObservationService, WorkerTopologyError, WorkerTopologyPort,
@@ -3609,8 +3612,8 @@ mod tests {
     #[tokio::test]
     async fn replacement_waits_for_other_capacity_without_rewriting_membership() {
         use novarocks_query::api::AttemptTopologyRequirement;
-        let failed = WorkerProcessId::new_v7();
-        let remaining = WorkerProcessId::new_v7();
+        let failed = novarocks_cluster_types::testkit::worker_process_id();
+        let remaining = novarocks_cluster_types::testkit::worker_process_id();
         let target = |index, process| {
             LiveWorkerTarget::new(
                 index,
@@ -3620,13 +3623,10 @@ mod tests {
                     RuntimeEndpoint::new(format!("control-{index}.test.invalid"), 19061).unwrap(),
                     "test-deployment",
                     "test-build",
-                    novarocks_execution_contract::membership::NodeVersion::try_new(
-                        "novarocks-test",
-                    )
-                    .unwrap(),
+                    novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
                     8,
                     Some(
-                        novarocks_execution_contract::InstallationNodeId::try_new("worker-test")
+                        novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
                             .unwrap(),
                     ),
                 )
@@ -3715,7 +3715,7 @@ mod tests {
         let error = super::wait_for_attempt_topology(
             &topology,
             novarocks_query::api::AttemptTopologyRequirement::ExcludeProcess(
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             &cancellation,
         )
@@ -3733,7 +3733,9 @@ mod tests {
 
     #[tokio::test]
     async fn catalog_establish_failure_can_prepare_on_the_same_three_live_processes() {
-        let processes: Vec<_> = (0..3).map(|_| WorkerProcessId::new_v7()).collect();
+        let processes: Vec<_> = (0..3)
+            .map(|_| novarocks_cluster_types::testkit::worker_process_id())
+            .collect();
         let targets = processes
             .iter()
             .enumerate()
@@ -3745,13 +3747,10 @@ mod tests {
                         .expect("test control endpoint"),
                     "test-deployment",
                     "test-build",
-                    novarocks_execution_contract::membership::NodeVersion::try_new(
-                        "novarocks-test",
-                    )
-                    .unwrap(),
+                    novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
                     8,
                     Some(
-                        novarocks_execution_contract::InstallationNodeId::try_new("worker-test")
+                        novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
                             .unwrap(),
                     ),
                 )
@@ -3796,13 +3795,13 @@ mod tests {
             processes,
         );
 
-        let old_participation = novarocks_execution_contract::ParticipationRef::new(
+        let old_participation = novarocks_execution_types::ParticipationRef::new(
             QueryExecutionId::new(
                 QueryId::new(0x4567, 0x89ab),
                 AttemptId::new(1).expect("attempt one"),
             )
             .expect("test execution identity"),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             processes[0],
         );
         let endpoint = first.targets()[0].endpoint().expect("frozen endpoint");
@@ -3852,7 +3851,7 @@ mod tests {
 
     #[test]
     fn readonly_replacement_waits_only_for_a_reachable_current_worker_to_close() {
-        let replacement = WorkerProcessId::new_v7();
+        let replacement = novarocks_cluster_types::testkit::worker_process_id();
         assert!(!failed_participation_allows_successor(
             &Ok(WorkerProcessObservation::Current),
             false,
@@ -3901,14 +3900,14 @@ mod tests {
 
     #[tokio::test]
     async fn current_worker_waits_for_abort_closure_under_the_same_deadline() {
-        let process = WorkerProcessId::new_v7();
-        let participation = novarocks_execution_contract::ParticipationRef::new(
+        let process = novarocks_cluster_types::testkit::worker_process_id();
+        let participation = novarocks_execution_types::ParticipationRef::new(
             QueryExecutionId::new(
                 QueryId::new(0x1234, 0x5678),
                 AttemptId::new(1).expect("attempt one"),
             )
             .expect("test execution identity"),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             process,
         );
         let endpoint = RuntimeEndpoint::new("127.0.0.1", 19040).unwrap();
@@ -3953,14 +3952,14 @@ mod tests {
 
     #[tokio::test]
     async fn current_worker_wait_honors_cancellation_and_absolute_expiry() {
-        let process = WorkerProcessId::new_v7();
-        let participation = novarocks_execution_contract::ParticipationRef::new(
+        let process = novarocks_cluster_types::testkit::worker_process_id();
+        let participation = novarocks_execution_types::ParticipationRef::new(
             QueryExecutionId::new(
                 QueryId::new(0x2345, 0x6789),
                 AttemptId::new(1).expect("attempt one"),
             )
             .expect("test execution identity"),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             process,
         );
         let endpoint = RuntimeEndpoint::new("127.0.0.1", 19041).unwrap();
@@ -4086,8 +4085,8 @@ mod tests {
 
     #[test]
     fn adversarial_behavior_cannot_replace_snapshot_derived_eligible_backends() {
-        let captured = WorkerProcessId::new_v7();
-        let replacement = WorkerProcessId::new_v7();
+        let captured = novarocks_cluster_types::testkit::worker_process_id();
+        let replacement = novarocks_cluster_types::testkit::worker_process_id();
         let owner = SnapshotBoundDormantAttemptOwner::new(
             CapturedInputs {
                 eligible_backends: vec![captured],
@@ -4103,8 +4102,8 @@ mod tests {
 
     #[test]
     fn bound_dormant_owner_borrows_original_manifest_eligibility() {
-        let captured = WorkerProcessId::new_v7();
-        let replacement = WorkerProcessId::new_v7();
+        let captured = novarocks_cluster_types::testkit::worker_process_id();
+        let replacement = novarocks_cluster_types::testkit::worker_process_id();
         let eligible_backends = vec![captured];
         let original = eligible_backends.as_ptr();
         let owner = SnapshotBoundDormantAttemptOwner::<_, CapturedInputs>::from_manifest(

@@ -466,7 +466,7 @@ mod original_failure_tests {
     #[test]
     fn committed_finalization_keeps_original_source_without_reclassifying_its_fact() {
         let source =
-            SharedFailureCause::new(novarocks_type_contract::CompileControlError::Cancelled);
+            SharedFailureCause::new(novarocks_scalar_types::CompileControlError::Cancelled);
         let fact = source.failure_fact();
         let error = known_committed_finalize_failure(
             MvProviderFailure::new(

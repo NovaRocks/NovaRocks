@@ -19,7 +19,7 @@ use super::*;
 #[cfg(test)]
 use crate::tests::unit_fixture::DefinitionFixture;
 use crate::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionArgumentEvaluation, FunctionFailureBehavior,
     FunctionIntrinsicRowError, FunctionVolatility, PureCompileControl,
 };
@@ -172,7 +172,7 @@ fn source_function() -> BoundFunction {
         function_id: FunctionId::try_new("fixture/structure/scalar").unwrap(),
         overload: FunctionOverloadId::try_new("fixture/structure/zero-to-i64").unwrap(),
         kind: FunctionKind::Scalar,
-        argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::default()),
+        argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::default()),
         result_type: ValueType::new(DataType::Int64, false),
         legacy_metadata: Some(crate::LegacyBindingMetadata {
             volatility: FunctionVolatility::Immutable,
@@ -189,7 +189,7 @@ fn function_unit(
     use novarocks_expression_types::{
         BoundExprSetBuilder, DefinitionControl, RootScope, UnitLimits,
     };
-    use novarocks_type_contract::*;
+    use novarocks_scalar_types::*;
     let mut draft = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
     });
@@ -518,7 +518,7 @@ fn structure_stage_consumes_sealed_effects_without_legacy_intrinsic_authority() 
             wrong.kind = FunctionKind::Table;
         } else {
             wrong.argument_types =
-                novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+                novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                     FunctionArgumentType::Value(ValueType::new(DataType::Int64, false)),
                 ]));
         }
@@ -645,9 +645,9 @@ fn structure_signature_correspondence_ignores_only_legacy_effects_and_keeps_full
         .legacy_metadata
         .as_mut()
         .unwrap()
-        .semantic_parameters = Box::from([novarocks_type_contract::SemanticParameterRef {
-        id: novarocks_type_contract::SemanticParameterId::new(u32::MAX),
-        expected_key: novarocks_type_contract::SemanticParameterKey::TimeZone,
+        .semantic_parameters = Box::from([novarocks_scalar_types::SemanticParameterRef {
+        id: novarocks_scalar_types::SemanticParameterId::new(u32::MAX),
+        expected_key: novarocks_scalar_types::SemanticParameterKey::TimeZone,
     }]);
     assert!(original.signature_matches(&legacy_changed));
     assert_ne!(original, &legacy_changed);
@@ -662,7 +662,7 @@ fn structure_signature_correspondence_ignores_only_legacy_effects_and_keeps_full
             2 => changed.kind = FunctionKind::Window,
             3 => {
                 changed.argument_types =
-                    novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+                    novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                         FunctionArgumentType::Value(ValueType::new(DataType::Int64, false)),
                     ]))
             }
@@ -684,7 +684,7 @@ fn structure_signature_correspondence_ignores_only_legacy_effects_and_keeps_full
     json.result_type = ValueType::try_with_logical_type(
         DataType::LargeBinary,
         true,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     assert!(!nominal.signature_matches(&json));
@@ -698,7 +698,7 @@ fn structure_signature_correspondence_ignores_only_legacy_effects_and_keeps_full
         false,
     );
     let mut nested = original.clone();
-    nested.argument_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+    nested.argument_types = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
         FunctionArgumentType::Value(ValueType::new(
             DataType::Struct(vec![std::sync::Arc::new(dictionary_field.clone())].into()),
             false,
@@ -731,7 +731,7 @@ fn structure_signature_correspondence_ignores_only_legacy_effects_and_keeps_full
         };
         let mut changed = nested.clone();
         changed.argument_types =
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 FunctionArgumentType::Value(ValueType::new(
                     DataType::Struct(vec![std::sync::Arc::new(field)].into()),
                     false,

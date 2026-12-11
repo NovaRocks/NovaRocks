@@ -130,6 +130,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use novarocks_cluster_types::RpcEndpoint;
 use novarocks_rpc_trust::{
     AutomaticTlsMaterial, RpcEndpointConnector, RpcIncomingAdapter, RpcTlsMaterial, RpcTrust,
 };
@@ -138,7 +139,6 @@ pub use novarocks_task_codec::TransportMessageLimits;
 pub use novarocks_task_codec::exchange_unit_codec::{
     grantable_delivery_payload_bytes, max_delivery_non_payload_bytes,
 };
-use novarocks_types::RpcEndpoint;
 use tokio::runtime::Handle;
 
 #[derive(Clone, Debug)]
@@ -440,12 +440,12 @@ compile_error!("novarocks_dev_controls must match debug_assertions");
 #[cfg(test)]
 mod coordinator_selected_origin_tests {
     use super::CoordinatorRpcTransport;
+    use novarocks_cluster_types::RpcEndpoint;
     use novarocks_rpc_trust::{
         AutomaticTlsMaterial, DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust,
         ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
-    use novarocks_types::RpcEndpoint;
 
     #[test]
     fn frozen_coordinator_policy_projects_the_same_origin_as_its_actual_connector_without_io() {

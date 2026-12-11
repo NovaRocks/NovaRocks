@@ -26,9 +26,9 @@ use crate::iceberg::spec::{
 use std::sync::Arc;
 
 use bytes::Bytes;
+use novarocks_catalog_types::schema::{ColumnDefault, validate_column_default};
+use novarocks_scalar_types::{TemporalType, TemporalValue};
 use novarocks_spi::connector::{ConnectorColumnDefault, ConnectorError, ConnectorErrorKind};
-use novarocks_type_contract::{TemporalType, TemporalValue};
-use novarocks_types::schema::{ColumnDefault, validate_column_default};
 
 /// A stored default uses the provider's actual target precision, just as a
 /// value assigned by an ordinary write does.
@@ -888,7 +888,7 @@ mod tests {
     use crate::iceberg::spec::{
         ListType, MapType, NestedField, PrimitiveType, Struct, StructType, Type,
     };
-    use novarocks_types::schema::ColumnDefault;
+    use novarocks_catalog_types::schema::ColumnDefault;
 
     fn assert_iceberg_default_round_trip(
         literal: IcebergLiteral,
@@ -907,7 +907,7 @@ mod tests {
 
     #[test]
     fn zoned_default_refuses_only_the_pinned_codec_panic_after_rounding() {
-        use novarocks_type_contract::{TemporalMicros, TemporalPrecision, TimeZoneKey};
+        use novarocks_scalar_types::{TemporalMicros, TemporalPrecision, TimeZoneKey};
 
         let source = TemporalType::TimestampWithTimeZone(TemporalPrecision::PICOSECONDS);
         let value = |picos| TemporalValue::TimestampWithTimeZone {

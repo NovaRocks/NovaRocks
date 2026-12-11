@@ -15,16 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_sql_parser::{ast, build};
 use std::collections::HashMap;
 
+use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_spi::connector::{
     CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorControlPlanningPin, ConnectorError,
     ConnectorReadSelector, ConnectorRowMutationPreparation, ConnectorTableColumnRole,
     ConnectorTableMetadata, ConnectorTablePlanningFacts,
 };
 use novarocks_sql::planning::catalog::{ConnectorReadTableFacts, materialize_connector_read_table};
-use novarocks_types::schema::ColumnDef;
 
 use crate::catalog_application::query_bindings::{
     QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,

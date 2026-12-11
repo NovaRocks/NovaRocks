@@ -152,7 +152,7 @@ fn health_error(health: StatementBackendHealthFailure) -> SystemTableError {
     .into()
 }
 fn work_error(error: novarocks_workload_control::WorkError) -> SystemTableError {
-    crate::system_tables::control_error(novarocks_type_contract::CompileControlError::Source(
+    crate::system_tables::control_error(novarocks_scalar_types::CompileControlError::Source(
         novarocks_failure_types::SharedFailureCause::new(error),
     ))
 }
@@ -165,7 +165,7 @@ fn sql_error(error: SystemTableError) -> SqlCompileError {
                 .and_then(|e| e.downcast_ref::<novarocks_failure_types::SharedFailureCause>())
             {
                 if let Some(control) =
-                    cause.downcast_ref::<novarocks_type_contract::CompileControlError>()
+                    cause.downcast_ref::<novarocks_scalar_types::CompileControlError>()
                 {
                     SqlCompileError::from(control.clone())
                 } else {
@@ -624,8 +624,8 @@ impl OwnedMvInventory for LakeMvInventory {
                 if !self.keys.allows(0, catalog)
                     || matches!(
                         catalog.as_str(),
-                        novarocks_types::naming::DEFAULT_CATALOG
-                            | novarocks_types::naming::SYSTEM_CATALOG
+                        novarocks_catalog_types::naming::DEFAULT_CATALOG
+                            | novarocks_catalog_types::naming::SYSTEM_CATALOG
                     )
                 {
                     continue;
@@ -893,7 +893,7 @@ impl CoordinatorSystemTableFacts {
             .qualify_indexed_view_storage(public)
             .await
             .map_err(|error| {
-                use novarocks_type_contract::CompileControlError as Control;
+                use novarocks_scalar_types::CompileControlError as Control;
                 match error {
                     SqlCompileError::Cancelled => {
                         crate::system_tables::control_error(Control::Cancelled)
@@ -1155,7 +1155,7 @@ fn validate_current_mv_storage_properties(
     let error = |message: String| ConnectorError::new(ConnectorErrorKind::Unsupported, message);
     for column in definition.columns.iter() {
         context.check_active()?;
-        let sql = novarocks_types::sql_type_from_value_type(&column.value_type)
+        let sql = novarocks_sql::column_value_type::sql_type_from_value_type(&column.value_type)
             .map_err(|cause| error(cause.to_string()))?;
         let data_type =
             crate::catalog_application::statement::connector_data_type(&sql).map_err(error)?;
@@ -1211,7 +1211,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
     }
 
     fn catalog_names(&self) -> Result<MetadataNames, SystemTableError> {
-        use novarocks_types::naming::{DEFAULT_CATALOG, SYSTEM_CATALOG};
+        use novarocks_catalog_types::naming::{DEFAULT_CATALOG, SYSTEM_CATALOG};
 
         let window = self.scope.capacity.try_window_alias().map_err(work_error)?;
         let registry = self.owners.catalog_service.registry().read().map_err(|_| {
@@ -1226,7 +1226,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
     }
 
     fn supports_discovery(&self, catalog: &str) -> Result<bool, SystemTableError> {
-        let local = catalog == novarocks_types::naming::DEFAULT_CATALOG;
+        let local = catalog == novarocks_catalog_types::naming::DEFAULT_CATALOG;
         Ok(local || self.pin(catalog)?.supports_discovery())
     }
 
@@ -1235,12 +1235,12 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         catalog: &str,
         name: &str,
     ) -> Result<bool, SystemTableError> {
-        Ok(catalog == novarocks_types::naming::DEFAULT_CATALOG
+        Ok(catalog == novarocks_catalog_types::naming::DEFAULT_CATALOG
             || self.pin(catalog)?.can_probe_discovery_name(name))
     }
 
     fn has_public_iceberg_views(&self, catalog: &str) -> Result<bool, SystemTableError> {
-        Ok(catalog != novarocks_types::naming::DEFAULT_CATALOG
+        Ok(catalog != novarocks_catalog_types::naming::DEFAULT_CATALOG
             && self
                 .pin(catalog)?
                 .pin()
@@ -1307,7 +1307,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
                 return Ok(facts.relation.take());
             }
         }
-        if catalog == novarocks_types::naming::DEFAULT_CATALOG {
+        if catalog == novarocks_catalog_types::naming::DEFAULT_CATALOG {
             if kind == Some(DiscoveryRelationKind::Table) {
                 return Ok(None);
             }
@@ -1315,7 +1315,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
                 DiscoveryAllocation, read_stack::ConnectorReadSchemaCreation,
             };
 
-            let target = novarocks_types::naming::TableIdentity::new(catalog, schema, name);
+            let target = novarocks_catalog_types::naming::TableIdentity::new(catalog, schema, name);
             let Some(view) = self.local_views.get(&target) else {
                 return Ok(None);
             };
@@ -1328,10 +1328,10 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
             let mut work = |_| {
                 control.check_active().map_err(|error| match error.kind() {
                     ConnectorErrorKind::Cancelled => {
-                        novarocks_type_contract::CompileControlError::Cancelled
+                        novarocks_scalar_types::CompileControlError::Cancelled
                     }
                     ConnectorErrorKind::DeadlineExceeded => {
-                        novarocks_type_contract::CompileControlError::DeadlineExceeded
+                        novarocks_scalar_types::CompileControlError::DeadlineExceeded
                     }
                     _ => {
                         unreachable!("the operation control exposes only cancellation and deadline")
@@ -1407,7 +1407,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         _: &ConnectorRequestContext,
     ) -> Result<MetadataNames, SystemTableError> {
         let window = self.scope.capacity.try_window_alias().map_err(work_error)?;
-        if catalog == novarocks_types::naming::DEFAULT_CATALOG {
+        if catalog == novarocks_catalog_types::naming::DEFAULT_CATALOG {
             let local = self.owners.catalog_service.local().read().map_err(|_| {
                 SystemTableError::Internal("local catalog snapshot lock poisoned".into())
             })?;
@@ -1442,7 +1442,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         {
             return Ok(true);
         }
-        if catalog == novarocks_types::naming::DEFAULT_CATALOG {
+        if catalog == novarocks_catalog_types::naming::DEFAULT_CATALOG {
             let local = self.owners.catalog_service.local().read().map_err(|_| {
                 SystemTableError::Internal("local catalog snapshot lock poisoned".into())
             })?;

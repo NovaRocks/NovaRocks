@@ -277,7 +277,7 @@ fn cte_consume_preserves_aliases_and_repeated_producer_occurrences() {
                 literal_int(3),
                 TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::String("payload".into())),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Utf8,
                         false,
                     ),

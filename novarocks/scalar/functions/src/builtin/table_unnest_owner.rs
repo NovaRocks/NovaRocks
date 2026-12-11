@@ -21,7 +21,7 @@ use super::catalogue::{
 };
 use crate::kernel_control::{compile_failure, invalid};
 use crate::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -86,7 +86,7 @@ impl Owner {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         control: &dyn PureCompileControl,
     ) -> Result<(), crate::FunctionBindingCreationFailure<H>> {
         self.resolver.validate_selected_with_creator_in(

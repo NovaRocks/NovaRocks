@@ -267,7 +267,7 @@ impl ViewEngine for CoordinatorViewEngine {
                 request.query.clone(),
                 request.catalog,
                 request.database,
-                Some(novarocks_types::naming::TableIdentity {
+                Some(novarocks_catalog_types::naming::TableIdentity {
                     catalog: request.target.catalog.clone(),
                     namespace: request.target.database.clone(),
                     table: request.target.view.clone(),
@@ -385,7 +385,7 @@ mod tests {
             target: target.clone(),
             columns: vec![ViewColumnDefinition {
                 name: "sale_count".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     true,
                 ),
@@ -443,7 +443,8 @@ mod tests {
                 .to_string()
                 .contains("view service is not injected")
         );
-        let identity = novarocks_types::naming::TableIdentity::new("default_catalog", "db", "t");
+        let identity =
+            novarocks_catalog_types::naming::TableIdentity::new("default_catalog", "db", "t");
         assert!(service.catalog_snapshot().unwrap().get(&identity).is_none());
     }
 }

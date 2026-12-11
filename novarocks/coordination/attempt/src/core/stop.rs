@@ -23,7 +23,7 @@ use crate::{
     execution::QueryTaskExecution,
 };
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::TaskOperationId;
+use novarocks_execution_types::TaskOperationId;
 
 #[derive(Debug, Default)]
 pub(super) enum StopWithdrawals {

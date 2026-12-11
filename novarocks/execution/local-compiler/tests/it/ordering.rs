@@ -17,7 +17,7 @@
 
 use super::fragment_fixture::{compile, empty_values, numeric_catalogue, package};
 use arrow_schema::DataType;
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression::testkit::HarnessControl;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_program::{AssertRowsMode, ProgramNodeKind};
@@ -25,7 +25,7 @@ use novarocks_physical_plan::{
     FragmentBuilder, FragmentId, NullOrdering, ResultField, ResultValueDomain, RowCountAssertion,
     RowCountAssertionSpec, SortDirection, SortExpr, SortMode, ValueType,
 };
-use novarocks_type_contract::EvaluationDemand;
+use novarocks_scalar_types::EvaluationDemand;
 
 #[test]
 fn sorted_global_row_assertion_has_a_local_order_preserving_owner() {

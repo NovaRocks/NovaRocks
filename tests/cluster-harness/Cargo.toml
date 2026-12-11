@@ -26,6 +26,7 @@ publish = false
 workspace = true
 
 [dependencies]
+novarocks-cluster-types.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 bytes.workspace = true
@@ -38,7 +39,7 @@ libc.workspace = true
 novarocks-test-support.workspace = true
 novarocks-failpoint = { workspace = true, features = ["typed"] }
 novarocks-rpc-trust.workspace = true
-novarocks-execution-contract.workspace = true
+novarocks-execution-types.workspace = true
 novarocks-task-codec.workspace = true
 novarocks-proto-codec.workspace = true
 novarocks-proto.workspace = true
@@ -47,7 +48,6 @@ percent-encoding.workspace = true
 prost.workspace = true
 novarocks-secret.workspace = true
 novarocks-spi.workspace = true
-novarocks-types.workspace = true
 reqwest = { workspace = true, features = ["blocking", "http2", "json", "rustls-tls", "stream"] }
 rcgen.workspace = true
 rustls = { workspace = true, features = ["ring"] }
@@ -60,6 +60,7 @@ time = { version = "0.3", features = ["parsing"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-stream.workspace = true
 tower.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 
 [package.metadata.novarocks.test]
 runtime-inputs = ["tools/ci/fixtures/system-scenarios-base/**", "docker/iceberg-rest/*.sh", "docker/iceberg-rest/*.py", "docker/iceberg-rest/templates/**", "docker/iceberg-rest/spark/Dockerfile", "docker/fixture-inputs/*.sh", "docker/fixture-inputs/*.py", "docker/fixture-inputs/versions.json", "tests/fixtures/iceberg-rest-publication/**", "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor"]

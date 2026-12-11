@@ -23,14 +23,14 @@ use arrow::datatypes::DataType;
 use novarocks_expression_types::{BoundExprSet, ExprId, ExprKind, ExprNode, RootOrdinal};
 use novarocks_functions::{ConstantValidation, ConstantValue};
 use novarocks_physical_plan::ConstantPools;
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+};
 use novarocks_sql::compiler::{
     SqlAuthoredScalarUnit, SqlCompileControl, SqlCompileError, SqlCompileProgressError,
     SqlFoldDependencyObserver,
 };
 use novarocks_sql_testkit::sql_fixture_constant_policy;
-use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
-};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -41,7 +41,7 @@ pub(super) struct FoldReceipt {
     root: RootOrdinal,
     constants: ConstantPools,
     pub(super) result: Option<ConstantValue>,
-    pub(super) parameters: novarocks_type_contract::SemanticParameters,
+    pub(super) parameters: novarocks_scalar_types::SemanticParameters,
     policy: ConstantValidation,
 }
 
@@ -52,7 +52,7 @@ impl FoldReceipt {
             .unwrap()
     }
 
-    pub(super) fn root_use(&self) -> novarocks_type_contract::ExpressionUseId {
+    pub(super) fn root_use(&self) -> novarocks_scalar_types::ExpressionUseId {
         self.unit.root_use(self.root).unwrap()
     }
 

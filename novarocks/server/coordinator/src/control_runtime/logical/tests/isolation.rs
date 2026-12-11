@@ -26,7 +26,7 @@ use novarocks_coordination_types::{
     AttemptStopReason,
     logical_port::{AttemptToLogicalBody, LogicalToAttemptBody},
 };
-use novarocks_execution_contract::failure::FailureClass;
+use novarocks_execution_types::failure::FailureClass;
 use novarocks_logical_execution::effect::BackendEffect;
 use novarocks_query::coordination::executor::GovernanceObligationState;
 use std::{sync::atomic::Ordering, time::Duration};

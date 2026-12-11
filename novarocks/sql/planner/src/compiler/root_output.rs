@@ -17,9 +17,10 @@
 
 //! Exact root occurrence provenance carried through the owned compiler phases.
 
+use crate::column_value_type::ColumnValueType;
 use novarocks_physical_plan::ResultValueDomain;
 use novarocks_result_types::{ScalarField, ScalarSchema};
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::common::OutputColumn;
@@ -332,7 +333,7 @@ impl RootOutputSemantics {
         // Nullability is the final lowered value's fact. Move the one owned
         // type tree into the result port; no declaration or tree clone here.
         field.nullable = ty.nullable();
-        if !novarocks_type_contract::result_scalar_type::scalar_field_matches_binding(
+        if !novarocks_scalar_types::result_scalar_type::scalar_field_matches_binding(
             &field,
             ty.typed_binding(),
         ) {
@@ -345,7 +346,7 @@ impl RootOutputSemantics {
 /// The writer's signed lineage/locator order is authored by its publication contract.
 fn append_locator_declarations(
     declared: &mut Vec<(Option<String>, FunctionValueType)>,
-    target_file_metadata: Option<&[novarocks_types::schema::ColumnDef; 2]>,
+    target_file_metadata: Option<&[novarocks_catalog_types::schema::ColumnDef; 2]>,
 ) -> Result<(), String> {
     use arrow::datatypes::DataType as D;
     for (name, ty) in [
@@ -392,14 +393,14 @@ mod tests {
     use super::*;
     use crate::compiler::completion::SqlCompletedPlan;
     use arrow::datatypes::{DataType as D, Field};
+    use novarocks_catalog_types::schema::SqlType;
     use novarocks_physical_plan::ValueType;
-    use novarocks_types::schema::SqlType;
     use std::sync::Arc;
 
     #[test]
     fn row_delta_root_declares_signed_file_metadata_before_action() {
         use crate::compiler::mv_rewrite::test_incremental_snapshot_handle;
-        use novarocks_types::schema::ColumnDef;
+        use novarocks_catalog_types::schema::ColumnDef;
 
         let spec = ColumnDef::from_value_type(
             "_spec_id".into(),
@@ -438,7 +439,7 @@ mod tests {
         let snapshot = snapshot
             .with_content_target(vec![crate::compiler::SqlImvContentField {
                 storage_field_id: field_id,
-                read_column: novarocks_types::schema::ColumnDef::from_value_type(
+                read_column: novarocks_catalog_types::schema::ColumnDef::from_value_type(
                     visible.name.clone(),
                     visible.value_type.clone(),
                     None,
@@ -621,7 +622,7 @@ mod tests {
 
     #[test]
     fn unified_root_value_domains_survive_without_a_legacy_declaration() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType as V};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType as V};
         for (logical, storage, domain, private) in [
             (V::Physical, D::Binary, ResultValueDomain::Plain, false),
             (V::Json, D::LargeBinary, ResultValueDomain::Json, false),
@@ -694,7 +695,7 @@ mod tests {
     }
 
     fn declared_map(nominal: bool) -> (ColumnRefFactory, OutputColumn) {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime as Hold,
         };
         let key = ValueTypeRef::try_new(ValueKind::String, false, Hold::pure()).unwrap();
@@ -881,7 +882,7 @@ mod tests {
             Some(ValueLogicalType::Bitmap),
             Some(ValueLogicalType::Hll),
         ] {
-            use novarocks_type_contract::{
+            use novarocks_scalar_types::{
                 ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime as Hold,
             };
             let key = ValueTypeRef::try_new(ValueKind::String, false, Hold::pure()).unwrap();
@@ -926,7 +927,7 @@ mod tests {
 
     #[test]
     fn private_nested_domain_refusal_uses_complete_binding_not_catalog_fallback() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime as Hold,
         };
         let (factory, mut column) = declared_map(false);

@@ -29,7 +29,7 @@ use novarocks_coordination_types::{
     AttemptInheritedAdmission, AttemptRequestToken, AttemptStopReason, ExecutionFailure,
     logical_port::{LogicalToAttempt as OwnerMessage, LogicalToAttemptBody as OwnerBody},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AdmissionTicketId, LeaseValidFor, ParticipationAdmissionTicketReceipt,
 };
 use std::sync::Mutex;
@@ -100,7 +100,7 @@ struct Fixture {
     capacity: AttemptCapacitySource,
     sources: AttemptSources,
     activation: AttemptActivationIdentity,
-    root: novarocks_execution_contract::TaskIdentity,
+    root: novarocks_execution_types::TaskIdentity,
     roles: Vec<StandingInputObligation<CoordinatorActor>>,
     owners: [Owner; 2],
     backend_inputs: Vec<InputId>,
@@ -179,7 +179,7 @@ impl Fixture {
             .keys()
             .map(|&participation| FrozenMember {
                 participation,
-                endpoint: novarocks_execution_contract::RuntimeEndpoint::new("127.0.0.1", 19091)
+                endpoint: novarocks_execution_types::RuntimeEndpoint::new("127.0.0.1", 19091)
                     .unwrap(),
                 observation: None,
             })

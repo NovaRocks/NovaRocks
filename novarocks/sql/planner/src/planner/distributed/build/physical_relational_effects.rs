@@ -21,7 +21,7 @@ use super::expression_occurrences::{AuthoredPhysicalOccurrences, WriterOccurrenc
 use novarocks_expression_types::{BoundExprSet, RootOrdinal};
 use novarocks_functions::ScopedRelationalEffects;
 use novarocks_physical_plan::{Fragment, PhysicalCallSite, ValueDef};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, EffectContractError, EvaluationDemand,
     ExpressionEffects, ExpressionUseId, RelationEffectContext,
 };

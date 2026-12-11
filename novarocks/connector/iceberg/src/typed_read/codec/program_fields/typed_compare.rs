@@ -19,7 +19,7 @@
 
 use super::*;
 use crate::iceberg::spec::{PrimitiveType, Type};
-use novarocks_type_contract::{ValueKind, ValueTypeRef};
+use novarocks_scalar_types::{ValueKind, ValueTypeRef};
 
 pub(super) fn value(
     source: &Type,

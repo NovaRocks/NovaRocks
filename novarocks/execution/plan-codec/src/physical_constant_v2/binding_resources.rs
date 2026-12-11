@@ -21,8 +21,8 @@
 use super::PhysicalConstantCodecError;
 use crate::physical_type_v2::TypeCodecError;
 use arrow::datatypes::{DataType, Field};
-use novarocks_constant_contract::ConstantPool;
-use novarocks_type_contract::{
+use novarocks_constant_types::ConstantPool;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, NR_LOGICAL_TYPE_KEY, ValueTypeVisit,
     validate_value_type_structure_observed,
 };
@@ -273,8 +273,8 @@ fn preflight_core(
 mod tests {
     use super::*;
     use arrow::array::{Array, Int64Array};
-    use novarocks_constant_contract::ConstantPolicy;
-    use novarocks_type_contract::{
+    use novarocks_constant_types::ConstantPolicy;
+    use novarocks_scalar_types::{
         CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
         arrow_fields_exact_borrowed_observed,
     };

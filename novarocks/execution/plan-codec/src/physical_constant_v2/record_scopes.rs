@@ -25,12 +25,12 @@ use crate::host_projection_v2::ProjectionFailure;
 use crate::ipc_flat_stream_v2::{FlatReaderError, progress::IpcReaderProgressFacts};
 use arrow::datatypes::Field;
 use novarocks_arrow_ipc_frame::VerifierOptions;
-use novarocks_constant_contract::{
+use novarocks_constant_types::{
     ConstantPolicy, ConstantPool, ConstantSourceCreationFacts, ConstantSourceOwner,
 };
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace;
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, FunctionValueType, ValueSchemaCreationFactory,
     ValueSchemaCreationScope, ValueSchemaScopeBeginFailure, ValueTypeStorageLifetime,
 };
@@ -453,7 +453,7 @@ pub(super) fn prepare_profile<'raw, 'source, 'control, H, F: ValueSchemaCreation
                 .ok_or(CompileControlError::ResourceExhausted)?;
             model
                 .publish(admit)
-                .map_err(novarocks_constant_contract::ConstantCreationFailure::Creator)
+                .map_err(novarocks_constant_types::ConstantCreationFailure::Creator)
         },
         work,
     )

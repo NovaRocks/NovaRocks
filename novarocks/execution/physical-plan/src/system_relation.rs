@@ -18,7 +18,7 @@
 //! Immutable metadata snapshots. Data size is a resource fact, never a structural quota.
 use arrow_array::RecordBatch;
 use arrow_schema::FieldRef;
-use novarocks_type_contract::{CompileControlError, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
 use std::sync::Arc;
 
 // Design: ADR-0226 (docs/adr/ADR-0226-engine-metadata-through-typed-system-relations.md)

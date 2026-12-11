@@ -35,7 +35,7 @@ use crate::{
 };
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{alloc::Layout, fmt, mem::size_of};
@@ -436,7 +436,7 @@ impl Model<'_> {
     }
     fn clone_prefix(
         &mut self,
-        ty: &novarocks_type_contract::FunctionValueType,
+        ty: &novarocks_scalar_types::FunctionValueType,
         w: &mut CompileCheckpoints<'_>,
         copying: bool,
     ) -> Result<physical_type_v2::ValueTypeCloneFacts, Error> {

@@ -22,9 +22,9 @@ use crate::runtime::task::io::exchange_unit::{
     ExchangeAdmissionVerdict, ExchangeDeliveryCallback, ExchangeDemandCallback, ExchangeGrantWake,
     ExchangeUnitReceipt,
 };
-use novarocks_execution_contract::{ExchangeSource, FragmentNodeId, TaskIdentity};
-use novarocks_types::UniqueId;
-use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{ExchangeSource, FragmentNodeId, TaskIdentity};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -313,7 +313,11 @@ impl ExchangeDispatchTestHold for ScriptedDispatchHold {
 }
 fn stream_in_query(ordinal: u32, query: i64) -> ExchangeStreamIdentity {
     static PEER: OnceLock<WorkerProcessId> = OnceLock::new();
-    stream_in_query_at_peer(ordinal, query, *PEER.get_or_init(WorkerProcessId::new_v7))
+    stream_in_query_at_peer(
+        ordinal,
+        query,
+        *PEER.get_or_init(novarocks_cluster_types::testkit::worker_process_id),
+    )
 }
 fn stream_in_query_at_peer(
     ordinal: u32,
@@ -332,7 +336,7 @@ fn stream_in_query_at_peer(
     };
     ExchangeStreamIdentity::try_new(
         ExchangeSource::new(
-            task(1, WorkerProcessId::new_v7()),
+            task(1, novarocks_cluster_types::testkit::worker_process_id()),
             UniqueId::new(1, i64::from(ordinal) + 1),
             ordinal,
         ),
@@ -1524,7 +1528,8 @@ fn peer_blocked_large_unit_does_not_block_a_healthy_peer() {
     )
     .unwrap();
     let mut healthy_config = first.config.clone();
-    healthy_config.stream = stream_in_query_at_peer(1, 2, WorkerProcessId::new_v7());
+    healthy_config.stream =
+        stream_in_query_at_peer(1, 2, novarocks_cluster_types::testkit::worker_process_id());
     let healthy = ExchangeStreamSender::try_new(
         healthy_config,
         transport.clone(),
@@ -2176,7 +2181,7 @@ fn a_demand_retry_keeps_the_sender_group_live_until_the_timer_exits() {
     use crate::runtime::task::io::exchange_edge::{ExchangeDestinationKey, ExchangeEdgeGates};
     use crate::runtime::task::io::exchange_sender_group::ExchangeSenderGroup;
     use crate::task_execution::domain::{EdgeOpenVersion, ExchangeEdgeId};
-    use novarocks_execution_contract::TaskFailurePhase;
+    use novarocks_execution_types::TaskFailurePhase;
 
     let transport = Scripted::granting();
     transport

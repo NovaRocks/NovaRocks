@@ -53,7 +53,7 @@ fn folds_constant_subtree_under_a_column_reference() {
     };
     assert_eq!(
         binding.function_id,
-        novarocks_type_contract::OperatorFunction::Add.function_id()
+        novarocks_scalar_types::OperatorFunction::Add.function_id()
     );
     let [left, right] = args[..] else {
         panic!("exact add operands")
@@ -145,7 +145,7 @@ fn does_not_fold_node_whose_output_type_is_not_wire_encodable() {
             cast_mode: None,
             child: one,
             target: target.clone(),
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         },
         FunctionValueType::new(target, false),
     );
@@ -178,7 +178,7 @@ fn wire_whitelist_accepts_exactly_the_decodable_literal_types() {
         DataType::Date32,
         DataType::Decimal128(38, 9),
         DataType::Decimal256(76, 10),
-        DataType::FixedSizeBinary(novarocks_types::largeint::LARGEINT_BYTE_WIDTH),
+        DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH),
         DataType::List(std::sync::Arc::new(arrow::datatypes::Field::new(
             "item",
             DataType::Int64,
@@ -204,7 +204,7 @@ fn wire_whitelist_accepts_exactly_the_decodable_literal_types() {
             "{rejected:?} must not be foldable"
         );
     }
-    use novarocks_type_contract::{TemporalPrecision, TemporalType};
+    use novarocks_scalar_types::{TemporalPrecision, TemporalType};
     for temporal in [
         TemporalType::Timestamp(TemporalPrecision::MICROSECONDS),
         TemporalType::TimestampWithTimeZone(TemporalPrecision::PICOSECONDS),
@@ -292,7 +292,7 @@ fn folds_values_rows_join_condition_and_sort_keys() {
 #[test]
 fn collapsing_nested_constant_preserves_the_authored_json_domain() {
     use arrow::array::{Array, LargeBinaryArray};
-    use novarocks_type_contract::{CompilePhase, FunctionValueType, ValueLogicalType};
+    use novarocks_scalar_types::{CompilePhase, FunctionValueType, ValueLogicalType};
     use std::sync::Arc;
 
     let mut fixture = Fixture::new();
@@ -349,7 +349,7 @@ fn folds_constants_inside_a_case_without_folding_the_case_itself() {
             when_then: vec![(when, then)],
             else_expr: None,
         },
-        novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
     );
     let plan = project(case);
 
@@ -377,7 +377,7 @@ fn second_pass_over_a_folded_plan_reports_unchanged() {
 
 #[test]
 fn short_circuit_does_not_fold_over_an_unfolded_child() {
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     let mut fixture = Fixture::new();
     let one = fixture.int_literal(1);
     let zero = fixture.int_literal(0);

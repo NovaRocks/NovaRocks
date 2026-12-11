@@ -20,7 +20,7 @@ use super::super::*;
 use crate::evaluator::input_source::{ActualInvocationDomain, FrameInput};
 use arrow::array::{BinaryArray, Date32Array, TimestampMicrosecondArray};
 use arrow::record_batch::RecordBatch;
-use novarocks_type_contract::{ExpressionUseId, TemporalSourceShape as S};
+use novarocks_scalar_types::{ExpressionUseId, TemporalSourceShape as S};
 use std::sync::Mutex;
 struct Control {
     trace: Mutex<Vec<u32>>,

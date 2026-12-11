@@ -22,7 +22,7 @@ use std::sync::Arc;
 use arrow::datatypes::{DataType, SchemaRef as ArrowSchemaRef};
 #[cfg(test)]
 use arrow::datatypes::{Field, Schema};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 

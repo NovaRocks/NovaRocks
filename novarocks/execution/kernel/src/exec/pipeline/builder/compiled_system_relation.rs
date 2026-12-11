@@ -202,7 +202,7 @@ impl SourceKernel for CompiledSystemRelationSource {
             .retaining_observed::<ConstructionFailure>(&batches.storage_lifetime(), |l| {
                 owner.request(l)
             })?;
-        owner.request(std::alloc::Layout::array::<ArrayRef>(batch.num_columns()).map_err(|_|ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
+        owner.request(std::alloc::Layout::array::<ArrayRef>(batch.num_columns()).map_err(|_|ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
         let chunk = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
             output.clone(),
             batch.columns().to_vec(),

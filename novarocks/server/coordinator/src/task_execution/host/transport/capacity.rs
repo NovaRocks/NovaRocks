@@ -25,11 +25,11 @@ use crate::{
     },
     task_execution::host::custody::TransportJoinRegistration,
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     obligation::ReservationObligation, owned_return::OwnedReturnSender, transaction::RuntimeError,
 };
 use novarocks_control_runtime_core::{capacity::ReservationResources, identity::ReservationId};
-use novarocks_types::WorkerProcessId;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -306,7 +306,7 @@ mod tests {
                 .unwrap();
         let generation = Generation::new(1).unwrap();
         let scope = ledger.open_scope_next(None, generation).unwrap();
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let (mut parent, mut metadata) = scope
             .reserve_next(
                 generation,

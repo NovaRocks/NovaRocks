@@ -26,11 +26,11 @@ use crate::runtime::task::io::exchange_unit::{
     ExchangeDemandEntry, ExchangeDemandOperation, ExchangeStreamObservation, ExchangeUnitReceipt,
     ExchangeUnitReceiverFrame, ExchangeUnitStateListener,
 };
-use novarocks_execution_contract::failure::{FailureProjection, memory_reason};
-use novarocks_execution_contract::ordered_retained_stream::exchange::{
+use novarocks_execution_types::failure::{FailureProjection, memory_reason};
+use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeAdmissionVerdict, ExchangeBatchRange, ExchangeUnitSequence,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CancelReason, ExchangeInputOrder, FragmentNodeId, TaskConclusion, TerminationDetail,
 };
 use novarocks_memory::lane::LaneShards;
@@ -348,7 +348,7 @@ impl ExecutionExchangeRegistry {
 
     pub fn unit_sender_states(
         &self,
-        sender: novarocks_types::WorkerProcessId,
+        sender: novarocks_cluster_types::WorkerProcessId,
         after: Option<ExchangeStreamIdentity>,
         limit: usize,
     ) -> Vec<ExchangeStreamObservation> {
@@ -513,7 +513,7 @@ pub(crate) struct ExchangeHandoffObligation {
     slots: ExchangeSlotInstance,
     consumer: u64,
     through: Vec<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
-    _through_backing: Option<novarocks_type_contract::ValueTypeStorageLifetime>,
+    _through_backing: Option<novarocks_scalar_types::ValueTypeStorageLifetime>,
     #[cfg(novarocks_dev_controls)]
     observe: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -659,7 +659,7 @@ impl ExchangeReceiverPin {
     pub(crate) fn handoff_with_backing(
         &self,
         through: Vec<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
-        backing: Option<novarocks_type_contract::ValueTypeStorageLifetime>,
+        backing: Option<novarocks_scalar_types::ValueTypeStorageLifetime>,
     ) -> Result<ExchangeHandoffObligation, ExchangeFailure> {
         Ok(ExchangeHandoffObligation {
             receiver: Arc::clone(&self.receiver),
@@ -762,7 +762,7 @@ impl ExchangeReceiverPin {
                     .unwrap_or_else(|| failure.into_execution());
                 #[cfg(novarocks_dev_controls)]
                 if let Some(scope) = owner.slots.memory_scope() {
-                    use novarocks_execution_contract::local_memory::LocalMemoryLimitFacts;
+                    use novarocks_execution_types::local_memory::LocalMemoryLimitFacts;
                     let fact = original.failure_fact();
                     let detail = original.safe_detail_for_fact(fact);
                     if let Some(limit) = LocalMemoryLimitFacts::from_failure(fact, detail.as_str())

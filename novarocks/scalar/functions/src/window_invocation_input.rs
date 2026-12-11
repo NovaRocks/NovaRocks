@@ -24,7 +24,7 @@ use crate::window_call::validate_full_window_arguments;
 use crate::{
     EvaluatedArgument, KernelEvaluationControl, KernelFailure, WindowCallContract, WindowRowRange,
 };
-use novarocks_type_contract::WindowFrameExclusion;
+use novarocks_scalar_types::WindowFrameExclusion;
 #[derive(Clone, Copy, Debug)]
 pub struct FullWindowInvocationInput<'input> {
     contract: &'input WindowCallContract,

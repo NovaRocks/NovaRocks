@@ -18,13 +18,13 @@
 //! Expansion API: complete execution schema plus independent source facts.
 use super::*;
 use crate::{ConnectorReadExecutionSchema, ConnectorSourceSchemaFacts};
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 
 #[derive(Clone, Debug)]
 pub(super) struct TypedReadSchemas {
     pub(super) execution: ConnectorReadExecutionSchema,
     source: ConnectorSourceSchemaFacts,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl PartialEq for TypedReadSchemas {
     fn eq(&self, other: &Self) -> bool {
@@ -38,7 +38,7 @@ impl ConnectorReadPublicFacts {
         metadata_kind: Option<ConnectorReadMetadataKind>,
         execution: ConnectorReadExecutionSchema,
         source_schema: ConnectorSourceSchemaFacts,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     ) -> Result<Self, ConnectorError> {
         Self::try_new_typed_core(
             source,
@@ -57,7 +57,7 @@ impl ConnectorReadPublicFacts {
         metadata_kind: Option<ConnectorReadMetadataKind>,
         execution: &ConnectorReadExecutionSchema,
         source_schema: &ConnectorSourceSchemaFacts,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
         source_retained_bytes: usize,
         admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
@@ -81,7 +81,7 @@ impl ConnectorReadPublicFacts {
         source_schema: &ConnectorSourceSchemaFacts,
         source_retained_bytes: usize,
         admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
-        creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+        creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, TypedReadCreationFailure<H>> {
         let original = ObservedCopy::new(source_retained_bytes, admit, work)
@@ -115,7 +115,7 @@ impl ConnectorReadPublicFacts {
             metadata_kind,
             execution,
             source_schema,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut copy,
         );
         if matches!(result, Err(PureProviderCompileError::Control(_))) {
@@ -137,7 +137,7 @@ impl ConnectorReadPublicFacts {
         metadata_kind: Option<ConnectorReadMetadataKind>,
         execution: &ConnectorReadExecutionSchema,
         source_schema: &ConnectorSourceSchemaFacts,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
         context: &mut O,
     ) -> Result<Self, O::Error> {
         let schema = execution.schema();
@@ -400,7 +400,7 @@ impl<H> From<ConnectorError> for TypedReadCreationFailure<H> {
 }
 struct CreatedReadCopy<'a, 'creation, 'control, H, A> {
     original: ObservedCopy<'a, 'control, A>,
-    creation: &'a mut novarocks_type_contract::ValueSchemaCreation<'creation, H>,
+    creation: &'a mut novarocks_scalar_types::ValueSchemaCreation<'creation, H>,
 }
 impl<H, A> OwnedCopy for CreatedReadCopy<'_, '_, '_, H, A>
 where

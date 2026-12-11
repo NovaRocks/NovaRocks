@@ -24,7 +24,7 @@
 
 use crate::owned_copy::{ObservedCopy, OwnedCopy};
 use crate::{ConnectorError, PureProviderCompileError, WriterOwnedResourceFacts};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::{error::Error, fmt, sync::Arc};
 
 use crate::{
@@ -572,9 +572,9 @@ fn preflight_read_recipe_payloads<O: OwnedCopy>(
         observer.source_floor(payload.payload().len())?;
         observer.array::<u8>(payload.payload().len(), 1)?;
         if !payload.payload().is_empty() {
-            let shared = novarocks_type_contract::owned_resources::layout::bytes_shared_upper()
+            let shared = novarocks_scalar_types::owned_resources::layout::bytes_shared_upper()
                 .map_err(|error| match error {
-                    novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel =>
+                    novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel =>
                         O::Error::from(ConnectorError::new(crate::ConnectorErrorKind::InvalidRequest,
                             "read recipe bytes request source model differs from the locked implementation")),
                     _ => observer.arithmetic(),

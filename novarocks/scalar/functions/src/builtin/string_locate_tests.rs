@@ -27,7 +27,7 @@ use crate::{
     ScopedExpressionEffects, Selection, specialize_frozen_scalar, specialize_scalar,
 };
 use arrow_buffer::{Buffer, OffsetBuffer};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionInstanceState,
     FunctionNullBehavior, FunctionVolatility, PureCompileControl, SemanticParameters,
@@ -570,7 +570,7 @@ fn string_locate_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_stal
             );
             assert_eq!(
                 canonical.effects().argument_control,
-                novarocks_type_contract::ArgumentControl::OrderedNull
+                novarocks_scalar_types::ArgumentControl::OrderedNull
             );
             assert_eq!(
                 canonical.effects().failure_behavior,
@@ -649,7 +649,7 @@ fn string_locate_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_stal
                     .is_err()
             );
             stale = input;
-            stale.context = novarocks_type_contract::ExpressionEffectContext {
+            stale.context = novarocks_scalar_types::ExpressionEffectContext {
                 use_id: ExpressionUseId::new(999),
                 ..stale.context.expression().unwrap()
             }
@@ -713,7 +713,7 @@ fn string_locate_compile_success_and_pre_error_callbacks_preserve_all_causes() {
                 CompileControlError::DeadlineExceeded,
                 CompileControlError::ResourceExhausted,
                 CompileControlError::from_domain(
-                    novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                    novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
                 ),
             ] {
                 let control = CompileControl {
@@ -913,7 +913,7 @@ fn locate_compile_causes() -> [CompileControlError; 4] {
         CompileControlError::DeadlineExceeded,
         CompileControlError::ResourceExhausted,
         CompileControlError::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         ),
     ]
 }
@@ -924,9 +924,9 @@ fn string_locate_actual_refiner_keeps_identity_and_scope_refusals_before_late_co
     for (name, arity) in [("strpos", 2), ("strpos", 3)] {
         let fixture = LocateCompileFixture::new(name, arity);
         let foreign = crate::FunctionId::try_new("fixture/foreign/string-owner").unwrap();
-        let environment = [novarocks_type_contract::SemanticParameterRef {
-            id: novarocks_type_contract::SemanticParameterId::new(0),
-            expected_key: novarocks_type_contract::SemanticParameterKey::StatementStartUtc,
+        let environment = [novarocks_scalar_types::SemanticParameterRef {
+            id: novarocks_scalar_types::SemanticParameterId::new(0),
+            expected_key: novarocks_scalar_types::SemanticParameterKey::StatementStartUtc,
         }];
         for field in 0..3 {
             let mut wrong = fixture.input();
@@ -1001,7 +1001,7 @@ fn string_locate_actual_prepare_keeps_stale_contract_refusal_and_releases_origin
             match field {
                 0 => wrong.function_id = &foreign,
                 1 => {
-                    wrong.context = novarocks_type_contract::ExpressionEffectContext {
+                    wrong.context = novarocks_scalar_types::ExpressionEffectContext {
                         use_id: ExpressionUseId::new(999),
                         ..wrong.context.expression().unwrap()
                     }

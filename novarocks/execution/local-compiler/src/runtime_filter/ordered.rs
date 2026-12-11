@@ -27,7 +27,7 @@ use novarocks_local_program::{
 use novarocks_physical_plan::{
     AggregateGrouping, LateApplyGranularity, NullOrdering, SortDirection,
 };
-use novarocks_type_contract::OrderedComparisonAlgorithm;
+use novarocks_scalar_types::OrderedComparisonAlgorithm;
 use std::num::NonZeroU32;
 
 pub(super) struct PlannedAggregateProducer {

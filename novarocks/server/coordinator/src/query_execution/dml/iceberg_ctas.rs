@@ -50,9 +50,9 @@ pub(crate) fn source_columns_to_table_column_defs(
 
 pub(crate) fn source_column_to_table_column_def(
     name: &str,
-    value: &novarocks_type_contract::FunctionValueType,
+    value: &novarocks_scalar_types::FunctionValueType,
 ) -> Result<TableColumnDef, String> {
-    let data_type = novarocks_types::sql_type_from_value_type(value)
+    let data_type = novarocks_sql::column_value_type::sql_type_from_value_type(value)
         .map_err(|error| format!("CTAS: source type not supported: {error}"))?;
     Ok(TableColumnDef {
         name: name.to_owned(),
@@ -89,12 +89,12 @@ mod tests {
         DmlSourceColumn, source_columns_to_table_column_defs, source_columns_to_write_fields,
     };
     use arrow::datatypes::{DataType, Field, TimeUnit};
+    use novarocks_catalog_types::schema::SqlType;
     use novarocks_physical_plan::ResultValueDomain as Domain;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime as Storage,
     };
-    use novarocks_types::schema::SqlType;
     use std::sync::Arc;
 
     fn plain(name: &str, carrier: DataType, nullable: bool) -> DmlSourceColumn {

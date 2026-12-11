@@ -65,7 +65,7 @@ use novarocks_control_runtime_core::{
     identity::{ActorId, Generation, InputId, ScopedWorkRef},
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{ParticipationRef, TaskOperationId};
 use novarocks_worker_decisions::{
     control::{ControlCore, ControlInput},
     lease::MonotonicInstant,
@@ -701,7 +701,7 @@ impl ProcessControlOwner {
     pub(crate) fn submit_ticket_observation(
         &mut self,
         input: InputId,
-        ticket: novarocks_execution_contract::AdmissionTicketId,
+        ticket: novarocks_execution_types::AdmissionTicketId,
         participation: ParticipationRef,
         preflight: bool,
     ) -> Result<(), ControlRequestError> {
@@ -728,7 +728,7 @@ impl ProcessControlOwner {
     pub(crate) fn begin_establish_ingress(
         &mut self,
         input: InputId,
-        request: novarocks_execution_contract::EstablishParticipation,
+        request: novarocks_execution_types::EstablishParticipation,
         payload: novarocks_worker_decisions::creation::PayloadId,
     ) -> Result<
         super::establish_ingress::EstablishIngressJob,
@@ -1206,9 +1206,9 @@ mod tests {
         ActorId::new(1).unwrap()
     }
     fn core() -> ControlCore {
-        core_with_backend(novarocks_types::WorkerProcessId::new_v7())
+        core_with_backend(novarocks_cluster_types::testkit::worker_process_id())
     }
-    fn core_with_backend(backend: novarocks_types::WorkerProcessId) -> ControlCore {
+    fn core_with_backend(backend: novarocks_cluster_types::WorkerProcessId) -> ControlCore {
         ControlCore::new(
             backend,
             ControlConfig {
@@ -1323,7 +1323,6 @@ mod tests {
         };
         use novarocks_control_runtime::actor_turn::TimerSourceState;
         use novarocks_control_runtime_core::{identity::Tick, mailbox::InputClass};
-        use novarocks_types::CoordinatorProcessId;
         use novarocks_worker_decisions::control::ControlEffect;
 
         let seed_storage = StorageNeed {
@@ -1370,7 +1369,7 @@ mod tests {
                     work: seed_work.reference(),
                     request: None,
                     command: ControlInput::FenceCoordinator {
-                        coordinator: CoordinatorProcessId::new_v7(),
+                        coordinator: novarocks_cluster_types::testkit::coordinator_process_id(),
                     },
                 }))
                 .unwrap();
@@ -1612,13 +1611,11 @@ mod tests {
             effect_dispatch::EffectRef,
         };
         use novarocks_control_runtime_core::identity::Tick;
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             AcquireParticipationAdmissionTicket, AdmissionTicketId, LeaseValidFor,
             ParticipationRef, TaskOperationId,
         };
-        use novarocks_types::{
-            AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-        };
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
         use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
 
         // Only the actual process and one external R own Work/storage.
@@ -1630,7 +1627,7 @@ mod tests {
             .unwrap();
         let ledger = RuntimeLedger::new(limits.quota);
         let runtime = ActorRuntime::new();
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let core = core_with_backend(backend);
         let capability = core.admission().capability();
         let mut owner = ProcessControlOwner::bootstrap(&runtime, &ledger, core, binding()).unwrap();
@@ -1658,7 +1655,7 @@ mod tests {
         let mut advanced_expiry = None;
         let participation = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(7101, 7102), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             backend,
         );
         let mut bytes = [17; 16];
@@ -1921,10 +1918,8 @@ mod tests {
     fn an_actual_control_core_panic_uses_the_process_policy_with_a_separately_paid_input() {
         use super::super::actors::{ControlMessage, WorkerMessage};
         use novarocks_control_runtime_core::{identity::Tick, mailbox::InputClass};
-        use novarocks_execution_contract::ParticipationRef;
-        use novarocks_types::{
-            AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-        };
+        use novarocks_execution_types::ParticipationRef;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
         use novarocks_worker_decisions::control::ControlInput;
         use std::os::unix::process::ExitStatusExt;
         const CHILD: &str = "NOVAROCKS_PROCESS_CONTROL_PANIC_CHILD";
@@ -1961,8 +1956,8 @@ mod tests {
             let unknown = ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(9901, 9902), AttemptId::new(1).unwrap())
                     .unwrap(),
-                CoordinatorProcessId::new_v7(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             );
             runtime
                 .reserve_input(actor(), ActorId::new(2).unwrap(), InputClass::Ordinary)

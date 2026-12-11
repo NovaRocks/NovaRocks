@@ -28,7 +28,7 @@ use novarocks_attempt::{
     operation::IngressRejection as PassiveIngress,
     start::PayloadRef,
 };
-use novarocks_execution_contract::{TaskOperationId, operation::OperationResult};
+use novarocks_execution_types::{TaskOperationId, operation::OperationResult};
 use novarocks_query::execution_error::ExecutionFailureSite;
 use std::sync::Arc;
 
@@ -204,7 +204,7 @@ mod tests {
     use super::*;
     use crate::task_execution::error::local_protocol_refusal;
     use novarocks_coordination_types::AttemptActionId;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         OperationKind, OperationOutcome, SafeDetail,
         operation::{DomainFailureOutcome, OperationDomainFailure},
     };
@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn exact_send_projects_its_original_worker_and_local_branches() {
-        let operation = TaskOperationId::new_v7();
+        let operation = novarocks_execution_types::testkit::task_operation_id();
         let kind = OperationKind::CreateTask;
         let error = local_protocol_refusal(kind, OperationOutcome::ResourceExhausted);
         let detail = SafeDetail::truncating("original worker failure");
@@ -259,7 +259,12 @@ mod tests {
             } if fact == error.fact() && detail == *error.detail()
         ));
         assert!(matches!(
-            worker.attempt_observation(TaskOperationId::new_v7(), generation(2), None, None),
+            worker.attempt_observation(
+                novarocks_execution_types::testkit::task_operation_id(),
+                generation(2),
+                None,
+                None
+            ),
             Err(AttemptReceiptError::WrongOperation)
         ));
         assert!(matches!(
@@ -284,7 +289,7 @@ mod tests {
 
     #[test]
     fn original_local_governance_refusal_maps_to_its_retained_host_error() {
-        let operation = TaskOperationId::new_v7();
+        let operation = novarocks_execution_types::testkit::task_operation_id();
         let kind = OperationKind::AcquireParticipationAdmissionTicket;
         let original = novarocks_workload_control::WorkError::Cancelled(
             novarocks_workload_control::CancellationReason::Requested,
@@ -308,7 +313,7 @@ mod tests {
 
     #[test]
     fn ingress_rejection_and_transport_unknown_keep_distinct_send_generations() {
-        let operation = TaskOperationId::new_v7();
+        let operation = novarocks_execution_types::testkit::task_operation_id();
         let kind = OperationKind::UpdateTask;
         let unknown = OperationAcknowledgement::transport_unknown(operation, kind);
         let refused = OperationAcknowledgement::from_dispatch_result(

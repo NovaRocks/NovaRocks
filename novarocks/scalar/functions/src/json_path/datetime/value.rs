@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     PICOS_PER_MINUTE, PICOS_PER_SECOND, TemporalMicros, TemporalType, TemporalValue, TimeZoneKey,
 };
 

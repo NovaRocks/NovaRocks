@@ -53,11 +53,12 @@ use crate::runtime::{
 };
 use crate::task_execution::domain::ExchangeEdgeId;
 use arrow::{array::Int32Array, datatypes::DataType};
-use novarocks_execution_contract::{ExchangeInputOrder, ExchangeStreamIdentity};
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::{ExchangeInputOrder, ExchangeStreamIdentity};
+use novarocks_local_program::SlotId;
 use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
-use novarocks_type_contract::FunctionValueType;
-use novarocks_types::{SlotId, UniqueId};
 use std::{
     num::{NonZeroU32, NonZeroUsize},
     sync::{Arc, Mutex},
@@ -187,7 +188,7 @@ impl ExchangeCte {
                 receiver,
                 vec![stream],
                 receiver_state.error_state(),
-                novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
+                novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
                     as u64,
                 memory.clone(),
                 ExchangeInputOrder::Unordered,
@@ -337,7 +338,7 @@ impl ExchangeCte {
         assert_eq!(facts.len(), 1);
         assert!(matches!(
             facts[0].disposition,
-            novarocks_execution_contract::ExchangeCloseDisposition::Consumed { .. }
+            novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
         ));
         self.fixture.port.cancel(self.receiver);
 

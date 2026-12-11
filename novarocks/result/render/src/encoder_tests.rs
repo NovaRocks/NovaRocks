@@ -250,7 +250,7 @@ fn plain_binary_names_do_not_infer_opaque_domains() {
 
 #[test]
 fn typed_root_cursor_keeps_the_actual_input_type_owner_and_rejects_another_schema() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ClientInputTypeBindings, TypedValueBinding, ValidatedClientInputTypes, ValueKind,
         ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageHold,
         ValueTypeStorageLifetime,

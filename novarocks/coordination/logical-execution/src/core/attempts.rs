@@ -289,12 +289,12 @@ impl LogicalExecutionCore {
         Ok(())
     }
     pub(super) fn local_error(
-        error: &impl novarocks_execution_contract::failure::FailureProjection,
+        error: &impl novarocks_execution_types::failure::FailureProjection,
     ) -> QueryExecutionError {
         QueryExecutionError::from_execution(
             novarocks_coordination_types::ExecutionFailureInput::new(
                 error.failure_fact(),
-                novarocks_execution_contract::SafeDetail::truncating(
+                novarocks_execution_types::SafeDetail::truncating(
                     "logical execution cleanup protocol failed",
                 ),
                 novarocks_coordination_types::ExecutionFailureSite::Coordinator,

@@ -37,7 +37,7 @@ use crate::{
 };
 use arrow::datatypes::{DataType, Field};
 use novarocks_expression_types::{ExprId, RootOrdinal};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, FunctionArgumentType, FunctionId, FunctionKind, FunctionOverloadId,
     FunctionValueType, PureCompileControl, SemanticParameters, ValueLogicalType,
 };
@@ -183,7 +183,7 @@ fn unit_from_sources(
     control: &dyn PureCompileControl,
 ) -> novarocks_expression_types::BoundExprSet {
     use novarocks_expression_types::{BoundExprSetBuilder, ExprPort, RootScope, UnitLimits};
-    use novarocks_type_contract::{CompileCheckpoints, EvaluationDemand};
+    use novarocks_scalar_types::{CompileCheckpoints, EvaluationDemand};
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
     });
@@ -253,7 +253,7 @@ impl Fixture {
         let mut arguments = vec![ArgumentTypeIds::Value(0); count];
         let results = if complex {
             argument_types.push(FunctionArgumentType::Lambda {
-                parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     Box::from([dict.clone(), structure.clone()]),
                 ),
                 result_type: json.clone(),
@@ -269,10 +269,10 @@ impl Fixture {
         let function = p::BoundTableFunction::from_exact_signature(
             FunctionId::try_new("test/table").unwrap(),
             FunctionOverloadId::try_new("test/table/profile").unwrap(),
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                 argument_types.into_boxed_slice(),
             ),
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(results),
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(results),
         );
         let node = p::PhysicalNode {
             expressions: None,
@@ -381,7 +381,7 @@ impl Fixture {
             FunctionId::try_new("test/scalar").unwrap(),
             FunctionOverloadId::try_new("test/scalar/profile").unwrap(),
             FunctionKind::Scalar,
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 FunctionArgumentType::Value(self.roots[0].1.clone()),
             ])),
             self.roots[0].1.clone(),

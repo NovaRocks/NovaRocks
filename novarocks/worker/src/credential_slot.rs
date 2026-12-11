@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::RwLock;
 
-use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
+use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorStorageResolver, CredentialLeaseDescriptor,
     CredentialLeaseId, CredentialLeaseProvider, ResolvedVendedS3Access, StorageAccessRequest,
@@ -206,9 +206,9 @@ impl fmt::Display for ClosedCredentialSlot {
     }
 }
 impl std::error::Error for ClosedCredentialSlot {}
-impl novarocks_execution_contract::failure::FailureProjection for ClosedCredentialSlot {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+impl novarocks_execution_types::failure::FailureProjection for ClosedCredentialSlot {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{FailureClass, FailureFact};
         FailureFact::new(
             FailureClass::Invariant,
             crate::failure_reason::WorkerFailureReason::DomainAfterSeal.reason(),
@@ -226,9 +226,9 @@ impl fmt::Display for RepeatedCredentialLease {
     }
 }
 impl std::error::Error for RepeatedCredentialLease {}
-impl novarocks_execution_contract::failure::FailureProjection for RepeatedCredentialLease {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+impl novarocks_execution_types::failure::FailureProjection for RepeatedCredentialLease {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{FailureClass, FailureFact};
         FailureFact::new(
             FailureClass::Invariant,
             crate::failure_reason::WorkerFailureReason::CredentialLeaseRepeated.reason(),
@@ -319,7 +319,7 @@ mod tests {
     }
 
     fn assert_closed(rejection: crate::HostRejection) {
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             failure::{FailureClass, FailureProjection},
             task_execution::status::TaskFailureCategory,
         };
@@ -548,7 +548,7 @@ mod tests {
                 lease(1, 3, &["s3://bucket/a"]),
             ])
             .expect_err("a rotation repeating a lease id is refused");
-        use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+        use novarocks_execution_types::failure::{FailureClass, FailureProjection};
         use std::error::Error;
         assert_eq!(rejection.failure_fact().class(), FailureClass::Invariant);
         assert_eq!(

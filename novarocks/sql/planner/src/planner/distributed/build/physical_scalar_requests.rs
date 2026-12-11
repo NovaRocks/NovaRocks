@@ -23,7 +23,7 @@ use novarocks_functions::{
     ConstantValidation, FunctionArgument, FunctionBindingRequest, FunctionBindingSelection,
     FunctionCandidate, FunctionKind, FunctionResultType, MAX_CALL_EFFECT_ARGUMENTS,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionArgumentType, FunctionValueType,
     OperatorFunction,
 };
@@ -54,8 +54,8 @@ impl From<CompileControlError> for PhysicalScalarRequestError {
         Self::Control(error)
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for PhysicalScalarRequestError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for PhysicalScalarRequestError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         PhysicalArgumentError::from(error).into()
     }
 }
@@ -111,7 +111,7 @@ impl AuthoredPhysicalScalarRequest<'_> {
     /// Direct physical components have no captured SQL policy to infer.
     pub fn captured_decimal_overflow_policy(
         &self,
-    ) -> Option<novarocks_type_contract::DecimalOverflowPolicy> {
+    ) -> Option<novarocks_scalar_types::DecimalOverflowPolicy> {
         match &self.source {
             ScalarRequestSource::OwnedPhysical { .. } => None,
             ScalarRequestSource::BorrowedCanonical { captured, .. } => {

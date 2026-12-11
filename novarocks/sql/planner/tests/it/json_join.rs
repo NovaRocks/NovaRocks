@@ -20,8 +20,8 @@ use novarocks_physical_plan::{
     Distribution, EdgeKind, HashJoinCondition, JoinDistribution, JsonJoinKeySource, NodeKind,
     expression_value, json_join_key_source,
 };
+use novarocks_scalar_types::{JoinKeyMatch, ValueLogicalType};
 use novarocks_sql_testkit::sql_source;
-use novarocks_type_contract::{JoinKeyMatch, ValueLogicalType};
 
 #[test]
 fn canonical_json_hash_join_uses_exact_exchange_positions_and_hides_the_keys() {

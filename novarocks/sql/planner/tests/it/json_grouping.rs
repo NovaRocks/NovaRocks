@@ -17,8 +17,8 @@
 
 use arrow::datatypes::DataType;
 use novarocks_physical_plan::NodeKind;
+use novarocks_scalar_types::{JSON_GROUP_REPRESENTATIVE_ID, ValueLogicalType};
 use novarocks_sql_testkit::sql_source;
-use novarocks_type_contract::{JSON_GROUP_REPRESENTATIVE_ID, ValueLogicalType};
 
 #[test]
 fn json_grouping_freezes_identity_keys_and_publishes_original_value_types() {

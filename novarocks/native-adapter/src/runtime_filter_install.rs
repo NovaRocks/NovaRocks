@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::runtime_filter::{
     ConsumerActivation, RuntimeFilterBindingId, RuntimeFilterChannelId,
@@ -36,7 +37,6 @@ use novarocks_proto_codec::lifecycle::QueryExecutionId;
 #[cfg(any(test, novarocks_dev_controls))]
 use novarocks_proto_codec::lifecycle::RuntimeFilterContribution;
 use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_types::{UniqueId, WorkerProcessId};
 
 use novarocks_worker::runtime_filter::domain::{
     BackendChannelInstall, BackendChannelLifecycle, BackendConsumerInstall, BackendCoverage,
@@ -82,7 +82,7 @@ use crate::type_decode::{
     TypeDecodeError, TypeDecodeResources, TypeTableDecoder, clone_type, decode_type_owner,
     resolve_type,
 };
-use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 use std::alloc::Layout;
 
 type RpcResult<T> = Result<T, TypeDecodeError>;
@@ -95,12 +95,12 @@ fn with_fixture_resources<T>(
     operation: impl FnOnce(&mut TypeDecodeResources<'_>) -> RpcResult<T>,
 ) -> RpcResult<T> {
     struct Control;
-    impl novarocks_type_contract::PureCompileControl for Control {
+    impl novarocks_scalar_types::PureCompileControl for Control {
         fn checkpoint(
             &self,
-            _: novarocks_type_contract::CompilePhase,
+            _: novarocks_scalar_types::CompilePhase,
             _: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             Ok(())
         }
     }
@@ -391,7 +391,7 @@ fn decode_contract(
     use novarocks_plan_codec::execution_type_table::{
         ExecutionTypeRoot, ExecutionTypeTableBuilder, ExecutionTypeTableLimits,
     };
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     with_fixture_resources(|resources| {
         let complete = novarocks_functions::FunctionValueType::new(expression_type.clone(), true);
         let roots = [ExecutionTypeRoot {
@@ -2091,12 +2091,12 @@ mod tests {
         decode_contract, decode_route_peer, decode_runtime_filter_contribution,
         validate_participant_install,
     };
+    use novarocks_execution_types::QueryId;
     use novarocks_proto::{filter, novarocks as proto_novarocks, plan};
     use novarocks_proto_codec::{
         FieldPath, ProtocolErrorKind,
         lifecycle::{AttemptId, QueryExecutionId, RuntimeFilterContribution},
     };
-    use novarocks_types::QueryId;
     use novarocks_worker::{
         RuntimeFilterContractError, RuntimeFilterContractErrorCode,
         runtime_filter::{
@@ -2289,17 +2289,18 @@ mod tests {
     #[test]
     fn remote_peer_retains_the_frozen_process_even_when_endpoint_is_reused() {
         use novarocks_worker::runtime_filter::domain::BackendRoutePeer;
-        let original = novarocks_types::WorkerProcessId::new_v7();
-        let replacement = novarocks_types::WorkerProcessId::new_v7();
-        let peer = |process: novarocks_types::WorkerProcessId| filter::RuntimeFilterRoutePeer {
-            peer: Some(filter::runtime_filter_route_peer::Peer::Remote(
-                filter::RuntimeFilterRemotePeer {
-                    participant_id: 4,
-                    endpoint: "127.0.0.1:19040".to_owned(),
-                    worker_process_id: process.to_bytes().to_vec(),
-                },
-            )),
-        };
+        let original = novarocks_cluster_types::testkit::worker_process_id();
+        let replacement = novarocks_cluster_types::testkit::worker_process_id();
+        let peer =
+            |process: novarocks_cluster_types::WorkerProcessId| filter::RuntimeFilterRoutePeer {
+                peer: Some(filter::runtime_filter_route_peer::Peer::Remote(
+                    filter::RuntimeFilterRemotePeer {
+                        participant_id: 4,
+                        endpoint: "127.0.0.1:19040".to_owned(),
+                        worker_process_id: process.to_bytes().to_vec(),
+                    },
+                )),
+            };
         let first = decode_route_peer(Some(&peer(original)), FieldPath::root("peer")).unwrap();
         let next = decode_route_peer(Some(&peer(replacement)), FieldPath::root("peer")).unwrap();
         assert_ne!(first, next);
@@ -2314,7 +2315,7 @@ mod tests {
 
     #[test]
     fn remote_peer_refuses_missing_wrong_width_nil_and_non_v7_process() {
-        let mut non_v7 = novarocks_types::WorkerProcessId::new_v7().to_bytes();
+        let mut non_v7 = novarocks_cluster_types::testkit::worker_process_id().to_bytes();
         non_v7[6] = (non_v7[6] & 0x0f) | 0x40;
         for bytes in [
             Vec::new(),
@@ -2361,9 +2362,10 @@ mod tests {
                             filter::RuntimeFilterRemotePeer {
                                 participant_id: 4,
                                 endpoint: "127.0.0.1:19040".to_string(),
-                                worker_process_id: novarocks_types::WorkerProcessId::new_v7()
-                                    .to_bytes()
-                                    .to_vec(),
+                                worker_process_id:
+                                    novarocks_cluster_types::testkit::worker_process_id()
+                                        .to_bytes()
+                                        .to_vec(),
                             },
                         )),
                     }),
@@ -2440,10 +2442,10 @@ mod typed_domain_creation_tests {
     use novarocks_plan_codec::execution_type_table::{
         ExecutionTypeRoot, ExecutionTypeTableBuilder, ExecutionTypeTableLimits,
     };
-    use novarocks_spi::connector::ConnectorStopOwner;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
     };
+    use novarocks_spi::connector::ConnectorStopOwner;
     use std::sync::Arc;
 
     struct SourceControl;
@@ -2518,10 +2520,10 @@ mod typed_domain_creation_tests {
         let own = 2 * crate::type_construction::TypeScope::reservation_allocation_layout()
             .unwrap()
             .size()
-            + novarocks_type_contract::ValueTypeRef::storage_allocation_layout()
+            + novarocks_scalar_types::ValueTypeRef::storage_allocation_layout()
                 .unwrap()
                 .size()
-            + novarocks_type_contract::ValueLayout::storage_allocation_layout()
+            + novarocks_scalar_types::ValueLayout::storage_allocation_layout()
                 .unwrap()
                 .size();
         assert_eq!(tracker.current(), i64::try_from(own).unwrap());
@@ -2654,7 +2656,7 @@ mod typed_domain_creation_tests {
         let own = crate::type_construction::TypeScope::reservation_allocation_layout()
             .unwrap()
             .size()
-            + novarocks_type_contract::ValueTypeRef::storage_allocation_layout()
+            + novarocks_scalar_types::ValueTypeRef::storage_allocation_layout()
                 .unwrap()
                 .size();
         assert_eq!(tracker.current(), i64::try_from(own).unwrap());

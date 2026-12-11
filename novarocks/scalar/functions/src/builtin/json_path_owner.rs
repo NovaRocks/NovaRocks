@@ -23,7 +23,7 @@ use crate::{
     FunctionIntrinsicRowError, FunctionKind, FunctionVisibility, FunctionVolatility,
     PureFunctionMetadataOwner, PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, FunctionEffectDeclaration, FunctionInstanceState,
     FunctionNullBehavior, ObservableEffects, PureCompileControl,
 };
@@ -45,8 +45,8 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
         instance_state: FunctionInstanceState::None,
         observable_effects: ObservableEffects::NONE,
         environment_dependencies: Box::new([
-            novarocks_type_contract::SemanticParameterKey::StatementStartUtc,
-            novarocks_type_contract::SemanticParameterKey::TimeZone,
+            novarocks_scalar_types::SemanticParameterKey::StatementStartUtc,
+            novarocks_scalar_types::SemanticParameterKey::TimeZone,
         ]),
     }
 }
@@ -137,15 +137,15 @@ impl PureFunctionMetadataOwner for JsonPathOwner {
     fn admit_frozen_environment_observed(
         &self,
         _selected: &FunctionBindingSelection,
-        environment: &[novarocks_type_contract::SemanticParameterRef],
-        parameters: &novarocks_type_contract::SemanticParameters,
+        environment: &[novarocks_scalar_types::SemanticParameterRef],
+        parameters: &novarocks_scalar_types::SemanticParameters,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
-        use novarocks_type_contract::SemanticParameterRef;
+        use novarocks_scalar_types::SemanticParameterRef;
         for &reference in environment {
             control
                 .checkpoint(
-                    novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                    novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                     1,
                 )
                 .map_err(FunctionBindingError::Control)?;

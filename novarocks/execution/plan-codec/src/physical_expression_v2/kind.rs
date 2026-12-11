@@ -25,7 +25,7 @@ use novarocks_physical_plan::{
     ExprId, WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
 };
 use novarocks_proto::{physical_control_v2, physical_package_v2 as wire};
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 
 pub(super) fn encode_kind(
     node: &ExprNode,

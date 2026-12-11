@@ -18,7 +18,7 @@
 use crate::authorization::part3_support::*;
 use crate::support::*;
 use novarocks_coordination_types::logical_port::{AbortIssueSettlement, AbortWorkerClosure};
-use novarocks_execution_contract::{AbortParticipation, OperationKind, OperationOutcome};
+use novarocks_execution_types::{AbortParticipation, OperationKind, OperationOutcome};
 use novarocks_logical_execution::facts::{
     AbortParticipationIssueState, CleanupPath, ParticipationClosureState,
 };
@@ -46,7 +46,7 @@ fn abort_result(
         settlement,
     });
 }
-fn contacted_two() -> (Fixture, Vec<novarocks_execution_contract::ParticipationRef>) {
+fn contacted_two() -> (Fixture, Vec<novarocks_execution_types::ParticipationRef>) {
     let (mut f, participants) = with_roster(2);
     for (i, p) in participants.iter().copied().enumerate() {
         grant(&mut f, p, i as u8 + 1, Duration::from_secs(1));

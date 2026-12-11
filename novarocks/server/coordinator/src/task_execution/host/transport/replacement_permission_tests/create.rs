@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_execution_contract::{TaskIdentity, TaskOperationId};
+use novarocks_execution_types::{TaskIdentity, TaskOperationId};
 use novarocks_query::execution_error::ExecutionFailureInput;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,7 +64,7 @@ async fn rejected_create(case: CreateCase) {
     let probe = Arc::new(ProcessProbe {
         original: participation,
         endpoint: endpoint.clone(),
-        replacement: WorkerProcessId::new_v7(),
+        replacement: novarocks_cluster_types::testkit::worker_process_id(),
         replaced: AtomicBool::new(false),
         reads: AtomicU64::new(0),
     });

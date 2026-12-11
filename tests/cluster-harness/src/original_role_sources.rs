@@ -19,7 +19,7 @@
 use super::{CrossProcessCluster, TOPOLOGY_IO_TIMEOUT_CAP, query_coordinator_worker_topology};
 use super::{WorkerTopologyRow, process_resources};
 use anyhow::{Context, Result, ensure};
-use novarocks_types::WorkerProcessId;
+use novarocks_cluster_types::WorkerProcessId;
 use std::time::Instant;
 
 impl CrossProcessCluster {
@@ -71,7 +71,7 @@ impl CrossProcessCluster {
     pub fn original_worker_process_ids(
         &self,
         original_deadline: Instant,
-    ) -> Result<[novarocks_types::WorkerProcessId; 3]> {
+    ) -> Result<[novarocks_cluster_types::WorkerProcessId; 3]> {
         ensure!(
             self.be_processes.len() == 3
                 && self.be_launch_identities.len() == 3

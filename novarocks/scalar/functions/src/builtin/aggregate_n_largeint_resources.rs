@@ -143,7 +143,7 @@ fn bytes<T>(count: usize) -> Result<usize, KernelFailure> {
         .map_err(|_| KernelFailure::ResourceExhausted)
 }
 fn arc_bytes<T>() -> Result<usize, KernelFailure> {
-    novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<T>())
+    novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<T>())
         .map(|layout| layout.size())
         .map_err(|_| KernelFailure::ResourceExhausted)
 }

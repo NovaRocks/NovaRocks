@@ -21,7 +21,7 @@ use crate::{
     specialize_scalar,
 };
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
     ExpressionUseId, SemanticParameters, ValueLogicalType,
 };
@@ -34,7 +34,7 @@ fn owner(name: &str) -> MapElementAtOwner {
     let (declaration, resolver) = super::super::catalogue::scalar_definition_parts(
         name,
         &signatures,
-        novarocks_type_contract::FunctionKind::Scalar,
+        novarocks_scalar_types::FunctionKind::Scalar,
     )
     .unwrap();
     MapElementAtOwner::new(name, declaration, resolver).unwrap()
@@ -92,7 +92,7 @@ pub(crate) fn prepared_for_test(
 pub(crate) fn prepared_with_control(
     name: &str,
     sources: &[FunctionValueType],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Arc<dyn PreparedScalarKernel>, FunctionSpecializationFailure> {
     if !operation(name) {
         return Err(FunctionSpecializationFailure::Binding(
@@ -189,7 +189,7 @@ fn map_lookup_null_result_profile_preserves_its_exact_type_for_both_source_nulla
 }
 
 pub(crate) fn uninhabited_map(value: &FunctionValueType, sorted: bool) -> FunctionValueType {
-    use novarocks_type_contract::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let key = FunctionValueType::new(DataType::Null, false);
     let fields = vec![
@@ -355,7 +355,7 @@ fn uninhabited_key_profile_cannot_validate_forged_probe_value_or_inhabited_key()
     let mut revised = wrong_probe.argument_types.to_vec();
     revised[1] = FunctionArgumentType::Value(FunctionValueType::new(DataType::Int64, false));
     wrong_probe.argument_types =
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(revised.into_boxed_slice());
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(revised.into_boxed_slice());
     let mut wrong_value = selected.clone();
     wrong_value.result_type =
         FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8, true));

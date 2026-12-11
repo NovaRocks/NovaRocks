@@ -313,7 +313,7 @@ fn convert_page(
                 >(
                     output_schema,
                     &columns,
-                    novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                    novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                     |_| Ok(()),
                     |_, _| Ok(()),
                 )
@@ -329,7 +329,7 @@ fn convert_page(
     let has_source = !custody.source_holds.is_empty() && !chunk.columns().is_empty();
     if has_source {
         if let Some(owner) = owner {
-            let layout = novarocks_type_contract::owned_resources::layout::arc_layout(
+            let layout = novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<Vec<novarocks_spi::connector::SharedSourceHold>>(),
             )
             .map_err(ConstructionFailure::from)?;

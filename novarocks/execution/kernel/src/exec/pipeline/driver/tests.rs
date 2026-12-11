@@ -67,10 +67,11 @@ fn retained_driver_outputs_follow_the_task_scope_until_final_release() {
     use arrow::array::Int32Array;
     use arrow::buffer::{Buffer, ScalarBuffer};
     use arrow::datatypes::DataType;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_local_program::SlotId;
     use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
     use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-    use novarocks_type_contract::FunctionValueType;
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, SlotId};
+    use novarocks_scalar_types::FunctionValueType;
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::ptr::NonNull;
 
@@ -472,10 +473,10 @@ fn driver_conversion_ends_before_backpressure_and_only_output_keeps_source_custo
     use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
     use arrow::array::{ArrayRef, DictionaryArray, Int32Array, StringArray, StringViewArray};
     use arrow::datatypes::{DataType, Field, Int32Type};
-    use novarocks_type_contract::{
+    use novarocks_local_program::SlotId;
+    use novarocks_scalar_types::{
         FunctionValueType, ValueTypeStorageHold, ValueTypeStorageLifetime,
     };
-    use novarocks_types::SlotId;
 
     struct SourceHold;
     impl ValueTypeStorageHold for SourceHold {}
@@ -597,9 +598,9 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
     use novarocks_iceberg::typed_read::reader_test_fixture::{
         FIRST_VALUE, SECOND_VALUE, open_view_scan,
     };
+    use novarocks_local_program::SlotId;
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
     use novarocks_spi::connector::read_stack::ConnectorTurnControl;
-    use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
-    use novarocks_types::SlotId;
 
     use crate::connector::SourcePageConverter;
     use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};

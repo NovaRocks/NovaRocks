@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_contract::ParticipationState;
+use novarocks_execution_types::ParticipationState;
 
 /// An event in the coordinator's view of a remote query context.
 ///

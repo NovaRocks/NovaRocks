@@ -52,12 +52,11 @@ use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding, api::ExecutionOutputObligation,
     cancellation::QueryCancellationView, coordination::LogicalExecutionSupervisor,
 };
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_spi::connector::{
     ConnectorInstanceId, ConnectorTableHandle, StatisticsArtifactIdentity,
     StatisticsRequiredAggregation, StatisticsScanColumn,
 };
-use novarocks_type_contract::FunctionValueType;
-use novarocks_types::WorkerProcessId;
 use novarocks_workload_control::{
     ResultCapacityConfig, ResultCapacityHandle, WorkloadControl, joint_admission as joint,
 };
@@ -306,17 +305,17 @@ impl StatisticsRecipeCase {
     }
 }
 
-fn original_failure() -> novarocks_execution_contract::TaskFailure {
-    novarocks_execution_contract::TaskFailure::new_in_phase(
-        novarocks_execution_contract::failure::FailureFact::new(
-            novarocks_execution_contract::failure::FailureClass::Data,
-            novarocks_execution_contract::failure::FailureReason::new(
+fn original_failure() -> novarocks_execution_types::TaskFailure {
+    novarocks_execution_types::TaskFailure::new_in_phase(
+        novarocks_execution_types::failure::FailureFact::new(
+            novarocks_execution_types::failure::FailureClass::Data,
+            novarocks_execution_types::failure::FailureReason::new(
                 std::num::NonZeroU16::new(u16::MAX).unwrap(),
                 std::num::NonZeroU16::MIN,
             ),
         ),
-        novarocks_execution_contract::SafeDetail::new("original statistics Task failure").unwrap(),
-        novarocks_execution_contract::TaskFailurePhase::Execution,
+        novarocks_execution_types::SafeDetail::new("original statistics Task failure").unwrap(),
+        novarocks_execution_types::TaskFailurePhase::Execution,
     )
 }
 
@@ -424,7 +423,7 @@ impl ActualStatisticsRun {
         let peer = self.peer.as_ref().unwrap();
         let end = if case == StatisticsRecipeCase::MissingArtifact {
             peer.enable_single_root_lifecycle(root_task, kind);
-            novarocks_execution_contract::root_result::RootResultEnd {
+            novarocks_execution_types::root_result::RootResultEnd {
                 sequence: NonZeroU64::MIN,
                 output_rows: 0,
             }
@@ -436,7 +435,7 @@ impl ActualStatisticsRun {
                 1,
             )
             .unwrap();
-            novarocks_execution_contract::root_result::RootResultEnd {
+            novarocks_execution_types::root_result::RootResultEnd {
                 sequence: NonZeroU64::new(2).unwrap(),
                 output_rows: 1,
             }
@@ -522,7 +521,7 @@ impl ActualStatisticsRun {
         let expected_failure = case.is_task_failure().then(|| {
             let selected = novarocks_coordination_types::SelectedTaskTermination::new(
                 root_task,
-                novarocks_execution_contract::TerminationDetail::Failed(original_failure()),
+                novarocks_execution_types::TerminationDetail::Failed(original_failure()),
             );
             novarocks_query::execution_error::ExecutionFailureInput::from_selected_task(&selected)
                 .unwrap()
@@ -956,7 +955,8 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
     let mut cpu_owner = InternalResultCpuOwner::try_new_for_test().unwrap();
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let peer = Loopback::start().await;
-    let descriptor = peer.bounded_root_descriptor(WorkerProcessId::new_v7());
+    let descriptor =
+        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let mut result = ResultCapacityConfig::V1;
     result.positions[2] = 1;

@@ -17,7 +17,7 @@
 
 use super::*;
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{ValueKind, ValueLayout, ValueLogicalType, ValueTypeStorageHold};
+use novarocks_scalar_types::{ValueKind, ValueLayout, ValueLogicalType, ValueTypeStorageHold};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Control;

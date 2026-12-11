@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 
 use novarocks_connector_contract::CatalogHandle;
 use novarocks_physical_plan::FragmentPackage;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 
 /// Placement uses only the bindings present in this checked package.
 /// A layout-key sender may consume a writer catalog with no writer node.

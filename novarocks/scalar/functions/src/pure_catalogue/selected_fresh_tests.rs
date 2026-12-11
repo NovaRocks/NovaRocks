@@ -18,7 +18,7 @@
 use super::*;
 use arrow_array::{Array, Int32Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, EvaluationDemand, EvaluationRegionId,
     ExpressionEffectContext, ExpressionUseId, FunctionKind, FunctionValueType, SemanticParameters,
 };
@@ -271,7 +271,7 @@ impl Fixture {
             },
             environment: &[],
             parameters: &self.parameters,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             proof_scope: CallProofScope::Region(self.context().region),
         }
     }
@@ -334,7 +334,7 @@ fn ordinary_selected_fresh_uses_the_actual_abs_attachment_once_without_a_catalog
     );
     assert_eq!(
         prepared.call_contract().effects().own_row_error,
-        novarocks_type_contract::FunctionIntrinsicRowError::MayRaise
+        novarocks_scalar_types::FunctionIntrinsicRowError::MayRaise
     );
     assert!(prepared.call_contract().effects().environment.is_empty());
 
@@ -478,8 +478,8 @@ fn ordinary_selected_fresh_checks_identity_options_complete_source_and_domain_be
                 fixture.selected.clone(),
                 PureCallPreparation::Table {
                     arguments: ScopedRelationalEffects::pure_value(
-                        novarocks_type_contract::RelationEffectContext::call(
-                            novarocks_type_contract::RelationCallId::new(700)
+                        novarocks_scalar_types::RelationEffectContext::call(
+                            novarocks_scalar_types::RelationCallId::new(700)
                         )
                     )
                 },
@@ -621,8 +621,8 @@ fn selected_fresh_original_controls_cover_success_and_pre_failure_prefixes() {
                 fixture.selected.clone(),
                 PureCallPreparation::Table {
                     arguments: ScopedRelationalEffects::pure_value(
-                        novarocks_type_contract::RelationEffectContext::call(
-                            novarocks_type_contract::RelationCallId::new(700),
+                        novarocks_scalar_types::RelationEffectContext::call(
+                            novarocks_scalar_types::RelationCallId::new(700),
                         ),
                     ),
                 },
@@ -735,8 +735,8 @@ fn selected_fresh_wrong_abi_and_unknown_identity_keep_real_semantic_failure_with
             } else {
                 PureCallPreparation::Table {
                     arguments: ScopedRelationalEffects::pure_value(
-                        novarocks_type_contract::RelationEffectContext::call(
-                            novarocks_type_contract::RelationCallId::new(700),
+                        novarocks_scalar_types::RelationEffectContext::call(
+                            novarocks_scalar_types::RelationCallId::new(700),
                         ),
                     ),
                 }
@@ -763,7 +763,7 @@ fn selected_fresh_wrong_abi_and_unknown_identity_keep_real_semantic_failure_with
         }
         let trace = baseline.trace.lock().unwrap().clone();
         let source = CompileControlError::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         );
         let control = Control {
             trace: Mutex::default(),

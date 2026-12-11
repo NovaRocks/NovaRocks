@@ -31,8 +31,8 @@ use novarocks_connector_contract::{
     FrozenConnectorScan, ScanColumnId, StaticScanAssignment, StaticScanDynamicFilter, TupleDomain,
     connector_type_for_value_type,
 };
+use novarocks_scalar_types::{CompileControlError, FunctionValueType};
 use novarocks_spi::connector::read_stack::{ConnectorTableHandle as _, SchemaTableName};
-use novarocks_type_contract::{CompileControlError, FunctionValueType};
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 
 use super::super::program_fields::test_ingress::source_field as fixture_source_field;
@@ -58,7 +58,7 @@ struct Fixture {
     columns: Vec<IcebergColumnHandle>,
     fields: Vec<FieldRef>,
     source: ConnectorReadStaticFacts<ScanColumnId>,
-    domains: BTreeMap<usize, novarocks_type_contract::ValueLogicalType>,
+    domains: BTreeMap<usize, novarocks_scalar_types::ValueLogicalType>,
     published_source: Option<novarocks_connector_contract::ConnectorSourceSchemaFacts>,
     published_bindings: Option<Vec<FunctionValueType>>,
     metadata: Option<ConnectorReadMetadataKind>,
@@ -127,7 +127,7 @@ impl Fixture {
         novarocks_connector_contract::ConnectorSourceSchemaFacts,
     ) {
         use novarocks_connector_contract::*;
-        use novarocks_type_contract::{ValueLayout, ValueLogicalType, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{ValueLayout, ValueLogicalType, ValueTypeStorageLifetime};
         let storage = ValueTypeStorageLifetime::pure();
         let mut facts = Vec::new();
         let source_fields = self
@@ -147,7 +147,7 @@ impl Fixture {
         // occurs before handing off its source iteration work provenance.
         let mut root_attributes = HashMap::with_capacity(1);
         root_attributes.insert("fixture.root".to_owned(), "preserved".to_owned());
-        let root_invoice = novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<
+        let root_invoice = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
             String,
             String,
         >(1)
@@ -350,7 +350,7 @@ impl Fixture {
             self.metadata.clone(),
             execution,
             source_schema,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         FrozenConnectorRead::try_new(scan, public).unwrap()
@@ -689,11 +689,9 @@ fn table_changes_recipe_preserves_roles_projection_and_window_identity() {
         fixture.published_bindings.as_ref().unwrap()[2]
             .value_type()
             .temporal(),
-        Some(
-            novarocks_type_contract::TemporalType::TimestampWithTimeZone(
-                novarocks_type_contract::TemporalPrecision::new(3).unwrap(),
-            )
-        )
+        Some(novarocks_scalar_types::TemporalType::TimestampWithTimeZone(
+            novarocks_scalar_types::TemporalPrecision::new(3).unwrap(),
+        ))
     );
     assert_unchanged(&fixture.build());
 
@@ -966,7 +964,7 @@ fn complete_public_field_name_null_carrier_field_id_and_nominal_mutations_refuse
     wrong = fixture.clone();
     wrong
         .domains
-        .insert(0, novarocks_type_contract::ValueLogicalType::Json);
+        .insert(0, novarocks_scalar_types::ValueLogicalType::Json);
     wrong.fields[0] = Arc::new(
         wrong.fields[0]
             .as_ref()
@@ -1282,7 +1280,7 @@ fn fixture_creation<T>(
     let mut request = |_: std::alloc::Layout| Ok(());
     let mut work = |_: usize| Ok(());
     let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut work,
     );
@@ -1488,7 +1486,7 @@ fn published_schema_carries_ids_defaults_and_nested_domains_and_passes_the_pure_
         schema_out
             .logical_types()
             .iter()
-            .all(|logical| *logical == novarocks_type_contract::ValueLogicalType::Physical)
+            .all(|logical| *logical == novarocks_scalar_types::ValueLogicalType::Physical)
     );
 
     // The catalog projection the plan's engine types come from agrees with
@@ -1507,7 +1505,7 @@ fn published_schema_carries_ids_defaults_and_nested_domains_and_passes_the_pure_
     for (ordinal, name) in [(0, "id"), (1, "point"), (3, "tags"), (4, "attrs")] {
         let catalog = projected.schema().field_with_name(name).unwrap();
         assert!(
-            novarocks_type_contract::arrow_data_types_exact(
+            novarocks_scalar_types::arrow_data_types_exact(
                 fields[ordinal].data_type(),
                 catalog.data_type()
             ),
@@ -1580,7 +1578,7 @@ fn frozen_provider_nominal_properties_distinguish_supported_and_retired_read_dom
     use crate::iceberg::spec::{
         FormatVersion, ListType, MapType, SortOrder, StructType, TableMetadataBuilder,
     };
-    use novarocks_type_contract::{ValueKind, ValueLogicalType};
+    use novarocks_scalar_types::{ValueKind, ValueLogicalType};
     let schema = Schema::builder()
         .with_fields(vec![
             Arc::new(NestedField::optional(
@@ -1842,7 +1840,7 @@ fn recursive_nominal_table_window_and_projected_struct_field_keep_exact_frozen_d
     let bindings = public.execution_schema().unwrap();
     assert_eq!(
         bindings.binding(1).unwrap().logical_type(),
-        novarocks_type_contract::ValueLogicalType::Hll
+        novarocks_scalar_types::ValueLogicalType::Hll
     );
     assert_eq!(
         bindings
@@ -1854,7 +1852,7 @@ fn recursive_nominal_table_window_and_projected_struct_field_keep_exact_frozen_d
             .unwrap()
             .value_type()
             .kind(),
-        &novarocks_type_contract::ValueKind::Binary
+        &novarocks_scalar_types::ValueKind::Binary
     );
     let fixture = Fixture {
         source: source_for(&relation),
@@ -1919,11 +1917,11 @@ fn recursive_nominal_table_window_and_projected_struct_field_keep_exact_frozen_d
             .unwrap()
             .value_type()
             .kind(),
-        &novarocks_type_contract::ValueKind::Binary
+        &novarocks_scalar_types::ValueKind::Binary
     );
     assert_eq!(
         bindings[1].logical_type(),
-        novarocks_type_contract::ValueLogicalType::Hll
+        novarocks_scalar_types::ValueLogicalType::Hll
     );
     assert_unchanged(&fixture.build());
 }

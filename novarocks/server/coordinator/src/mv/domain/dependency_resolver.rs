@@ -16,11 +16,11 @@
 // under the License.
 
 use crate::mv::domain::analysis::ResolvedTableRef;
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_mv::dependency::{
     MvDependencyObjectRef, MvDependencyObjectType, MvDependencyStorageEngine,
 };
 use novarocks_mv::persistence::dependency::CreateMvDependencyRequest;
-use novarocks_types::naming::TableIdentity;
 
 #[derive(Debug)]
 pub(crate) struct ResolvedCreateMvDependencies {

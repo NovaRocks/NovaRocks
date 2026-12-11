@@ -17,13 +17,13 @@
 use std::{fmt, sync::Arc};
 
 use arrow::datatypes::{DataType, Field};
-use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, CharacterType, CompileCheckpoints, CompileControlError, CompilePhase,
     ExecutionValueTypeError, FunctionValueType, MAX_VALUE_TYPE_DEPTH, PureCompileControl,
     ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeError, ValueTypeRef,
     ValueTypeStorageLifetime,
 };
+use novarocks_sql_parser::{Span, ast};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeDeclarationProblem {
@@ -94,8 +94,8 @@ pub fn resolve_trino_type(
     work.finish_result(result, control_error)
 }
 
-impl From<novarocks_type_contract::ExecutionValueTypeError> for TypeDeclarationError {
-    fn from(error: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ExecutionValueTypeError> for TypeDeclarationError {
+    fn from(error: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         let span = novarocks_sql_parser::SYNTHETIC;
         match error {
             ExecutionValueTypeError::Depth => {
@@ -306,7 +306,7 @@ fn resolve_leaf(
         "boolean" => scalar(Boolean),
         "date" => scalar(Date32),
         "time" | "timestamp" if arguments.is_empty() => {
-            use novarocks_type_contract::{TemporalPrecision, TemporalType};
+            use novarocks_scalar_types::{TemporalPrecision, TemporalType};
             let temporal = if name == "time" {
                 TemporalType::Time(TemporalPrecision::DEFAULT)
             } else {

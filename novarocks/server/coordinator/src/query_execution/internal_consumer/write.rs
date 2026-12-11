@@ -37,7 +37,7 @@ use crate::task_execution::{
     protocol_facts::{AttemptProtocolFactsReceiver, WriteProtocolTracker},
 };
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect, RecoveryMode};
-use novarocks_execution_contract::{TaskIdentity, root_result::RootResultEnd};
+use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 use novarocks_query::{
     api::{
         ComputationReadyToken, InternalComputationConsumer, InternalConsumerActivation,
@@ -59,7 +59,7 @@ pub(crate) struct WriteComputationSeed {
     contract: RootWriteDecodeContract,
     decode: WriteComputationDecode,
     production_execution: Option<(
-        novarocks_types::QueryExecutionId,
+        novarocks_execution_types::QueryExecutionId,
         novarocks_query::api::PlanSeal,
     )>,
 }
@@ -113,7 +113,7 @@ fn domain_error_with_source<E>(source: E) -> QueryExecutionError
 where
     E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
 {
-    use novarocks_execution_contract::SafeDetail;
+    use novarocks_execution_types::SafeDetail;
     use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
     QueryExecutionError::from_execution(ExecutionFailureInput::new(
         source.failure_fact(),

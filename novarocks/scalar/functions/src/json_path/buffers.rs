@@ -93,9 +93,9 @@ pub fn prepare_path_input<'a, W: JsonWork>(
         JsonPathInputFormat::SqlValue => {
             let scalar = crate::builtin::json_sql::read_scalar(array, &input.value_type, row)?
                 .ok_or_else(|| internal("SQL/JSON path lost a checked non-NULL input"))?;
-            if let novarocks_type_contract::ValueKind::BoundedCharacter(ty) =
+            if let novarocks_scalar_types::ValueKind::BoundedCharacter(ty) =
                 input.value_type.value_type().kind()
-                && ty.kind() == novarocks_type_contract::CharacterKind::Char
+                && ty.kind() == novarocks_scalar_types::CharacterKind::Char
                 && let json_value::Scalar::String(text) = scalar
             {
                 let mut content = text;

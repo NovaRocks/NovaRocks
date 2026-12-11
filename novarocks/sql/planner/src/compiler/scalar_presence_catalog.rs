@@ -17,13 +17,13 @@
 //! Exact selected SQL binding and immutable execution admission.
 //! Full source/environment refinement and preparation remain separate gates.
 use super::SqlFunctionCatalog;
-use novarocks_constant_contract::ConstantBackingIdentity;
+use novarocks_constant_types::ConstantBackingIdentity;
 use novarocks_functions::{
     FunctionArgument, FunctionArgumentType, FunctionBindingError, FunctionBindingRequest,
     FunctionKind, FunctionSpecializationFailure, HigherOrderBindingCandidate,
     PureEngineFunctionCatalog, ResolvedFunctionBinding,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -178,7 +178,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
     fn scalar_time_dependencies(
         &self,
         binding: &ResolvedFunctionBinding,
-    ) -> &[novarocks_type_contract::SemanticParameterKey] {
+    ) -> &[novarocks_scalar_types::SemanticParameterKey] {
         match &self.installed {
             Some(installed) => installed.metadata().scalar_time_dependencies(binding),
             None => self.original.scalar_time_dependencies(binding),
@@ -216,8 +216,8 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
     fn admit_bound_environment_observed(
         &self,
         binding: &ResolvedFunctionBinding,
-        environment: &[novarocks_type_contract::SemanticParameterRef],
-        parameters: &novarocks_type_contract::SemanticParameters,
+        environment: &[novarocks_scalar_types::SemanticParameterRef],
+        parameters: &novarocks_scalar_types::SemanticParameters,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         let loan = self
@@ -235,7 +235,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         binding: &crate::binding::SqlFunctionBinding,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileCheckpoints, CompilePhase, SemanticParameterProjectionError, SemanticParameters,
         };
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
@@ -287,7 +287,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         _kind: novarocks_functions::FunctionKind,
         _overload: &novarocks_functions::FunctionOverloadId,
         _request: novarocks_functions::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         Arc<novarocks_functions::FunctionBindingSelection>,
         novarocks_functions::FunctionBindingError,
@@ -316,7 +316,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         _function_id: &novarocks_functions::FunctionId,
         _kind: novarocks_functions::FunctionKind,
         _overload: &novarocks_functions::FunctionOverloadId,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::PureOverloadDeclaration<'a>,
         novarocks_functions::FunctionSpecializationFailure,
@@ -338,7 +338,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         _input: novarocks_functions::CallEffectInput<'_>,
         _selected: Arc<novarocks_functions::FunctionBindingSelection>,
         _options: novarocks_functions::PureCallPreparation,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::PureCallSpecialization,
         novarocks_functions::FunctionSpecializationFailure,
@@ -362,7 +362,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         &self,
         name: &str,
         arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionSignature,
         novarocks_functions::FunctionResolutionError,
@@ -384,7 +384,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         &self,
         _name: &str,
         _arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -428,7 +428,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
 
     fn resolve_scalar_operator_binding(
         &self,
-        operator: novarocks_type_contract::OperatorFunction,
+        operator: novarocks_scalar_types::OperatorFunction,
         request: novarocks_functions::FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
@@ -468,7 +468,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         _name: &str,
         _arguments: &[novarocks_functions::FunctionArgument],
         _expected: &novarocks_functions::FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -482,7 +482,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         &self,
         _argument: &novarocks_functions::FunctionArgument,
         _target: &novarocks_functions::FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -496,7 +496,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         &self,
         _argument: &novarocks_functions::FunctionArgument,
         _target: &novarocks_functions::FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -509,7 +509,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
     fn resolve_json_canonical_key_binding(
         &self,
         argument: &novarocks_functions::FunctionArgument,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -522,7 +522,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
     fn resolve_json_canonical_key_view_binding(
         &self,
         argument: &novarocks_functions::FunctionArgument,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -536,7 +536,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         &self,
         _name: &str,
         _arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -550,7 +550,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         &self,
         original: &novarocks_functions::ResolvedFunctionBinding,
         arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -564,7 +564,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         &self,
         _name: &str,
         _arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -584,7 +584,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         &self,
         aggregate: novarocks_functions::aggregate_types::DistinctAggregate,
         request: novarocks_functions::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -599,7 +599,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         _name: &str,
         _logical_argument_count: usize,
         _arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -617,7 +617,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         name: &str,
         logical_argument_count: usize,
         arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -634,7 +634,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         &self,
         name: &str,
         arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedAggregateSignature,
         novarocks_functions::FunctionResolutionError,
@@ -647,7 +647,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         name: &str,
         logical_arg_types: &[arrow::datatypes::DataType],
         update_arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedAggregateSignature,
         novarocks_functions::FunctionResolutionError,
@@ -663,7 +663,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         &self,
         name: &str,
         arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedAggregateSignature,
         novarocks_functions::FunctionResolutionError,

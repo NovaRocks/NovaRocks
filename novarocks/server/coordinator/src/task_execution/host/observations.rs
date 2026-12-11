@@ -46,7 +46,7 @@ use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptRequestToken, LogicalToAttempt, LogicalToAttemptBody,
     MonotonicClock, MonotonicInstant,
 };
-use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{ParticipationRef, TaskIdentity};
 use std::alloc::Layout;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -2373,7 +2373,7 @@ fn observation_charge(event: &ObservationEvent, encoded: usize) -> usize {
             fact: ObservationFact::Status(status),
             ..
         } => match status.termination() {
-            Some(novarocks_execution_contract::TerminationDetail::Failed(failure)) => {
+            Some(novarocks_execution_types::TerminationDetail::Failed(failure)) => {
                 failure.detail().as_str().len()
             }
             _ => 0,
@@ -2382,9 +2382,8 @@ fn observation_charge(event: &ObservationEvent, encoded: usize) -> usize {
             fact: ObservationFact::Quiesce(_),
             ..
         } => {
-            let receipt_layout = novarocks_type_contract::owned_resources::layout::arc_layout(
-                std::alloc::Layout::new::<novarocks_execution_contract::QuiesceParticipationReceipt>(
-                ),
+            let receipt_layout = novarocks_scalar_types::owned_resources::layout::arc_layout(
+                std::alloc::Layout::new::<novarocks_execution_types::QuiesceParticipationReceipt>(),
             );
             receipt_layout.map_or(usize::MAX, |layout| layout.size())
         }

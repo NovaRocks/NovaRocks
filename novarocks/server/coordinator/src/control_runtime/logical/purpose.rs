@@ -21,6 +21,7 @@ use super::{
     geometry::{ATTEMPT_PURPOSES, EXECUTION_PURPOSES},
 };
 use novarocks_coordination_types::AttemptActivationIdentity;
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_logical_execution::{
     effect::{
         BackendEffect as N, ConsumerEffect as C, GovernanceEffect as G, LogicalEffectBody as E,
@@ -29,11 +30,10 @@ use novarocks_logical_execution::{
     input::ObligationKind,
     start::LogicalStart,
 };
-use novarocks_types::QueryExecutionId;
 use std::collections::BTreeMap;
 
 pub(super) struct LogicalPurposes {
-    identity: novarocks_types::QueryId,
+    identity: novarocks_execution_types::QueryId,
     actor: novarocks_coordination_types::LogicalExecutionActorId,
     max_attempts: usize,
     attempts: BTreeMap<QueryExecutionId, usize>,

@@ -70,8 +70,7 @@ fn pressure_alone_keeps_gate_open_and_release_is_published_after_state() {
 
 #[test]
 fn release_observations_keep_original_holder_separate_from_cpu_readiness() {
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
-    use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     let authority = authority();
     let node = Arc::new(NodeMemory::new());
@@ -110,8 +109,8 @@ fn release_observations_keep_original_holder_separate_from_cpu_readiness() {
 
     let participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(23, 1), AttemptId::new(1).unwrap()).unwrap(),
-        CoordinatorProcessId::new_v7(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let original = node.observe_participation(local.id(), participation);
     original.set_state(MemoryActivityState::Waiting);

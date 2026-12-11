@@ -19,7 +19,7 @@ use super::super::*;
 use crate::{ConstantPolicy, ConstantPool, SelectedValues, Selection};
 use arrow_array::ArrayRef;
 use arrow_schema::Field;
-use novarocks_type_contract::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
+use novarocks_scalar_types::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,

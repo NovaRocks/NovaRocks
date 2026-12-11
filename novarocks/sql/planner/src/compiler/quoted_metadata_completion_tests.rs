@@ -21,12 +21,13 @@
 use super::*;
 use crate::analyze_error::AnalyzeErrorKind;
 use crate::catalog::{SqlViewColumn, SqlViewDefinition};
+use crate::column_value_type::ColumnValueType;
 use crate::compiler::{CatalogQualification, SqlCompileControl};
 use crate::planner::table::{SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef};
 use arrow::datatypes::DataType;
+use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_spi::connector::{ConnectorProviderBinding, ConnectorProviderId};
-use novarocks_type_contract::FunctionValueType;
-use novarocks_types::schema::ColumnDef;
 use std::sync::Arc;
 
 fn query(sql: &str) -> ast::Query {

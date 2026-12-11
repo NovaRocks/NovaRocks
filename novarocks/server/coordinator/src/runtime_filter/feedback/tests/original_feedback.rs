@@ -22,7 +22,7 @@ use super::*;
 #[test]
 fn original_feedback_close_releases_initial_wait_and_refuses_reconfiguration() {
     let execution = execution_id();
-    let process = WorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     let state = RuntimeFilterFeedbackState::new(execution, declaration(process)).unwrap();
     assert!(state.is_initial_wait_blocked(ScanNodeKey::new(2, 17), [7]));
     let feedback =
@@ -45,7 +45,7 @@ fn a_cyclic_split_wait_skips_initial_blocking_and_still_accepts_late_feedback() 
     use novarocks_physical_plan::wait_graph::{CycleWitness, WaitNode};
 
     let execution = execution_id();
-    let process = WorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     let admitted = declaration(process);
     let scan = ScanNodeKey::new(2, 17);
     let same_node_in_another_fragment = ScanNodeKey::new(3, 17);

@@ -19,14 +19,13 @@ use super::*;
 use std::num::NonZeroUsize;
 
 use novarocks_connector_contract::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CatalogManagementMode, CatalogManifestCommitment, RuntimeEndpoint,
 };
 use novarocks_rpc_trust::{
     DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
-use novarocks_types::CoordinatorProcessId;
 use prost::Message;
 use tonic::Code;
 
@@ -60,9 +59,9 @@ fn descriptor(process_id: WorkerProcessId) -> WorkerProcessDescriptor {
         RuntimeEndpoint::new("be-control.test", 9101).unwrap(),
         "manifest-fixture",
         "fixture-build",
-        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         4096,
-        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
+        Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap()
 }
@@ -104,8 +103,9 @@ fn manifest_reads_require_the_process_role_from_signed_deployment_auth() {
             .code(),
         Code::Unauthenticated
     );
-    let backend =
-        authenticated_request(Some(RpcProcessIdentity::Worker(WorkerProcessId::new_v7())));
+    let backend = authenticated_request(Some(RpcProcessIdentity::Worker(
+        novarocks_cluster_types::testkit::worker_process_id(),
+    )));
     assert_eq!(
         authenticate_manifest_coordinator(&backend)
             .unwrap_err()
@@ -113,14 +113,14 @@ fn manifest_reads_require_the_process_role_from_signed_deployment_auth() {
         Code::PermissionDenied
     );
     let coordinator = authenticated_request(Some(RpcProcessIdentity::Coordinator(
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
     )));
     assert!(authenticate_manifest_coordinator(&coordinator).is_ok());
 }
 
 #[test]
 fn uninstalled_authority_is_a_lifecycle_failure_and_installed_root_is_exact() {
-    let process = WorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     let manifest = fixture_manifest("lake");
     let raw = fixture_request(process, &manifest);
     let unavailable = WorkerCatalogManifestAuthority::respond(None, raw, 512).unwrap_err();
@@ -146,7 +146,7 @@ fn uninstalled_authority_is_a_lifecycle_failure_and_installed_root_is_exact() {
 
 #[test]
 fn only_exact_process_pages_within_the_control_listener_limit_are_emitted() {
-    let process = WorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     let manifest = fixture_manifest("lake");
     let committed = descriptor(process)
         .with_catalog_manifest(CatalogManifestCommitment::new(
@@ -175,7 +175,10 @@ fn only_exact_process_pages_within_the_control_listener_limit_are_emitted() {
         Code::ResourceExhausted,
     );
 
-    let stale = fixture_request(WorkerProcessId::new_v7(), &manifest);
+    let stale = fixture_request(
+        novarocks_cluster_types::testkit::worker_process_id(),
+        &manifest,
+    );
     assert_eq!(
         WorkerCatalogManifestAuthority::respond(Some(&authority), stale, 1024)
             .unwrap_err()

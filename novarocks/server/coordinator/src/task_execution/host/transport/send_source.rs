@@ -36,6 +36,7 @@ use crate::{
     task_execution::host::{custody::storage_layouts, failure_lifecycle::LifecycleStarts},
 };
 use novarocks_attempt::effect::EffectBody;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor_turn::{ActorRegistration, ActorRuntime, ActorTurnError, EffectTicket},
     causal_input::CausalInputObligation,
@@ -52,7 +53,6 @@ use novarocks_control_runtime_core::{
 use novarocks_coordination_types::MonotonicClock;
 use novarocks_native_adapter::rpc_codec::UnaryEncodingPlan;
 use novarocks_task_codec::TransportBudget;
-use novarocks_types::WorkerProcessId;
 use novarocks_workload_control::{
     WorkError,
     joint_admission::{RpcAsyncActionAuthority, RpcAsyncActionQuote},

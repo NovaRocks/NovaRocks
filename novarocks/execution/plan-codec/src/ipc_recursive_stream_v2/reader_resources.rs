@@ -32,11 +32,11 @@ use crate::{
     physical_type_v2::TypeCodecError,
 };
 use arrow::datatypes::{DataType, Field};
-use novarocks_constant_contract::{
+use novarocks_constant_types::{
     ConstantPolicy, ConstantResourceFacts, RecursiveConstantResourceInput,
     preflight_recursive_pool_resources,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, FunctionValueType};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, FunctionValueType};
 use std::alloc::Layout;
 
 /// All fields are borrowed from the same checked schema/batch/body snapshot.
@@ -358,7 +358,7 @@ pub(crate) fn preflight_profile_core<E: ReaderResourceFailure>(
         utf8_fallback_validation_bytes_upper_bound: u64_extent(payload.utf8_fallback)?,
     };
     let (pool, sealed) = if let Some(a) = admission.as_deref_mut() {
-        let mut capture = |f: &novarocks_constant_contract::ConstantOwnerResourceFacts| {
+        let mut capture = |f: &novarocks_constant_types::ConstantOwnerResourceFacts| {
             a.constant(
                 f.allocation_request_bytes_upper_bound,
                 f.allocation_requests_upper_bound,
@@ -366,7 +366,7 @@ pub(crate) fn preflight_profile_core<E: ReaderResourceFailure>(
             )
         };
         if let Some(policy) = policy {
-            novarocks_constant_contract::preflight_recursive_pool_resources_observed(
+            novarocks_constant_types::preflight_recursive_pool_resources_observed(
                 input.field,
                 value_type,
                 input.nodes.iter().map(|node| node.rows as u64),
@@ -378,7 +378,7 @@ pub(crate) fn preflight_profile_core<E: ReaderResourceFailure>(
             .map(|facts| (facts, policy))
             .map_err(crate::ipc_flat_stream_v2::pool_resources::flatten_constant_failure)?
         } else {
-            novarocks_constant_contract::preflight_recursive_pool_resources_input_derived_observed(
+            novarocks_constant_types::preflight_recursive_pool_resources_input_derived_observed(
                 input.field,
                 value_type,
                 input.nodes.iter().map(|node| node.rows as u64),

@@ -18,7 +18,7 @@
 //! The shared locked collection source owner supplies the original bounds.
 //! Keep existing callers on the same numerical author and error provenance.
 
-pub(crate) use novarocks_type_contract::owned_resources::btree::*;
+pub(crate) use novarocks_scalar_types::owned_resources::btree::*;
 #[cfg(test)]
 use std::alloc::Layout;
 
@@ -114,11 +114,11 @@ mod tests {
 
     #[test]
     fn locked_node_bound_covers_all_private_orders_and_high_alignment() {
-        all_private_orders::<u32, novarocks_constant_contract::ConstantPool>();
+        all_private_orders::<u32, novarocks_constant_types::ConstantPool>();
         all_private_orders::<(usize, usize), ()>();
         all_private_orders::<
-            novarocks_type_contract::SemanticParameterId,
-            novarocks_type_contract::SemanticParameterValue,
+            novarocks_scalar_types::SemanticParameterId,
+            novarocks_scalar_types::SemanticParameterValue,
         >();
         all_private_orders::<WideKey, AlignedZero>();
         all_private_orders::<(), ()>();

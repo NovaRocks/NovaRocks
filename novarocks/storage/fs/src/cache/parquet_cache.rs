@@ -68,7 +68,7 @@ struct TimedArrowReaderMetadata {
 // Add only the immutable retained backing structure along that same recursive
 // field walk. Shared subtrees may be charged repeatedly by this upper estimate.
 fn field_metadata_backing_upper(field: &arrow::datatypes::Field) -> usize {
-    novarocks_type_contract::owned_resources::arrow_metadata::retained_backing_upper_bound(
+    novarocks_scalar_types::owned_resources::arrow_metadata::retained_backing_upper_bound(
         field.metadata().len(),
     )
     .unwrap_or(usize::MAX)
@@ -105,7 +105,7 @@ fn metadata_cache_charge(metadata: &ArrowReaderMetadata) -> usize {
             total.saturating_add(field_metadata_backing_upper(field))
         }))
         .saturating_add(
-            novarocks_type_contract::owned_resources::arrow_metadata::retained_backing_upper_bound(
+            novarocks_scalar_types::owned_resources::arrow_metadata::retained_backing_upper_bound(
                 schema.metadata.len(),
             )
             .unwrap_or(usize::MAX),

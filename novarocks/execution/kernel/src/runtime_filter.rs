@@ -212,12 +212,12 @@ impl RuntimeFilterMembershipSchema {
     ) -> Result<Self, E>
     where
         E: From<FilterMembershipSchemaError>
-            + From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>,
+            + From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>,
     {
         Self::new_value_typed_with_storage_observed(
             value_type,
             null_semantics,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             request,
             work,
         )
@@ -226,13 +226,13 @@ impl RuntimeFilterMembershipSchema {
     pub fn new_value_typed_with_storage_observed<E>(
         value_type: novarocks_functions::FunctionValueType,
         null_semantics: RuntimeFilterNullSemantics,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
         mut request: impl FnMut(std::alloc::Layout) -> Result<(), E>,
         work: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Self, E>
     where
         E: From<FilterMembershipSchemaError>
-            + From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>,
+            + From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>,
     {
         let storage = storage.retaining_observed(
             &value_type
@@ -1668,7 +1668,7 @@ mod typed_channel_identity_tests {
         let uuid = FunctionValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
             true,
-            novarocks_type_contract::ValueLogicalType::Uuid,
+            novarocks_scalar_types::ValueLogicalType::Uuid,
         )
         .unwrap();
         let construct = |value| {
@@ -1690,7 +1690,7 @@ mod typed_channel_identity_tests {
         );
         assert_eq!(
             uuid.value_type().unwrap().logical_type(),
-            novarocks_type_contract::ValueLogicalType::Uuid
+            novarocks_scalar_types::ValueLogicalType::Uuid
         );
         assert_eq!(
             construct(FunctionValueType::new(DataType::FixedSizeBinary(16), true)),
@@ -1818,7 +1818,7 @@ pub(crate) fn assert_real_vector_refusal(
 mod contract_failure_source_tests {
     use super::*;
     use novarocks_failure_types::{FailureClass, FailureEvidence, FailureProjection};
-    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
     #[test]
     fn violation_frame_keeps_original_producer_fact_and_source() {
         let source = LayoutResourceError::Arithmetic;

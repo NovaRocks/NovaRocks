@@ -18,7 +18,7 @@
 use super::*;
 use crate::type_construction::{BackendFactoryScope, TypeScope};
 use novarocks_plan_codec::execution_type_table::decode_execution_type_table_with_factory_in;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ValueLayout, ValueSchemaCreationFactory, ValueSchemaCreationScope,
     ValueSchemaScopeBeginFailure, ValueTypeStorageLifetime,
 };
@@ -115,7 +115,7 @@ fn runtime_filter_canonical_late_owner_keeps_timezone_without_layout_cache_or_ma
     use novarocks_execution::runtime_filter::{
         RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
     };
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     let mut independently_quoted_late = None;
     for unrelated_main_bytes in [0, 4096] {
         let declared = FunctionValueType::new(
@@ -199,7 +199,7 @@ fn runtime_filter_canonical_late_owner_keeps_timezone_without_layout_cache_or_ma
         let cache_holder = ValueLayout::storage_allocation_layout().unwrap();
         assert_ne!(
             cache_holder,
-            novarocks_type_contract::ValueTypeRef::storage_allocation_layout().unwrap(),
+            novarocks_scalar_types::ValueTypeRef::storage_allocation_layout().unwrap(),
             "the actual fixture distinguishes its logical node and layout holder geometries"
         );
         let quotes = factory.quotes.borrow().clone();

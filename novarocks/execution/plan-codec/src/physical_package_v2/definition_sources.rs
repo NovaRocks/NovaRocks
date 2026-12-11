@@ -37,7 +37,7 @@ use crate::physical_table_write_nodes_v2::TableWriteTypeIds;
 use crate::physical_value_v2::ValueSource;
 use novarocks_function_types::json_path::JsonPathSourceFact;
 use novarocks_physical_plan as p;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, PureCompileControl};
 use std::ops::Range;
 
 type Error = TypeViewError;

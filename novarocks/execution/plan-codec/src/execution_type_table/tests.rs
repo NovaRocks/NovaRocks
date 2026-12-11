@@ -17,7 +17,7 @@
 
 use super::*;
 use arrow::datatypes::{DataType, Field, IntervalUnit, TimeUnit, UnionFields, UnionMode};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueField, ValueKind, ValueLogicalType,
     ValueTypeRef, ValueTypeStorageHold, ValueUnionField,
 };

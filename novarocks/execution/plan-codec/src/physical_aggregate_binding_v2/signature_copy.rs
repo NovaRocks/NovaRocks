@@ -27,8 +27,8 @@ use crate::{
 };
 use novarocks_physical_plan::AggregateBinding;
 #[cfg(test)]
-use novarocks_type_contract::AggregateStateFormatId;
-use novarocks_type_contract::{CompileCheckpoints, FunctionKind};
+use novarocks_scalar_types::AggregateStateFormatId;
+use novarocks_scalar_types::{CompileCheckpoints, FunctionKind};
 
 fn header(
     source: &AggregateBinding,

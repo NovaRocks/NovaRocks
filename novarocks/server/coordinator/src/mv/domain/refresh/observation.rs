@@ -18,7 +18,7 @@
 //! Refresh schema observations from retained provider metadata and canonical D/L.
 
 use crate::mv::domain::refresh::schema_contract::MvOccurrenceFieldRebind;
-use novarocks_types::naming::TableIdentity;
+use novarocks_catalog_types::naming::TableIdentity;
 
 pub(crate) fn validate_observed_schema_locator(
     observed: &novarocks_spi::connector::ConnectorTableIdentity,

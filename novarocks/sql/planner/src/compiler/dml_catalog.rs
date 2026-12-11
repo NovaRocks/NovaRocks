@@ -318,7 +318,7 @@ mod tests {
         ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
     };
     use novarocks_functions::ConstantValue;
-    use novarocks_type_contract::{CompilePhase, FunctionValueType, ValueLogicalType};
+    use novarocks_scalar_types::{CompilePhase, FunctionValueType, ValueLogicalType};
     use std::sync::Arc;
 
     fn query(sql: &str) -> novarocks_sql_parser::ast::Query {
@@ -641,7 +641,7 @@ mod tests {
         };
         assert_eq!(
             *cast_mode,
-            Some(novarocks_type_contract::TrinoCastMode::StoreAssignment)
+            Some(novarocks_scalar_types::TrinoCastMode::StoreAssignment)
         );
         assert_eq!(expr.value_type, rows.columns[0].value_type);
         let output = crate::planner::plan_output_columns(&analyzed.logical_plan).unwrap();
@@ -774,7 +774,7 @@ mod tests {
     #[test]
     fn write_assignment_types_null_and_empty_array_after_source_analysis() {
         use arrow::datatypes::{DataType, Field};
-        use novarocks_type_contract::TrinoCastMode;
+        use novarocks_scalar_types::TrinoCastMode;
 
         let list = DataType::List(Arc::new(Field::new("item", DataType::Binary, true)));
         let assignments = write_sites(vec![
@@ -1006,7 +1006,7 @@ mod tests {
 
     fn assert_empty_array_write_assignment(plan: &LogicalPlanNode) {
         use arrow::datatypes::DataType;
-        use novarocks_type_contract::TrinoCastMode;
+        use novarocks_scalar_types::TrinoCastMode;
 
         let fields = crate::planner::plan_output_columns(plan).unwrap();
         let item = fields[0]

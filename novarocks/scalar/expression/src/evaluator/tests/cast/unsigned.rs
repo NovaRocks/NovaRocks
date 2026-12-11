@@ -19,7 +19,7 @@ use super::*;
 use crate::EvaluationInput;
 use crate::testkit::{PassThroughCallHost, numeric_fixtures::compiled_cast};
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 fn input_array(
     program: &CompiledFixture,

@@ -22,10 +22,10 @@ use crate::{
     PhysicalCallSite, PhysicalNode, PipelineDopDomain, ValueId,
 };
 use arrow_schema::{DataType, Field};
-use novarocks_constant_contract::{ConstantPolicy, ConstantPoolId, ConstantReference};
+use novarocks_constant_types::{ConstantPolicy, ConstantPoolId, ConstantReference};
 use novarocks_expression_types::{ExprKind, PhysicalCallRequest, ValueType};
 use novarocks_function_types::FunctionArgument;
-use novarocks_type_contract::{FunctionId, FunctionKind, FunctionOverloadId};
+use novarocks_scalar_types::{FunctionId, FunctionKind, FunctionOverloadId};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -111,7 +111,7 @@ fn value(ty: ValueType) -> FunctionArgument<ConstantReference> {
 
 #[test]
 fn created_request_table_clone_keeps_original_and_new_storage_after_fragment_exit() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueSchemaCreation, ValueTypeStorageHold, ValueTypeStorageLifetime,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -154,7 +154,7 @@ fn created_request_table_clone_keeps_original_and_new_storage_after_fragment_exi
     let trace = trace.into_inner().unwrap();
     assert_eq!(trace.iter().filter(|(exact, _)| *exact).count(), 2);
     assert_eq!(trace.iter().filter(|(exact, _)| !*exact).count(), 1);
-    let expected = novarocks_type_contract::owned_resources::btree::insertion_only::<
+    let expected = novarocks_scalar_types::owned_resources::btree::insertion_only::<
         PhysicalCallSite,
         PhysicalCallRequest,
     >(1)
@@ -171,7 +171,7 @@ fn created_request_table_clone_keeps_original_and_new_storage_after_fragment_exi
 
 #[test]
 fn created_request_table_returns_first_host_before_tree_or_arc_without_tail_control() {
-    use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     struct HostControl(AtomicBool);
     impl PureCompileControl for HostControl {
@@ -355,7 +355,7 @@ fn static_requests_wrong_channel_kind_arity_and_logical_count_refuse_with_ordina
         );
     }
     let lambda = request(vec![FunctionArgument::Lambda {
-        parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::default()),
+        parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::default()),
         result_type: integer(true),
     }]);
     prefixes(
@@ -446,7 +446,7 @@ fn relation_claim(
     ordinal: u32,
     kind: FunctionKind,
 ) -> crate::FrozenPhysicalCall {
-    use novarocks_type_contract::*;
+    use novarocks_scalar_types::*;
     let context = RelationEffectContext::call(RelationCallId::new(ordinal));
     let (argument_control, instance_state) = match kind {
         FunctionKind::Aggregate => (
@@ -530,7 +530,7 @@ fn relation_fragment(id: u32, calls: Vec<(u32, Vec<ValueType>)>) -> Fragment {
                 draft
                     .root(
                         definition,
-                        novarocks_type_contract::EvaluationDemand::Value,
+                        novarocks_scalar_types::EvaluationDemand::Value,
                         crate::RootScope::Port(0),
                     )
                     .unwrap(),
@@ -562,10 +562,10 @@ fn relation_fragment(id: u32, calls: Vec<(u32, Vec<ValueType>)>) -> Fragment {
                     function: crate::BoundTableFunction::from_exact_signature(
                         FunctionId::try_new("fixture/static-request/table").unwrap(),
                         FunctionOverloadId::try_new("fixture/static-request/table-exact").unwrap(),
-                        novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                             types.into_iter().map(FunctionArgumentType::Value).collect(),
                         ),
-                        novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+                        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                             integer(false),
                         ])),
                     ),
@@ -619,7 +619,7 @@ fn aggregate_fragment() -> Fragment {
                     FunctionId::try_new("fixture/static-request/aggregate").unwrap(),
                     FunctionOverloadId::try_new("fixture/static-request/aggregate-exact").unwrap(),
                     FunctionKind::Aggregate,
-                    novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::default()),
+                    novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::default()),
                     integer(false),
                 ),
                 phase: AggregatePhase::Single,
@@ -629,7 +629,7 @@ fn aggregate_fragment() -> Fragment {
                     intermediate_type: integer(false),
                     state_format: AggregateStateFormatId::try_new("fixture/state/v1").unwrap(),
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                 }),
             },
             arguments: Box::default(),
@@ -686,7 +686,7 @@ fn ordered_window_fragment() -> Fragment {
             draft
                 .root(
                     definition,
-                    novarocks_type_contract::EvaluationDemand::Value,
+                    novarocks_scalar_types::EvaluationDemand::Value,
                     crate::RootScope::Port(0),
                 )
                 .unwrap()
@@ -705,7 +705,7 @@ fn ordered_window_fragment() -> Fragment {
         FunctionId::try_new("fixture/window/ordered-aggregate").unwrap(),
         FunctionOverloadId::try_new("fixture/window/one-logical-one-order").unwrap(),
         FunctionKind::Aggregate,
-        novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
             FunctionArgumentType::Value(ty.clone()),
             FunctionArgumentType::Value(ty.clone()),
         ])),

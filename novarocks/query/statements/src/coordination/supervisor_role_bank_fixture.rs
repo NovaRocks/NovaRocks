@@ -204,13 +204,14 @@ fn governance_with_result_positions(
     control.configure_result_capacity(result).unwrap();
     let (admission, driver) = control.configure_responsibility(config).unwrap();
     control.configure_control_storage(storage).unwrap();
-    let bank = RolePollBank::<_, _, _, Arc<OriginalLogicalExit>>::install_with_context_and_source_backing(
-        &mut control,
-        0,
-        factory,
-        source_backing,
-    )
-    .unwrap();
+    let bank =
+        RolePollBank::<_, _, _, Arc<OriginalLogicalExit>>::install_with_context_and_source_backing(
+            &mut control,
+            0,
+            factory,
+            source_backing,
+        )
+        .unwrap();
     control.mark_ready().unwrap();
     let progress = TestProgressOwner::start(driver, control.deadline_expiry_handle());
     TestGovernance {
@@ -409,7 +410,7 @@ where
             0x50,
         ))),
         backend,
-        coordinator_process_id: CoordinatorProcessId::new_v7(),
+        coordinator_process_id: novarocks_cluster_types::testkit::coordinator_process_id(),
         config: supervisor_config(),
         clock: Arc::new(super::super::ProcessMonotonicClock::new()),
         registry: registry.handle(),

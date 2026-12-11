@@ -338,7 +338,7 @@ impl StatisticsPlanCpuInput {
                     StatisticsScanColumn::try_new(
                         0,
                         "k",
-                        novarocks_type_contract::FunctionValueType::new(
+                        novarocks_scalar_types::FunctionValueType::new(
                             arrow::datatypes::DataType::Int64,
                             false,
                         ),
@@ -354,7 +354,7 @@ impl StatisticsPlanCpuInput {
         let cancellation = novarocks_query::cancellation::QueryCancellationSource::new();
         Self {
             execution: QueryExecutionContext::new(
-                novarocks_types::ClusterRole::Coordinator,
+                novarocks_cluster_types::ClusterRole::Coordinator,
                 novarocks_query::api::WorkerTopologySnapshot::empty(1),
                 None,
                 cancellation.view(),
@@ -655,7 +655,7 @@ mod tests {
                     StatisticsScanColumn::try_new(
                         0,
                         "k",
-                        novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                     )
                     .unwrap(),
                     "$test_stat",
@@ -683,7 +683,7 @@ mod tests {
         )
     }
     fn fixed_scan_execution(live: bool) -> QueryExecutionContext {
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             AdmissionEpochCapability, RuntimeEndpoint, WorkerProcessDescriptor,
         };
         use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
@@ -693,21 +693,16 @@ mod tests {
                 vec![LiveWorkerTarget::new(
                     0,
                     WorkerProcessDescriptor::try_new(
-                        novarocks_types::WorkerProcessId::new_v7(),
+                        novarocks_cluster_types::testkit::worker_process_id(),
                         RuntimeEndpoint::new("127.0.0.1", 19010).unwrap(),
                         RuntimeEndpoint::new("control.test.invalid", 19061).unwrap(),
                         "test-deployment",
                         "test-build",
-                        novarocks_execution_contract::membership::NodeVersion::try_new(
-                            "novarocks-test",
-                        )
-                        .unwrap(),
+                        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
                         4096,
                         Some(
-                            novarocks_execution_contract::InstallationNodeId::try_new(
-                                "worker-test",
-                            )
-                            .unwrap(),
+                            novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
+                                .unwrap(),
                         ),
                     )
                     .unwrap(),
@@ -719,7 +714,7 @@ mod tests {
             WorkerTopologySnapshot::empty(1)
         };
         QueryExecutionContext::new(
-            novarocks_types::ClusterRole::Coordinator,
+            novarocks_cluster_types::ClusterRole::Coordinator,
             topology,
             None,
             novarocks_query::cancellation::QueryCancellationSource::new().view(),
@@ -782,7 +777,7 @@ mod tests {
         let stage = root.owner.scope();
         let cancellation = QueryCancellationSource::new();
         let execution = QueryExecutionContext::new(
-            novarocks_types::ClusterRole::Coordinator,
+            novarocks_cluster_types::ClusterRole::Coordinator,
             WorkerTopologySnapshot::empty(1),
             None,
             cancellation.view(),

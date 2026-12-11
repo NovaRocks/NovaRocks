@@ -1275,7 +1275,7 @@ fn validate_field(f: &RenderField, d: &DataType, nested: bool) -> Result<(), Ren
             unit_matches(*unit, u) && timezone.as_deref() == tz.as_deref()
         }
         (N::Temporal(ty), _) => {
-            novarocks_type_contract::TemporalType::try_from(*ty).is_ok_and(|ty| ty.carrier() == *d)
+            novarocks_scalar_types::TemporalType::try_from(*ty).is_ok_and(|ty| ty.carrier() == *d)
         }
         (N::List(child), DataType::List(field) | DataType::LargeList(field)) => {
             if child.nullable != field.is_nullable() {
@@ -1390,11 +1390,11 @@ struct ArrowClientRowEncoder {
 /// a cursor can reuse the result, independently of per-row encoding checks.
 #[derive(Clone)]
 pub struct ValidatedClientInput {
-    types: novarocks_type_contract::ValidatedClientInputTypes,
+    types: novarocks_scalar_types::ValidatedClientInputTypes,
 }
 impl ValidatedClientInput {
     pub fn try_new(
-        types: novarocks_type_contract::ValidatedClientInputTypes,
+        types: novarocks_scalar_types::ValidatedClientInputTypes,
     ) -> Result<Self, RenderError> {
         let FrozenRootOutput::ClientRows(schema) = types.contract().output() else {
             return Err(error(E::SchemaMismatch));
@@ -1418,14 +1418,14 @@ impl ValidatedClientInput {
     pub fn is_for(
         &self,
         contract: &Arc<RootOutputContract>,
-        input: &Arc<dyn novarocks_type_contract::ClientInputTypeBindings>,
+        input: &Arc<dyn novarocks_scalar_types::ClientInputTypeBindings>,
     ) -> bool {
         self.types.is_for(contract, input)
     }
 
     pub fn rebind_shared(
         &self,
-        input: Arc<dyn novarocks_type_contract::ClientInputTypeBindings>,
+        input: Arc<dyn novarocks_scalar_types::ClientInputTypeBindings>,
     ) -> Option<Self> {
         self.types.rebind_shared(input).map(|types| Self { types })
     }

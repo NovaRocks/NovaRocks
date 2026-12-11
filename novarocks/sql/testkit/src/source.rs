@@ -19,6 +19,7 @@
 //! these declarations neither replay runtime data nor claim runtime execution.
 use arrow::datatypes::DataType;
 use arrow::datatypes::{Field, Schema};
+use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_physical_plan::{
     ExactInputVersion, PredicateGuaranteeKind, ProviderColumnReference, ProviderReadReference,
 };
@@ -39,7 +40,6 @@ use novarocks_sql::planning::catalog::{
     ConnectorReadTableFacts, catalog_table, materialize_connector_read_table,
 };
 use novarocks_sql::planning::dml::DmlStatisticsEvidence;
-use novarocks_types::schema::ColumnDef;
 use std::sync::Arc;
 
 use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};

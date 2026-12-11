@@ -44,7 +44,7 @@ use std::{num::NonZeroUsize, sync::Arc};
 pub(crate) fn materialize_compiled_sink(
     program: &std::sync::Arc<novarocks_local_program::LocalProgram>,
     assignment: &TaskSinkAssignment,
-    task_key: novarocks_types::UniqueId,
+    task_key: novarocks_cluster_types::UniqueId,
     transmitter: std::sync::Arc<dyn ExchangeFrameTransmitter>,
     result_sink: Option<Box<dyn OperatorFactory>>,
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
@@ -142,7 +142,7 @@ fn materialize_stream_branch(
     branch: &StaticStreamBranch,
     destinations: &[crate::runtime::endpoint::TaskDestination],
     sender_id: Option<i32>,
-    task_key: novarocks_types::UniqueId,
+    task_key: novarocks_cluster_types::UniqueId,
     transmitter: std::sync::Arc<dyn ExchangeFrameTransmitter>,
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
     send_buffer: Arc<ExchangeSendBuffer>,
@@ -242,7 +242,7 @@ fn materialize_multicast(
     root_layout: &novarocks_local_program::StaticLayout,
     branches: &[StaticStreamBranch],
     assigned: &AssignedStreams<'_>,
-    task_key: novarocks_types::UniqueId,
+    task_key: novarocks_cluster_types::UniqueId,
     transmitter: Arc<dyn ExchangeFrameTransmitter>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     retention: Option<MulticastRetention<'_>>,
@@ -278,7 +278,7 @@ fn materialize_multicast(
     let mut coupled_buffer = None;
     for (index, branch) in branches.iter().enumerate() {
         if branch.contract().delivery
-            != novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven
+            != novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven
             || branch.contract().role != novarocks_local_program::ProgramOutputRole::Relational
         {
             return Err(materialization_contract(
@@ -347,7 +347,7 @@ fn materialize_multicast(
 pub(crate) fn materialize_compiled_sink_for_pipeline(
     program: &std::sync::Arc<novarocks_local_program::LocalProgram>,
     assignment: &TaskSinkAssignment,
-    task_key: novarocks_types::UniqueId,
+    task_key: novarocks_cluster_types::UniqueId,
     transmitter: std::sync::Arc<dyn ExchangeFrameTransmitter>,
     result_sink: Option<Box<dyn OperatorFactory>>,
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,

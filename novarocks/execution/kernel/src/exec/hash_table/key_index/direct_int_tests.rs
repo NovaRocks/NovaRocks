@@ -443,7 +443,7 @@ fn initialization_refusal_is_original_and_cannot_turn_into_a_different_strategy_
     .unwrap();
     let mut init = InitCursor::new(Arc::clone(&store), 0, &ports).unwrap();
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let refusing = RefusingOwner(owner.as_ref(), cause.clone());
@@ -533,7 +533,7 @@ struct TaggedHold {
     _origin: ValueTypeStorageLifetime,
     _tag: Arc<()>,
 }
-impl novarocks_type_contract::ValueTypeStorageHold for TaggedHold {}
+impl novarocks_scalar_types::ValueTypeStorageHold for TaggedHold {}
 struct TaggedOwner<'a> {
     original: &'a dyn InputConstructionOwner,
     storage: ValueTypeStorageLifetime,
@@ -594,7 +594,7 @@ fn representative_buffer_keeps_actual_earlier_vec_creator_across_later_adoption_
         weak = Arc::downgrade(&tag);
         alpha_owner
             .request(
-                novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
+                novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
                     TaggedHold,
                 >())
                 .unwrap(),

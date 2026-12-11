@@ -28,7 +28,7 @@ use arrow::datatypes::{DataType, Field, Fields, Int8Type, Int16Type, Schema};
 use arrow::ipc::{reader::StreamReader, writer::StreamWriter};
 use arrow::record_batch::RecordBatch;
 use novarocks_physical_plan::{ConstantPolicy, ConstantPool};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, arrow_fields_exact,
 };
 
@@ -305,8 +305,8 @@ fn direct_nested_dictionary_is_rejected_before_constant_ipc() {
     assert_eq!(outer.data_type(), &original_type);
     let field = dict_field("nested_bare", original_type.clone(), -99);
     assert!(matches!(
-        novarocks_type_contract::validate_nested_logical_types(field.data_type()),
-        Err(novarocks_type_contract::ValueTypeError::InvalidType(_))
+        novarocks_scalar_types::validate_nested_logical_types(field.data_type()),
+        Err(novarocks_scalar_types::ValueTypeError::InvalidType(_))
     ));
     assert!(FunctionValueType::try_from_field(&field).is_err());
     let batch = RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![outer]).unwrap();

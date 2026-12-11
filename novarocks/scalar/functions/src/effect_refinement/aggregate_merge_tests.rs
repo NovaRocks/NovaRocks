@@ -18,7 +18,7 @@
 use super::*;
 use crate::*;
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
     ExpressionEffects, ExpressionUseId, FunctionFailureBehavior, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility, ObservableEffects,
@@ -49,9 +49,9 @@ impl PureCompileControl for Control {
         }
     }
 }
-fn operator() -> novarocks_type_contract::RelationEffectContext {
-    novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(0),
+fn operator() -> novarocks_scalar_types::RelationEffectContext {
+    novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(0),
     )
 }
 fn state_context() -> ExpressionEffectContext {
@@ -147,7 +147,7 @@ impl StaticInput {
             args,
             selected: FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new("test.aggregate/demand/selected").unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     (0..logical)
                         .map(|_| {
                             FunctionArgumentType::Value(FunctionValueType::new(
@@ -161,7 +161,7 @@ impl StaticInput {
                 result_type: FunctionResultType::Scalar(ty(false)),
                 aggregate: Some(AggregateBindingSelection {
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     intermediate_type: state.clone(),
                     state_format: AggregateStateFormatIdentity::try_new(
                         "test.aggregate/demand/state",
@@ -252,13 +252,13 @@ fn merge_refiner_rejects_phase_kind_context_and_complete_state_domain_before_own
         ),
         (
             AggregateKernelPhase::Final,
-            novarocks_type_contract::CallEffectContext::Relation(operator()),
+            novarocks_scalar_types::CallEffectContext::Relation(operator()),
             &data.state,
         ),
         (
             AggregateKernelPhase::Final,
-            novarocks_type_contract::RelationEffectContext::materialized_input(
-                novarocks_type_contract::RelationCallId::new(99),
+            novarocks_scalar_types::RelationEffectContext::materialized_input(
+                novarocks_scalar_types::RelationCallId::new(99),
             )
             .into(),
             &data.state,
@@ -606,7 +606,7 @@ fn merge_refiner_success_and_ordinary_failure_preserve_every_control_prefix() {
     let wrong = FunctionValueType::new(DataType::Utf8, false);
     let mut control_causes = causes().to_vec();
     control_causes.push(CompileControlError::from_domain(
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
     ));
     for ordinary in [false, true] {
         let mut input = data.input();

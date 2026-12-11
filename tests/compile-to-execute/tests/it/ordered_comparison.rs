@@ -31,9 +31,9 @@ use novarocks_functions::{
     Selection,
 };
 use novarocks_local_program::ProgramNodeKind;
+use novarocks_scalar_types::OperatorFunction;
 use novarocks_sql_testkit::{installed_builtin_owner_catalogue, sql_source};
 use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
-use novarocks_type_contract::OperatorFunction;
 
 struct Control;
 

@@ -18,11 +18,11 @@
 use std::sync::Arc;
 
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, connector_reason};
+use novarocks_scalar_types::{TemporalType, ValueKind, ValueTypeRef};
 use novarocks_spi::connector::{
     ConnectorColumnDefinition, ConnectorDataType, ConnectorDefaultValue, ConnectorError,
     ConnectorErrorKind,
 };
-use novarocks_type_contract::{TemporalType, ValueKind, ValueTypeRef};
 
 use crate::iceberg::spec::{
     FormatVersion, ListType, Literal, MapType, NestedField, PrimitiveLiteral, PrimitiveType,
@@ -199,7 +199,7 @@ fn iceberg_type_with_output(
         }
         ConnectorDataType::BigInt => primitive(PrimitiveType::Long),
         ConnectorDataType::LargeInt => primitive(PrimitiveType::Fixed(
-            u64::try_from(novarocks_types::largeint::LARGEINT_BYTE_WIDTH)
+            u64::try_from(novarocks_scalar_types::LARGEINT_BYTE_WIDTH)
                 .expect("positive LargeInt width"),
         )),
         ConnectorDataType::Float => primitive(PrimitiveType::Float),
@@ -512,8 +512,8 @@ pub(crate) fn default_literal(
 mod tests {
     use super::*;
     use bytes::Bytes;
+    use novarocks_scalar_types::TemporalPrecision;
     use novarocks_spi::connector::ConnectorStructField;
-    use novarocks_type_contract::TemporalPrecision;
 
     #[test]
     fn temporal_defaults_use_the_version_precision_once() {

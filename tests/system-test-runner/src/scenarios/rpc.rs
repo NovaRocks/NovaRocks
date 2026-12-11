@@ -21,10 +21,10 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use h2::client;
 use http::{Request, header};
-use novarocks_execution_contract::CatalogManagementMode;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_execution_types::CatalogManagementMode;
 use novarocks_proto::{catalog, common, novarocks as proto};
 use novarocks_rpc_trust::{RpcEndpointConnector, RpcTrust};
-use novarocks_types::identity::{CoordinatorProcessId, WorkerProcessId};
 use prost::Message;
 use std::sync::Arc;
 
@@ -42,7 +42,10 @@ pub(super) fn raw_participation(backend: WorkerProcessId) -> proto::Participatio
             attempt_id: 1,
         }),
         coordinator_process_id: Some(proto::CoordinatorProcessId {
-            value: CoordinatorProcessId::new_v7().to_bytes().to_vec(),
+            value: CoordinatorProcessId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid CoordinatorProcessId")
+                .to_bytes()
+                .to_vec(),
         }),
         worker_process_id: Some(proto::WorkerProcessId {
             value: backend.to_bytes().to_vec(),
@@ -53,7 +56,10 @@ pub(super) fn raw_participation(backend: WorkerProcessId) -> proto::Participatio
 pub(super) fn raw_operation_envelope(max_wait_millis: u64) -> proto::TaskOperationEnvelope {
     proto::TaskOperationEnvelope {
         operation_id: Some(proto::TaskOperationId {
-            value: CoordinatorProcessId::new_v7().to_bytes().to_vec(),
+            value: CoordinatorProcessId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid CoordinatorProcessId")
+                .to_bytes()
+                .to_vec(),
         }),
         max_wait_millis,
     }

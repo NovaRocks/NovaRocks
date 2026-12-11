@@ -28,13 +28,13 @@ use arrow::{
     array::{Array, Int64Array},
     datatypes::{DataType, Field},
 };
-use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
+use novarocks_constant_types::{ConstantPolicy, ConstantPool};
 use novarocks_expression_types::BoundFunction;
 use novarocks_physical_plan::{
     AggregateBinding, AggregatePhase, AggregateSequenceId, ConstantPoolId, ConstantReference,
     ValueId,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateFormatId, CompileControlError, FunctionArgumentEvaluation, FunctionArgumentType,
     FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError, FunctionKind,
     FunctionOverloadId, FunctionValueType, FunctionVolatility, SemanticParameterId,
@@ -118,7 +118,7 @@ fn function(kind: FunctionKind) -> BoundFunction {
         function_id: FunctionId::try_new("test.expression/signature").unwrap(),
         overload: FunctionOverloadId::try_new("test.expression/signature/exact").unwrap(),
         kind,
-        argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::from(
+        argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::from(
             [FunctionArgumentType::Value(int())],
         )),
         result_type: int(),
@@ -143,7 +143,7 @@ fn aggregate(function: &BoundFunction) -> AggregateBinding {
             state_interpretation: None,
             intermediate_type: int(),
             state_argument_contract:
-                novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
             state_format: AggregateStateFormatId::try_new("test.expression/state-v1").unwrap(),
         }),
     }
@@ -231,13 +231,13 @@ impl Fixture {
                 (
                     SemanticParameterId::new(0),
                     SemanticParameterValue::TimeZone(
-                        novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                        novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
                     ),
                 ),
                 (
                     SemanticParameterId::new(u32::MAX),
                     SemanticParameterValue::StatementStartUtc(
-                        novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+                        novarocks_scalar_types::StatementStartUtc::try_new(1, 0).unwrap(),
                     ),
                 ),
             ])
@@ -435,7 +435,7 @@ fn all_kinds() -> Fixture {
         ExprKind::Cast {
             expr: a,
             target: DataType::Int64,
-            cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+            cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
         },
         ExprKind::IsNull {
             expr: a,
@@ -699,7 +699,7 @@ fn namespace_full_type_and_original_binding_tokens_refuse_substitution() {
     f.replace(7, |n| {
         if let ExprKind::FunctionCall { function, .. } = &mut n.kind {
             function.argument_types =
-                novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::from([
+                novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::from([
                     FunctionArgumentType::Value(FunctionValueType::new(DataType::Int64, false)),
                 ]));
         }
@@ -1035,7 +1035,7 @@ fn namespace_prepare_and_consuming_emit_preserve_every_small_callback_and_ordina
     let f = Fixture::single(ExprKind::Cast {
         expr: ExprId::new(u32::MAX),
         target: DataType::Int64,
-        cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+        cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
     });
     prefixes(|c| f.run(c, SOURCE, limits(), false), true);
     prefixes(|c| f.run(c, SOURCE, limits(), true), true);
@@ -1052,7 +1052,7 @@ fn namespace_prepare_and_consuming_emit_preserve_every_small_callback_and_ordina
             unreachable!()
         };
         function.function_id =
-            novarocks_type_contract::FunctionId::try_new("fixture/missing-binding").unwrap();
+            novarocks_scalar_types::FunctionId::try_new("fixture/missing-binding").unwrap();
     });
     prefixes(|c| no_binding.run(c, SOURCE, limits(), true), false);
 }
@@ -1319,7 +1319,7 @@ mod caller_owned_tests;
 
 #[test]
 fn cast_modes_encode_separately_with_exact_target_carrier() {
-    use novarocks_type_contract::TrinoCastMode as Mode;
+    use novarocks_scalar_types::TrinoCastMode as Mode;
     let list = |item| {
         FunctionValueType::new(
             DataType::List(Arc::new(Field::new("declared-item", item, true))),

@@ -29,8 +29,8 @@ doctest = false
 
 [dependencies]
 novarocks-failure-types.workspace = true
-novarocks-type-contract.workspace = true
-novarocks-constant-contract.workspace = true
+novarocks-scalar-types.workspace = true
+novarocks-constant-types.workspace = true
 
 [dev-dependencies]
 arrow-array.workspace = true

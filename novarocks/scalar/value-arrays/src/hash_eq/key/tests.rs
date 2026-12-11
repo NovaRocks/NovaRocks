@@ -19,7 +19,7 @@ use super::*;
 use arrow_array::{DictionaryArray, StringArray, StringViewArray, types::Int32Type};
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{Field, Fields};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterType, ValueLayout, ValueLogicalType, ValueTypeStorageLifetime,
 };
 use std::{convert::Infallible, sync::Arc};
@@ -512,11 +512,11 @@ fn char_and_nominal_domains_are_prepared_from_the_declaration() {
     };
     for (kind, expected) in [
         (
-            novarocks_type_contract::CharacterKind::Char,
+            novarocks_scalar_types::CharacterKind::Char,
             KeyComparison::True,
         ),
         (
-            novarocks_type_contract::CharacterKind::Varchar,
+            novarocks_scalar_types::CharacterKind::Varchar,
             KeyComparison::False,
         ),
     ] {
@@ -567,7 +567,7 @@ fn char_and_nominal_domains_are_prepared_from_the_declaration() {
 
 #[test]
 fn precise_temporal_identity_uses_the_instant_and_the_full_fraction() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
         TimeZoneKey,
     };

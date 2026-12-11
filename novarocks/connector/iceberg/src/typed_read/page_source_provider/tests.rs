@@ -302,7 +302,7 @@ fn table_changes_decodes_two_ranges_and_keeps_their_actual_row_counts() {
         TableChangesSplitParams,
     };
     use arrow::array::{FixedSizeBinaryArray, Int32Array, StringViewArray};
-    use novarocks_type_contract::{TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey};
+    use novarocks_scalar_types::{TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey};
     use parquet::file::reader::{FileReader, SerializedFileReader};
 
     let (runtime, directory, fixture, _) = staged_small_file();

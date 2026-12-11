@@ -18,7 +18,7 @@
 use arrow_schema::DataType;
 use novarocks_expression_types::{ExprKind, ExprPort, RootScope};
 use novarocks_physical_plan::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -103,7 +103,7 @@ fn aggregate_filter(
     predicate: AggregateFilterDefinition,
 ) -> Result<Fragment, FragmentStructureError> {
     use novarocks_expression_types::BoundFunction;
-    use novarocks_type_contract::{AggregateStateArgumentContract, TypedFactSlice};
+    use novarocks_scalar_types::{AggregateStateArgumentContract, TypedFactSlice};
 
     let mut builder = FragmentBuilder::new(FragmentId::new(773));
     let input = builder.reserve_node_id().unwrap();
@@ -290,7 +290,7 @@ fn aggregate_filter_field_rejects_computed_nonboolean_and_out_of_scope_roots() {
 }
 
 // Public predicate responsibilities use the actual immutable node unit.
-use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
 use std::sync::Mutex;
 
 fn predicate_fragment(
@@ -386,7 +386,7 @@ fn positive_sources_keep_nullable_truth_uses_and_original_root_responsibility() 
         PredicateConjunctSource::try_new(
             &fragment,
             site,
-            vec![0; novarocks_type_contract::MAX_CONTROL_DEPTH],
+            vec![0; novarocks_scalar_types::MAX_CONTROL_DEPTH],
             &Control
         )
         .unwrap_err(),
@@ -559,7 +559,7 @@ fn borrowed_predicate_source_success_and_ordinary_errors_keep_every_caller_prefi
 }
 #[test]
 fn positive_source_depth_keeps_the_original_invocation_bound() {
-    let depth = novarocks_type_contract::MAX_CONTROL_DEPTH;
+    let depth = novarocks_scalar_types::MAX_CONTROL_DEPTH;
     let (fragment, site, leaf) = predicate_fragment(depth, None, 1);
     let near =
         PredicateConjunctSource::try_new(&fragment, site, vec![0; depth - 1], &Control).unwrap();

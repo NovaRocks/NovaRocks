@@ -253,9 +253,9 @@ pub(crate) struct CompiledWriterProjection {
 }
 
 struct WriterProjectionValueTypes {
-    source: novarocks_type_contract::FunctionValueType,
-    requirement: novarocks_type_contract::FunctionValueType,
-    storage: Option<novarocks_type_contract::FunctionValueType>,
+    source: novarocks_scalar_types::FunctionValueType,
+    requirement: novarocks_scalar_types::FunctionValueType,
+    storage: Option<novarocks_scalar_types::FunctionValueType>,
 }
 
 impl CompiledWriterProjection {
@@ -391,7 +391,7 @@ pub(crate) fn source_loan_test_projector(
     let input = program.graph().nodes()[2].output_layout();
     let field = Arc::clone(&input.schema().fields()[1]);
     let schema = Arc::new(arrow::datatypes::Schema::new(vec![field]));
-    let value_type = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+    let value_type = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
         input
             .value_binding_at(1)
             .expect("original Slot declaration")
@@ -400,7 +400,7 @@ pub(crate) fn source_loan_test_projector(
     .unwrap();
     let layout = crate::exec::chunk::typed_fixture::layout(
         schema.clone(),
-        &[novarocks_types::SlotId(100)],
+        &[novarocks_local_program::SlotId(100)],
         std::slice::from_ref(&value_type),
     );
     let tracker =
@@ -478,7 +478,7 @@ impl WriterPageProjection for CompiledWriterProjector {
             .ok_or(ConstructionFailure::MissingOwner)?;
         let owner = factory.begin_typed_construction(schema)?;
         owner.request(std::alloc::Layout::array::<ArrayRef>(self.sites.len())
-            .map_err(|_| ConstructionFailure::from(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
+            .map_err(|_| ConstructionFailure::from(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
         // This cache is confined to the original input batch. It cannot retain
         // previous source aliases after their original funding has exited.
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();

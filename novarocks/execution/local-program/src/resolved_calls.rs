@@ -24,6 +24,7 @@
 //! never select or authenticate an implementation here. No mutable instance,
 //! Task capability, memory grant or runtime name resolver is stored.
 
+use crate::SlotId;
 use crate::creation::{ProgramCreation, ProgramCreationFailure};
 use crate::{
     ProgramNodeId, ProgramNodeKind, StaticAggregateCall, StaticLayout, StaticWindowFunction,
@@ -34,13 +35,12 @@ use novarocks_functions::{
     PreparedPureKernel, PreparedTableKernel, PreparedWindowKernel, PureCallSpecialization,
     PureImplementationDeclaration, PurePreparationSource, ScopedCallEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     MAX_CONTROL_USE_REFERENCES, PureCompileControl, ValueSchemaCreationScope, ValueTypeError,
     ValueTypeStorageLifetime, WindowBound, WindowFrameExclusion, WindowFrameUnits,
     arrow_data_types_exact_with_profile_observed,
 };
-use novarocks_types::SlotId;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -570,7 +570,7 @@ impl ProgramResolvedCalls {
 
 fn validate_relational_context<H>(
     token: &PureCallSpecialization,
-    ids: &mut BTreeSet<novarocks_type_contract::RelationCallId>,
+    ids: &mut BTreeSet<novarocks_scalar_types::RelationCallId>,
     temporary: &mut ProgramCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ProgramCreationFailure<ProgramResolvedCallsError, H>> {
@@ -586,7 +586,7 @@ fn validate_relational_context<H>(
     // names this actual call role, never an expression use or its region.
     let id = relation.identity.call;
     if !ids.contains(&id) {
-        temporary.before_tree_insert::<ProgramResolvedCallsError, novarocks_type_contract::RelationCallId, ()>(ids.len(), work)?;
+        temporary.before_tree_insert::<ProgramResolvedCallsError, novarocks_scalar_types::RelationCallId, ()>(ids.len(), work)?;
     }
     if !ids.insert(id) {
         return Err(ProgramResolvedCallsError::DuplicateRelationCall.into());
@@ -895,7 +895,7 @@ fn validate_window(
 
 fn convert_frame(
     frame: &WindowFrame,
-) -> Result<novarocks_type_contract::WindowFrame<u64>, ProgramResolvedCallsError> {
+) -> Result<novarocks_scalar_types::WindowFrame<u64>, ProgramResolvedCallsError> {
     fn bound(bound: WindowBoundary) -> Result<WindowBound<u64>, ProgramResolvedCallsError> {
         match bound {
             WindowBoundary::CurrentRow => Ok(WindowBound::CurrentRow),
@@ -910,7 +910,7 @@ fn convert_frame(
                 .map_err(|_| ProgramResolvedCallsError::WrongWindow),
         }
     }
-    Ok(novarocks_type_contract::WindowFrame {
+    Ok(novarocks_scalar_types::WindowFrame {
         units: match frame.window_type {
             WindowType::Rows => WindowFrameUnits::Rows,
             WindowType::Range => WindowFrameUnits::Range,
@@ -1011,7 +1011,7 @@ fn check_arrow(
     if arrow_data_types_exact_with_profile_observed::<ProgramResolvedCallsError>(
         actual,
         expected,
-        novarocks_type_contract::ArrowTypeProfile::CanonicalValue,
+        novarocks_scalar_types::ArrowTypeProfile::CanonicalValue,
         || work.step().map_err(Into::into),
     )? {
         Ok(())

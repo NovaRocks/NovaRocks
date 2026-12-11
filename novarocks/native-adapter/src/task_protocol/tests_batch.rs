@@ -25,12 +25,13 @@ use super::{
     TaskIngressTiming, TaskOperationBatchApplier, TaskOperationReceiptAck as Ack, TransportBudget,
     apply_task_control_operations_at, apply_task_operations_at,
 };
-use novarocks_execution_contract::operation::OperationResult;
-use novarocks_execution_contract::{
+use novarocks_execution_types::operation::OperationResult;
+use novarocks_execution_types::{
     AdmissionEpochCapability, AdmissionTicketId, LeaseReceipt, LeaseSequence, LeaseValidFor,
     OperationOutcome, ParticipationReceipt, ParticipationRef, ParticipationState,
     QuiesceParticipationReceipt, ReleaseOutcome, SafeDetail, TaskIdentity, TaskOperationId,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::identity::{
     encode_participation_ref, encode_task_identity, encode_task_operation_id,
@@ -38,9 +39,6 @@ use novarocks_task_codec::identity::{
 use novarocks_task_codec::operation::{
     DecodedOperation, DecodedUpdateParticipation, encode_participation_ack, encode_receipt,
     encode_release_ack, encode_revision_quiesce_ack,
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 use novarocks_worker::NodeAdmissionTicketObservation;
 use std::collections::VecDeque;
@@ -217,8 +215,8 @@ impl TaskOperationBatchApplier for RecordingAuthor {
 fn participation() -> ParticipationRef {
     ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(31, 32), AttemptId::new(1).unwrap()).unwrap(),
-        CoordinatorProcessId::new_v7(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }
 fn epoch() -> AdmissionEpochCapability {
@@ -374,7 +372,7 @@ fn envelope(operation: TaskOperationId) -> proto::TaskOperationEnvelope {
 fn acquire_ticket(
     participation: ParticipationRef,
     operation: TaskOperationId,
-    admission_epoch_capability: novarocks_execution_contract::AdmissionEpochCapability,
+    admission_epoch_capability: novarocks_execution_types::AdmissionEpochCapability,
 ) -> proto::TaskOperation {
     proto::TaskOperation {
         envelope: Some(envelope(operation)),
@@ -501,10 +499,10 @@ async fn ordinary_then_control_methods_preserve_receipt_order() {
     let c = participation();
     let t = ticket(1);
     let ids = [
-        TaskOperationId::new_v7(),
-        TaskOperationId::new_v7(),
-        TaskOperationId::new_v7(),
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
+        novarocks_execution_types::testkit::task_operation_id(),
+        novarocks_execution_types::testkit::task_operation_id(),
+        novarocks_execution_types::testkit::task_operation_id(),
     ];
     let clock = timing();
     let d = limit(clock);
@@ -584,8 +582,8 @@ async fn ordinary_then_control_methods_preserve_receipt_order() {
 #[tokio::test]
 async fn one_refused_control_item_leaves_renewal_receipt_untouched() {
     let c = participation();
-    let a = TaskOperationId::new_v7();
-    let b = TaskOperationId::new_v7();
+    let a = novarocks_execution_types::testkit::task_operation_id();
+    let b = novarocks_execution_types::testkit::task_operation_id();
     let clock = timing();
     let d = limit(clock);
     let task = TaskIdentity::new(
@@ -616,8 +614,8 @@ async fn reply_capacity_refuses_release_without_applying_it_and_preserves_later_
     use prost::Message;
 
     let context = participation();
-    let release_id = TaskOperationId::new_v7();
-    let renew_id = TaskOperationId::new_v7();
+    let release_id = novarocks_execution_types::testkit::task_operation_id();
+    let renew_id = novarocks_execution_types::testkit::task_operation_id();
     let clock = timing();
     let renewal = reply(
         renew_id,
@@ -650,7 +648,11 @@ async fn reply_capacity_refuses_release_without_applying_it_and_preserves_later_
 async fn reply_capacity_reserves_every_refusal_before_visiting_an_ordinary_item() {
     let c = participation();
     let author = RecordingAuthor::new(Vec::new());
-    let mut request = ordinary(vec![establish(c, TaskOperationId::new_v7(), ticket(1))]);
+    let mut request = ordinary(vec![establish(
+        c,
+        novarocks_execution_types::testkit::task_operation_id(),
+        ticket(1),
+    )]);
     request.response_max_bytes =
         (super::wire_size::minimum_reply_capacity_refusal().unwrap() - 1) as u64;
     let error = apply_task_operations_at(&author, request, timing())
@@ -668,8 +670,8 @@ async fn reply_capacity_reserves_every_refusal_before_visiting_an_ordinary_item(
 #[tokio::test]
 async fn operation_waits_are_measured_from_tower_arrival_per_item() {
     let c = participation();
-    let a = TaskOperationId::new_v7();
-    let b = TaskOperationId::new_v7();
+    let a = novarocks_execution_types::testkit::task_operation_id();
+    let b = novarocks_execution_types::testkit::task_operation_id();
     let now = Instant::now();
     let clock = TaskIngressTiming::new(now - Duration::from_secs(2), now + Duration::from_secs(20));
     let mut first = acquire_ticket(c, a, epoch());
@@ -678,7 +680,7 @@ async fn operation_waits_are_measured_from_tower_arrival_per_item() {
     second.envelope.as_mut().unwrap().max_wait_millis = 30000;
     let grant = Ack::ParticipationAdmissionTicket(
         novarocks_task_codec::operation::encode_participation_admission_ticket_ack(
-            novarocks_execution_contract::ParticipationAdmissionTicketReceipt::new(
+            novarocks_execution_types::ParticipationAdmissionTicketReceipt::new(
                 ticket(8),
                 c,
                 LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
@@ -713,7 +715,7 @@ async fn operation_waits_are_measured_from_tower_arrival_per_item() {
 async fn single_expired_establish_is_refused_before_deep_content_decode() {
     let c = participation();
     let t = ticket(1);
-    let op = TaskOperationId::new_v7();
+    let op = novarocks_execution_types::testkit::task_operation_id();
     let clock = timing();
     let d = limit(clock);
     let refused = reply(op, OperationOutcome::InvalidStateOrRequest, None);
@@ -734,7 +736,7 @@ async fn single_expired_establish_is_refused_before_deep_content_decode() {
 async fn expired_establish_in_mixed_batch_keeps_whole_batch_validation() {
     let c = participation();
     let t = ticket(1);
-    let op = TaskOperationId::new_v7();
+    let op = novarocks_execution_types::testkit::task_operation_id();
     let clock = timing();
     let d = limit(clock);
     let author = RecordingAuthor::new(vec![
@@ -748,7 +750,9 @@ async fn expired_establish_in_mixed_batch_keeps_whole_batch_validation() {
         ),
     ]);
     let invalid = proto::TaskOperation {
-        envelope: Some(envelope(TaskOperationId::new_v7())),
+        envelope: Some(envelope(
+            novarocks_execution_types::testkit::task_operation_id(),
+        )),
         operation: None,
     };
     let error =
@@ -765,8 +769,8 @@ async fn expired_establish_in_mixed_batch_keeps_other_item_and_receipt_order() {
     let c = participation();
     let other = participation();
     let t = ticket(1);
-    let a = TaskOperationId::new_v7();
-    let b = TaskOperationId::new_v7();
+    let a = novarocks_execution_types::testkit::task_operation_id();
+    let b = novarocks_execution_types::testkit::task_operation_id();
     let clock = timing();
     let d = limit(clock);
     let refusal = reply(a, OperationOutcome::InvalidStateOrRequest, None);
@@ -775,7 +779,7 @@ async fn expired_establish_in_mixed_batch_keeps_other_item_and_receipt_order() {
         OperationOutcome::Accepted,
         Some(Ack::ParticipationAdmissionTicket(
             novarocks_task_codec::operation::encode_participation_admission_ticket_ack(
-                novarocks_execution_contract::ParticipationAdmissionTicketReceipt::new(
+                novarocks_execution_types::ParticipationAdmissionTicketReceipt::new(
                     ticket(9),
                     other,
                     LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
@@ -804,8 +808,8 @@ async fn later_expired_establish_waits_for_earlier_participation_effect() {
     let c = participation();
     let live = ticket(1);
     let expired = ticket(2);
-    let a = TaskOperationId::new_v7();
-    let b = TaskOperationId::new_v7();
+    let a = novarocks_execution_types::testkit::task_operation_id();
+    let b = novarocks_execution_types::testkit::task_operation_id();
     let clock = timing();
     let d = limit(clock);
     let accepted = reply(a, OperationOutcome::Accepted, Some(active_ack(c)));
@@ -848,7 +852,7 @@ async fn later_expired_establish_waits_for_earlier_participation_effect() {
 async fn expired_ticket_cannot_override_operation_deadline() {
     let c = participation();
     let t = ticket(1);
-    let op = TaskOperationId::new_v7();
+    let op = novarocks_execution_types::testkit::task_operation_id();
     let now = Instant::now();
     let expired_clock =
         TaskIngressTiming::new(now - Duration::from_secs(6), now + Duration::from_secs(20));
@@ -878,7 +882,11 @@ async fn expired_ticket_cannot_override_operation_deadline() {
 async fn malformed_establish_wait_is_rejected_before_ticket_observation() {
     for invalid_wait in [0, 300001] {
         let c = participation();
-        let mut request = establish(c, TaskOperationId::new_v7(), ticket(1));
+        let mut request = establish(
+            c,
+            novarocks_execution_types::testkit::task_operation_id(),
+            ticket(1),
+        );
         request.envelope.as_mut().unwrap().max_wait_millis = invalid_wait;
         // Empty script is the original NoTicketAccess oracle: every call to
         // observe, preflight or apply panics instead of fabricating a reply.
@@ -896,7 +904,9 @@ async fn an_oversized_batch_is_refused_before_any_item_is_walked() {
     let author = RecordingAuthor::new(Vec::new());
     let operations = (0..TransportBudget::DEFAULT.max_batch_items() + 1)
         .map(|_| proto::TaskOperation {
-            envelope: Some(envelope(TaskOperationId::new_v7())),
+            envelope: Some(envelope(
+                novarocks_execution_types::testkit::task_operation_id(),
+            )),
             operation: None,
         })
         .collect();

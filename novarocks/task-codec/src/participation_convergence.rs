@@ -17,7 +17,7 @@
 
 //! Participation convergence wire codec.
 
-use novarocks_execution_contract::task_execution::participation_convergence::{
+use novarocks_execution_types::task_execution::participation_convergence::{
     ParticipationConvergenceReceipt, ParticipationConvergenceState, ParticipationConvergenceVersion,
 };
 use novarocks_proto::novarocks;
@@ -88,11 +88,9 @@ mod tests {
         CoveredStatusStreamFact, decode_revision_status_event,
         encode_participation_convergence_event,
     };
-    use novarocks_execution_contract::task_execution::identity::ParticipationRef;
+    use novarocks_execution_types::task_execution::identity::ParticipationRef;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_proto_codec::ProtocolErrorKind;
-    use novarocks_types::identity::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
 
     fn participation() -> ParticipationRef {
         ParticipationRef::new(
@@ -101,8 +99,8 @@ mod tests {
                 AttemptId::new(3).expect("nonzero attempt"),
             )
             .expect("nonzero query"),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 

@@ -23,8 +23,7 @@ use crate::{
     query_execution::backend_execution_adapter::source_cohort,
     rpc::task_transport::tests::Loopback, task_execution::clock::ManualClock,
 };
-use novarocks_execution_contract::WorkerProcessDescriptor;
-use novarocks_types::WorkerProcessId;
+use novarocks_execution_types::WorkerProcessDescriptor;
 use novarocks_workload_control::joint_admission::JointProgressDriver;
 use std::{future::Future, task::Poll, time::Duration};
 
@@ -142,7 +141,8 @@ async fn run_original_recipe_shape(
     let wait = Duration::from_secs(5);
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
-    let descriptor = peer.bounded_root_descriptor(WorkerProcessId::new_v7());
+    let descriptor =
+        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let OriginalFixture {
         mut fixture,
@@ -217,7 +217,7 @@ async fn run_original_recipe_shape(
                 .copied()
                 .collect::<std::collections::BTreeSet<_>>()
         );
-        <[novarocks_execution_contract::TaskIdentity; 3]>::try_from(actual).unwrap()
+        <[novarocks_execution_types::TaskIdentity; 3]>::try_from(actual).unwrap()
     });
     let original_endpoint = held_read_close.then(|| {
         let activation = logical.probe.activation.lock().unwrap().unwrap();
@@ -859,7 +859,7 @@ async fn run_original_recipe_shape(
             .unwrap()
             .execution_failure()
             .unwrap();
-        use novarocks_execution_contract::failure::{FailureClass, FailureReason, domain};
+        use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
         assert_eq!(input.fact().class(), FailureClass::Invariant);
         assert_eq!(
             input.fact().reason(),
@@ -992,7 +992,7 @@ fn fixture_pending_open(
 ) -> Option<(
     novarocks_control_runtime_core::identity::InputId,
     novarocks_control_runtime_core::identity::ActionId,
-    novarocks_execution_contract::ParticipationRef,
+    novarocks_execution_types::ParticipationRef,
     std::num::NonZeroU64,
 )> {
     use crate::control_runtime::actor::CoordinatorEffect;
@@ -1131,7 +1131,8 @@ async fn run_activation_drop_child(fault: crate::fixtures::recipe::ActivationDro
         tokio::runtime::Handle::current(),
     ));
     let peer = std::mem::ManuallyDrop::new(Loopback::start().await);
-    let descriptor = peer.bounded_root_descriptor(WorkerProcessId::new_v7());
+    let descriptor =
+        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     // Keep this WHOLE same original fixture, including the original Work and
     // joins. Neither a test assertion nor Source exit retires its Backend UNKNOWN.

@@ -37,7 +37,7 @@ pub enum MetadataTableType {
 #[derive(Clone, Debug)]
 pub struct MetadataOutputColumn {
     name: String,
-    binding: novarocks_type_contract::FunctionValueType,
+    binding: novarocks_scalar_types::FunctionValueType,
     temporal_declaration: Option<crate::iceberg::spec::Type>,
 }
 
@@ -51,7 +51,7 @@ impl MetadataOutputColumn {
     pub fn nullable(&self) -> bool {
         self.binding.nullable()
     }
-    pub fn value_type(&self) -> &novarocks_type_contract::FunctionValueType {
+    pub fn value_type(&self) -> &novarocks_scalar_types::FunctionValueType {
         &self.binding
     }
     pub(crate) fn temporal_declaration(&self) -> Option<&crate::iceberg::spec::Type> {
@@ -233,7 +233,7 @@ pub(crate) fn metadata_alias_value_type(
     nullable: bool,
     creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
-    novarocks_type_contract::FunctionValueType,
+    novarocks_scalar_types::FunctionValueType,
     novarocks_connector_contract::PureProviderCompileError<
         novarocks_spi::connector::ConnectorError,
     >,
@@ -270,7 +270,7 @@ mod tests {
         let mut request = |_| Ok(());
         let mut work = |_| Ok(());
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,
         );

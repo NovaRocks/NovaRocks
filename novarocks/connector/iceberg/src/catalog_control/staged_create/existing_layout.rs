@@ -17,12 +17,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use novarocks_scalar_types::ValueTypeRef;
 use novarocks_spi::connector::{
     ConnectorAggregateStateLayoutDefinition, ConnectorColumnDefinition, ConnectorError,
     ConnectorMvStorageResetBase, ConnectorMvStorageResetDefinition, ConnectorOperationControl,
     ConnectorPreparedMvStorageReset, ConnectorProcessLocalPayload, ConnectorRequestContext,
 };
-use novarocks_type_contract::ValueTypeRef;
 
 use crate::commit::staging::PreparedChange;
 use crate::iceberg::spec::{
@@ -159,7 +159,7 @@ pub(crate) fn prepare_mv_storage_reset(
         .iter()
         .map(|name| {
             control.check_active()?;
-            novarocks_types::naming::normalize_identifier(name).map_err(invalid)
+            novarocks_catalog_types::naming::normalize_identifier(name).map_err(invalid)
         })
         .collect::<Result<HashSet<_>, _>>()?;
     let schema = replace_schema(
@@ -278,7 +278,7 @@ pub(crate) fn validate_mv_storage_properties(
             .iter()
             .map(|column| {
                 control.check_active()?;
-                novarocks_types::naming::normalize_identifier(&column.name).map_err(invalid)
+                novarocks_catalog_types::naming::normalize_identifier(&column.name).map_err(invalid)
             })
             .collect::<Result<HashSet<_>, ConnectorError>>()?;
         crate::table_properties::bind_mv_create_table_partitioning(
@@ -348,7 +348,7 @@ pub(crate) fn prepare_state_replacement_layout(
         .iter()
         .map(|column| {
             control.check_active()?;
-            novarocks_types::naming::normalize_identifier(&column.name).map_err(invalid)
+            novarocks_catalog_types::naming::normalize_identifier(&column.name).map_err(invalid)
         })
         .collect::<Result<HashSet<_>, _>>()?;
     let spec = crate::table_properties::bind_mv_create_table_partitioning(

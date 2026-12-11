@@ -25,7 +25,7 @@ use crate::{
     AggregateBinding, BoundFunction, BoundTableFunction, NodeId, NodeKind, PhysicalCallSite,
     PhysicalNode, TopNReduction, ValueDef, ValueId, ValueType,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ValueTypeError,
     arrow_data_types_exact_borrowed_observed,
 };

@@ -21,7 +21,7 @@ use crate::{error::TaskExecutionError, graph::TaskGraph};
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptRequestToken, ResultParticipationWithdrawal,
 };
-use novarocks_execution_contract::{ExchangeDeliveryRequirement, ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{ExchangeDeliveryRequirement, ParticipationRef, TaskIdentity};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

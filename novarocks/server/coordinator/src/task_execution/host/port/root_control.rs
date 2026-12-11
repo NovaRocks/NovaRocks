@@ -28,7 +28,7 @@ use novarocks_coordination_types::{
     AttemptRequestToken,
     logical_port::{LogicalToAttempt, LogicalToAttemptBody},
 };
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

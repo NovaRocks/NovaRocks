@@ -30,7 +30,7 @@ mod selectivity_constant_tests;
 mod values_constant_tests;
 
 use crate::compiler::SqlCompileError;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::collections::HashMap;
 
 use super::estimate::ndv::{agg_group_rows, cap_ndv_at_rows};
@@ -1703,7 +1703,7 @@ fn values_constant_f64_observed(
 ) -> Result<ValuesLiteral, SqlCompileError> {
     use arrow::datatypes::DataType;
     use novarocks_functions::ConstantError;
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
     if !arena
         .value_type(expr)
         .exactly_equals_observed(value.value_type(), || {
@@ -2638,7 +2638,7 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
             vec![crate::common::OutputColumn {
                 column_id: g.output_column_id,
                 name: g.column_name.clone(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -2723,7 +2723,7 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
             vec![crate::common::OutputColumn {
                 column_id: g.output_column_id,
                 name: g.column_name.clone(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -2836,7 +2836,7 @@ fn repeat_output_columns(
         crate::common::OutputColumn {
             column_id: *column_id,
             name: name.clone(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -2887,7 +2887,7 @@ mod tests {
         ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, TableDef,
     };
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     fn logical_plan_to_memo_for_test(plan: &LogicalPlanNode, memo: &mut Memo) -> GroupId {
         let mut opt_expr = crate::planner::optimizer_bridge::logical::try_to_optimizer_expr(
@@ -3090,7 +3090,7 @@ mod tests {
             .map(|c| OutputColumn {
                 column_id: test_col_id(c),
                 name: c.to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
                 is_internal: false,
             })
@@ -3144,7 +3144,7 @@ mod tests {
             .map(|c| OutputColumn {
                 column_id: test_col_id(c),
                 name: c.to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
                 is_internal: false,
             })
@@ -3423,7 +3423,7 @@ mod tests {
             OutputColumn {
                 column_id: ColumnId::new_for_test(id),
                 name: name.to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: name.starts_with('_'),
             }
@@ -3495,7 +3495,7 @@ mod tests {
                     qualifier: Some("t".to_string()),
                     column: name.to_string(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -3506,7 +3506,7 @@ mod tests {
             OutputColumn {
                 column_id: ColumnId::new_for_test(id),
                 name: name.to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -3519,7 +3519,7 @@ mod tests {
             AggregateCall {
                 name: "count".to_string(),
                 distinct: false,
-                result_type: novarocks_type_contract::FunctionValueType::new(
+                result_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -3664,7 +3664,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -4224,7 +4224,7 @@ mod tests {
                     qualifier: Some("t".to_string()),
                     column: name.to_string(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -4234,7 +4234,7 @@ mod tests {
             OutputColumn {
                 column_id: ColumnId::new_for_test(id),
                 name: name.to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -4321,14 +4321,14 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         }
     }
 
     fn int_lit(v: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(crate::analysis::LiteralValue::Int(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -4337,17 +4337,17 @@ mod tests {
             crate::analysis::BinOp::Eq,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
     fn selected_comparison(
-        operator: novarocks_type_contract::OperatorFunction,
+        operator: novarocks_scalar_types::OperatorFunction,
         left: TypedExpr,
         right: TypedExpr,
     ) -> TypedExpr {
         use novarocks_functions::FunctionBindingRequest;
-        use novarocks_type_contract::DecimalOverflowPolicy;
+        use novarocks_scalar_types::DecimalOverflowPolicy;
 
         let control = crate::optimizer::test_optimizer_control();
         let policy = crate::constant::test_constant_policy();
@@ -4378,7 +4378,7 @@ mod tests {
 
     fn and_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             kind: ExprKind::BooleanConnective {
                 left: novarocks_sql_parser::ast::AstBox::new(left),
@@ -4606,7 +4606,7 @@ mod tests {
                             )
                             .unwrap(),
                             null_safe: false,
-                            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                         },
                         PhysicalHashJoinEqCondition {
                             left: intern_typed(
@@ -4622,7 +4622,7 @@ mod tests {
                             )
                             .unwrap(),
                             null_safe: false,
-                            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                         },
                     ],
                     residual: None,
@@ -4708,7 +4708,7 @@ mod tests {
                         )
                         .unwrap(),
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }],
                     residual: None,
                 },
@@ -4789,7 +4789,7 @@ mod tests {
                     intern_typed(
                         &mut memo.scalars,
                         &selected_comparison(
-                            novarocks_type_contract::OperatorFunction::Equal,
+                            novarocks_scalar_types::OperatorFunction::Equal,
                             col_ref("l_key"),
                             col_ref("r_key"),
                         ),
@@ -4971,7 +4971,7 @@ mod tests {
 
     #[test]
     fn selected_comparison_keeps_scan_selectivity_and_unknown_join_residual() {
-        use novarocks_type_contract::{FunctionValueType, OperatorFunction};
+        use novarocks_scalar_types::{FunctionValueType, OperatorFunction};
 
         let predicate = selected_comparison(
             OperatorFunction::Equal,
@@ -5119,12 +5119,12 @@ mod tests {
         let right = values_group(&mut memo, 4_000.0, &[("r_k1", 20.0), ("r_k2", 50.0)]);
         let condition = nested_expr(and_expr(
             nested_expr(selected_comparison(
-                novarocks_type_contract::OperatorFunction::Equal,
+                novarocks_scalar_types::OperatorFunction::Equal,
                 col_ref("l_k1"),
                 col_ref("r_k1"),
             )),
             nested_expr(selected_comparison(
-                novarocks_type_contract::OperatorFunction::Identical,
+                novarocks_scalar_types::OperatorFunction::Identical,
                 col_ref("r_k2"),
                 col_ref("l_k2"),
             )),
@@ -5218,7 +5218,7 @@ mod tests {
                     intern_typed(
                         &mut memo.scalars,
                         &selected_comparison(
-                            novarocks_type_contract::OperatorFunction::Equal,
+                            novarocks_scalar_types::OperatorFunction::Equal,
                             col_ref("l_key"),
                             col_ref("r_key"),
                         ),
@@ -5279,7 +5279,7 @@ mod tests {
                     qualifier: None,
                     column: "id".to_string(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
             }
         }
 
@@ -5628,7 +5628,7 @@ mod tests {
                 output_columns: vec![OutputColumn {
                     column_id: ColumnId::UNSET,
                     name: "status".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int32,
                         false,
                     ),
@@ -5701,7 +5701,7 @@ mod tests {
                 output_columns: vec![OutputColumn {
                     column_id: ColumnId::UNSET,
                     name: "id".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int32,
                         false,
                     ),
@@ -5719,7 +5719,7 @@ mod tests {
                 output_columns: vec![OutputColumn {
                     column_id: ColumnId::UNSET,
                     name: "id".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int32,
                         false,
                     ),
@@ -5857,7 +5857,7 @@ mod tests {
                     qualifier: None,
                     column: name.to_string(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
             }
         }
 
@@ -5931,7 +5931,7 @@ mod tests {
                         )
                         .unwrap(),
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }],
                     residual: None,
                 },
@@ -5974,7 +5974,7 @@ mod tests {
                 output_columns: vec![OutputColumn {
                     column_id: test_col_id("id"),
                     name: "id".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int32,
                         false,
                     ),
@@ -5992,7 +5992,7 @@ mod tests {
                 output_columns: vec![OutputColumn {
                     column_id: test_col_id("consume_id"),
                     name: "id".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int32,
                         false,
                     ),
@@ -6047,7 +6047,7 @@ mod tests {
                 columns: vec![OutputColumn {
                     column_id: ColumnId::UNSET,
                     name: "x".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int32,
                         false,
                     ),
@@ -6331,7 +6331,7 @@ mod tests {
                 items: vec![ProjectItem {
                     expr: TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Int(1)),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -6403,7 +6403,7 @@ mod tests {
         // The negated value (~0.89) is clearly distinct from the positive (~0.11),
         // so this test genuinely exercises the negated branch.
         let pred = crate::common::binary_operator::test_predicate(
-            novarocks_type_contract::OperatorFunction::BooleanNot,
+            novarocks_scalar_types::OperatorFunction::BooleanNot,
             vec![crate::common::binary_operator::test_inclusive_range(
                 col_ref("a"),
                 int_lit(0),
@@ -6675,7 +6675,7 @@ mod tests {
         // single conjunct, one with two. The literals are arbitrary — only the
         // conjunct COUNT matters to FFewerConj.
         let lit = |v: i64| TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             kind: ExprKind::Literal(LiteralValue::Int(v)),
         };
@@ -6687,7 +6687,7 @@ mod tests {
         .unwrap();
         let two_conjuncts = {
             let and = TypedExpr {
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Boolean,
                     false,
                 ),
@@ -6864,7 +6864,7 @@ mod join_widening_tests {
         OutputColumn {
             column_id: ColumnId::UNSET,
             name: name.into(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, nullable),
 
             is_internal: false,
         }
@@ -6970,7 +6970,7 @@ mod sort_partition_limit_tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         };
         intern_typed(scalars, &expr, crate::optimizer::test_optimizer_control()).unwrap()
     }
@@ -7081,7 +7081,7 @@ mod control_tests {
     use super::*;
     use crate::optimizer::memo::LogicalProperties;
     use crate::optimizer::operator::ValuesOp;
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
     use std::sync::Mutex;
 
     // Explicit fixture driver for the mandatory shared-work production entry.
@@ -7304,7 +7304,7 @@ mod control_tests {
                         let nullable = matches!(&literal, LiteralValue::Null);
                         memo.scalars.intern(
                             ScalarNode::Literal(HashableLiteral(literal)),
-                            novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+                            novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
                         )
                     })
                     .collect()
@@ -7318,7 +7318,7 @@ mod control_tests {
                 .map(|(ordinal, ty)| OutputColumn {
                     column_id: ColumnId::new_for_test(ordinal as u32 + 1),
                     name: format!("v{ordinal}"),
-                    value_type: novarocks_type_contract::FunctionValueType::new(ty.clone(), true),
+                    value_type: novarocks_scalar_types::FunctionValueType::new(ty.clone(), true),
 
                     is_internal: false,
                 })
@@ -7547,19 +7547,19 @@ mod control_tests {
         let mut memo = Memo::new();
         let literal = memo.scalars.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Int(7))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         let mut nested = literal;
         for _ in 0..320 {
             nested = memo.scalars.intern(
                 ScalarNode::Nested(nested),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             );
         }
         let column = OutputColumn {
             column_id: ColumnId::new_for_test(1),
             name: "nested".into(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         };
@@ -7589,20 +7589,20 @@ mod control_tests {
         assert_eq!(stat.ndv_or_legacy_unknown_sentinel_for_test(), 1.0);
         let null = memo.scalars.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Null)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Null, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Null, true),
         );
         let nested_null = memo.scalars.intern(
             ScalarNode::Nested(null),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let cast_null = memo.scalars.intern(
             ScalarNode::Cast {
                 cast_mode: None,
                 child: null,
                 target: DataType::Int64,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         for wrapped_null in [nested_null, cast_null] {
             let expr = MExpr {
@@ -7612,7 +7612,7 @@ mod control_tests {
                     columns: vec![OutputColumn {
                         column_id: ColumnId::new_for_test(1),
                         name: "wrapped_null".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),

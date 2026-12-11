@@ -37,10 +37,10 @@ use arrow::datatypes::{Schema, SchemaRef};
 
 use crate::exec::node::table_writer::PositionShardChunkSource;
 use crate::runtime::mem_tracker::MemTracker;
+use novarocks_local_program::SlotId;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
+use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 use novarocks_spi::connector::{ConnectorOutputMemoryToken, SharedSourceHold};
-use novarocks_type_contract::ValueTypeStorageLifetime;
-use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
-use novarocks_types::SlotId;
 
 use super::memory::{ChunkAccounting, ChunkMemoryCharge, chunk_bytes_i64, record_batch_bytes};
 use super::schema::{
@@ -120,7 +120,7 @@ struct ChunkSourceStorageHold {
     _storage: ValueTypeStorageLifetime,
     _output_column_metadata: Option<super::OutputColumnMetadata>,
 }
-impl novarocks_type_contract::ValueTypeStorageHold for ChunkSourceStorageHold {}
+impl novarocks_scalar_types::ValueTypeStorageHold for ChunkSourceStorageHold {}
 
 // A multi-source result shares one flat set of finite source holders. Folding
 // singleton holders would form an input-sized recursive destruction chain.
@@ -128,7 +128,7 @@ struct ChunkSourceStorageSet {
     _sources: Vec<ChunkSourceStorageHold>,
     _storage: ValueTypeStorageLifetime,
 }
-impl novarocks_type_contract::ValueTypeStorageHold for ChunkSourceStorageSet {}
+impl novarocks_scalar_types::ValueTypeStorageHold for ChunkSourceStorageSet {}
 
 // Stack-only construction inputs keep actual storage ahead of its creating
 // hold in drop order, including validation and original callback refusals.
@@ -231,11 +231,9 @@ impl Chunk {
             let storage = storage.retaining_observed(&self.construction_storage, &mut request)?;
             return storage.retaining_observed(&self.chunk_schema.storage_lifetime(), request);
         }
-        request(
-            novarocks_type_contract::owned_resources::layout::arc_layout(
-                std::alloc::Layout::new::<ChunkSourceStorageHold>(),
-            )?,
-        )?;
+        request(novarocks_scalar_types::owned_resources::layout::arc_layout(
+            std::alloc::Layout::new::<ChunkSourceStorageHold>(),
+        )?)?;
         Ok(ValueTypeStorageLifetime::held(Arc::new(
             ChunkSourceStorageHold {
                 _schema: self.chunk_schema.clone(),
@@ -264,11 +262,9 @@ impl Chunk {
             Layout::array::<ChunkSourceStorageHold>(sources.len())
                 .map_err(|_| LayoutResourceError::Arithmetic)?,
         )?;
-        request(
-            novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
-                ChunkSourceStorageSet,
-            >())?,
-        )?;
+        request(novarocks_scalar_types::owned_resources::layout::arc_layout(
+            Layout::new::<ChunkSourceStorageSet>(),
+        )?)?;
         let mut held = Vec::with_capacity(sources.len());
         for source in sources {
             held.push(ChunkSourceStorageHold {
@@ -542,7 +538,7 @@ impl Chunk {
             );
         }
         for column in &columns {
-            novarocks_type_contract::validate_arrow_layout_structure_observed::<
+            novarocks_scalar_types::validate_arrow_layout_structure_observed::<
                 ChunkConstructionFailure,
             >(column.data_type(), |_| Ok(()))?;
         }
@@ -605,7 +601,7 @@ impl Chunk {
             );
         }
         for field in batch.schema_ref().fields() {
-            novarocks_type_contract::validate_arrow_layout_structure_observed::<
+            novarocks_scalar_types::validate_arrow_layout_structure_observed::<
                 ChunkConstructionFailure,
             >(field.data_type(), |_| Ok(()))?;
         }
@@ -1199,7 +1195,7 @@ mod tests {
 
     use super::{Chunk, ChunkSchema};
     use crate::exec::chunk::ChunkSlotSchema;
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     fn dict_utf8() -> ArrayRef {
         Arc::new(
@@ -1339,7 +1335,7 @@ mod shared_batch_projection_tests {
     use super::*;
     use arrow::array::Int32Array;
     use arrow::datatypes::{DataType, Field};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageHold,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1901,7 +1897,7 @@ mod shared_batch_projection_tests {
         use crate::runtime::runtime_state::RuntimeErrorState;
         use arrow::array::{LargeBinaryArray, StringArray};
         use arrow::buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
-        use novarocks_type_contract::{ValueField, ValueLogicalType};
+        use novarocks_scalar_types::{ValueField, ValueLogicalType};
 
         let pure = ValueTypeStorageLifetime::pure();
         let texts = Arc::new(StringArray::from(vec![

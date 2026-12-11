@@ -82,7 +82,7 @@ fn policies() -> [DecimalOverflowPolicy; 2] {
 #[test]
 fn ordinary_byte_views_preserve_selected_values_and_nulls_in_trino_cast() {
     use arrow_array::{BinaryViewArray, StringViewArray};
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
 
     let strings = [Some("unselected"), None, Some("a retained long string")];
     let bytes = [Some(&b"unused"[..]), None, Some(&b"payload \xff"[..])];
@@ -570,7 +570,7 @@ fn explicit_cast_to_ordinary_view_uses_the_original_selected_text_backing() {
 mod view_cast_regressions {
     use super::*;
     use arrow_array::{BinaryViewArray, Int64Array, StringViewArray};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CharacterKind, CharacterType, ValueKind, ValueLayout, ValueTypeRef,
         ValueTypeStorageLifetime,
     };

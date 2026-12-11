@@ -18,9 +18,9 @@
 //! Development session output for Worker-authored Participation facts.
 
 use super::{Action, Authorized, WorkerObservationControls};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_failpoint::scope::ProcessBinding;
 use novarocks_failpoint::target_binding::ParticipationObservationRecord;
-use novarocks_types::WorkerProcessId;
 use novarocks_worker::{
     ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
     ParticipationLifecycleObserver,
@@ -269,18 +269,18 @@ fn marker_line(kind: ParticipationObservationRecord, event: ParticipationLifecyc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::task_execution::identity::ParticipationRef;
-    use novarocks_types::{AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId};
+    use novarocks_execution_types::task_execution::identity::ParticipationRef;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     #[test]
     fn full_participation_observation_queue_does_not_wait_for_the_reader() {
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let state = Arc::new(OutputState::default());
         let (sender, receiver) = mpsc::sync_channel(2);
         let event = ParticipationLifecycleEvent {
             participation: ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap(),
-                CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 process,
             ),
             close_epoch: 2,

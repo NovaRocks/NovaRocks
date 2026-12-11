@@ -29,7 +29,7 @@ use crate::{
     },
 };
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken, MonotonicInstant};
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 

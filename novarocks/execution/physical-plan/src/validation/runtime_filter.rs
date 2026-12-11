@@ -183,8 +183,8 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
 pub(crate) fn validate_runtime_filter_wait_graph_in(
     plan: &PhysicalPlan,
     errors: &mut ValidationContext,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
-) -> Result<(), novarocks_type_contract::CompileControlError> {
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+) -> Result<(), novarocks_scalar_types::CompileControlError> {
     use crate::wait_graph::{WaitGraph, WaitGraphError};
     let result = WaitGraph::build_observed(
         plan.fragments(),

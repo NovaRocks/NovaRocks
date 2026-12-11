@@ -34,7 +34,7 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::WorkKind,
 };
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use std::{
     any::Any,
     mem::ManuallyDrop,

@@ -53,9 +53,10 @@ use crate::task_execution::{
     sources::{AttemptEstablishFacts, SubmissionTaskPlans},
 };
 use novarocks_attempt::{config::CoordinationBudgets, ids::IdSeed};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::ExecutionEffect;
-use novarocks_execution_contract::TaskIdentity;
-use novarocks_execution_contract::WorkerProcessDescriptor;
+use novarocks_execution_types::TaskIdentity;
+use novarocks_execution_types::WorkerProcessDescriptor;
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_proto::{
     catalog::CatalogSet,
@@ -72,7 +73,6 @@ use novarocks_query::{
 };
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_task_codec::TransportBudget;
-use novarocks_types::WorkerProcessId;
 use novarocks_workload_control::joint_admission::RpcAsyncActionAuthority;
 use novarocks_workload_control::{CancellationView, ResultWindowAlias, WorkScope};
 use std::sync::{
@@ -128,7 +128,7 @@ pub(crate) struct RecipeGraphSnapshot {
     pub(crate) fragments: Vec<u32>,
     pub(crate) stages: Vec<crate::task_execution::graph::StageNode>,
     pub(crate) edges: Vec<crate::task_execution::graph::EdgeNode>,
-    pub(crate) participations: Vec<novarocks_execution_contract::ParticipationRef>,
+    pub(crate) participations: Vec<novarocks_execution_types::ParticipationRef>,
 }
 impl RecipeGraphSnapshot {
     fn capture(plan: PlanSeal, original: &crate::task_execution::graph::TaskGraph) -> Self {
@@ -180,7 +180,7 @@ pub(crate) struct RecipeObservation {
     pub(crate) installed: Mutex<Option<Arc<InstalledAttemptHost>>>,
     pub(crate) root: Mutex<Option<TaskIdentity>>,
     pub(crate) tasks: Mutex<Vec<TaskIdentity>>,
-    pub(crate) participations: Mutex<Vec<novarocks_execution_contract::ParticipationRef>>,
+    pub(crate) participations: Mutex<Vec<novarocks_execution_types::ParticipationRef>>,
     pub(crate) activation: Mutex<Option<novarocks_coordination_types::AttemptActivationIdentity>>,
     pub(crate) root_port:
         Mutex<Option<Arc<crate::rpc::task_result_transport::RpcBoundedRootReadPort>>>,
@@ -279,7 +279,7 @@ struct GatedRootRead {
 impl novarocks_query::api::BoundedRootReadPort for GatedRootRead {
     fn read(
         &self,
-        request: novarocks_execution_contract::root_result::RootResultRead,
+        request: novarocks_execution_types::root_result::RootResultRead,
         guard: ResultWindowAlias,
     ) -> novarocks_query::api::LogicalFuture<
         'static,
@@ -292,7 +292,7 @@ impl novarocks_query::api::BoundedRootReadPort for GatedRootRead {
     }
     fn seal(
         &self,
-        sealed: novarocks_execution_contract::root_lifetime::RootReadSealed,
+        sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
     ) -> Result<(), novarocks_query::api::QueryExecutionError> {
         // Keep the original seal call pending, while letting independently
         // scheduled consumer and pump work run on the fixture's Tokio runtime.
@@ -400,7 +400,7 @@ impl RecipeRoot {
         candidate: &novarocks_query::preparation::CompletedPhysicalPlanCandidate,
         seal: PlanSeal,
         carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, crate::query_execution::package_freeze::PackageFreezeError> {
         use crate::query_execution::package_freeze::PackageFreezeError;
         use novarocks_physical_plan as p;
@@ -411,7 +411,7 @@ impl RecipeRoot {
             for _ in 0..8 {
                 let Some(original) = source else { break };
                 if let Some(original) =
-                    original.downcast_ref::<novarocks_type_contract::CompileControlError>()
+                    original.downcast_ref::<novarocks_scalar_types::CompileControlError>()
                 {
                     return PackageFreezeError::Control(original.clone());
                 }
@@ -568,7 +568,7 @@ impl RecipeRoot {
         self.with_three_task_protocol_chain_with_delivery(
             plan,
             predecessors,
-            novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+            novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
         )
     }
     /// Freeze explicit component delivery in BOTH original sender packages
@@ -577,7 +577,7 @@ impl RecipeRoot {
         self,
         plan: PlanSeal,
         predecessors: [u32; 2],
-        delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+        delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     ) -> Self {
         let [leaf, middle] = predecessors;
         let root = self.fragment_id();
@@ -746,11 +746,10 @@ impl RecipeRoot {
                 .enumerate()
                 .map(
                     |(ordinal, edge)| novarocks_query::api::SchedulingEdgeFacts {
-                        edge_id:
-                            novarocks_execution_contract::ExchangeEdgeId::from_physical_ordinal(
-                                u32::try_from(ordinal).expect("fixture edge ordinal"),
-                            )
-                            .expect("fixture exchange edge id"),
+                        edge_id: novarocks_execution_types::ExchangeEdgeId::from_physical_ordinal(
+                            u32::try_from(ordinal).expect("fixture edge ordinal"),
+                        )
+                        .expect("fixture exchange edge id"),
                         source_fragment_id: edge.source_fragment_id,
                         target_fragment_id: edge.target_fragment_id,
                         target_exchange_node_id: edge.target_exchange_node_id,
@@ -1392,7 +1391,7 @@ impl novarocks_query::api::WorkerProcessObservationPort for CurrentPeer {
     fn observe_process_at_endpoint(
         &self,
         process: WorkerProcessId,
-        endpoint: &novarocks_execution_contract::RuntimeEndpoint,
+        endpoint: &novarocks_execution_types::RuntimeEndpoint,
     ) -> Result<
         novarocks_query::api::WorkerProcessObservation,
         novarocks_query::api::WorkerTopologyError,
@@ -1493,7 +1492,7 @@ pub(crate) fn prepare_original_recipe_process(
         cpu,
         OriginalRecipeProcessPolicy {
             supervisor: original_recipe_supervisor_config(None),
-            namespace: novarocks_types::identity::QueryProcessNamespace::new(712),
+            namespace: novarocks_execution_types::QueryProcessNamespace::new(712),
             observation_budget: None,
             process_observation: Arc::new(CurrentPeer(descriptor.clone())),
         },
@@ -1516,7 +1515,7 @@ pub(crate) fn prepare_original_recipe_process_with_budgets(
         cpu,
         OriginalRecipeProcessPolicy {
             supervisor: original_recipe_supervisor_config(Some((diagnostics, remote))),
-            namespace: novarocks_types::identity::QueryProcessNamespace::new(712),
+            namespace: novarocks_execution_types::QueryProcessNamespace::new(712),
             observation_budget: None,
             process_observation: Arc::new(CurrentPeer(descriptor.clone())),
         },
@@ -1530,7 +1529,7 @@ pub(crate) fn prepare_original_recipe_process_with_namespace(
     history: novarocks_control_runtime::history::HistoryCapture,
     result: novarocks_workload_control::ResultCapacityConfig,
     cpu: Option<&mut crate::query_execution::internal_result_cpu::InternalResultCpuOwner>,
-    namespace: novarocks_types::identity::QueryProcessNamespace,
+    namespace: novarocks_execution_types::QueryProcessNamespace,
     observation: (Duration, Duration),
 ) -> PreparedOriginalRecipeProcess {
     prepare_original_recipe_process_inner(
@@ -1575,7 +1574,7 @@ fn original_recipe_supervisor_config(
 /// process queues, QA issuer/client or Root exist. No lookup or fallback occurs.
 pub(crate) struct OriginalRecipeProcessPolicy {
     pub(crate) supervisor: novarocks_query::coordination::LogicalExecutionSupervisorConfig,
-    pub(crate) namespace: novarocks_types::identity::QueryProcessNamespace,
+    pub(crate) namespace: novarocks_execution_types::QueryProcessNamespace,
     pub(crate) observation_budget:
         Option<crate::task_execution::host::observations::ObservationBudget>,
     pub(crate) process_observation: novarocks_query::api::WorkerProcessObservationService,
@@ -1602,7 +1601,6 @@ fn prepare_original_recipe_process_inner(
     use crate::query_execution::backend_execution_adapter::CoordinatorLogicalExecutionBackendPort;
     use crate::rpc::task_transport::RpcTaskOperationSink;
     use novarocks_query::coordination::LogicalExecutionSupervisor;
-    use novarocks_types::CoordinatorProcessId;
     use novarocks_workload_control::{
         ControlStorageConfig, PollRoleSourceBacking, WorkloadConfig, WorkloadControl,
         joint_admission::ResponsibilityConfig,
@@ -1659,7 +1657,7 @@ fn prepare_original_recipe_process_inner(
         handle.clone(),
         Arc::new(CoordinatorLogicalExecutionBackendPort),
         namespace,
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         config,
         clock.clone(),
     )

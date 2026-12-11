@@ -458,7 +458,7 @@ async fn explain_original_inner(
         None
     };
     let physical = binding.identity();
-    let table = novarocks_types::naming::TableIdentity::new(
+    let table = novarocks_catalog_types::naming::TableIdentity::new(
         physical.instance_id.as_str(),
         &physical.namespace,
         &physical.table,

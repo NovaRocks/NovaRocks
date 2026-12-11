@@ -26,7 +26,7 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
-use novarocks_type_contract::{CompileControlError, NR_LOGICAL_TYPE_KEY};
+use novarocks_scalar_types::{CompileControlError, NR_LOGICAL_TYPE_KEY};
 use std::sync::Mutex;
 
 const CAUSES: [CompileControlError; 3] = [

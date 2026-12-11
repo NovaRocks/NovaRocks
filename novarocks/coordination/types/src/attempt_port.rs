@@ -23,12 +23,12 @@
 //! one reply position; cross-core failure messages live in logical_port.
 
 use crate::{AttemptActivationIdentity, MonotonicInstant, SelectedTaskTermination};
-use novarocks_execution_contract::root_result::RootResultEnd;
-use novarocks_execution_contract::{
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::root_result::RootResultEnd;
+use novarocks_execution_types::{
     OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationRef, TaskIdentity,
     TaskStatus,
 };
-use novarocks_types::WorkerProcessId;
 use std::num::NonZeroU64;
 
 /// Process-local request identity in the original activation.

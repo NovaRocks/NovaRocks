@@ -22,7 +22,7 @@ use crate::physical_node_v2::{self as resource, Model, NodeCodecError};
 use crate::physical_result_v2::{copy_box, copy_string};
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::{fmt, mem::size_of};
 
 pub use crate::physical_node_v2::{

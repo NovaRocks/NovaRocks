@@ -27,9 +27,9 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{BoundExprSetBuilder, ExprId, ExprKind, RootScope, ValueId};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ControlShape, EvaluationDemand, FunctionValueType, SemanticParameters,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -108,7 +108,7 @@ pub fn unary_program(case: UnaryCase) -> Fixture {
             .unwrap();
         let owner = crate::testkit::ClaimAuthor::with_legacy_binding(
             &functions,
-            novarocks_type_contract::OperatorFunction::BooleanNot.catalog_name(),
+            novarocks_scalar_types::OperatorFunction::BooleanNot.catalog_name(),
             vec![super::argument(bool_type.clone(), None)],
             ControlShape::OrderedNull,
             Some(bool_type.clone()),

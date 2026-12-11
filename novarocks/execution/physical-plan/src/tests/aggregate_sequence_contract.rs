@@ -24,12 +24,12 @@ const SEQUENCE: AggregateSequenceId = AggregateSequenceId::new(71);
 /// Plans with original call requests publish only on an observed caller
 /// control; this one never refuses.
 struct Unbounded;
-impl novarocks_type_contract::PureCompileControl for Unbounded {
+impl novarocks_scalar_types::PureCompileControl for Unbounded {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }
@@ -90,12 +90,12 @@ fn aggregate_binding(phase: AggregatePhase, drift: BindingDrift) -> AggregateBin
                 argument_evaluation: FunctionArgumentEvaluation::Eager,
                 failure_behavior: FunctionFailureBehavior::Propagate,
                 intrinsic_row_error:
-                    novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated,
+                    novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated,
             }),
             function_id: FunctionId::try_new(function_id).unwrap(),
             overload: FunctionOverloadId::try_new(overload).unwrap(),
             kind: FunctionKind::Aggregate,
-            argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 FunctionArgumentType::Value(ty(DataType::Int64, false)),
             ])),
             result_type: ty(DataType::Int64, false),
@@ -105,7 +105,7 @@ fn aggregate_binding(phase: AggregatePhase, drift: BindingDrift) -> AggregateBin
         merge_state: Some(crate::AggregateMergeBinding {
             state_interpretation: None,
             state_argument_contract:
-                novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
             intermediate_type: ty(DataType::Binary, false),
             state_format: AggregateStateFormatId::try_new(state_format).unwrap(),
         }),
@@ -288,7 +288,7 @@ fn add_aggregate_with_grouping(
             let root = builder.root_definition(
                 node,
                 expression,
-                novarocks_type_contract::EvaluationDemand::Value,
+                novarocks_scalar_types::EvaluationDemand::Value,
                 crate::RootScope::Port(0),
             );
             (root, *value)
@@ -305,7 +305,7 @@ fn add_aggregate_with_grouping(
     let argument_expression = builder.root_definition(
         node,
         argument_expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let binding = aggregate_binding(phase, drift);
@@ -648,7 +648,7 @@ fn aggregate_sequence_rejects_duplicate_finals() {
                 arguments: Box::from([destination.root_definition(
                     final_node,
                     state,
-                    novarocks_type_contract::EvaluationDemand::Value,
+                    novarocks_scalar_types::EvaluationDemand::Value,
                     crate::RootScope::Port(0),
                 )]),
                 distinct: false,
@@ -1029,7 +1029,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
         GroupedReductionFixture::LargeIntKey => ValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
             false,
-            novarocks_type_contract::ValueLogicalType::LargeInt,
+            novarocks_scalar_types::ValueLogicalType::LargeInt,
         )
         .unwrap(),
         _ => ty(DataType::Int64, false),
@@ -1165,13 +1165,13 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
         let key = b.root_definition(
             projection,
             key,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         let state = b.root_definition(
             projection,
             state,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         let output_key = if matches!(
@@ -1247,7 +1247,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
             b.root_definition(
                 topn,
                 state_expr,
-                novarocks_type_contract::EvaluationDemand::Value,
+                novarocks_scalar_types::EvaluationDemand::Value,
                 crate::RootScope::Port(0),
             )
         });
@@ -1269,7 +1269,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
         duplicate.arguments = Box::from([b.root_definition(
             topn,
             state_expr,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         )]);
         Box::from([call, duplicate])
@@ -1284,7 +1284,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
                 b.root_definition(
                     topn,
                     key_expr,
-                    novarocks_type_contract::EvaluationDemand::Value,
+                    novarocks_scalar_types::EvaluationDemand::Value,
                     crate::RootScope::Port(0),
                 ),
                 values[0],
@@ -1301,7 +1301,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
     let order = b.root_definition(
         topn,
         order,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let output_state = if row_budget { values[1] } else { state };
@@ -1356,7 +1356,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
         let order = b.root_definition(
             rows,
             order,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         b.add_top_n(
@@ -1396,7 +1396,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
     let order = b.root_definition(
         final_topn,
         order,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     b.add_top_n(

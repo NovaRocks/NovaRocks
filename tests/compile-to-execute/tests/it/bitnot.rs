@@ -33,12 +33,12 @@ use novarocks_test_compile_to_execute::programs::{batch, programs_with_catalogue
 use std::sync::Arc;
 use std::time::Duration;
 struct Control;
-impl novarocks_type_contract::PureCompileControl for Control {
+impl novarocks_scalar_types::PureCompileControl for Control {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         n: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         assert!(n <= 256);
         Ok(())
     }
@@ -472,7 +472,7 @@ fn typed_largeint_conversion_retains_exact_signed_text_and_null_results() {
             )
             .unwrap();
         assert!(out.errors().is_empty());
-        let expected = novarocks_types::largeint::array_from_i128(&expected).unwrap();
+        let expected = novarocks_functions::largeint::array_from_i128(&expected).unwrap();
         assert_eq!(out.values().to_data(), expected.to_data());
     }
 }
@@ -481,7 +481,7 @@ fn typed_largeint_conversion_retains_exact_signed_text_and_null_results() {
 fn typed_largeint_conversion_accepts_exact_nonnull_text_and_rejects_equal_width_aliases() {
     use novarocks_expression::testkit::guarded_fixtures::value_conversion::largeint_type;
     use novarocks_functions::builtin::value_conversion::resolve_value_conversion;
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
 
     let target = largeint_type();
     let text = FunctionValueType::new(DataType::Utf8, false);

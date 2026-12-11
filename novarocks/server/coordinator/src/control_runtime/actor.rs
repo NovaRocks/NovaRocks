@@ -22,6 +22,7 @@ use super::transport_withdrawal::AttemptEffectEnvelope;
 use crate::task_execution::host::adapter::{AttemptActor, AttemptNotice, descriptor};
 use crate::task_execution::host::startup::StartupInput;
 use novarocks_attempt::{config::DispatchLane, input::AttemptInput, start::PayloadRef};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor::{Actor, ActorStep},
     actor_turn::Clock,
@@ -32,8 +33,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputEnvelope,
 };
 use novarocks_coordination_types::MonotonicClock;
-use novarocks_execution_contract::ParticipationRef;
-use novarocks_types::WorkerProcessId;
+use novarocks_execution_types::ParticipationRef;
 use std::{num::NonZeroU64, sync::Arc};
 
 pub(crate) struct CoordinatorClock(pub(crate) Arc<dyn MonotonicClock>);
@@ -113,9 +113,9 @@ pub(crate) enum CoordinatorLaneKey {
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum CoordinatorLogicalLaneKey {
-    Attempt(u64, novarocks_types::QueryExecutionId, u64),
+    Attempt(u64, novarocks_execution_types::QueryExecutionId, u64),
     Backend,
-    Relay(u64, novarocks_types::QueryExecutionId, u64),
+    Relay(u64, novarocks_execution_types::QueryExecutionId, u64),
     Consumer,
     Governance,
     Diagnostics,

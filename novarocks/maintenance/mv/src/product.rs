@@ -223,7 +223,7 @@ pub struct MvProductError {
     kind: MvProductErrorKind,
     message: String,
     original_failure: Option<novarocks_failure_types::SharedFailureCause>,
-    compile_control: Option<novarocks_type_contract::CompileControlError>,
+    compile_control: Option<novarocks_scalar_types::CompileControlError>,
     analyze_error: Option<novarocks_sql::analyze_error::AnalyzeError>,
 }
 
@@ -240,7 +240,7 @@ impl MvProductError {
 
     pub fn with_compile_control(
         mut self,
-        error: Option<novarocks_type_contract::CompileControlError>,
+        error: Option<novarocks_scalar_types::CompileControlError>,
     ) -> Self {
         self.compile_control = error;
         self
@@ -257,7 +257,7 @@ impl MvProductError {
         self.original_failure.as_ref()
     }
 
-    pub fn compile_control_error(&self) -> Option<novarocks_type_contract::CompileControlError> {
+    pub fn compile_control_error(&self) -> Option<novarocks_scalar_types::CompileControlError> {
         self.compile_control.clone()
     }
 

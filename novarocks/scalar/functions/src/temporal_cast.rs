@@ -16,7 +16,7 @@
 // under the License.
 
 use arrow_schema::{DataType, TimeUnit};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, IntervalField, PICOS_PER_DAY, PICOS_PER_MINUTE, PICOS_PER_SECOND,
     SemanticParameterKey, StatementStartUtc, TemporalMicros, TemporalPrecision, TemporalType,
     TemporalValue, TimeZoneKey, ValueLogicalType,
@@ -486,7 +486,7 @@ fn interval_unit(field: IntervalField) -> i128 {
 
 fn check_leading(
     value: TemporalValue,
-    qualifier: novarocks_type_contract::IntervalQualifier,
+    qualifier: novarocks_scalar_types::IntervalQualifier,
 ) -> Result<(), LiteralError> {
     let magnitude = interval_leading_magnitude(value, qualifier.start())
         .ok_or(LiteralError::DifferentTemporalFamilies)?;

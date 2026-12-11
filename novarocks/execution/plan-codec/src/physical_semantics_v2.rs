@@ -26,7 +26,7 @@ use novarocks_physical_plan::{
     FrozenPruningError, PredicateSourceError, PruningStructureError,
 };
 use novarocks_proto::physical_semantics_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, ExpressionControlFlowError,
     PureCompileControl, SemanticParameterError, SemanticParameters,
 };

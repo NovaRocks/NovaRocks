@@ -18,7 +18,7 @@
 //! The attempt's frozen abort requests and actual Backend start evidence.
 
 use futures::task::AtomicWaker;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, AbortParticipation, ParticipationRef, TaskOperationId,
 };
 use std::{
@@ -52,7 +52,8 @@ impl FailureLifecycle {
         let mut members = participations
             .map(|participation| Member {
                 abort: AbortParticipation::new(
-                    TaskOperationId::new_v7(),
+                    TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
+                        .expect("fresh UUIDv7 is a valid TaskOperationId"),
                     participation,
                     AbortCause::QueryFailed,
                 ),
@@ -150,17 +151,23 @@ impl Drop for LifecycleStarts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     #[tokio::test]
     async fn delayed_start_and_replay_preserve_one_frozen_abort() {
         let execution =
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
-        let coordinator = CoordinatorProcessId::new_v7();
-        let sent = ParticipationRef::new(execution, coordinator, WorkerProcessId::new_v7());
-        let untouched = ParticipationRef::new(execution, coordinator, WorkerProcessId::new_v7());
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+        let sent = ParticipationRef::new(
+            execution,
+            coordinator,
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
+        let untouched = ParticipationRef::new(
+            execution,
+            coordinator,
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
         let lifecycle = FailureLifecycle::freeze([sent, untouched].into_iter());
         let first = lifecycle.starts();
         let replay = lifecycle.starts();

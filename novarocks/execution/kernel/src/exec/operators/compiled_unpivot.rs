@@ -49,10 +49,10 @@ use arrow::array::{
 };
 use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, FieldRef};
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     LocalProgram, ProgramNodeId, ProgramNodeKind, ProgramRootRef, StaticLayout, UnpivotConstant,
 };
-use novarocks_types::SlotId;
 
 use super::compiled_expression::{RuntimeKernelControl, evaluate_all, instances, root_value_type};
 use super::unpivot_processor::{
@@ -78,7 +78,7 @@ use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_functions::array_projection::ArrayNormalizationStep;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
-use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
 
 /// The frozen source of one literal channel for one mapping.
 #[derive(Clone)]
@@ -297,7 +297,7 @@ impl CompiledUnpivotProcessorFactory {
                         if list_item_field(output_type(target)).is_none()
                             || !matches!(
                                 layout.value_binding(*slot).map(|binding| binding.value_type().kind()),
-                                Some(novarocks_type_contract::ValueKind::List(item)) if matches!(item.kind(), novarocks_type_contract::ValueKind::Scalar(DataType::Int32))
+                                Some(novarocks_scalar_types::ValueKind::List(item)) if matches!(item.kind(), novarocks_scalar_types::ValueKind::Scalar(DataType::Int32))
                             )
                         {
                             return Err(invalid(format!(
@@ -311,7 +311,7 @@ impl CompiledUnpivotProcessorFactory {
                         if map_entries_field(output_type(target)).is_none()
                             || !matches!(
                                 layout.value_binding(*slot).map(|binding| binding.value_type().kind()),
-                                Some(novarocks_type_contract::ValueKind::Map { key, value }) if matches!(key.kind(), novarocks_type_contract::ValueKind::String) && matches!(value.kind(), novarocks_type_contract::ValueKind::String)
+                                Some(novarocks_scalar_types::ValueKind::Map { key, value }) if matches!(key.kind(), novarocks_scalar_types::ValueKind::String) && matches!(value.kind(), novarocks_scalar_types::ValueKind::String)
                             )
                         {
                             return Err(invalid(format!(
@@ -748,17 +748,17 @@ fn literal_offset_extent(
 ) -> ExecutionResult<usize> {
     let offset_count = copies.checked_add(1).ok_or_else(|| {
         ExecutionFailure::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         )
     })?;
     Layout::array::<i32>(offset_count).map_err(|_| {
         ExecutionFailure::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         )
     })?;
     let required = one_value.checked_mul(copies as u128).ok_or_else(|| {
         ExecutionFailure::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         )
     })?;
     if required > i32::MAX as u128 {
@@ -928,7 +928,7 @@ fn build_columns<E>(
 
 fn request_arc<T>(owner: &dyn InputConstructionOwner) -> ExecutionResult<()> {
     owner.request(
-        novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<T>())
+        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<T>())
             .map_err(ConstructionFailure::Resource)?,
     )?;
     Ok(())

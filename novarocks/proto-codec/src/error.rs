@@ -87,8 +87,8 @@ pub enum ProtocolErrorKind {
     Conflict,
     Capacity,
     VersionMismatch,
-    CompileControl(novarocks_type_contract::CompileControlError),
-    Domain(novarocks_execution_contract::failure::SharedFailureCause),
+    CompileControl(novarocks_scalar_types::CompileControlError),
+    Domain(novarocks_execution_types::failure::SharedFailureCause),
 }
 
 impl fmt::Display for ProtocolErrorKind {
@@ -129,9 +129,9 @@ impl ProtocolError {
     /// Attach protocol context without reclassifying a domain-owned refusal.
     pub fn from_domain<E>(path: FieldPath, cause: E) -> Self
     where
-        E: Error + novarocks_execution_contract::failure::FailureProjection + Send + Sync + 'static,
+        E: Error + novarocks_execution_types::failure::FailureProjection + Send + Sync + 'static,
     {
-        let source = novarocks_execution_contract::failure::SharedFailureCause::new(cause);
+        let source = novarocks_execution_types::failure::SharedFailureCause::new(cause);
         let detail = source.detail().to_owned();
         Self::new(path, ProtocolErrorKind::Domain(source), detail)
     }
@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn nested_protocol_errors_preserve_each_typed_compile_control_cause() {
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
 
         for cause in [
             CompileControlError::Cancelled,
@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn protocol_diagnostics_cannot_infer_compile_control_during_nesting() {
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
 
         for diagnostic in [
             CompileControlError::Cancelled.to_string(),
@@ -293,9 +293,9 @@ mod tests {
     }
 }
 
-impl novarocks_execution_contract::failure::FailureProjection for ProtocolError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for ProtocolError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let (class, code) = match self.kind() {
             ProtocolErrorKind::CompileControl(cause) => return cause.failure_fact(),
             ProtocolErrorKind::Domain(source) => return source.failure_fact(),
@@ -319,10 +319,10 @@ impl novarocks_execution_contract::failure::FailureProjection for ProtocolError 
 #[cfg(test)]
 mod failure_projection_tests {
     use super::*;
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     #[test]
     fn protocol_domain_preserves_the_original_fact_and_source_without_control_intent() {
-        use novarocks_execution_contract::failure::SharedFailureCause;
+        use novarocks_execution_types::failure::SharedFailureCause;
         let original = novarocks_spi::connector::ConnectorError::new(
             novarocks_spi::connector::ConnectorErrorKind::CorruptData,
             "private source detail",
@@ -346,7 +346,7 @@ mod failure_projection_tests {
 
     #[test]
     fn protocol_fact_preserves_control_and_ignores_misleading_detail() {
-        let cause = novarocks_type_contract::CompileControlError::DeadlineExceeded;
+        let cause = novarocks_scalar_types::CompileControlError::DeadlineExceeded;
         let error = ProtocolError::new(
             FieldPath::root("fixture"),
             ProtocolErrorKind::CompileControl(cause.clone()),

@@ -100,7 +100,7 @@ impl ScalarCallHost for RuntimeScalarMemoryScope<'_> {
         &mut self,
         allocator: Option<&Arc<dyn AggregateStateAllocator>>,
     ) -> Result<ScalarCallRequestFacts, ScalarMemoryCallFailure> {
-        use novarocks_type_contract::{CompileControlError, ControlResourceError};
+        use novarocks_scalar_types::{CompileControlError, ControlResourceError};
         let host = self
             .control
             .invocation_host(allocator)

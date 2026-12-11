@@ -82,11 +82,11 @@ impl PreparedAggregateKernel for NdvKernel {
     fn clone_for_local_phase(
         &self,
         contract: Arc<AggregateCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<Self>, KernelFailure> {
         control
             .checkpoint(
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 0,
             )
             .map_err(crate::kernel_control::compile_failure)?;
@@ -435,7 +435,7 @@ impl PreparedAggregateKernel for NdvKernel {
 }
 pub(super) fn validate_contract(
     contract: &AggregateCallContract,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
     work.step().map_err(compile_failure)?;
     let [FunctionArgumentType::Value(_source)] = contract.call().selected().argument_types.as_ref()
@@ -457,7 +457,7 @@ pub(super) fn validate_contract(
             .matches_value_observed(
                 actual.typed_binding().borrowed(),
                 true,
-                novarocks_type_contract::ValueLogicalType::Physical,
+                novarocks_scalar_types::ValueLogicalType::Physical,
                 work,
             )
             .map_err(|error| match error {

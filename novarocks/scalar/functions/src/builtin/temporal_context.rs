@@ -20,7 +20,7 @@ use std::sync::Arc;
 use super::string_measure::SelectedStrings;
 use arrow_array::{Array, Float64Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CompilePhase, FunctionArgumentTypes, FunctionEffectDeclaration,
     FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PICOS_PER_DAY,
     PICOS_PER_SECOND, PureCompileControl, SemanticParameterKey as Key, SemanticParameterRef,
@@ -738,7 +738,7 @@ impl ContextOwner {
             .map_err(|_| invalid("temporal syntax has invalid selected effects"))?;
         if input.function_id != contract.function_id()
             || !std::ptr::eq(input.selected, contract.selected())
-            || novarocks_type_contract::CallEffectContext::from(contract.context()) != input.context
+            || novarocks_scalar_types::CallEffectContext::from(contract.context()) != input.context
             || input.decimal_overflow_policy != contract.decimal_overflow_policy()
             || &effects != contract.effects()
         {
@@ -1351,7 +1351,7 @@ fn epoch_millis(seconds: f64) -> i64 {
 }
 
 fn zoned_epoch(seconds: f64, zone: TimeZoneKey) -> Result<TemporalValue, RowFailure> {
-    use novarocks_type_contract::{MAX_ZONED_TIMESTAMP_MILLIS, MIN_ZONED_TIMESTAMP_MILLIS};
+    use novarocks_scalar_types::{MAX_ZONED_TIMESTAMP_MILLIS, MIN_ZONED_TIMESTAMP_MILLIS};
 
     let millis = epoch_millis(seconds);
     if !(MIN_ZONED_TIMESTAMP_MILLIS..=MAX_ZONED_TIMESTAMP_MILLIS).contains(&millis) {
@@ -1367,7 +1367,7 @@ fn epoch_seconds(instant: TemporalMicros, precision: TemporalPrecision) -> f64 {
     if precision <= TemporalPrecision::DEFAULT {
         return instant.floor_millis() as f64 / 1_000.0;
     }
-    let divisor = i128::from(novarocks_type_contract::PICOS_PER_SECOND);
+    let divisor = i128::from(novarocks_scalar_types::PICOS_PER_SECOND);
     let stamp = instant.as_picos();
     let seconds = stamp.div_euclid(divisor) as f64;
     let remainder = stamp.rem_euclid(divisor) as f64;

@@ -32,9 +32,9 @@ use arrow::array::StringArray;
 #[cfg(test)]
 use arrow::datatypes::DataType;
 #[cfg(test)]
-use novarocks_type_contract::ValueKind;
+use novarocks_scalar_types::ValueKind;
 #[cfg(test)]
-use novarocks_type_contract::ValueTypeRef;
+use novarocks_scalar_types::ValueTypeRef;
 
 #[cfg(test)]
 use super::ArrayNormalizationStep;
@@ -55,8 +55,8 @@ mod tests {
     use arrow::array::{ArrayData, DictionaryArray, Int32Array, ListArray};
     use arrow::buffer::{Buffer, NullBuffer};
     use arrow::datatypes::{Field, Int32Type};
-    use novarocks_type_contract::{TypedValueBinding, ValueLayout, ValueTypeStorageLifetime};
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
+    use novarocks_scalar_types::{TypedValueBinding, ValueLayout, ValueTypeStorageLifetime};
 
     fn typed_source(array: ArrayRef, item_nullable: bool) -> Chunk {
         let storage = ValueTypeStorageLifetime::pure();

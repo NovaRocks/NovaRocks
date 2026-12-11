@@ -19,7 +19,7 @@
 
 use std::collections::BTreeSet;
 
-use novarocks_types::naming::TableIdentity;
+use novarocks_catalog_types::naming::TableIdentity;
 
 use crate::binding::SqlTableBindingId;
 use crate::compiler::{
@@ -86,7 +86,7 @@ pub fn bind_mv_partition_sources(
 pub(super) fn bind_private_aggregate_partition_sources(
     plan: &mut LogicalPlanNode,
     sources: &[SqlMvPartitionSourceBinding],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(), SqlCompileError> {
     let (LogicalPlanKind::Project(_), [aggregate]) = (&plan.kind, plan.children.as_mut_slice())
     else {
@@ -107,7 +107,7 @@ pub(super) fn bind_private_aggregate_partition_sources(
 fn bind_exact_sources(
     plan: &mut LogicalPlanNode,
     sources: &[SqlMvPartitionSourceBinding],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(), SqlCompileError> {
     let mut ids = BTreeSet::new();
     let mut bindings = BTreeSet::new();
@@ -133,9 +133,9 @@ fn bind_exact_sources(
 fn bind<'a>(
     node: &mut LogicalPlanNode,
     inputs: &mut impl Iterator<Item = &'a SqlMvPartitionSourceBinding>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(), SqlCompileError> {
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     match &mut node.kind {
         LogicalPlanKind::Scan(scan) => {
             let input = inputs.next().ok_or_else(|| {

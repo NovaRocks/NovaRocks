@@ -26,7 +26,7 @@ use crate::{
     ValueOrigin,
 };
 use novarocks_connector_contract::{FrozenConnectorRead, ScanColumnId, TupleDomain};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, ExpressionEffectContext,
     MAX_CONTROL_DEPTH, MAX_CONTROL_USE_REFERENCES, PureCompileControl,
 };

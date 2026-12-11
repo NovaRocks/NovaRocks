@@ -12,12 +12,12 @@ use novarocks_mv::freshness::{
 };
 
 use futures::future::BoxFuture;
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_spi::connector::ConnectorOperationControl;
 use novarocks_sql::compiler::{
     CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed, CatalogRelationOutcome,
     SqlCapturedCatalogPreparation, SqlCompileError, quoted_metadata_catalogs,
 };
-use novarocks_types::naming::TableIdentity;
 
 use crate::catalog_application::query_catalog::relation::ConnectorQueryViewMaterialization;
 use crate::catalog_application::query_materializer::CatalogServiceMaterializer;

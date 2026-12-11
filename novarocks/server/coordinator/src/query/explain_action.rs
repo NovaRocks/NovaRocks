@@ -280,7 +280,7 @@ struct ExplainPreparationInput {
     parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
     state: SessionSqlState,
     timing: Option<novarocks_query::session_control::ClientQueryTiming>,
-    statement_time: novarocks_type_contract::StatementTimeEnvironment,
+    statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
     scope: novarocks_workload_control::WorkScope,

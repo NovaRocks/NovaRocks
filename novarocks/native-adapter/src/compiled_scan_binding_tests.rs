@@ -40,11 +40,11 @@ use novarocks_connector_contract::{
 };
 use novarocks_execution::exec::node::scan::BoundScanRanges;
 use novarocks_execution::runtime::mem_tracker::MemTracker;
-use novarocks_spi::connector::ConnectorStopOwner;
-use novarocks_type_contract::{
+use novarocks_local_program::SlotId;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
-use novarocks_types::SlotId;
+use novarocks_spi::connector::ConnectorStopOwner;
 
 use super::*;
 use crate::typed_connector_test_support::test_support;
@@ -156,7 +156,7 @@ fn public_schema() -> Schema {
 // This fixture owns a fresh, single-reserve map. Its original backing
 // invoice bounds source inspection; it never grants construction capacity.
 fn bounded_source_attributes(entries: Vec<(String, String)>) -> (HashMap<String, String>, usize) {
-    let facts = novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<
+    let facts = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
         String,
         String,
     >(entries.len())
@@ -250,12 +250,12 @@ fn frozen_read_kind(
             .map(|name| Field::new(name, DataType::Int64, false))
             .collect::<Vec<_>>(),
     ));
-    let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+    let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
     let execution = novarocks_connector_contract::ConnectorReadExecutionSchema::try_new(
         shape_schema.clone(),
         ["v0", "v1"]
             .into_iter()
-            .map(|_| novarocks_type_contract::FunctionValueType::new(DataType::Int64, false))
+            .map(|_| novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false))
             .collect::<Box<[_]>>(),
         storage.clone(),
     )
@@ -351,7 +351,7 @@ fn recipe(read: &FrozenConnectorRead) -> ConnectorReadProgramRecipe {
 }
 
 pub(crate) fn layout() -> StaticLayout {
-    let value = novarocks_type_contract::FunctionValueType::new(DataType::Int64, false);
+    let value = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false);
     let schema = Arc::new(Schema::new(vec![
         Field::new("v0", DataType::Int64, false),
         Field::new("v1", DataType::Int64, false),
@@ -364,7 +364,7 @@ pub(crate) fn layout() -> StaticLayout {
             (value.typed_binding().clone(), None),
             (value.typed_binding().clone(), None),
         ],
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut |_| {
             Unbounded
                 .checkpoint(CompilePhase::LowerProgram, 0)
@@ -413,7 +413,7 @@ fn bind_filtered(
             runtime,
             scan_sources: novarocks_worker::TaskScanSourceIssuer::for_test(
                 runtime.execution_id(),
-                novarocks_types::UniqueId::new(3, 4),
+                novarocks_cluster_types::UniqueId::new(3, 4),
             ),
             query_options: &options,
             stop: ConnectorStopOwner::new().view(),
@@ -442,7 +442,7 @@ impl ScanMembershipKey {
             BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
         };
         use novarocks_physical_plan::{ConstantPools, PlanLimits};
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             EvaluationDemand, FunctionValueType, SemanticParameters, ValueTypeStorageLifetime,
         };
         let mut work = CompileCheckpoints::try_new(&Unbounded, CompilePhase::LowerProgram).unwrap();
@@ -520,7 +520,7 @@ impl ScanMembershipKey {
             StaticFilterContract,
         };
         let compiled = self.unit.root(self.root.root).unwrap();
-        let novarocks_type_contract::FunctionArgumentType::Value(ty) =
+        let novarocks_scalar_types::FunctionArgumentType::Value(ty) =
             self.unit.types().get(compiled.definition.index()).unwrap()
         else {
             panic!("scan membership key has its complete value type");
@@ -600,8 +600,8 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
         .err()
         .expect("no provider before admission");
     assert_eq!(
-        novarocks_execution_contract::failure::FailureProjection::failure_fact(&early),
-        novarocks_execution_contract::failure::FailureProjection::failure_fact(
+        novarocks_execution_types::failure::FailureProjection::failure_fact(&early),
+        novarocks_execution_types::failure::FailureProjection::failure_fact(
             &novarocks_worker::ConnectorResourceBindingError::BeforeAdmission
         )
     );
@@ -639,7 +639,7 @@ fn system_table_read_registers_the_split_execution() {
 
 #[test]
 fn unsupported_relation_kinds_keep_their_binding_refusal() {
-    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_execution_types::failure::FailureProjection;
     let kind = ConnectorReadRelationKind::MergeTable;
     let runtime = test_support::typed_scan_runtime();
     let read = frozen_read_kind("fixture", TupleDomain::all(), vec![], kind);
@@ -800,7 +800,7 @@ fn dynamic_filters_that_do_not_match_the_consumer_bindings_are_refused_before_re
             crate::worker_test_support::find_source::<Refusal>(&error),
             Some(&expected)
         );
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         assert_eq!(error.failure_fact(), expected.failure_fact());
         assert_unregistered(&runtime);
     }
@@ -842,7 +842,7 @@ fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32)
     use novarocks_physical_plan::*;
     use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
 
-    use novarocks_type_contract::EvaluationDemand;
+    use novarocks_scalar_types::EvaluationDemand;
     use prost::Message;
 
     const PRODUCER: FragmentId = FragmentId::new(1);
@@ -926,7 +926,7 @@ fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32)
     let comparison = novarocks_expression::testkit::add_catalogue_predicate(
         builder.unit(SCAN).unwrap(),
         &mut pools,
-        novarocks_type_contract::OperatorFunction::GreaterThan,
+        novarocks_scalar_types::OperatorFunction::GreaterThan,
         vec![column, literal],
     )
     .unwrap();
@@ -1016,7 +1016,7 @@ fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32)
         draft,
         ports,
         &pools,
-        &novarocks_type_contract::SemanticParameters::default(),
+        &novarocks_scalar_types::SemanticParameters::default(),
         &Unbounded,
     );
     builder.install_unit(SCAN, Arc::new(unit)).unwrap();

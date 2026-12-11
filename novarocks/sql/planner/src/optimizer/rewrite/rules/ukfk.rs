@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 
 use arrow::datatypes::DataType;
 use novarocks_functions::FunctionResultType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionArgumentType, FunctionKind, FunctionVolatility, OperatorFunction,
     OrderedComparisonAlgorithm, ValueLogicalType,
 };
@@ -476,7 +476,7 @@ fn selected_equality_column_operand(arena: &ScalarArena, mut expr: ScalarId) -> 
             ScalarNode::ColumnRef(_) => return Some(expr),
             ScalarNode::Nested(child) if arena.value_type(*child) == result => *child,
             ScalarNode::Cast {
-                cast_mode: None | Some(novarocks_type_contract::TrinoCastMode::Implicit),
+                cast_mode: None | Some(novarocks_scalar_types::TrinoCastMode::Implicit),
                 child,
                 target,
                 ..
@@ -660,7 +660,7 @@ fn add_not_null_filter(
     scan: &ScanOp,
     columns: &[String],
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<OptExpr, SqlCompileError> {
     let qualifier = scan
         .alias
@@ -691,7 +691,7 @@ fn add_not_null_filter(
                 child,
                 negated: true,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
             control,
         )?);
     }
@@ -711,7 +711,7 @@ fn add_not_null_filter(
 fn eliminated_count_value(
     aggregate: &ScalarAggregateSpec,
     arena: &ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<i64>, SqlCompileError> {
     if !aggregate.name.eq_ignore_ascii_case("count")
         || !is_builtin_count_binding(aggregate.source.binding())
@@ -735,7 +735,7 @@ fn is_builtin_count_binding(binding: &crate::binding::SqlFunctionBinding) -> boo
 fn count_arguments_value(
     args: &[ScalarId],
     arena: &ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<i64>, SqlCompileError> {
     match args {
         [] => Ok(Some(1)),
@@ -748,7 +748,7 @@ fn rewrite_eliminated_aggregate_project_item(
     item: ScalarProjectItem,
     eliminated_count_outputs: &HashMap<ColumnId, i64>,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarProjectItem>, SqlCompileError> {
     let Some(new_expr_id) =
         rewrite_eliminated_aggregate_expr(arena, item.expr, eliminated_count_outputs, control)?
@@ -767,7 +767,7 @@ fn rewrite_eliminated_aggregate_expr(
     arena: &mut ScalarArena,
     expr: ScalarId,
     eliminated_count_outputs: &HashMap<ColumnId, i64>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, SqlCompileError> {
     Ok(match arena.node(expr).clone() {
         ScalarNode::ColumnRef(column_id) if eliminated_count_outputs.contains_key(&column_id) => {
@@ -820,13 +820,13 @@ mod tests {
     use crate::optimizer::rewrite::tree_binder::bind_tree;
     use crate::optimizer::scalar::{HashableLiteral, ScalarNode};
     use crate::planner::table::TableDef;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     fn output_col(id: u32, name: &str) -> OutputColumn {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -873,7 +873,7 @@ mod tests {
     fn col(arena: &mut ScalarArena, id: u32) -> ScalarId {
         arena.intern(
             ScalarNode::ColumnRef(ColumnId::new_for_test(id)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )
     }
 
@@ -976,7 +976,7 @@ mod tests {
             crate::common::BinOp::Add,
             left_key,
             right_key,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let items = vec![ScalarProjectItem {
             expr,
@@ -1000,22 +1000,22 @@ mod tests {
         let right_key = col(&mut arena, 2);
         let nested_left = arena.intern(
             ScalarNode::Nested(left_key),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         let cast_right = arena.intern(
             ScalarNode::Cast {
                 cast_mode: None,
                 child: right_key,
                 target: DataType::Int64,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         let condition = arena.test_intern_operator(
             crate::common::BinOp::Eq,
             nested_left,
             cast_right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let join = LogicalJoinOp {
             naa_author: None,
@@ -1032,7 +1032,7 @@ mod tests {
     #[test]
     fn ukfk_pairs_require_exact_selected_ordinary_equality_over_original_keys() {
         use novarocks_functions::{FunctionArgument, FunctionBindingRequest};
-        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
 
         let mut arena = ScalarArena::new();
         let left_ids = HashSet::from([ColumnId::new_for_test(1)]);
@@ -1091,7 +1091,7 @@ mod tests {
             } else {
                 arena.intern(
                     ScalarNode::Cast {
-                        cast_mode: Some(novarocks_type_contract::TrinoCastMode::Implicit),
+                        cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
                         child: left,
                         target: selected.clone(),
                         decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
@@ -1163,7 +1163,7 @@ mod tests {
 
     #[test]
     fn join_equality_pairs_keep_explicit_array_cast_boundaries_out_of_ukfk_proofs() {
-        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
         let list_type = |item| {
             FunctionValueType::new(
                 DataType::List(Arc::new(Field::new("item", item, true))),
@@ -1238,11 +1238,11 @@ mod tests {
         let mut arena = ScalarArena::new();
         let one = arena.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Int(1))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         let null = arena.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Null)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Null, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Null, true),
         );
 
         let count_one = ScalarAggregateSpec {
@@ -1292,7 +1292,7 @@ mod tests {
         let count_output = ColumnId::new_for_test(9001);
         let count_ref = arena.intern(
             ScalarNode::ColumnRef(count_output),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         let item = ScalarProjectItem {
             expr: count_ref,
@@ -1317,7 +1317,7 @@ mod tests {
     fn selected_count_output(arena: &ScalarArena, expr: ScalarId) -> i64 {
         assert_eq!(
             arena.value_type(expr),
-            &novarocks_type_contract::FunctionValueType::new(DataType::Int64, false)
+            &novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false)
         );
         match arena.node(expr) {
             ScalarNode::Constant(value) => value.try_i64().unwrap().unwrap(),
@@ -1331,7 +1331,7 @@ mod tests {
     ) -> (OptExpr, std::rc::Rc<std::cell::RefCell<ScalarArena>>) {
         use arrow::array::{Array, Int64Array};
         use novarocks_functions::ConstantPool;
-        use novarocks_type_contract::{CompilePhase, FunctionValueType};
+        use novarocks_scalar_types::{CompilePhase, FunctionValueType};
 
         let control = crate::optimizer::test_optimizer_control();
         let ty = FunctionValueType::new(DataType::Int64, true);
@@ -1428,7 +1428,7 @@ mod tests {
 
     fn count_rewrite_context<'a>(
         arena: std::rc::Rc<std::cell::RefCell<ScalarArena>>,
-        control: &'a dyn novarocks_type_contract::PureCompileControl,
+        control: &'a dyn novarocks_scalar_types::PureCompileControl,
     ) -> RewriteContext<'a> {
         let mut ctx = RewriteContext::new(
             crate::optimizer::rewrite::context::RewriteConsumer::Query,
@@ -1436,7 +1436,7 @@ mod tests {
                 enable_eliminate_agg: true,
                 ..Default::default()
             },
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             control,
         );
         ctx.set_scalar_arena(arena);
@@ -1512,7 +1512,7 @@ mod tests {
                     order_by: vec![],
                     resolved: spec.source.binding().clone(),
                 },
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             );
             let nodes = arena.borrow().node_count();
             assert!(
@@ -1537,7 +1537,7 @@ mod tests {
 
     #[test]
     fn direct_count_null_rewrite_and_original_control_failure_do_not_publish_replacement() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use std::sync::Mutex;
         #[derive(Default)]
         struct Control {
@@ -1575,7 +1575,7 @@ mod tests {
                 order_by: vec![],
                 resolved: spec.source.binding().clone(),
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         let baseline = Control::default();
         let mut baseline_arena = arena.borrow().clone();

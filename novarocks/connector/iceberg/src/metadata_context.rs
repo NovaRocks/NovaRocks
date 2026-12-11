@@ -26,12 +26,12 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorRequestContext,
     ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedS3CredentialLeaseRefresher,
     CredentialRenewalPath, MaterializationContext, VendedS3CredentialLeaseContribution,
 };
-use novarocks_types::naming::normalize_identifier;
 
 use crate::catalog_control::IcebergCatalogControlState;
 use crate::iceberg::{NamespaceIdent, TableIdent};
@@ -345,7 +345,7 @@ impl IcebergMetadataContext {
         access: crate::catalog_config::IcebergRestDeploymentAccess,
         control: Option<MaterializationContext>,
     ) -> Result<Self, String> {
-        if access.role() != novarocks_types::ClusterRole::Coordinator
+        if access.role() != novarocks_cluster_types::ClusterRole::Coordinator
             || control_state.configuration().kind != crate::catalog_config::IcebergCatalogKind::Rest
         {
             return Err("local Iceberg REST authority requires an FE REST deployment".to_owned());
@@ -2554,7 +2554,7 @@ mod tests {
         };
         let error = ConnectorError::from_domain_static(
             ConnectorErrorKind::Cancelled,
-            novarocks_type_contract::CompileControlError::Cancelled,
+            novarocks_scalar_types::CompileControlError::Cancelled,
             "original metadata control failure",
         );
         let source = error
@@ -2593,8 +2593,8 @@ mod tests {
                     .unwrap()
                     .downcast_ref::<SharedFailureCause>()
                     .unwrap()
-                    .downcast_ref::<novarocks_type_contract::CompileControlError>(),
-                Some(novarocks_type_contract::CompileControlError::Cancelled)
+                    .downcast_ref::<novarocks_scalar_types::CompileControlError>(),
+                Some(novarocks_scalar_types::CompileControlError::Cancelled)
             ));
         }
         assert!(

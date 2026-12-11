@@ -434,7 +434,7 @@ mod tests {
         let mut ctx = RewriteContext::new(
             RewriteConsumer::Query,
             crate::optimizer::options::SessionOptimizerSettings::default(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
         );
         ctx.set_scalar_arena(Rc::new(RefCell::new(arena)));
@@ -448,14 +448,14 @@ mod tests {
                 qualifier: None,
                 column: format!("rk_{}", id.0),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
     fn int_typed(v: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -468,7 +468,7 @@ mod tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -498,7 +498,7 @@ mod tests {
 
     fn in_list_typed(expr: TypedExpr, values: &[i64]) -> TypedExpr {
         crate::common::binary_operator::test_predicate(
-            novarocks_type_contract::OperatorFunction::InList,
+            novarocks_scalar_types::OperatorFunction::InList,
             std::iter::once(expr)
                 .chain(values.iter().map(|&v| int_typed(v)))
                 .collect(),
@@ -527,7 +527,7 @@ mod tests {
         OutputColumn {
             column_id: id,
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -1345,30 +1345,30 @@ mod tests {
 
     fn decimal_cast_typed(
         value: TypedExpr,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
     ) -> TypedExpr {
         let target = DataType::Decimal128(2, 0);
         TypedExpr {
             kind: ExprKind::Cast {
                 cast_mode: Some(match policy {
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull => {
-                        novarocks_type_contract::TrinoCastMode::Try
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull => {
+                        novarocks_scalar_types::TrinoCastMode::Try
                     }
-                    novarocks_type_contract::DecimalOverflowPolicy::ReportError => {
-                        novarocks_type_contract::TrinoCastMode::Explicit
+                    novarocks_scalar_types::DecimalOverflowPolicy::ReportError => {
+                        novarocks_scalar_types::TrinoCastMode::Explicit
                     }
                 }),
                 expr: novarocks_sql_parser::ast::AstBox::new(value),
                 target: target.clone(),
                 decimal_overflow_policy: policy,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(target, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(target, true),
         }
     }
 
     #[test]
     fn throwing_rank_residual_preserves_complete_window_input() {
-        use novarocks_type_contract::DecimalOverflowPolicy as Policy;
+        use novarocks_scalar_types::DecimalOverflowPolicy as Policy;
         for policy in [Policy::OutputNull, Policy::ReportError] {
             let rank = ColumnId::new_for_test(1);
             let partition = ColumnId::new_for_test(2);
@@ -1394,7 +1394,7 @@ mod tests {
                     )),
                     negated: true,
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Boolean,
                     false,
                 ),
@@ -1424,7 +1424,7 @@ mod tests {
 
     #[test]
     fn throwing_intermediate_project_preserves_complete_window_input() {
-        use novarocks_type_contract::DecimalOverflowPolicy as Policy;
+        use novarocks_scalar_types::DecimalOverflowPolicy as Policy;
         for policy in [Policy::OutputNull, Policy::ReportError] {
             let rank = ColumnId::new_for_test(1);
             let partition = ColumnId::new_for_test(2);

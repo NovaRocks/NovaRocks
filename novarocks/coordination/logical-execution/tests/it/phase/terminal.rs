@@ -86,9 +86,9 @@ fn concluded_request_refusal_preserves_terminal_error_without_hiding_core_servic
                 CoreFault::ForeignActivation,
             ),
             _ => {
-                let foreign = novarocks_types::QueryExecutionId::new(
-                    novarocks_types::QueryId::new(900, 901),
-                    novarocks_types::AttemptId::new(1).unwrap(),
+                let foreign = novarocks_execution_types::QueryExecutionId::new(
+                    novarocks_execution_types::QueryId::new(900, 901),
+                    novarocks_execution_types::AttemptId::new(1).unwrap(),
                 )
                 .unwrap();
                 (

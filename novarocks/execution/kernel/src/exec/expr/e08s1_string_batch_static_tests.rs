@@ -21,11 +21,11 @@ use novarocks_functions::{
     FunctionArgument, FunctionArgumentType, FunctionBindingError, FunctionResultType,
     FunctionValueType, PureCallLifecycle, ResolvedFunctionBinding,
 };
-use novarocks_sql::compiler::{SqlCompileControl, builtin_sql_function_catalog};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, CharacterType, CompileControlError, CompilePhase, PureCompileControl, ValueKind,
     ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
 };
+use novarocks_sql::compiler::{SqlCompileControl, builtin_sql_function_catalog};
 use std::sync::Mutex;
 fn full_binding(name: &str, mask: usize) -> ResolvedFunctionBinding {
     // Exact test inputs use original declared argument types; the original
@@ -68,14 +68,14 @@ fn full_binding(name: &str, mask: usize) -> ResolvedFunctionBinding {
 }
 
 fn replace_argument_type(
-    types: &mut novarocks_type_contract::FunctionArgumentTypes,
+    types: &mut novarocks_scalar_types::FunctionArgumentTypes,
     index: usize,
     replacement: FunctionArgumentType,
 ) {
     let mut revised = types.to_vec();
     revised[index] = replacement;
     *types =
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(revised.into_boxed_slice());
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(revised.into_boxed_slice());
 }
 
 #[test]
@@ -168,21 +168,21 @@ fn e08s1_string_batch_static_exact_arity_nominal_result_and_nullability_refusal(
         wrong.push(bad);
         let mut bad = binding.clone();
         bad.selected.result_type = FunctionResultType::Relation(
-            novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(Box::new([
+            novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(Box::new([
                 FunctionValueType::new(DataType::Utf8, true),
             ])),
         );
         wrong.push(bad);
         let mut bad = binding.clone();
         bad.selected.argument_types =
-            novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::new([]));
+            novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::new([]));
         bad.logical_argument_count = 0;
         wrong.push(bad);
         let mut bad = binding.clone();
         let mut t = bad.selected.argument_types.to_vec();
         t.push(t[0].clone());
         bad.selected.argument_types =
-            novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(t.into_boxed_slice());
+            novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(t.into_boxed_slice());
         bad.logical_argument_count += 1;
         wrong.push(bad);
         for stale in wrong {

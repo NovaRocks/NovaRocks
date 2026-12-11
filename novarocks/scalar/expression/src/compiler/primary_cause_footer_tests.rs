@@ -42,8 +42,7 @@ fn refuses() -> Vec<(ExprCompileError, novarocks_failure_types::FailureFact)> {
         std::convert::Infallible,
     >::Capacity(allocation);
     let publication_fact = publication.failure_fact();
-    let geometry =
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic;
+    let geometry = novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic;
     let mut cases = vec![
         (ExprCompileError::Publication(publication), publication_fact),
         (
@@ -66,7 +65,7 @@ fn refuses() -> Vec<(ExprCompileError, novarocks_failure_types::FailureFact)> {
             KernelFailure::ResourceExhausted,
         )),
     ];
-    use novarocks_type_contract::owned_resources::{
+    use novarocks_scalar_types::owned_resources::{
         arrow_metadata::hashmap_conversion_requests, btree::BTreeResourceError,
     };
     for source in [
@@ -109,7 +108,7 @@ fn pure_and_created_expression_refusals_keep_source_before_later_footer_control(
 }
 #[test]
 fn invariant_compile_interruption_survives_each_function_and_both_footer_paths() {
-    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
     let raw = LayoutResourceError::SourceModel;
     let expected = raw.failure_fact();
     let cause = CompileControlError::from_domain(raw);

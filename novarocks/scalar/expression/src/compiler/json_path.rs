@@ -16,13 +16,13 @@
 // under the License.
 
 use super::ExprCompileError;
-use novarocks_constant_contract::ConstantReference;
+use novarocks_constant_types::ConstantReference;
 use novarocks_function_types::json_path::{JsonPathCall, JsonPathContractError};
 use novarocks_functions::json_path::{PathAuthorError, PreparedJsonPath};
 use novarocks_functions::{
     AggregateStateAllocator, KernelFailure, UnaccountedAggregateStateAllocator,
 };
-use novarocks_type_contract::{CompileCheckpoints, SemanticParameterValue};
+use novarocks_scalar_types::{CompileCheckpoints, SemanticParameterValue};
 use std::sync::Arc;
 
 pub(super) fn prepare(

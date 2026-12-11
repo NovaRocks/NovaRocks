@@ -472,7 +472,7 @@ fn rewrite_preparation_retains_complete_input_declarations() {
         let mut layout = |_| Ok(());
         let mut work = |_| Ok(());
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut layout,
             &mut work,
         );
@@ -596,8 +596,8 @@ fn rewrite_preparation_retains_complete_input_declarations() {
                 .unwrap()
                 .value_type()
                 .kind(),
-            novarocks_type_contract::ValueKind::Temporal(
-                novarocks_type_contract::TemporalType::TimestampWithTimeZone(_)
+            novarocks_scalar_types::ValueKind::Temporal(
+                novarocks_scalar_types::TemporalType::TimestampWithTimeZone(_)
             )
         ));
         assert_eq!(
@@ -702,7 +702,7 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
         let mut layout = |_| Ok(());
         let mut work = |_| Ok(());
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut layout,
             &mut work,
         );
@@ -759,7 +759,7 @@ fn planning_refuses_hms_before_rewrite_artifacts() {
         let mut layout = |_| Ok(());
         let mut work = |_| Ok(());
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut layout,
             &mut work,
         );

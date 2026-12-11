@@ -66,7 +66,7 @@ Statistics 的 Action 与只读入口在 Frontend 的
 
 | 领域 | 责任归属 | 可以拥有 | 不可以拥有 |
 | --- | --- | --- | --- |
-| Execution Contract | `novarocks-execution-contract` | 不可变 identity、descriptor、operation、receipt 与纯验证 | registry、重试循环、资源 owner、transport 或执行 kernel |
+| Execution Contract | `novarocks-execution-types` | 不可变 identity、descriptor、operation、receipt 与纯验证 | registry、重试循环、资源 owner、transport 或执行 kernel |
 | Coordination Contract | `novarocks-coordination-types` | FE owner 之间实际共用的身份、时间、消息与中立事实 | Tokio、运行资源、领域载荷、任意 callback 或恢复算法 |
 | Query Application | `novarocks-query` | request-local 观察/准备，各分布式意图的逻辑执行、attempt 恢复、可见性与计算就绪 | 产品业务结果、publication/GC 策略、角色实现、wire codec 或 Server 配置 |
 | Frontend Application | `novarocks-coordinator` | FE 装配、prepare 前语句监督、BE attempt 驱动、领域就绪证明与 SQL/Trino 结果接线 | BE Task registry、第二套逻辑执行 policy 或第二份 Provider 提交真相 |
@@ -120,7 +120,7 @@ effect 后的验证伪装成同一次观察。
 
 表达式的独立契约在 `novarocks/scalar/expression-types/src/**`：`BoundExprSet` 保存端口、定义、
 根、局部控制流、按 use 的声明和按定义的原始请求；`BoundExprSetBuilder` 负责封存与校验。
-常量池保留在 constant-contract，语义参数在 type-contract，调用者显式交付环境与控制。
+常量池保留在 constant-types，语义参数在 scalar-types，调用者显式交付环境与控制。
 纯编译 crate `novarocks/scalar/expression` 从单元、环境、完整输入布局与安装函数目录产生
 `CompiledExprSet`。LocalProgram 持有编译单元表，节点与 sink 按 `ProgramRootRef` 消费。
 两个表达式 crate 的生产依赖止于 Functions、中立契约和 Arrow。关系调用及 writer 物化输入

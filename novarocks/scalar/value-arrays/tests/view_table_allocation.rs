@@ -131,7 +131,7 @@ fn original_view_publication_quotes_the_real_arc_table_once_with_vector_peak() {
             }
             let payload = Layout::array::<Buffer>(count).unwrap();
             let expected =
-                novarocks_type_contract::owned_resources::layout::arc_layout(payload).unwrap();
+                novarocks_scalar_types::owned_resources::layout::arc_layout(payload).unwrap();
             TABLE_BYTES.with(|value| value.set(payload.size()));
             ARC_BYTES.with(|value| value.set(expected.size()));
             ARC_ALIGNMENT.with(|value| value.set(expected.align()));

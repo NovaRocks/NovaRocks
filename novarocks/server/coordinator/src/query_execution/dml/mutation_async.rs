@@ -30,6 +30,7 @@ use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationPreparation,
     ConnectorRowMutationStrategy, ConnectorWriteOperationId,
 };
+use novarocks_sql::column_value_type::ColumnValueType;
 
 type DmlError = crate::dml::error::DmlExecutionError;
 type Target = crate::catalog_application::resolver::TargetBackend;
@@ -143,7 +144,7 @@ impl PreparedMutationFacts {
             Self::Merge(p) => p.table_write_mode,
         }
     }
-    fn columns(&self) -> &[novarocks_types::schema::ColumnDef] {
+    fn columns(&self) -> &[novarocks_catalog_types::schema::ColumnDef] {
         match self {
             Self::Update(p) => &p.target_columns,
             Self::Merge(p) => &p.target_columns,
@@ -489,26 +490,26 @@ fn install_dml_fact_source(
 }
 
 enum MutationWriteTypeError {
-    Source(novarocks_types::ColumnValueTypeError),
-    Control(novarocks_type_contract::CompileControlError),
+    Source(novarocks_sql::column_value_type::ColumnValueTypeError),
+    Control(novarocks_scalar_types::CompileControlError),
 }
-impl From<novarocks_types::ColumnValueTypeError> for MutationWriteTypeError {
-    fn from(error: novarocks_types::ColumnValueTypeError) -> Self {
+impl From<novarocks_sql::column_value_type::ColumnValueTypeError> for MutationWriteTypeError {
+    fn from(error: novarocks_sql::column_value_type::ColumnValueTypeError) -> Self {
         Self::Source(error)
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for MutationWriteTypeError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for MutationWriteTypeError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Source(error.into())
     }
 }
 impl MutationWriteTypeError {
     fn into_compile(self) -> novarocks_sql::compiler::SqlCompileError {
+        use novarocks_scalar_types::ValueTypeError;
         use novarocks_sql::compiler::SqlCompileError;
-        use novarocks_type_contract::ValueTypeError;
         match self {
             Self::Control(error) => error.into(),
-            Self::Source(novarocks_types::ColumnValueTypeError::Type(
+            Self::Source(novarocks_sql::column_value_type::ColumnValueTypeError::Type(
                 ValueTypeError::TooDeep | ValueTypeError::TooManyNodes,
             )) => SqlCompileError::ResourceExhausted,
             Self::Source(error) => SqlCompileError::Compilation(error.to_string()),
@@ -528,37 +529,38 @@ fn mutation_write_assignments(
     Option<Arc<novarocks_sql::compiler::SqlWriteAssignments>>,
     novarocks_sql::compiler::SqlCompileError,
 > {
+    use novarocks_scalar_types::PureCompileControl;
     use novarocks_sql::compiler::SqlCompileError;
-    use novarocks_type_contract::PureCompileControl;
     let invalid = |detail: &str| SqlCompileError::InvalidRequest(detail.into());
-    let declaration = |column: &novarocks_types::schema::ColumnDef| -> Result<_, SqlCompileError> {
-        let mut declared = None;
-        for route in routes {
-            control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 1)?;
-            for (name, input, storage) in route.sink.write_field_declarations() {
-                if name != column.name {
-                    continue;
+    let declaration =
+        |column: &novarocks_catalog_types::schema::ColumnDef| -> Result<_, SqlCompileError> {
+            let mut declared = None;
+            for route in routes {
+                control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)?;
+                for (name, input, storage) in route.sink.write_field_declarations() {
+                    if name != column.name {
+                        continue;
+                    }
+                    let input = input
+                        .declared_value_type_observed::<MutationWriteTypeError>(|| {
+                            control
+                                .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
+                                .map_err(MutationWriteTypeError::Control)
+                        })
+                        .map_err(MutationWriteTypeError::into_compile)?;
+                    let next = (input, storage.cloned());
+                    if declared.as_ref().is_some_and(|previous| previous != &next) {
+                        return Err(invalid(
+                            "mutation target has ambiguous routed write declarations",
+                        ));
+                    }
+                    declared = Some(next);
                 }
-                let input = input
-                    .declared_value_type_observed::<MutationWriteTypeError>(|| {
-                        control
-                            .checkpoint(novarocks_type_contract::CompilePhase::Validate, 1)
-                            .map_err(MutationWriteTypeError::Control)
-                    })
-                    .map_err(MutationWriteTypeError::into_compile)?;
-                let next = (input, storage.cloned());
-                if declared.as_ref().is_some_and(|previous| previous != &next) {
-                    return Err(invalid(
-                        "mutation target has ambiguous routed write declarations",
-                    ));
-                }
-                declared = Some(next);
             }
-        }
-        declared.ok_or_else(|| {
-            invalid("mutation target is absent from its original routed write declarations")
-        })
-    };
+            declared.ok_or_else(|| {
+                invalid("mutation target is absent from its original routed write declarations")
+            })
+        };
     bind_mutation_write_assignments(query, kind, control, false, declaration)
 }
 
@@ -571,8 +573,8 @@ pub(crate) fn describe_mutation_write_assignments(
     Option<Arc<novarocks_sql::compiler::SqlWriteAssignments>>,
     novarocks_sql::compiler::SqlCompileError,
 > {
+    use novarocks_scalar_types::{CompilePhase, PureCompileControl};
     use novarocks_sql::compiler::SqlCompileError;
-    use novarocks_type_contract::{CompilePhase, PureCompileControl};
     bind_mutation_write_assignments(query, kind, control, true, |column| {
         for field in signed.after_fields() {
             control.checkpoint(CompilePhase::Validate, 1)?;
@@ -597,11 +599,11 @@ fn bind_mutation_write_assignments(
     control: &novarocks_sql::compiler::SqlCompileControl,
     describe: bool,
     mut declaration: impl FnMut(
-        &novarocks_types::schema::ColumnDef,
+        &novarocks_catalog_types::schema::ColumnDef,
     ) -> Result<
         (
-            novarocks_type_contract::FunctionValueType,
-            Option<novarocks_type_contract::FunctionValueType>,
+            novarocks_scalar_types::FunctionValueType,
+            Option<novarocks_scalar_types::FunctionValueType>,
         ),
         novarocks_sql::compiler::SqlCompileError,
     >,
@@ -609,8 +611,8 @@ fn bind_mutation_write_assignments(
     Option<Arc<novarocks_sql::compiler::SqlWriteAssignments>>,
     novarocks_sql::compiler::SqlCompileError,
 > {
+    use novarocks_scalar_types::PureCompileControl;
     use novarocks_sql::compiler::{SqlCompileError, SqlWriteAssignmentSite, SqlWriteAssignments};
-    use novarocks_type_contract::PureCompileControl;
     let (columns, old_start, wildcard) = match kind {
         DmlChangeStreamKind::Delete { .. } => return Ok(None),
         DmlChangeStreamKind::Update { target_columns, .. } => (target_columns, 6, true),
@@ -647,7 +649,7 @@ fn bind_mutation_write_assignments(
             if columns.aliases.is_empty() {
                 if let Some(target) = &columns.target {
                     ast::identifier_chain_observed(target, |_| {
-                        control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 1)
+                        control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
                     })?
                     .is_some()
                 } else {
@@ -709,7 +711,7 @@ fn bind_mutation_write_assignments(
 mod typed_assignment_tests {
     use super::*;
     use arrow::datatypes::DataType;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     fn route(width: i32) -> DmlChangeStreamRoute {
         use novarocks_spi::connector::write_stack::{
             ConnectorWriteColocation, ConnectorWriteLayoutPreference,
@@ -719,7 +721,7 @@ mod typed_assignment_tests {
             ConnectorWriteInputBinding, DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget,
             DmlWriteTargetField,
         };
-        let column = novarocks_types::schema::ColumnDef::from_value_type(
+        let column = novarocks_catalog_types::schema::ColumnDef::from_value_type(
             "v".into(),
             FunctionValueType::new(DataType::Binary, false),
             None,
@@ -767,9 +769,9 @@ mod typed_assignment_tests {
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
         query.clone()
     }
-    fn source_columns() -> Vec<novarocks_types::schema::ColumnDef> {
+    fn source_columns() -> Vec<novarocks_catalog_types::schema::ColumnDef> {
         vec![
-            novarocks_types::schema::ColumnDef::from_value_type(
+            novarocks_catalog_types::schema::ColumnDef::from_value_type(
                 "v".into(),
                 FunctionValueType::new(DataType::FixedSizeBinary(4), false),
                 None,

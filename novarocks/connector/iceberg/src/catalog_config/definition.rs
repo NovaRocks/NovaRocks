@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use novarocks_connector_contract::CatalogVersion;
 use novarocks_fs::AliyunEcsStorageScope;
-use novarocks_type_contract::CanonicalFactWriter;
+use novarocks_scalar_types::CanonicalFactWriter;
 use sha2::{Digest, Sha256};
 
 use super::{IcebergEcsStorageScopes, IcebergRestCredentialOrigins};

@@ -24,7 +24,7 @@ use std::sync::{
 
 use arrow::datatypes::DataType;
 use novarocks_functions::ConstantValue;
-use novarocks_type_contract::{CompileControlError, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, PureCompileControl};
 
 use super::*;
 use crate::column_id::ColumnId;
@@ -77,7 +77,7 @@ impl Fixture {
     pub(super) fn intern(
         &self,
         node: ScalarNode,
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
     ) -> ScalarId {
         self.arena.borrow_mut().intern(node, value_type)
     }
@@ -85,14 +85,14 @@ impl Fixture {
     pub(super) fn int_literal(&self, value: i64) -> ScalarId {
         self.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Int(value))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )
     }
 
     pub(super) fn column(&self, id: u32) -> ScalarId {
         self.intern(
             ScalarNode::ColumnRef(ColumnId::new_for_test(id)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         )
     }
 
@@ -125,7 +125,7 @@ impl Fixture {
                     crate::optimizer::BindingAuthority(()),
                 ),
                 resolved,
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             )
         } else {
             // Gated calls intentionally have no installed fixture owner: the
@@ -147,7 +147,7 @@ impl Fixture {
                 distinct,
                 volatility,
             },
-            novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+            novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
         )
     }
 
@@ -172,7 +172,7 @@ impl Fixture {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         assert_eq!(arena.data_type(result), &data_type);
         result

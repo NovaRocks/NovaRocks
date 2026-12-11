@@ -18,6 +18,10 @@ use std::error::Error;
 use std::sync::Arc;
 
 use arrow::datatypes::DataType;
+use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_scalar_types::{
+    FunctionValueType, StatementStartUtc, StatementTimeEnvironment, TimeZoneKey,
+};
 use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use novarocks_sql::compiler::{
     SqlAnalyzeRequest, SqlCancellationObservation, SqlCompileControl, SqlCompileError,
@@ -32,10 +36,6 @@ use novarocks_sql::planning::catalog::{
 use novarocks_sql::planning::mv::SqlResolvedMvRefreshInput;
 use novarocks_sql::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
 use novarocks_sql_testkit::{parse_query, sql_fixture_constant_policy};
-use novarocks_type_contract::{
-    FunctionValueType, StatementStartUtc, StatementTimeEnvironment, TimeZoneKey,
-};
-use novarocks_types::naming::TableIdentity;
 
 use crate::fixtures::session;
 
@@ -265,8 +265,8 @@ fn expanded_view_retains_explicit_and_dependent_time_zone_semantics() {
     let deterministic =
         "SELECT CAST(TIMESTAMP '2024-01-01 00:00:00 UTC' AS TIMESTAMP(6) WITH TIME ZONE) AS x";
     let declared = novarocks_expression::typing::temporal_function_value_type(
-        novarocks_type_contract::TemporalType::TimestampWithTimeZone(
-            novarocks_type_contract::TemporalPrecision::MICROSECONDS,
+        novarocks_scalar_types::TemporalType::TimestampWithTimeZone(
+            novarocks_scalar_types::TemporalPrecision::MICROSECONDS,
         ),
         false,
     )

@@ -20,12 +20,12 @@
 use novarocks_coordination_types::{
     AttemptActivationIdentity, MonotonicInstant, QueryExecutionError,
 };
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_logical_execution::{effect::BackendEffect, input::BackendFact};
 use novarocks_query::{
     api::logical_runtime::LogicalFuture,
     coordination::executor::{BackendCleanupInventory, GovernanceExecutor, LogicalExecutors},
 };
-use novarocks_types::QueryExecutionId;
 use std::{sync::Arc, time::Instant};
 
 pub(in crate::control_runtime::logical) trait LogicalFailureOriginals:

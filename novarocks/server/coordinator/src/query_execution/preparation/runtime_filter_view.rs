@@ -461,7 +461,7 @@ pub enum RuntimeFilterDeploymentBindingRoleFacts {
 #[derive(Clone, Copy)]
 pub struct RuntimeFilterValidatedPlacementFacts {
     fragment_id: u32,
-    task_key: novarocks_types::UniqueId,
+    task_key: novarocks_cluster_types::UniqueId,
     backend_idx: usize,
 }
 
@@ -470,7 +470,7 @@ impl RuntimeFilterValidatedPlacementFacts {
         self.fragment_id
     }
 
-    pub const fn task_key(self) -> novarocks_types::UniqueId {
+    pub const fn task_key(self) -> novarocks_cluster_types::UniqueId {
         self.task_key
     }
 

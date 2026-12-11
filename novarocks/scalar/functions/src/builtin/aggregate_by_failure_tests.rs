@@ -20,7 +20,7 @@ use super::*;
 use crate::aggregate_scalar::AggScalarValue as V;
 use arrow_array::StringArray;
 use arrow_schema::{Field, Fields};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
     SemanticParameters,
@@ -202,8 +202,8 @@ fn prepare_with_catalog(
         .resolve_bound_user(name, FunctionKind::Aggregate, request, &Compile)
         .unwrap();
     let selected = Arc::new(bound.selected);
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(431),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(431),
     );
     let state_context = ExpressionEffectContext {
         use_id: ExpressionUseId::new(434),
@@ -757,8 +757,8 @@ fn by_real_codec_sources_outlive_input_and_release_host_without_retaining_a_stat
 fn by_codec_respects_frozen_nesting_and_rejects_impossible_child_counts_before_allocation() {
     use novarocks_failure_types::FailureProjection;
     for depth in [
-        novarocks_type_contract::MAX_VALUE_TYPE_DEPTH,
-        novarocks_type_contract::MAX_VALUE_TYPE_DEPTH + 1,
+        novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH,
+        novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH + 1,
     ] {
         let host = Arc::new(Host::default());
         let allocator = HostAggregateAllocator::try_new(host.clone()).unwrap();
@@ -769,7 +769,7 @@ fn by_codec_respects_frozen_nesting_and_rejects_impossible_child_counts_before_a
         }
         payload.extend_from_slice(&[1, 1, 1, 0]);
         let result = state.merge_bytes(ByDirection::Maximum, &payload, &mut ScalarWork::new(None));
-        if depth == novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+        if depth == novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
             result.unwrap();
         } else {
             assert_eq!(

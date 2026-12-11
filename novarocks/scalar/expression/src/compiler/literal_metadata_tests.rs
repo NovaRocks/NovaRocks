@@ -17,7 +17,7 @@
 
 use super::*;
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::sync::Mutex;
 
 struct Control {
@@ -48,8 +48,8 @@ impl PureCompileControl for Control {
         }
     }
 }
-fn policy() -> novarocks_constant_contract::ConstantPolicy {
-    novarocks_constant_contract::ConstantPolicy {
+fn policy() -> novarocks_constant_types::ConstantPolicy {
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 1,
         max_array_nodes: 8,
         max_logical_elements: 8,
@@ -73,7 +73,7 @@ fn source(ty: FunctionValueType, kind: ExprKind) -> ExprNode {
 /// The expression and its actual checked backing travel together in this fixture.
 struct ConstantSource {
     node: ExprNode,
-    _constants: novarocks_constant_contract::ConstantPools,
+    _constants: novarocks_constant_types::ConstantPools,
 }
 impl std::ops::Deref for ConstantSource {
     type Target = ExprNode;
@@ -82,7 +82,7 @@ impl std::ops::Deref for ConstantSource {
     }
 }
 fn constant_source(value: &ConstantValue) -> ConstantSource {
-    use novarocks_constant_contract::{ConstantPoolId, ConstantPools, ConstantReference};
+    use novarocks_constant_types::{ConstantPoolId, ConstantPools, ConstantReference};
     let pool = ConstantPoolId::new(17);
     let mut constants = ConstantPools::empty();
     constants.insert(pool, value.pool().clone()).unwrap();

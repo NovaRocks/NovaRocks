@@ -27,7 +27,7 @@ use novarocks_functions::{
     FunctionBindingError, FunctionBindingRequest, FunctionKind, Selection,
     builtin::catalogue::build_builtin_engine_function_catalog,
 };
-use novarocks_type_contract::{CharacterKind, FunctionValueType, ValueKind};
+use novarocks_scalar_types::{CharacterKind, FunctionValueType, ValueKind};
 use std::sync::Arc;
 
 fn evaluate(
@@ -553,7 +553,7 @@ mod binary_runtime {
     use novarocks_functions::{
         KernelFailure, PureCallPreparation, PureKernelAbi, ScopedExpressionEffects,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CallProofScope, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
         ExpressionEffectContext, ExpressionUseId,
     };

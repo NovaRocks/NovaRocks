@@ -17,15 +17,15 @@
 
 //! Immutable expression facts shared by local-program instances.
 use arrow::datatypes::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueTypeRef,
 };
 use std::{fmt, sync::Arc};
 
 /// Matches the v1 expanded-expression budget. This bounds the arena
 /// independently of the encoded descriptor's byte budget.
-pub const MAX_STATIC_EXPRESSIONS: usize = novarocks_type_contract::MAX_CONTROL_DEFINITIONS;
-pub const MAX_STATIC_EXPRESSION_DEPTH: usize = novarocks_type_contract::MAX_CONTROL_DEPTH;
+pub const MAX_STATIC_EXPRESSIONS: usize = novarocks_scalar_types::MAX_CONTROL_DEFINITIONS;
+pub const MAX_STATIC_EXPRESSION_DEPTH: usize = novarocks_scalar_types::MAX_CONTROL_DEPTH;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CompiledExprId(usize);
@@ -67,7 +67,7 @@ pub enum StaticExprKind {
     PreparedCast {
         operation: novarocks_functions::CastOperation,
         child: CompiledExprId,
-        cast_mode: novarocks_type_contract::TrinoCastMode,
+        cast_mode: novarocks_scalar_types::TrinoCastMode,
     },
     /// Ordered physical Boolean occurrences, without introducing binary
     /// intermediate definitions or changing the checked invocation graph.
@@ -153,7 +153,7 @@ impl StaticExprNode {
 #[derive(Clone, Debug)]
 pub struct ImmutableExpressions {
     nodes: Arc<[StaticExprNode]>,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StaticExpressionError {
@@ -285,7 +285,7 @@ impl ImmutableExpressions {
             observe(ExpressionObservation::Step)?;
             if let StaticExprKind::Constant(value) = &node.kind {
                 observe(ExpressionObservation::OpaqueBoundary)?;
-                let same = novarocks_type_contract::arrow_data_types_exact(
+                let same = novarocks_scalar_types::arrow_data_types_exact(
                     node.data_type(),
                     value.value_type().data_type(),
                 );
@@ -298,14 +298,14 @@ impl ImmutableExpressions {
         observe(ExpressionObservation::OpaqueBoundary)?;
         let result = Self {
             nodes: Arc::from(nodes),
-            storage: novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            storage: novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         };
         observe(ExpressionObservation::OpaqueBoundary)?;
         Ok(result)
     }
     pub(crate) fn with_storage_lifetime(
         mut self,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     ) -> Self {
         self.storage = storage;
         self

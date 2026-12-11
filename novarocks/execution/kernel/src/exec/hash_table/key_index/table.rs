@@ -38,7 +38,7 @@ use crate::{
 };
 use hashbrown::HashTable;
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use novarocks_value_arrays::ValueViolation;
 use std::{num::NonZeroUsize, ops::Range, sync::Arc};
 
@@ -725,7 +725,7 @@ impl KeyIndex {
     pub(crate) fn export_key_range(
         &self,
         classes: Range<usize>,
-        targets: &[novarocks_type_contract::FunctionValueType],
+        targets: &[novarocks_scalar_types::FunctionValueType],
         owner: &dyn InputConstructionOwner,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<super::ExportedKeys> {
@@ -748,7 +748,7 @@ impl KeyIndex {
     pub(crate) fn export_keys(
         &self,
         ids: &[KeyId],
-        targets: &[novarocks_type_contract::FunctionValueType],
+        targets: &[novarocks_scalar_types::FunctionValueType],
         owner: &dyn InputConstructionOwner,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<super::ExportedKeys> {
@@ -1748,7 +1748,7 @@ pub(super) fn integer_hash_costs(
     let estimate = (|| {
         let directory = HashLayout::table_cost::<Directory>(reserve)?;
         let batch_arc =
-            novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+            novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
                 OwnedKeyBatch,
             >())
             .ok()?
@@ -1787,8 +1787,8 @@ fn fixed_node_cost(ty: &arrow::datatypes::DataType, has_nulls: bool) -> Option<u
         opaque = opaque.and_then(|n| n.checked_add(bytes as u128));
         Ok::<_, Infallible>(())
     };
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut bound,
     );

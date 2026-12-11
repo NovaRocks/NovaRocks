@@ -23,7 +23,7 @@ use arrow_array::{
     ListViewArray, MapArray, StructArray, UnionArray,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{ValueKind, ValueLogicalType, ValueTypeRef};
+use novarocks_scalar_types::{ValueKind, ValueLogicalType, ValueTypeRef};
 use std::ops::Range;
 
 use crate::CodecError;

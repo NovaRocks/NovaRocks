@@ -46,7 +46,7 @@ use novarocks_physical_plan::{
     PropertyProofProjectionLimits, ResultField, ResultPort, TableFunctionOutput, ValueId,
     ValueOrigin, passthrough_requirement,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     EvaluationDemand, ExpressionEffects, FunctionValueType, PureCompileControl, RelationCallId,
     RelationEffectContext, SemanticParameters,
@@ -688,7 +688,7 @@ fn root_slot(
     program: &LocalProgram,
     node: ProgramNodeId,
     expression: u32,
-) -> Option<novarocks_types::SlotId> {
+) -> Option<novarocks_local_program::SlotId> {
     let ProgramNodeKind::Project { input, exprs, .. } =
         program.graph().nodes()[node.index()].kind()
     else {
@@ -958,7 +958,7 @@ fn table_function_unknown_overload_is_not_a_capability_refusal() {
     let unknown = FunctionOverloadId::try_new("test.table/unknown-overload/v1").unwrap();
     function.overload = unknown.clone();
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&Control, CompilePhase::LowerProgram)
+        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::LowerProgram)
             .unwrap();
     let error =
         crate::table_function::admit_table_function(&node, &catalog, &mut work).unwrap_err();

@@ -458,7 +458,7 @@ async fn run_io(
 /// Fixed backing of this exact Source/CPU header and its single owned I/O F.
 /// Inputs and manifest graphs retain their original observed runtime backing.
 pub(super) fn fixed_backing_bytes() -> Option<usize> {
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     fn future_size<A, B, C, D, F>(_: fn(A, B, C, D) -> F) -> usize {
         std::mem::size_of::<F>()
     }

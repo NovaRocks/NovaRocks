@@ -38,7 +38,7 @@ use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, logical_port::LogicalToAttemptBody,
 };
-use novarocks_execution_contract::{OperationKind, ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{OperationKind, ParticipationRef, TaskOperationId};
 use novarocks_logical_execution::effect::LogicalEffectBody;
 use std::{
     collections::{BTreeMap, BTreeSet},

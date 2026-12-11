@@ -20,7 +20,7 @@ use std::sync::Arc;
 use arrow::array::{Array, LargeBinaryArray};
 use arrow::buffer::{Buffer, OffsetBuffer};
 use arrow::datatypes::{DataType, Field};
-use novarocks_constant_contract::{ConstantError, ConstantValidation, ConstantValue};
+use novarocks_constant_types::{ConstantError, ConstantValidation, ConstantValue};
 use novarocks_functions::temporal_value::{
     ParsedTemporal, parse_time_literal, parse_timestamp_literal,
 };
@@ -28,11 +28,11 @@ use novarocks_functions::{
     KernelFailure,
     json_value::{self, JsonError, JsonWork},
 };
-use novarocks_sql_parser::ast;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, Number, NumberError,
     ValueLogicalType,
 };
+use novarocks_sql_parser::ast;
 
 use super::{CarrierConversion, LiteralValue, TypingError, admit_syntax_constant};
 
@@ -56,7 +56,7 @@ impl JsonWork for LiteralJsonWork<'_, '_> {
             .map(|_| ())
             .map_err(|_| {
                 KernelFailure::CompileControl(CompileControlError::from_domain(
-                    novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                    novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
                 ))
             })
     }
@@ -187,7 +187,7 @@ pub(super) fn type_literal(
                 return temporal_constant(context, parsed, work);
             }
             use super::declaration::{TypeDeclarationProblem, resolve_trino_type};
-            use novarocks_type_contract::TrinoCastMode;
+            use novarocks_scalar_types::TrinoCastMode;
 
             let syntax = novarocks_sql_parser::build::simple_type(name);
             let target =
@@ -259,7 +259,7 @@ pub(super) fn type_literal(
                     Arc::new(Field::new("literal", DataType::LargeBinary, false)),
                     target.clone(),
                     array.to_data(),
-                    novarocks_constant_contract::ConstantValidation::INPUT_DERIVED,
+                    novarocks_constant_types::ConstantValidation::INPUT_DERIVED,
                     CompilePhase::FunctionSpecialization,
                     work.control(),
                 )?;
@@ -379,7 +379,7 @@ fn string_literal(
     ordinary_execution: bool,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<TypedLiteral, TypingError> {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CharacterKind, CharacterType, ValueKind, ValueLayout, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -395,9 +395,9 @@ fn string_literal(
         .map_or(ValueKind::String, ValueKind::BoundedCharacter);
     let storage = ValueTypeStorageLifetime::pure();
     let ty = ValueTypeRef::try_new(kind, false, storage.clone())
-        .map_err(novarocks_type_contract::ValueTypeError::from)?;
+        .map_err(novarocks_scalar_types::ValueTypeError::from)?;
     let layout = ValueLayout::try_from_normalized_arrow(DataType::Utf8, storage)
-        .map_err(novarocks_type_contract::ValueTypeError::from)?;
+        .map_err(novarocks_scalar_types::ValueTypeError::from)?;
     let ty = literal_storage(
         FunctionValueType::try_from_value(ty, layout)?,
         ordinary_execution,
@@ -419,8 +419,8 @@ fn literal_storage(
     }
     let binding = original
         .typed_binding()
-        .with_ordinary_execution_layout(novarocks_type_contract::ValueTypeStorageLifetime::pure())
-        .map_err(novarocks_type_contract::ValueTypeError::from)?;
+        .with_ordinary_execution_layout(novarocks_scalar_types::ValueTypeStorageLifetime::pure())
+        .map_err(novarocks_scalar_types::ValueTypeError::from)?;
     Ok(FunctionValueType::try_from_typed_binding(binding)?)
 }
 
@@ -449,7 +449,7 @@ fn infer_decimal_literal_type(s: &str) -> Result<DataType, TypingError> {
 mod tests {
     use super::*;
     use crate::typing::TypingContext;
-    use novarocks_type_contract::{DecimalOverflowPolicy, PureCompileControl};
+    use novarocks_scalar_types::{DecimalOverflowPolicy, PureCompileControl};
 
     struct Control;
     impl PureCompileControl for Control {

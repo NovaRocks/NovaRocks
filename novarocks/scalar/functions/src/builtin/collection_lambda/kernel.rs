@@ -26,7 +26,7 @@ use arrow_array::{Array, ArrayRef, BooleanArray, ListArray, MapArray, builder::B
 use arrow_schema::DataType;
 use hashbrown::{HashMap, hash_map::DefaultHashBuilder};
 use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, KeyComparison, KeyRelation};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, KeyComparison, KeyRelation};
 use novarocks_value_arrays::{
     ValueFailure,
     hash_eq::{KeyPreparationFailure, KeyRows, PreparedKeyOperations},

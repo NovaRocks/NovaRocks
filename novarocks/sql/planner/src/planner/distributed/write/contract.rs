@@ -27,11 +27,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_spi::connector::write_stack::{
     ConnectorMutationContributionGroup, ConnectorWriteLayoutPreference, WriteTargetOrdinal,
 };
 use novarocks_spi::connector::{ConnectorEncodedPayload, ConnectorWriteFieldToken};
-use novarocks_types::schema::ColumnDef;
 
 use crate::analysis::TypedExpr;
 use crate::binding::SqlTableBindingId;
@@ -133,7 +133,7 @@ pub(crate) enum SqlWriteSinkMode {
 /// ID to SQL planning.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SqlWriteTargetField {
-    pub(crate) storage_type: Option<novarocks_type_contract::FunctionValueType>,
+    pub(crate) storage_type: Option<novarocks_scalar_types::FunctionValueType>,
     pub(crate) token: ConnectorWriteFieldToken,
     pub(crate) column: ColumnDef,
     pub(crate) is_hidden: bool,

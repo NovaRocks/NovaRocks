@@ -31,7 +31,7 @@ use novarocks_cluster_harness::{
     QueryLifecycleFailureSite, QueryLifecycleStatementObservation,
     QueryLifecycleStructuredSnapshot, TestClusterOwner,
 };
-use novarocks_execution_contract::failure::{
+use novarocks_execution_types::failure::{
     FailureClass, FailureEvidence, FailureFact, ResourceDimension, ResourceScope, memory_reason,
 };
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
@@ -292,7 +292,7 @@ fn prepared_join_tasks(
             }
             let backend = field("backend")
                 .context("prepared Task omitted its process identity")?
-                .parse::<novarocks_types::WorkerProcessId>()?;
+                .parse::<novarocks_cluster_types::WorkerProcessId>()?;
             let original = binding
                 .as_ref()
                 .context("prepared Task lacked its original binding")?;

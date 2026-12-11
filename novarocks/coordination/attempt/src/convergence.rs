@@ -32,7 +32,7 @@ use novarocks_coordination_types::{
     AttemptConvergenceClosure, AttemptConvergenceMode, AttemptParticipationConvergence,
     AttemptRequestToken, MonotonicInstant,
 };
-use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{ParticipationRef, TaskIdentity};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -328,7 +328,7 @@ impl RemoteConvergence {
 mod tests {
     use super::*;
     use crate::{capacity::QueueStage, config::DispatchLane};
-    use novarocks_types::WorkerProcessId;
+    use novarocks_cluster_types::WorkerProcessId;
     use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
     struct Units {
         left: usize,

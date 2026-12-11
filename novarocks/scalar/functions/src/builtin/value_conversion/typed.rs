@@ -17,7 +17,7 @@
 
 use crate::{FunctionBindingError, FunctionValueType};
 use arrow_schema::DataType;
-use novarocks_type_contract::{ValueKind, ValueTypeRef};
+use novarocks_scalar_types::{ValueKind, ValueTypeRef};
 
 fn child_layout(layout: &DataType, index: usize) -> Option<&DataType> {
     match layout {
@@ -55,10 +55,10 @@ pub(super) fn domains_preserved(a: &ValueTypeRef, b: &ValueTypeRef) -> bool {
 }
 
 fn opaque_binary_pair(
-    source: novarocks_type_contract::ValueLogicalType,
-    target: novarocks_type_contract::ValueLogicalType,
+    source: novarocks_scalar_types::ValueLogicalType,
+    target: novarocks_scalar_types::ValueLogicalType,
 ) -> Option<bool> {
-    use novarocks_type_contract::ValueLogicalType as D;
+    use novarocks_scalar_types::ValueLogicalType as D;
     if source == target {
         Some(false)
     } else if matches!(
@@ -94,7 +94,7 @@ pub(super) fn same_shape_intermediate_with_construction<E>(
     target: &FunctionValueType,
     creation: &mut super::super::scalar_construction::ScalarConstruction<'_, E>,
 ) -> Result<FunctionValueType, super::super::scalar_construction::OwnerFailure<E>> {
-    use novarocks_type_contract::ValueField;
+    use novarocks_scalar_types::ValueField;
     let no_match = || FunctionBindingError::NoMatchingOverload;
     let Some(changed) = opaque_binary_pair(source.logical_type(), target.logical_type()) else {
         return Err(no_match().into());
@@ -209,7 +209,7 @@ fn same_shape_node(
     }
     let domain = |value: &ValueTypeRef| match value.kind() {
         ValueKind::Nominal(domain) => *domain,
-        _ => novarocks_type_contract::ValueLogicalType::Physical,
+        _ => novarocks_scalar_types::ValueLogicalType::Physical,
     };
     let Some(mut changed) = opaque_binary_pair(domain(a), domain(b)) else {
         return Ok(None);
@@ -252,7 +252,7 @@ fn same_shape_node(
         ) if a == b => {}
         _ => {
             let same =
-                novarocks_type_contract::arrow_data_types_exact_observed(al, bl, &mut *observe)?;
+                novarocks_scalar_types::arrow_data_types_exact_observed(al, bl, &mut *observe)?;
             return Ok(same.then_some(changed));
         }
     }

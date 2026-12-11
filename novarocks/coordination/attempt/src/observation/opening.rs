@@ -83,7 +83,7 @@ mod tests {
             },
             event: ObservationEvent::Fact {
                 source_revision: None,
-                fact: ObservationFact::Status(novarocks_execution_contract::TaskStatus::created(
+                fact: ObservationFact::Status(novarocks_execution_types::TaskStatus::created(
                     task.identity(),
                 )),
             },

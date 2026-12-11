@@ -19,7 +19,7 @@ use super::*;
 use crate::PureProviderCompileError;
 use crate::owned_copy::{ObservedCopy, WriterOwnedResourceFacts};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{alloc::Layout, collections::TryReserveError, sync::Mutex};
@@ -354,7 +354,7 @@ fn actual_validation_and_copy_callbacks_keep_all_three_causes_and_ordinary_tail(
 }
 
 fn fixed_storage_binding(width: i32) -> ConnectorWriteFieldBinding {
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     ConnectorWriteFieldBinding::try_new_typed(
         ConnectorWriteFieldToken::from_bytes([19; 32]),
         Field::new("payload", DataType::Binary, false).with_metadata(
@@ -397,7 +397,7 @@ fn explicit_storage_projection_survives_the_original_owned_copy_and_public_equal
         !copied
             .same_layout_observed(&different_storage, || Ok::<
                 (),
-                novarocks_type_contract::ValueTypeError,
+                novarocks_scalar_types::ValueTypeError,
             >(()))
             .unwrap()
     );
@@ -423,7 +423,7 @@ fn explicit_storage_projection_survives_the_original_owned_copy_and_public_equal
         !copied
             .same_layout_observed(&different_attributes, || Ok::<
                 (),
-                novarocks_type_contract::ValueTypeError,
+                novarocks_scalar_types::ValueTypeError,
             >(()))
             .unwrap()
     );
@@ -463,7 +463,7 @@ fn explicit_storage_projection_cannot_author_identity_or_delete_roles() {
 
 #[test]
 fn explicit_storage_identity_uses_complete_types_and_original_sink_refusal() {
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     let input = FunctionValueType::new(DataType::Binary, false);
     let storage = FunctionValueType::new(DataType::FixedSizeBinary(4), false);
     let emit = |target: &FunctionValueType| {

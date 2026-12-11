@@ -18,7 +18,7 @@
 use super::owner_admission::{Admit, Policy};
 use super::*;
 use crate::{binding_index_v2::BindingIndex, physical_type_v2::DecodedTypeTable};
-use novarocks_type_contract::{FunctionId, FunctionOverloadId, FunctionValueType};
+use novarocks_scalar_types::{FunctionId, FunctionOverloadId, FunctionValueType};
 use std::{alloc::Layout, mem::size_of};
 
 /// Sealed receiving headers retain the original DTO and exact type author.

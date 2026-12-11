@@ -21,7 +21,7 @@ use super::*;
 use crate::{DataFailureReason, Selection};
 use arrow_array::{ArrayRef, MapArray, StructArray};
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
-use novarocks_type_contract::{KeyComparison, KeyRelation, ValueKind};
+use novarocks_scalar_types::{KeyComparison, KeyRelation, ValueKind};
 use novarocks_value_arrays::{
     ValueFailure,
     hash_eq::{KeyPreparationFailure, KeyRows, PreparedKeyOperations},

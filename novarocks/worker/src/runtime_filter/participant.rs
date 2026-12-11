@@ -21,16 +21,16 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::mem_tracker::{MemTracker, process_mem_tracker};
 use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution::runtime_filter::{
     RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterContractViolation,
     RuntimeFilterContractViolationKind, RuntimeFilterRowEffect, RuntimeFilterSessionRef,
 };
-use novarocks_execution_contract::failure::{BoundedDetail, SharedFailureCause};
+use novarocks_execution_types::failure::{BoundedDetail, SharedFailureCause};
 use novarocks_memory::{MemoryScope, PooledFundingError, lane::CoverageError};
 use novarocks_memory_failure::PooledFundingFailure;
-use novarocks_types::UniqueId;
 
 use crate::RuntimeFilterContractError;
 
@@ -465,9 +465,7 @@ mod tests {
 
     #[test]
     fn rf_delivery_preserves_the_attempt_limit_failure_after_the_last_alias_exits() {
-        use novarocks_execution_contract::failure::{
-            FailureClass, FailureProjection, memory_reason,
-        };
+        use novarocks_execution_types::failure::{FailureClass, FailureProjection, memory_reason};
         use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
         use novarocks_memory::{
             AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,

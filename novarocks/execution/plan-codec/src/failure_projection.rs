@@ -449,7 +449,7 @@ impl FailureProjection for crate::physical_package_v2::PackageDecodeError {
 mod tests {
     use super::*;
     use novarocks_failure_types::FailureEvidence;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, ValueTypeError, owned_resources::layout::LayoutResourceError,
     };
     use std::error::Error;
@@ -492,7 +492,7 @@ mod tests {
     #[test]
     fn constant_request_conversion_does_not_relabel_original_limit_as_control() {
         use crate::physical_call_requests_v2::CallRequestCodecError;
-        use novarocks_constant_contract::ConstantError;
+        use novarocks_constant_types::ConstantError;
         use novarocks_physical_plan::ConstantReferenceError;
         let original = ConstantError::Limit("actual constant profile bound");
         let expected = original.failure_fact();
@@ -621,7 +621,7 @@ mod compiled_encode_author_tests {
     use super::*;
     use crate::PhysicalEncodeError;
     use novarocks_functions::FunctionBindingError;
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
     use std::error::Error;
 
     #[test]

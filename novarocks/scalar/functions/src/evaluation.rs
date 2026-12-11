@@ -214,7 +214,7 @@ impl<'a> EvaluatedArgument<'a> {
         exact_type: &DataType,
     ) -> Result<(), EvaluationContractError> {
         self.validate_shape(selection)?;
-        if !novarocks_type_contract::arrow_data_types_exact(self.array().data_type(), exact_type) {
+        if !novarocks_scalar_types::arrow_data_types_exact(self.array().data_type(), exact_type) {
             return Err(EvaluationContractError::ArgumentType);
         }
         Ok(())
@@ -512,14 +512,14 @@ impl<'a> SelectedValues<'a> {
             values,
             errors,
             || Ok(()),
-            |left, right, _| Ok(novarocks_type_contract::arrow_data_types_exact(left, right)),
+            |left, right, _| Ok(novarocks_scalar_types::arrow_data_types_exact(left, right)),
         )
     }
 
     /// The same result author with caller-owned observations and a bounded
     /// exact type walk. Frozen result domains must already have been admitted.
     pub fn try_new_observed<
-        E: From<EvaluationContractError> + From<novarocks_type_contract::ValueTypeError>,
+        E: From<EvaluationContractError> + From<novarocks_scalar_types::ValueTypeError>,
     >(
         selection: Selection<'a>,
         exact_type: &DataType,
@@ -534,7 +534,7 @@ impl<'a> SelectedValues<'a> {
             errors,
             observe,
             |left, right, observe| {
-                novarocks_type_contract::arrow_data_types_exact_observed(left, right, observe)
+                novarocks_scalar_types::arrow_data_types_exact_observed(left, right, observe)
             },
         )
     }

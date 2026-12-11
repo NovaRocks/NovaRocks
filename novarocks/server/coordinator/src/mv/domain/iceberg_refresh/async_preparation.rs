@@ -363,7 +363,7 @@ async fn prepare_refresh_binding_candidate_with_replay(
     }
     let exact = schema.exact_schema();
     let incompatible = |cause| {
-        use novarocks_type_contract::CanonicalFactWriter;
+        use novarocks_scalar_types::CanonicalFactWriter;
         use sha2::{Digest, Sha256};
 
         let mut facts = CanonicalFactWriter::new("novarocks.mv.incompatible-storage", 1);

@@ -42,7 +42,7 @@ use novarocks_execution::runtime::{
     execution_health::{ExecutionExitOrigin, ExecutionHealth},
     task::ExecutionFailure,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     RetainedTaskSource, SourceRetentionCapability, TaskFailurePhase, TaskIdentity,
     failure::{FailureClass, FailureFact},
 };
@@ -738,11 +738,11 @@ mod tests {
         identity::{ConsumerId, DimensionId, Generation},
         scope::{WorkAdmission, WorkKind},
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AcceptedConclusion, AcceptedTaskConclusion, TaskConclusion, TaskFailure, TerminationDetail,
         failure::FailureProjection,
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::{
         mem::ManuallyDrop,
         num::NonZeroU64,
@@ -819,7 +819,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(931, 932), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let health = Arc::new(ExecutionHealth::default());
         let pending = Arc::new(Pending(AtomicUsize::new(0)));

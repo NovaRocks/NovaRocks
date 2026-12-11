@@ -4261,7 +4261,7 @@ fn wait_for_strict_replay_action_exit(
 fn strict_replay_summary_evidence(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
-    root: novarocks_execution_contract::TaskIdentity,
+    root: novarocks_execution_types::TaskIdentity,
 ) -> Result<Vec<String>> {
     use novarocks_result_types::SummaryKind;
 

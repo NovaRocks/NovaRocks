@@ -30,14 +30,15 @@ use crate::{
     },
     retention::ParticipationRetirementIdentity,
 };
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime_core::identity::{Generation, InputId, ReservationId};
-use novarocks_execution_contract::{
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, AdmissionTicketId, EstablishSemanticIdentity,
     LeaseValidFor, OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationRef,
     ParticipationState, TaskIdentity, TaskOperationId,
 };
-use novarocks_execution_contract::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
-use novarocks_types::identity::{CoordinatorProcessId, QueryExecutionId, WorkerProcessId};
+use novarocks_execution_types::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

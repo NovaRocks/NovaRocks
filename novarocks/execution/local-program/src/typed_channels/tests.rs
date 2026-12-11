@@ -21,7 +21,7 @@ use crate::*;
 use arrow_array::{RecordBatch, new_null_array};
 use arrow_schema::{DataType, Field, Schema};
 use novarocks_functions::{AggregateKernelPhase, FunctionKind, PureKernelAbi};
-use novarocks_type_contract::{MAX_CONTROL_USE_REFERENCES, ValueLogicalType};
+use novarocks_scalar_types::{MAX_CONTROL_USE_REFERENCES, ValueLogicalType};
 use std::{collections::HashMap, num::NonZeroUsize, sync::Mutex};
 
 #[derive(Default)]
@@ -566,7 +566,7 @@ fn explicit_json_root_identity_is_required_without_inferring_it_from_plain_binar
     )
     .unwrap();
     let field = Field::new("json", DataType::LargeBinary, true).with_metadata(HashMap::from([(
-        novarocks_type_contract::NR_LOGICAL_TYPE_KEY.into(),
+        novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.into(),
         "json".into(),
     )]));
     let source = values_program(vec![field]);
@@ -951,7 +951,7 @@ impl OrderedOwner {
                 "Int64",
                 Some(AggregateBindingDeclaration {
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     intermediate_pattern: "Int64".into(),
                     state_format: state.state_format.clone(),
                 }),
@@ -996,7 +996,7 @@ impl novarocks_functions::FunctionBindingResolver for OrderedOwner {
     fn resolve(
         &self,
         request: novarocks_functions::FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::FunctionBindingSelection,
         novarocks_functions::FunctionBindingError,
@@ -1008,7 +1008,7 @@ impl novarocks_functions::FunctionBindingResolver for OrderedOwner {
         &self,
         selected: &novarocks_functions::FunctionBindingSelection,
         request: novarocks_functions::FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), novarocks_functions::FunctionBindingError> {
         if selected != self.selected.as_ref()
             || request.logical_argument_count != 1
@@ -1033,7 +1033,7 @@ impl novarocks_functions::FunctionEffectOwner for OrderedOwner {
         &self,
         function: &novarocks_functions::FunctionId,
         selected: &novarocks_functions::FunctionBindingSelection,
-    ) -> Result<&novarocks_type_contract::FunctionEffectDeclaration, Self::Error> {
+    ) -> Result<&novarocks_scalar_types::FunctionEffectDeclaration, Self::Error> {
         if function != self.declaration.function_id() {
             return Err(novarocks_functions::FunctionBindingError::UnknownFunction);
         };
@@ -1044,7 +1044,7 @@ impl novarocks_functions::FunctionEffectOwner for OrderedOwner {
         input: novarocks_functions::CallEffectInput<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<
-        novarocks_type_contract::CallEffects,
+        novarocks_scalar_types::CallEffects,
         novarocks_functions::FunctionEffectOwnerError<Self::Error>,
     > {
         use novarocks_functions::FunctionBindingResolver;
@@ -1107,7 +1107,7 @@ impl novarocks_functions::KernelEvaluationControl for RuntimeControl {
 #[test]
 fn independent_order_tail_has_its_actual_complete_type_and_is_materialized_as_a_separate_channel() {
     use novarocks_functions::*;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CallProofScope, DecimalOverflowPolicy, RelationCallId, RelationEffectContext,
         SemanticParameters,
     };
@@ -1211,7 +1211,7 @@ fn independent_order_tail_has_its_actual_complete_type_and_is_materialized_as_a_
             owner.declaration.function_id().clone(),
             owner.selected.clone(),
             1,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap(),
     ));
@@ -1226,8 +1226,8 @@ fn independent_order_tail_has_its_actual_complete_type_and_is_materialized_as_a_
             crate::test_support::int32(9),
         ],
         &[
-            (0, novarocks_type_contract::EvaluationDemand::Value),
-            (1, novarocks_type_contract::EvaluationDemand::Value),
+            (0, novarocks_scalar_types::EvaluationDemand::Value),
+            (1, novarocks_scalar_types::EvaluationDemand::Value),
         ],
     )];
     let program = LocalProgramGraph::try_new(
@@ -1329,7 +1329,7 @@ fn independent_order_tail_has_its_actual_complete_type_and_is_materialized_as_a_
 // The supplied owner is lifetime-only. Its observer records actual public
 // requests and locked opaque operation bounds, without manufacturing a grant.
 struct CreationHold(Arc<std::sync::atomic::AtomicUsize>);
-impl novarocks_type_contract::ValueTypeStorageHold for CreationHold {}
+impl novarocks_scalar_types::ValueTypeStorageHold for CreationHold {}
 impl Drop for CreationHold {
     fn drop(&mut self) {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1351,7 +1351,7 @@ fn creation_storage(drops: &Arc<std::sync::atomic::AtomicUsize>) -> ValueTypeSto
 
 #[test]
 fn created_channel_maps_and_independent_type_clones_retain_only_their_actual_owners() {
-    use novarocks_type_contract::{ValueKind, ValueLayout, ValueTypeRef};
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef};
     let original_drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let new_drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let source_storage = creation_storage(&original_drops);

@@ -22,7 +22,7 @@ use crate::{
     effect::QueuedInputPayload,
     input::{AckPayload, OperationObservation, OperationReplyResult},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     DomainProgression, PlanNodeSplitReceipt, SplitOffer, SplitSequence, SplitWatermark,
     TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
 };
@@ -99,7 +99,7 @@ fn a_terminal_marker_after_the_original_task_took_its_splits_is_admitted() {
                 operation_id: operation,
                 kind: OperationKind::UpdateTask,
                 result: OperationReplyResult::Worker(OperationResult::Verdict {
-                    outcome: novarocks_execution_contract::OperationOutcome::Accepted,
+                    outcome: novarocks_execution_types::OperationOutcome::Accepted,
                     detail: None,
                     acknowledgement: Some(AckPayload::Update(UpdateTaskReceipt::new(
                         task,

@@ -22,12 +22,12 @@ use crate::{
 use novarocks_functions::{
     AggregateStateAllocator, ConstantValidation, KernelEvaluationControl, KernelFailure,
 };
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::time::Duration;
 
 pub mod checked_constants;
 pub use novarocks_functions::testkit::{CallbackControl, CountingAllocator, callback_causes};
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{alloc::Layout, convert::Infallible, sync::Arc};
 
 pub struct PassThroughCallHost;
@@ -102,8 +102,8 @@ pub fn constant_policy() -> ConstantValidation {
 
 /// Keep the harness type limits with a deliberately narrow element budget.
 pub fn constant_validation(max_logical_elements: u64) -> ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 1024,
             max_array_nodes: 4096,
             max_logical_elements,
@@ -121,10 +121,10 @@ pub fn constant_validation(max_logical_elements: u64) -> ConstantValidation {
 /// Keep each fixture reference with its real immutable backing. Pool IDs are
 /// local to this explicit table; selected-value equality is never inferred.
 pub fn register_constant(
-    pools: &mut novarocks_constant_contract::ConstantPools,
+    pools: &mut novarocks_constant_types::ConstantPools,
     value: &novarocks_functions::ConstantValue,
-) -> novarocks_constant_contract::ConstantReference {
-    use novarocks_constant_contract::ConstantPoolId;
+) -> novarocks_constant_types::ConstantReference {
+    use novarocks_constant_types::ConstantPoolId;
     let identity = value.pool().backing_identity();
     let existing = pools
         .entries()
@@ -138,7 +138,7 @@ pub fn register_constant(
         pools.insert(id, value.pool().clone()).unwrap();
         id
     });
-    novarocks_constant_contract::ConstantReference {
+    novarocks_constant_types::ConstantReference {
         pool,
         ordinal: value.ordinal(),
     }
@@ -155,7 +155,7 @@ pub fn fixture_scope(
     port: &novarocks_expression_types::ExprPort,
     schema: arrow::datatypes::SchemaRef,
 ) -> crate::ScopeLayout {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &HarnessControl,
         CompilePhase::LowerProgram,
     )
@@ -188,7 +188,7 @@ pub fn compile_fixture_unit(
     policy: ConstantValidation,
     catalog: &novarocks_functions::PureEngineFunctionCatalog,
 ) -> Arc<crate::CompiledExprSet> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &HarnessControl,
         CompilePhase::LowerProgram,
     )

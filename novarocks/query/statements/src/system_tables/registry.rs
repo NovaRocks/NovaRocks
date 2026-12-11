@@ -23,9 +23,11 @@ use super::metadata_declarations::{
     information_schema_registrations, jdbc_registrations, runtime_registrations,
 };
 use arrow::datatypes::{DataType, TimeUnit};
+use novarocks_catalog_types::naming::{
+    INFORMATION_SCHEMA, normalize_catalog_name, normalize_identifier,
+};
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql::system_table::{SystemTableBinding, SystemTableColumn, SystemTableDeclaration};
-use novarocks_type_contract::FunctionValueType;
-use novarocks_types::naming::{INFORMATION_SCHEMA, normalize_catalog_name, normalize_identifier};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 

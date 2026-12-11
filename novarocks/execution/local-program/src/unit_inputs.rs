@@ -21,7 +21,7 @@ use crate::{
     StaticStreamRouting,
 };
 use novarocks_expression::CompiledExprSet;
-use novarocks_type_contract::{ArrowTypeProfile, FunctionValueType};
+use novarocks_scalar_types::{ArrowTypeProfile, FunctionValueType};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -65,8 +65,8 @@ enum SchemaComparisonFailure<E> {
     Observed(E),
     InvalidType,
 }
-impl<E> From<novarocks_type_contract::ValueTypeError> for SchemaComparisonFailure<E> {
-    fn from(_: novarocks_type_contract::ValueTypeError) -> Self {
+impl<E> From<novarocks_scalar_types::ValueTypeError> for SchemaComparisonFailure<E> {
+    fn from(_: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::InvalidType
     }
 }
@@ -132,7 +132,7 @@ where
                 return Err((self.invalid)());
             }
             let equal =
-                novarocks_type_contract::arrow_data_types_exact_borrowed_with_profile_observed::<
+                novarocks_scalar_types::arrow_data_types_exact_borrowed_with_profile_observed::<
                     SchemaComparisonFailure<E>,
                 >(
                     expected.data_type(),

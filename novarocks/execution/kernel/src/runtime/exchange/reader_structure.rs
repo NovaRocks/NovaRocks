@@ -26,11 +26,11 @@ pub(super) fn model_error(cause: ReaderStructureFailure<ExchangeFailure>) -> Exc
         ReaderStructureFailure::BTree(cause) => {
             ExchangeFailure::Source(crate::runtime::task::SharedDomainFailure::new(cause))
         }
-        ReaderStructureFailure::Vector(novarocks_type_contract::ControlResourceError::Control(
+        ReaderStructureFailure::Vector(novarocks_scalar_types::ControlResourceError::Control(
             cause,
         )) => ConstructionFailure::Control(cause).into(),
         ReaderStructureFailure::Vector(
-            novarocks_type_contract::ControlResourceError::SourceModel(cause),
+            novarocks_scalar_types::ControlResourceError::SourceModel(cause),
         )
         | ReaderStructureFailure::SourceModel(cause) => {
             ConstructionFailure::InvalidSource(cause.into()).into()
@@ -44,7 +44,7 @@ mod tests {
     use crate::exec::pipeline::operator::InputConstructionFactory;
     use arrow::array::{DictionaryArray, Int32Array, LargeBinaryArray, StringArray};
     use arrow::datatypes::{Field, Int32Type};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TypedValueBinding, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -214,7 +214,7 @@ mod tests {
         use arrow::array::{Array, ListArray, MapArray, StructArray};
         use arrow::buffer::OffsetBuffer;
         use novarocks_functions::json_value::JsonValueError;
-        use novarocks_type_contract::ValueField;
+        use novarocks_scalar_types::ValueField;
         use std::error::Error as _;
 
         let tracker = MemTracker::new_root("reader nested JSON");
@@ -421,7 +421,7 @@ mod tests {
     #[test]
     fn reader_requires_aligned_wire_values_and_releases_the_last_bare_buffer() {
         use arrow::array::Array;
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let storage = ValueTypeStorageLifetime::pure();
         let value = FunctionValueType::new(DataType::Int32, false);
         let slot = crate::exec::chunk::ChunkSlotSchema::try_new_typed(
@@ -520,7 +520,7 @@ mod tests {
         root_nullable: bool,
     ) -> ChunkSchemaRef {
         let storage = ValueTypeStorageLifetime::pure();
-        let value = novarocks_type_contract::FunctionValueType::new(frozen.clone(), root_nullable);
+        let value = novarocks_scalar_types::FunctionValueType::new(frozen.clone(), root_nullable);
         let slot = crate::exec::chunk::ChunkSlotSchema::try_new_typed(
             SlotId::new(9),
             Arc::new(Field::new("value", carrier.clone(), true)),

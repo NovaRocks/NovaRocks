@@ -89,7 +89,7 @@ use novarocks_connector_contract::{
     PureProviderProgramError,
 };
 use novarocks_physical_plan::{FragmentPackage, NodeId};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 

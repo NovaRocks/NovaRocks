@@ -72,8 +72,8 @@ use novarocks_coordination_types::{
         AttemptToLogical, AttemptToLogicalBody, LogicalToAttempt, LogicalToAttemptBody,
     },
 };
-use novarocks_execution_contract::TaskIdentity;
-use novarocks_types::{StageId, TaskId, WorkerProcessId};
+use novarocks_execution_types::TaskIdentity;
+use novarocks_execution_types::{StageId, TaskId};
 use std::{
     collections::{BTreeMap, VecDeque},
     num::{NonZeroU64, NonZeroUsize},
@@ -93,7 +93,7 @@ pub(super) struct AttemptContext {
     pub(super) loan: super::super::links::AttemptActivationLinkLoan,
     pub(super) activation: AttemptActivationIdentity,
     pub(super) logical_wake: Waker,
-    pub(super) participations: Arc<[novarocks_execution_contract::ParticipationRef]>,
+    pub(super) participations: Arc<[novarocks_execution_types::ParticipationRef]>,
     pub(super) input_loan: super::super::input_bank::LogicalInputsLoan,
 }
 #[derive(Default)]
@@ -656,7 +656,7 @@ impl AttemptBackend {
             participations
                 .first()
                 .map(|p| p.worker_process_id())
-                .unwrap_or_else(WorkerProcessId::new_v7),
+                .unwrap_or_else(novarocks_cluster_types::testkit::worker_process_id),
         );
         let roots = RootControlRequests::new(
             RootControlBinding::for_registered_source(registration.clone(), activation, root)
@@ -893,7 +893,7 @@ fn funding_observation_source(
     work: &WorkObligation,
     payer: &mut ReservationObligation,
     metadata: Arc<PaidObservationMetadata>,
-    participations: &[novarocks_execution_contract::ParticipationRef],
+    participations: &[novarocks_execution_types::ParticipationRef],
     wake: &Waker,
     budget: ObservationBudget,
 ) -> Result<

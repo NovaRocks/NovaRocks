@@ -25,7 +25,7 @@ use novarocks_connector_contract::{
     ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
     ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, PureCompileControl, owned_resources::copy::copy_string,
 };
 use std::sync::Mutex;
@@ -407,7 +407,7 @@ fn genuine_wide_project_fanout_keeps_one_source_port_with_full_original_occurren
         let expression = builder.root_definition(
             project,
             expression,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         let mut item = node(project.get(), &[source.get()], &[value.get()]);

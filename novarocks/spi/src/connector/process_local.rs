@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn observed_process_local_creation_retains_original_and_preserves_refusal() {
         use novarocks_connector_contract::PureProviderCompileError;
-        use novarocks_type_contract::{CompileControlError, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
         let original = Arc::new(String::from("original private source"));
         let weak = Arc::downgrade(&original);
         let mut refuse = |_| Err(CompileControlError::ResourceExhausted);

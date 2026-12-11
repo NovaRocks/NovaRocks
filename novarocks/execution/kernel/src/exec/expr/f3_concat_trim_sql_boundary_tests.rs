@@ -18,7 +18,7 @@
 //! Real SQL boundaries for CONCAT, CONCAT_WS, and TRIM variants.
 
 use arrow::datatypes::{DataType, Field};
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 const CONCAT_NAMES: [&str; 2] = ["concat", "concat_ws"];
 const TRIM_NAMES: [&str; 3] = ["trim", "ltrim", "rtrim"];

@@ -24,6 +24,7 @@
 //!
 //! Design: ADR-0136 (docs/adr/ADR-0136-ordinary-aggregate-statistics-dataflow.md)
 
+use crate::column_value_type::ColumnValueType;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use arrow::datatypes::{DataType, Schema};
@@ -246,21 +247,21 @@ pub struct WriterStatisticsTargetInput<'a> {
     pub input_schema: &'a Schema,
     /// Original complete catalog declarations, in this same occurrence order.
     /// Arrow fields cannot reconstruct nominal semantics.
-    pub input_columns: &'a [novarocks_types::schema::ColumnDef],
+    pub input_columns: &'a [novarocks_catalog_types::schema::ColumnDef],
     pub requirements: &'a [StatisticsRequiredAggregation],
 }
 
 pub(super) enum WriterInputTypeError {
-    Declaration(novarocks_types::ColumnValueTypeError),
-    Control(novarocks_type_contract::CompileControlError),
+    Declaration(crate::column_value_type::ColumnValueTypeError),
+    Control(novarocks_scalar_types::CompileControlError),
 }
-impl From<novarocks_types::ColumnValueTypeError> for WriterInputTypeError {
-    fn from(error: novarocks_types::ColumnValueTypeError) -> Self {
+impl From<crate::column_value_type::ColumnValueTypeError> for WriterInputTypeError {
+    fn from(error: crate::column_value_type::ColumnValueTypeError) -> Self {
         Self::Declaration(error)
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for WriterInputTypeError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for WriterInputTypeError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Declaration(error.into())
     }
 }
@@ -280,11 +281,11 @@ impl WriterInputTypeError {
 pub fn plan_writer_statistics(
     targets: &[WriterStatisticsTargetInput<'_>],
     functions: &dyn SqlFunctionCatalog,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<WriterAuxiliaryPlan, crate::compiler::SqlCompileError> {
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     if targets.is_empty() {
         return Ok(WriterAuxiliaryPlan::empty());
     }
@@ -347,11 +348,11 @@ pub fn plan_writer_statistics(
                         target.target.get()
                     )
                 })?;
-            control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+            control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
             let input_value_type = declaration
                 .declared_value_type_observed::<WriterInputTypeError>(|| {
                     control
-                        .checkpoint(novarocks_type_contract::CompilePhase::Validate, 1)
+                        .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
                         .map_err(WriterInputTypeError::Control)
                 })
                 .map_err(WriterInputTypeError::into_compile_error)?;
@@ -405,7 +406,7 @@ pub fn plan_writer_statistics(
             })?;
             if *crate::functions::aggregate_result_type(&resolved).data_type() != DataType::Binary
                 || crate::functions::aggregate_result_type(&resolved).logical_type()
-                    != novarocks_type_contract::ValueLogicalType::Physical
+                    != novarocks_scalar_types::ValueLogicalType::Physical
             {
                 return Err(format!(
                     "write aggregate `{}` output {:?} cannot feed the binary Root value slot",
@@ -476,7 +477,7 @@ pub fn plan_writer_statistics(
                         kind: ExprKind::Literal(LiteralValue::String(
                             requirement.artifact().blob_type().to_string(),
                         )),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Utf8,
                             false,
                         ),
@@ -670,7 +671,7 @@ mod tests {
             StatisticsScanColumn::try_new(
                 0,
                 "k",
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             )
             .expect("input"),
             "binary_stat",
@@ -680,13 +681,13 @@ mod tests {
         .expect("requirement")
     }
 
-    fn input_columns() -> Vec<novarocks_types::schema::ColumnDef> {
-        vec![novarocks_types::schema::ColumnDef {
+    fn input_columns() -> Vec<novarocks_catalog_types::schema::ColumnDef> {
+        vec![novarocks_catalog_types::schema::ColumnDef {
             name: "k".into(),
             data_type: DataType::Int64,
             nullable: false,
             write_default: None,
-            logical_type: Some(novarocks_types::schema::SqlType::BigInt),
+            logical_type: Some(novarocks_catalog_types::schema::SqlType::BigInt),
         }]
     }
 
@@ -706,7 +707,7 @@ mod tests {
                 StatisticsScanColumn::try_new(
                     0,
                     "k",
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                 )
                 .expect("input"),
                 "count",
@@ -723,7 +724,7 @@ mod tests {
                 requirements: &required,
             }],
             &build_builtin_engine_function_catalog().expect("builtin function catalog"),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -744,16 +745,16 @@ mod tests {
                 requirements: &required,
             }],
             &binary_catalog(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .unwrap();
         let original = &plan.schema().auxiliary_channels()[0];
-        let changed = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+        let changed = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
             original.data_type().clone(),
             true,
-            novarocks_type_contract::ValueLogicalType::Hll,
+            novarocks_scalar_types::ValueLogicalType::Hll,
         )
         .unwrap();
         let changed_schema = WriterMultiplexSchema::try_new(vec![
@@ -795,7 +796,7 @@ mod tests {
                 },
             ],
             &binary_catalog(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -830,7 +831,7 @@ mod tests {
                 requirements: &requirements,
             }],
             &binary_catalog(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -861,7 +862,7 @@ mod tests {
                 },
             ],
             &binary_catalog(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -907,7 +908,7 @@ mod tests {
                 },
             ],
             &binary_catalog(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -917,7 +918,7 @@ mod tests {
 
     #[test]
     fn writer_statistics_partial_and_final_keep_the_authored_statement_policy() {
-        use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+        use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
 
         let schema = input_schema();
         let requirements = vec![requirement(11)];

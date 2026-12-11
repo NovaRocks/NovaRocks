@@ -25,7 +25,7 @@ use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use novarocks_connector_contract::WriteTargetOrdinal;
 use novarocks_functions::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, DecimalOverflowPolicy, ExpressionUseId,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     RelationCallId, RelationEffectContext, SemanticParameters, WindowFrame as CommonWindowFrame,
@@ -140,7 +140,7 @@ impl Owner {
                 "Int64",
                 (kind == FunctionKind::Aggregate).then(|| AggregateBindingDeclaration {
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     intermediate_pattern: "Int64".into(),
                     state_format: state_format(),
                 }),
@@ -165,7 +165,7 @@ impl Owner {
                 },
                 aggregate: (kind == FunctionKind::Aggregate).then(|| AggregateBindingSelection {
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     intermediate_type: value_type(DataType::Int64),
                     state_format: state_format(),
                 }),
@@ -221,7 +221,7 @@ impl FunctionBindingResolver for Owner {
     fn resolve(
         &self,
         request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         self.counts.resolve.fetch_add(1, Ordering::Relaxed);
         self.selections
@@ -241,7 +241,7 @@ impl FunctionBindingResolver for Owner {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         if request.logical_argument_count != 1
             || !self
@@ -1013,7 +1013,7 @@ fn frozen_selection(owner: &Owner) -> Arc<FrozenAggregateSelection> {
             owner.declaration.function_id().clone(),
             owner.selections[0].clone(),
             1,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap(),
     )

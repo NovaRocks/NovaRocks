@@ -18,7 +18,7 @@
 //! Canonical comparator identity for SQL ordered-bound planning.
 
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_type_contract::LARGEINT_BYTE_WIDTH;
+use novarocks_scalar_types::LARGEINT_BYTE_WIDTH;
 use sha2::{Digest, Sha256};
 
 use super::contract::{ComparatorDigest, NullOrder, OrderKeyContract, SortDirection};

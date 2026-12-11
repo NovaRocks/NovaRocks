@@ -35,7 +35,7 @@ fn release(a: &AttributingAllocator<System>, p: NonNull<u8>) {
 fn funded_backing_uses_one_real_origin_and_returns_at_last_alias_exit() {
     use super::{KernelMemoryAdmission, request_pooled_operation};
     use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     use std::{rc::Rc, sync::Arc};
 
     struct Body<'a> {

@@ -50,7 +50,7 @@ use crate::{
     },
 };
 
-use novarocks_execution_contract::task_execution::domain::ExchangeEdgeId;
+use novarocks_execution_types::task_execution::domain::ExchangeEdgeId;
 use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
 const NAME: &str = "CompiledMulticast";
@@ -495,7 +495,7 @@ struct RetainedDiagnostics {
     profile: Option<OperatorProfiles>,
     #[cfg(novarocks_dev_controls)]
     observation: Option<(
-        novarocks_execution_contract::TaskIdentity,
+        novarocks_execution_types::TaskIdentity,
         Arc<dyn crate::runtime::exchange::TestEventObserver>,
     )>,
 }

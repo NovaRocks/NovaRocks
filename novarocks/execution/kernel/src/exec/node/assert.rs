@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 #[derive(Clone, Debug)]
 pub enum Assertion {

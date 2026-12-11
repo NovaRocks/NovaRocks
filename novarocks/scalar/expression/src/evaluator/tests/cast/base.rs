@@ -20,7 +20,7 @@ use crate::testkit::PassThroughCallHost;
 use crate::testkit::numeric_fixtures::compiled_cast;
 use arrow::array::Float32Array;
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 #[test]
 fn all_twenty_four_signed_cast_profiles_preserve_types_and_sparse_rows_in_both_modes() {
@@ -207,7 +207,7 @@ fn cast_literal_broadcast_empty_selection_and_real_round_rand_owners_keep_exact_
             assert!(calls.values().any(|call| {
                 let effects = call.effects();
                 effects.for_use(effects.context()).unwrap().value_stability
-                    == novarocks_type_contract::FunctionVolatility::Volatile
+                    == novarocks_scalar_types::FunctionVolatility::Volatile
             }));
         }
         let batch = sliced_batch(&program, &[Some(9), None, Some(130), Some(-7), Some(11)]);

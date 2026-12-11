@@ -35,7 +35,6 @@ use novarocks_control_runtime_core::{
     identity::{ActorId, InputId},
 };
 use novarocks_coordination_types::QueryExecutionErrorKind;
-use novarocks_types::WorkerProcessId;
 use novarocks_workload_control::joint_admission::JointProgressDriver;
 use std::{
     future::Future,
@@ -273,7 +272,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
         .peer
         .as_ref()
         .unwrap()
-        .bounded_root_descriptor(WorkerProcessId::new_v7());
+        .bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
     run.original = Some(install_original_fixture(
         &run.data,
@@ -585,7 +584,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
     assert_eq!(aborts[0].participation(), same_participation);
     assert_eq!(
         aborts[0].cause(),
-        novarocks_execution_contract::AbortCause::QueryFailed
+        novarocks_execution_types::AbortCause::QueryFailed
     );
     assert_eq!(
         run.peer.as_ref().unwrap().single_root_abort_refusals(),

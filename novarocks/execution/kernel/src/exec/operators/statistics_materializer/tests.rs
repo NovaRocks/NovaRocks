@@ -20,15 +20,15 @@ use crate::exec::chunk::{ChunkSchema, RootArrayStorageLimits, borrowed_root_chun
 use crate::runtime::task::io::{
     ResultWriteCredit, RootInputAdmission, RootInputAuthority, RootResultWriteSpec,
 };
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_local_program::arrow_metadata_owner::{
+    ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnedField, MetadataOwnerLimits,
+};
 use novarocks_result_types::{
     FrozenRootOutput, InternalResultDomain, RootOutputContract, RootProfileId,
 };
 use novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
-use novarocks_types::arrow_metadata_owner::{
-    ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnedField, MetadataOwnerLimits,
-};
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 
 fn with_context<T>(
     state: &RuntimeState,
@@ -124,7 +124,7 @@ fn fixture_factory(
     use crate::exec::operators::family_fixture::{self, constant_sources};
     use novarocks_expression_types::RootScope;
     use novarocks_physical_plan::{ConstantPools, FragmentId, NodeId, ValueOrigin};
-    use novarocks_type_contract::{EvaluationDemand, FunctionValueType};
+    use novarocks_scalar_types::{EvaluationDemand, FunctionValueType};
 
     // This component still owns its original schema/funding fixture. Its
     // scalar label now has a real program root, obtained from its author.
@@ -246,7 +246,7 @@ fn permit() -> RootInputPermit {
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ),
         contract: Arc::new(RootOutputContract::new(
             RootProfileId::V1,
@@ -521,7 +521,7 @@ fn compiled_graph(
         NodeKind, UnpivotConstant as PhysicalConstant, UnpivotSpec,
         UnpivotValueMapping as PhysicalMapping, ValueOrigin,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
     };
     struct PureFixtureControl;
@@ -634,7 +634,7 @@ fn compiled_graph(
         .unwrap()
         .root(
             label,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             novarocks_expression_types::RootScope::Port(0),
         )
         .unwrap();
@@ -809,6 +809,7 @@ fn sql_authored_statistics_materializer(
         PackageDecodeLimits, decode_fragment_package, encode_fragment_package,
     };
     use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
+    use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
     use novarocks_spi::connector::{
         CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
         ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
@@ -830,7 +831,6 @@ fn sql_authored_statistics_materializer(
     use novarocks_test_compile_to_execute::compiler_results::{
         compile_options, source_packages, validate_package,
     };
-    use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType};
     use prost::Message;
 
     let control = SqlCompileControl::unbounded();

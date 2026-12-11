@@ -29,7 +29,7 @@ use crate::{
 use arrow_array::{Array, ArrayRef, BinaryArray, BinaryViewArray, StringArray, StringViewArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, FunctionIntrinsicRowError, ValueKind, ValueLogicalType,
 };
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};

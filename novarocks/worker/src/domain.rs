@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ConfidentialContent, ContentFingerprint, CredentialDomainId, CredentialEpoch, CredentialUpdate,
     DomainConflict, DomainProgression, DomainVersion, EdgeOpenVersion, EdgeSendPermission,
     ExchangeEdgeId, ParticipationDomainReceipt, ParticipationDomainUpdate, PlanNodeId,
@@ -535,10 +535,10 @@ impl fmt::Display for DomainPolicyRejection {
     }
 }
 impl std::error::Error for DomainPolicyRejection {}
-impl novarocks_execution_contract::failure::FailureProjection for DomainPolicyRejection {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for DomainPolicyRejection {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+        use novarocks_execution_types::failure::{FailureClass, FailureFact};
         let reason = match self.conflict {
             DomainConflict::SameTokenDifferentContent => R::DomainTokenContentMismatch,
             DomainConflict::Gap => R::DomainTokenGap,
@@ -812,8 +812,8 @@ fn commit_task_domain_update(
 mod tests {
     #[test]
     fn domain_projection_policy_conflict_keeps_its_own_reason_and_source() {
-        use novarocks_execution_contract::TaskFailureCategory;
-        use novarocks_execution_contract::failure::{FailureClass, FailureProjection, domain};
+        use novarocks_execution_types::TaskFailureCategory;
+        use novarocks_execution_types::failure::{FailureClass, FailureProjection, domain};
         use std::error::Error;
         for (conflict, code) in [
             (super::DomainConflict::SameTokenDifferentContent, 60),
@@ -860,13 +860,11 @@ mod tests {
         AcceptedSplitWatermark, CredentialDomain, ExchangeDestinationClosureDomain,
         ExchangeEdgeDomain, ScalarDomain,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{
         ConfidentialContent, ContentFingerprint, CredentialDomainId, CredentialEpoch,
         CredentialUpdate, DomainConflict, DomainProgression, DomainVersion, EdgeOpenVersion,
         EdgeSendPermission, ExchangeEdgeId, SplitOffer, SplitSequence, TaskIdentity,
-    };
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
     use std::sync::Arc;
 
@@ -899,7 +897,7 @@ mod tests {
                 .expect("query"),
             StageId::new(2).expect("stage"),
             TaskId::new(task).expect("task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 

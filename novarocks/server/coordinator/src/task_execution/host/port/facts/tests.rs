@@ -111,10 +111,10 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
     use novarocks_attempt::error::TaskExecutionError;
     use novarocks_attempt::failure::AttemptFailure;
     use novarocks_coordination_types::ExecutionFailure;
-    use novarocks_execution_contract::{
-        OperationKind, OperationOutcome, ParticipationRef, TaskIdentity, TaskOperationId,
-        operation::OperationResult,
+    use novarocks_execution_types::{
+        OperationKind, OperationOutcome, ParticipationRef, TaskIdentity, operation::OperationResult,
     };
+    use novarocks_execution_types::{StageId, TaskId};
     use novarocks_query::query_control::{
         ClientQueryConclusion, ClientQueryStart, ClientQueryTime, QueryApplicationControl,
         StatementExecutionWriter, StatementStagePlan, USER_CANCELED,
@@ -122,7 +122,6 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
     use novarocks_query::session_control::{
         GovernedStatementFinishOutcome, QueryControlService, SessionIdentity,
     };
-    use novarocks_types::{CoordinatorProcessId, StageId, TaskId, WorkerProcessId};
     use novarocks_workload_control::{
         ResultCapacityConfig, ResultWindowAlias, WorkClass, WorkloadConfig, WorkloadControl,
     };
@@ -173,7 +172,7 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
         let root_window =
             ResultWindowAlias::from_root_owner(statement.execution_owner_slot().as_ref().unwrap())
                 .unwrap();
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let stage = StageId::new(1).unwrap();
         let task = TaskIdentity::new(
             activation().execution(),
@@ -203,10 +202,10 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
         bank.bind_statement_execution(writer);
         let participation = ParticipationRef::new(
             activation().execution(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             backend,
         );
-        let operation = TaskOperationId::new_v7();
+        let operation = novarocks_execution_types::testkit::task_operation_id();
         let rejection = OperationResult::Verdict {
             outcome: OperationOutcome::InvalidStateOrRequest,
             detail: None,
@@ -482,13 +481,13 @@ fn loan_unwind_returns_same_position_and_close_waits_for_that_original_loan() {
 }
 
 fn original_evidence() -> Arc<AttemptConvergenceClosure> {
-    let participation = novarocks_execution_contract::ParticipationRef::new(
+    let participation = novarocks_execution_types::ParticipationRef::new(
         activation().execution(),
-        novarocks_types::CoordinatorProcessId::try_from_bytes(
-            novarocks_execution_contract::TaskOperationId::new_v7().to_bytes(),
+        novarocks_cluster_types::CoordinatorProcessId::try_from_bytes(
+            novarocks_execution_types::testkit::task_operation_id().to_bytes(),
         )
         .unwrap(),
-        novarocks_types::WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     Arc::new(AttemptConvergenceClosure::Evidence(vec![(
         participation,
@@ -1256,8 +1255,8 @@ fn bank_closure_waits_for_actual_prepaid_header_release_after_retirement_is_clai
 #[test]
 fn original_root_port_handoff_preserves_the_full_projection_in_both_receiver_states() {
     use novarocks_coordination_types::{AttemptRootFailure, AttemptRootProjection};
-    use novarocks_execution_contract::{TaskIdentity, TaskStatus};
-    use novarocks_types::{StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{StageId, TaskId};
+    use novarocks_execution_types::{TaskIdentity, TaskStatus};
     for failed in [false, true] {
         let mut f = std::mem::ManuallyDrop::new(Fixture::new());
         let (bank, _) = bank(&f);
@@ -1265,7 +1264,7 @@ fn original_root_port_handoff_preserves_the_full_projection_in_both_receiver_sta
             activation().execution(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let original = Box::new(AttemptRootProjection {
             status: TaskStatus::created(root),

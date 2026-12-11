@@ -194,7 +194,7 @@ fn build(shape: Shape) -> Result<Fragment, ValidationErrors> {
     let expr = builder.root_definition(
         root,
         definition,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         RootScope::Port(0),
     );
     builder

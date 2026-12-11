@@ -25,7 +25,7 @@ use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, Field};
 use novarocks_failure_types::FailureProjection;
 use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     ExpressionUseId, FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior,
     PureCompileControl, SemanticParameters,
@@ -95,9 +95,9 @@ fn causes() -> [KernelFailure; 7] {
         KernelFailure::InstanceFailed,
     ]
 }
-fn context() -> novarocks_type_contract::RelationEffectContext {
-    novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(41),
+fn context() -> novarocks_scalar_types::RelationEffectContext {
+    novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(41),
     )
 }
 struct Fixture {
@@ -684,7 +684,7 @@ fn exact_nested_source_fresh_and_frozen_keep_same_installed_attachment_and_metad
             .as_any()
             .downcast_ref::<StructArray>()
             .unwrap();
-        assert!(novarocks_type_contract::arrow_data_types_exact(
+        assert!(novarocks_scalar_types::arrow_data_types_exact(
             output.data_type(),
             values.data_type()
         ));
@@ -2169,7 +2169,7 @@ fn lead_lag_partial_profile_checks_the_known_default_independently_of_the_offset
 fn installed_lead_lag_select_json_defaults_and_preserve_sql_null() {
     use crate::json_value::test_array;
     use arrow_array::LargeBinaryArray;
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
 
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,

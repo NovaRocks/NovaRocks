@@ -76,13 +76,13 @@ pub(crate) async fn capture_private_aggregate_state_input(
     to: i64,
     context: &ConnectorRequestContext,
 ) -> Result<Arc<CapturedRefreshSources>, PreparationError> {
+    use novarocks_catalog_types::naming::TableIdentity;
     use novarocks_spi::connector::{
         ConnectorReadSelector,
         read_stack::{
             ConnectorReadChangeWindow, ConnectorReadSourcePreparationRequest, SchemaTableName,
         },
     };
-    use novarocks_types::naming::TableIdentity;
 
     let state = plan
         .state_target
@@ -224,7 +224,7 @@ pub(crate) async fn observe_replacement_state(
     let target = io
         .target_binding_with_lease(
             source.storage_observation(),
-            &novarocks_types::naming::TableIdentity::new(
+            &novarocks_catalog_types::naming::TableIdentity::new(
                 identity.instance_id.as_str(),
                 &identity.namespace,
                 &identity.table,

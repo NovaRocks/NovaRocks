@@ -38,10 +38,10 @@ use novarocks_local_program::{
     StaticFilterProducer,
 };
 use novarocks_physical_plan::{JoinKind, JoinSide};
-use novarocks_spi::connector::ConnectorScalarValue;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
 };
+use novarocks_spi::connector::ConnectorScalarValue;
 
 use super::aggregate_fixture::result_sink;
 use super::family_fixture::int64_rows;
@@ -68,7 +68,7 @@ use crate::runtime::task::scan::compiled_fixture::{
     FixtureScanOp, SCAN_NODE, rows, scan_chunk, scan_program,
 };
 use crate::runtime_filter as execution;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 struct NoControl;
 impl PureCompileControl for NoControl {
@@ -168,7 +168,7 @@ struct AuthoredInputRoot {
 fn read_unit_like(program: &LocalProgram, like: ProgramRootRef) -> AuthoredInputRoot {
     use novarocks_expression::{EvaluationEnvironment, ScopeLayouts, compile_expr_set_pure};
     use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort, UnitLimits};
-    use novarocks_type_contract::{CompileCheckpoints, SemanticParameters};
+    use novarocks_scalar_types::{CompileCheckpoints, SemanticParameters};
     let source = program.unit(like.unit).unwrap();
     let root = source.root(like.root).unwrap();
     assert!(matches!(
@@ -196,7 +196,7 @@ fn read_unit_like(program: &LocalProgram, like: ProgramRootRef) -> AuthoredInput
         .collect();
     let mut work = CompileCheckpoints::try_new(&NoControl, CompilePhase::Validate).unwrap();
     let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
+        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
     });
     let definition = draft
         .add(None, column.ty.clone(), ExprKind::input(column.value))
@@ -249,7 +249,7 @@ fn read_join_output_unit(
     use novarocks_expression_types::{
         BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileCheckpoints, SemanticParameters, ValueTypeStorageLifetime,
     };
     let source = program.unit(like.unit).unwrap();
@@ -272,7 +272,7 @@ fn read_join_output_unit(
     let ty = types[ordinal].clone();
     let mut work = CompileCheckpoints::try_new(&NoControl, CompilePhase::Validate).unwrap();
     let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
+        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
     });
     let definition = draft.add(None, ty.clone(), ExprKind::input(value)).unwrap();
     let root = draft
@@ -466,7 +466,7 @@ fn checked_filter_contracts_keep_complete_installed_types_and_owned_canonical_st
         let declared = FunctionValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
             nullable,
-            novarocks_type_contract::ValueLogicalType::Uuid,
+            novarocks_scalar_types::ValueLogicalType::Uuid,
         )
         .unwrap();
         let source = crate::exec::chunk::typed_fixture::columns(
@@ -614,14 +614,14 @@ fn checked_filter_contracts_keep_complete_installed_types_and_owned_canonical_st
         )
         .unwrap();
         let keys = novarocks_local_program::FilterOrderKeys::try_single_observed::<
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
         >(
             FilterOrderKey {
                 value_type: declared.clone(),
                 direction: FilterSortDirection::Ascending,
                 null_order: FilterNullOrder::First,
             },
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             |_| Ok(()),
         )
         .unwrap();
@@ -2089,7 +2089,7 @@ fn join_under_consumer_node(program: &LocalProgram) -> Result<Arc<LocalProgram>,
             + 1,
     );
     // The published root retains exactly the original typed key domain.
-    let novarocks_type_contract::FunctionArgumentType::Value(actual_type) =
+    let novarocks_scalar_types::FunctionArgumentType::Value(actual_type) =
         &unit.unit.types()[unit.unit.root(unit.root).unwrap().definition.index()]
     else {
         panic!("real consumer value root")
@@ -2452,11 +2452,8 @@ fn join_probe_owned_contract_rejects_bad_ordinal_and_unsafe_local_join_direction
 #[test]
 fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
     use crate::runtime::query_memory::QueryMemoryBinding;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_memory::{AccountKind, ExternalRef};
-    use novarocks_types::{
-        QueryId,
-        identity::{AttemptId, QueryExecutionId},
-    };
     let (authored, functions) =
         crate::exec::expr::runtime_scalar_memory_actual_sql_tests::scan_shift_source();
     let (fragment_id, base) =
@@ -2522,11 +2519,9 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
         matches!(&source_call.kind, novarocks_expression_types::ExprKind::FunctionCall { function, .. }
         if &function.function_id == original_call.call_contract().function_id())
     );
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
-        &NoControl,
-        CompilePhase::LowerProgram,
-    )
-    .unwrap();
+    let mut work =
+        novarocks_scalar_types::CompileCheckpoints::try_new(&NoControl, CompilePhase::LowerProgram)
+            .unwrap();
     let unit = novarocks_expression::compile_expr_set_pure(
         retained,
         novarocks_expression::EvaluationEnvironment {
@@ -2601,11 +2596,11 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
             account,
         )
         .unwrap();
-        let task = novarocks_execution_contract::TaskIdentity::new(
+        let task = novarocks_execution_types::TaskIdentity::new(
             binding.execution(),
-            novarocks_types::identity::StageId::new(1).unwrap(),
-            novarocks_types::identity::TaskId::new(1).unwrap(),
-            novarocks_types::identity::WorkerProcessId::new_v7(),
+            novarocks_execution_types::StageId::new(1).unwrap(),
+            novarocks_execution_types::TaskId::new(1).unwrap(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         binding
             .validate_task_runtime(task, state.execution_runtime().unwrap())

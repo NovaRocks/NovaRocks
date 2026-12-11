@@ -290,10 +290,10 @@ mod tests {
 
     #[tokio::test]
     async fn catalog_refusals_cross_the_aggregate_port_without_losing_the_original_fact() {
-        use novarocks_sql::analyze_error::AnalyzeError;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
+        use novarocks_sql::analyze_error::AnalyzeError;
         for original in [
             SqlCompileError::Cancelled,
             SqlCompileError::DeadlineExceeded,

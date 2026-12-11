@@ -29,7 +29,7 @@ use crate::planner::payload::PlanProjectNode;
 use crate::planner::physical::{PhysicalPlanKind, PhysicalPlanNode};
 use arrow::datatypes::DataType;
 use novarocks_functions::FunctionResultType;
-use novarocks_type_contract::{CompilePhase, DecimalOverflowPolicy, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, DecimalOverflowPolicy, PureCompileControl};
 use std::sync::{Arc, Mutex};
 use {
     novarocks_expression_types::ExprKind,

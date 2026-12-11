@@ -29,7 +29,7 @@ use crate::*;
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, ArrayRef, BinaryArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, PureCompileControl, ValueLogicalType,
 };
 use std::{
@@ -702,7 +702,7 @@ pub(super) fn validate_contract(
             child,
             || work.step().map_err(compile_failure),
         )?
-        || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+        || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
             value.data_type(),
             item.data_type(),
             || work.step().map_err(compile_failure),

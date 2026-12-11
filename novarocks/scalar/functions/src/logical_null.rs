@@ -97,7 +97,7 @@ fn logical_is_null_at<E>(
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, NullVisitError<E>> {
     observe().map_err(NullVisitError::Control)?;
-    if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH || row >= array.len() {
+    if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH || row >= array.len() {
         return Err(NullVisitError::Invalid(NullAddressViolation::NestedAddress));
     }
     if parent_encoding

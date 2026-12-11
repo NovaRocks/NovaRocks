@@ -21,7 +21,7 @@ use arrow_array::{Array, ArrayRef, Float64Array, Int64Array, StringViewArray};
 use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, FunctionArgument, RowDataError, Selection,
 };
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 use super::scalar_rows::{Control, prepare};
 

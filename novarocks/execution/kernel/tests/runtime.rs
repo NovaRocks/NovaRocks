@@ -17,9 +17,9 @@
 //! Integration tests for runtime components (exchange, query context, etc.).
 
 use crate::common::test_query_id;
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::exchange::{ExchangeKey, ExecutionExchangeRegistry};
 use novarocks_execution::runtime::profile::Profiler;
-use novarocks_types::UniqueId;
 
 #[path = "common/mod.rs"]
 mod common;

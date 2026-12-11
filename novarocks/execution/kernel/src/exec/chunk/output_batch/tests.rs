@@ -30,8 +30,8 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_functions::{FunctionValueType, KernelFailure};
-use novarocks_type_contract::ValueTypeStorageLifetime;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{num::NonZeroU32, time::Duration};
 
 struct Running;
@@ -343,12 +343,9 @@ fn nested_rows_keep_child_nulls_and_empty_lists() {
 
 #[test]
 fn refused_optional_combination_leaves_each_prepared_prefix_deliverable() {
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_memory::{
         AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryLimitStatus,
-    };
-    use novarocks_types::{
-        QueryId,
-        identity::{AttemptId, QueryExecutionId},
     };
 
     let query = QueryId::new(97301, 97302);

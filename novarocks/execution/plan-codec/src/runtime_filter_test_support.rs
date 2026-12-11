@@ -30,18 +30,18 @@ use novarocks_physical_plan::{
 };
 
 pub(crate) struct CodecTestControl;
-impl novarocks_type_contract::PureCompileControl for CodecTestControl {
+impl novarocks_scalar_types::PureCompileControl for CodecTestControl {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }
 
-pub(crate) fn codec_constant_policy() -> novarocks_constant_contract::ConstantPolicy {
-    novarocks_constant_contract::ConstantPolicy {
+pub(crate) fn codec_constant_policy() -> novarocks_constant_types::ConstantPolicy {
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 4096,
         max_array_nodes: 4096,
         max_logical_elements: 65536,
@@ -57,7 +57,7 @@ pub(crate) fn codec_constant_policy() -> novarocks_constant_contract::ConstantPo
 
 pub(crate) fn fixture_i64_constants() -> novarocks_physical_plan::ConstantPools {
     use arrow::array::{Array, Int64Array};
-    let pool = novarocks_constant_contract::ConstantPool::try_new(
+    let pool = novarocks_constant_types::ConstantPool::try_new(
         Arc::new(arrow::datatypes::Field::new(
             "source",
             DataType::Int64,
@@ -66,7 +66,7 @@ pub(crate) fn fixture_i64_constants() -> novarocks_physical_plan::ConstantPools 
         FunctionValueType::new(DataType::Int64, false),
         Int64Array::from(vec![1, 2, 7, 9]).to_data(),
         codec_constant_policy(),
-        novarocks_type_contract::CompilePhase::Encode,
+        novarocks_scalar_types::CompilePhase::Encode,
         &CodecTestControl,
     )
     .unwrap();
@@ -352,7 +352,7 @@ pub(crate) fn finish_ordered_join_build_filter_plan() -> PhysicalPlan {
                         left: left_key,
                         right: right_key,
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }]),
                     residual: None,
                 },

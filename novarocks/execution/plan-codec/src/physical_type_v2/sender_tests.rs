@@ -358,8 +358,8 @@ fn original_source_wire(recipe: &c::ConnectorWriteRecipeDraft, id: u32) -> wire:
     let wire = encoded.as_source_wire().unwrap().clone();
     let mut request = |_: std::alloc::Layout| Ok::<(), CompileControlError>(());
     let mut opaque = |_: usize| Ok::<(), CompileControlError>(());
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut opaque,
     );
@@ -381,7 +381,7 @@ fn original_source_wire(recipe: &c::ConnectorWriteRecipeDraft, id: u32) -> wire:
             .source_field_observed(*field_id, &mut receiving)
             .unwrap()
             .unwrap();
-        assert!(novarocks_type_contract::arrow_fields_exact(
+        assert!(novarocks_scalar_types::arrow_fields_exact(
             actual,
             binding.field()
         ));
@@ -1336,7 +1336,7 @@ fn checked_writer_plan_packages_inner(
     if constant_row {
         plan.insert_constant_pool(
             pool,
-            novarocks_constant_contract::ConstantPool::try_new(
+            novarocks_constant_types::ConstantPool::try_new(
                 Arc::new(Field::new("row", DataType::Int64, false)),
                 FunctionValueType::new(DataType::Int64, false),
                 arrow::array::Array::to_data(&arrow::array::Int64Array::from(vec![42])),
@@ -1590,7 +1590,7 @@ fn sender_all_five_input_shapes_keep_order_and_clone_loan_without_equal_foreign_
                 .unwrap();
             assert!(std::ptr::eq(actual, original.field()));
             assert!(!std::ptr::eq(actual, equal_foreign.field()));
-            assert!(novarocks_type_contract::arrow_fields_exact(
+            assert!(novarocks_scalar_types::arrow_fields_exact(
                 actual,
                 equal_foreign.field()
             ));
@@ -1816,7 +1816,7 @@ fn strict_value_facts(values: &[(u32, FunctionValueType)]) -> PackageTypeProject
 /// while staying far below the per-type maximum.
 #[test]
 fn sender_strict_roots_admit_their_validator_from_actual_type_size() {
-    use novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
+    use novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
     assert!(245 * 4096 > limits().max_allocation_requests);
     let scalars = (0..1000)
         .map(|id| (id, FunctionValueType::new(DataType::Int64, true)))
@@ -1827,7 +1827,7 @@ fn sender_strict_roots_admit_their_validator_from_actual_type_size() {
     // source root count, far below one 4096 scratch per root.
     assert!(wide.allocation_requests_upper_bound < 3 * 1000, "{wide:?}");
     let one = strict_value_facts(&scalars[..1]);
-    let tuple = std::mem::size_of::<novarocks_type_contract::TypeTraversalFrame<'_>>();
+    let tuple = std::mem::size_of::<novarocks_scalar_types::TypeTraversalFrame<'_>>();
     assert!(one.allocation_request_bytes_upper_bound < 4096 * tuple);
 
     let nested = |depth: usize| {
@@ -1860,7 +1860,7 @@ fn sender_strict_roots_admit_their_validator_from_actual_type_size() {
 #[test]
 fn strict_validator_admission_matches_every_original_walker_visit() {
     use arrow::datatypes::{UnionFields, UnionMode};
-    use novarocks_type_contract::{ValueTypeError, validate_value_type_structure_observed};
+    use novarocks_scalar_types::{ValueTypeError, validate_value_type_structure_observed};
     let item = |ty: DataType| Arc::new(Field::new("item", ty, true));
     let entries = Field::new(
         "entries",

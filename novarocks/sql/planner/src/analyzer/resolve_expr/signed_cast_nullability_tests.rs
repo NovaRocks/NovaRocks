@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, ValueLogicalType};
 
 fn source(value_type: FunctionValueType) -> TypedExpr {
     TypedExpr {
@@ -212,9 +212,9 @@ fn implicit_decimal_function_coercion_uses_the_original_cast_null_contract() {
 fn comparisons_refuse_implicit_varchar_to_date_or_timestamp() {
     let control = crate::compiler::SqlCompileControl::unbounded();
     let source = FunctionValueType::new(DataType::Utf8, false);
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )
     .unwrap();
     for target in [
@@ -223,7 +223,7 @@ fn comparisons_refuse_implicit_varchar_to_date_or_timestamp() {
     ] {
         let target = FunctionValueType::new(target, false);
         assert!(
-            !novarocks_type_contract::trino_can_coerce(
+            !novarocks_scalar_types::trino_can_coerce(
                 source.value_type(),
                 target.value_type(),
                 &mut work

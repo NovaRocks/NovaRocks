@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use novarocks_scalar_types::{CompilePhase, MAX_UNOBSERVED_COMPILE_WORK, PureCompileControl};
 use novarocks_spi::connector::ConnectorMaintenanceDuration;
 use novarocks_sql_parser::Span;
-use novarocks_type_contract::{CompilePhase, MAX_UNOBSERVED_COMPILE_WORK, PureCompileControl};
 
 use super::{QueryServiceError, invalid_procedure_argument};
 
@@ -57,7 +57,7 @@ mod tests {
 
     #[test]
     fn duration_validation_preserves_the_original_control_refusal() {
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
 
         struct RefuseWork;
         impl PureCompileControl for RefuseWork {

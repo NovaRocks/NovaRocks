@@ -23,8 +23,8 @@ use crate::exec::{
     operators::hashjoin::{build_fixture_work as work, captured_graph},
     pipeline::operator::{ConstructionFailure, InputConstructionOwner},
 };
+use novarocks_scalar_types::CompileControlError;
 use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
-use novarocks_type_contract::CompileControlError;
 use std::{
     alloc::Layout,
     num::{NonZeroU32, NonZeroU64},
@@ -398,7 +398,7 @@ fn retained_backing_refusal_precedes_drop_of_the_new_claim() {
     let changed = Observable::new();
     let mut worker = KeyBuildWorker::new(&normal, test_contract);
     let growth =
-        novarocks_type_contract::owned_resources::vec::push_growth(&worker.retained).unwrap();
+        novarocks_scalar_types::owned_resources::vec::push_growth(&worker.retained).unwrap();
     let denying = RefuseRetainedBacking {
         original: owner.as_ref(),
         backing: growth.requested_backing.unwrap(),

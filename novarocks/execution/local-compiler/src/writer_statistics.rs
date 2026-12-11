@@ -41,6 +41,7 @@ use novarocks_functions::{
     FunctionBindingSelection, FunctionResultType, PureCallSpecialization,
     PureEngineFunctionCatalog, ResolvedAggregateSignature,
 };
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     ProgramCallSite, ProgramChannelSite, ProgramNodeId, UnpivotConstant, WriterFinalAggregateCall,
     WriterFinalAggregatePlan, WriterGroupedUnpivotMapping, WriterGroupedUnpivotPlan,
@@ -52,10 +53,9 @@ use novarocks_physical_plan::{
     UnpivotConstant as SourceConstant, ValueId, WriterAggregateCall, WriterFinishSpec,
     WriterRelationFieldRole, WriterRelationSchema, WriterTarget,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionKind, FunctionValueType,
 };
-use novarocks_types::SlotId;
 use std::{collections::BTreeMap, sync::Arc};
 
 fn unsupported(node: &PhysicalNode, feature: &'static str) -> FragmentCompileError {
@@ -330,7 +330,7 @@ pub(crate) fn lower_partial_calls<H>(
     projection_slots: &[SlotId],
     output_slots: &[SlotId],
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<Vec<WriterPartialAggregateCall>, crate::FragmentCreationError<H>> {
     if projection_slots.len() != target.input.len()
         || output_slots.len() != target.output_schema.fields.len()
@@ -406,7 +406,7 @@ pub(crate) fn lower_finish_statistics<H>(
     spec: &WriterFinishSpec,
     channels: FinishStatisticsChannels<'_>,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredFinishStatistics, crate::FragmentCreationError<H>> {
     let Some(unpivot) = &spec.grouped_unpivot else {
         return Ok(LoweredFinishStatistics {
@@ -750,7 +750,7 @@ fn lower_constant(
 /// Prepare every frozen writer Partial and Final call of the fragment through
 /// its exact installed owner. `nodes` names the local node each physical
 /// writer-family node lowers to.
-pub(crate) fn prepare_writer_calls<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+pub(crate) fn prepare_writer_calls<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
     functions: &PureEngineFunctionCatalog,
     nodes: &BTreeMap<NodeId, ProgramNodeId>,
@@ -831,7 +831,7 @@ pub(crate) fn prepare_writer_calls<H, F: novarocks_type_contract::ValueSchemaCre
     Ok(())
 }
 
-fn prepare_call<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn prepare_call<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
     functions: &PureEngineFunctionCatalog,
     site: PhysicalCallSite,

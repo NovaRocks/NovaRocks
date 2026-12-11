@@ -42,13 +42,14 @@ use novarocks_attempt::{
     },
     start::{AttemptSources, AttemptStart},
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::actor_turn::Clock;
 use novarocks_control_runtime_core::identity::Tick;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptFailureClass, AttemptRequestToken, LogicalToAttemptBody,
     MonotonicInstant,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AdmissionTicketId, OperationKind, OperationOutcome, ParticipationAdmissionTicketReceipt,
     ParticipationRef, RuntimeEndpoint, SafeDetail,
 };
@@ -56,7 +57,6 @@ use novarocks_query::{
     api::{WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError},
     execution_error::ExecutionFailureSite,
 };
-use novarocks_types::WorkerProcessId;
 use novarocks_workload_control::CancellationReason;
 use std::{
     num::NonZeroU64,
@@ -382,7 +382,7 @@ impl Cut {
     fn assert_original_settlement(
         &self,
         p: ParticipationRef,
-        op: novarocks_execution_contract::TaskOperationId,
+        op: novarocks_execution_types::TaskOperationId,
         settlement: novarocks_coordination_types::AttemptIssueSettlement,
         ticket: ParticipationAdmissionTicketReceipt,
     ) {
@@ -534,7 +534,7 @@ async fn rejected_establish(case: Case) {
     let probe = Arc::new(ProcessProbe {
         original: participation,
         endpoint: endpoint.clone(),
-        replacement: WorkerProcessId::new_v7(),
+        replacement: novarocks_cluster_types::testkit::worker_process_id(),
         replaced: AtomicBool::new(false),
         reads: AtomicU64::new(0),
     });
@@ -919,7 +919,7 @@ impl PermissionOwner {
                 };
                 assert_eq!(
                     failure.input().fact(),
-                    novarocks_execution_contract::failure::FailureProjection::failure_fact(
+                    novarocks_execution_types::failure::FailureProjection::failure_fact(
                         &novarocks_coordination_types::QueryFailureReason::Cancelled
                     )
                 );

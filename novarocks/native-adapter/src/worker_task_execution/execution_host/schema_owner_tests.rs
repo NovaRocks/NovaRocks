@@ -33,7 +33,7 @@ use novarocks_plan_codec::{
 use novarocks_proto::{
     arrow_type::ArrowFieldMetadataEntry, physical_package_v2 as wire, physical_type_v2 as ty,
 };
-use novarocks_type_contract::{CompileCheckpoints, ValueSchemaCreation};
+use novarocks_scalar_types::{CompileCheckpoints, ValueSchemaCreation};
 
 fn authored_schema_package(unrelated: bool) -> (Vec<u8>, u32) {
     let (bytes, _) = select_sql_producer("SELECT CAST(1 AS BIGINT)");

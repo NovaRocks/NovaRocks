@@ -20,7 +20,7 @@
 use novarocks_coordination_types::{
     ExecutionFailureInput, ExecutionFailureSite, QueryExecutionError, QueryFailureReason,
 };
-use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 
 pub fn query_failure(reason: QueryFailureReason, detail: &str) -> QueryExecutionError {
     QueryExecutionError::from_execution(ExecutionFailureInput::new(
@@ -63,7 +63,7 @@ pub(crate) enum LogicalRequestFailure {
 }
 impl LogicalRequestFailure {
     pub(crate) fn error(self) -> QueryExecutionError {
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, domain,
         };
         let (class, code, observed_stop, detail) = match self {

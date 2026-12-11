@@ -31,7 +31,7 @@ use arrow::{
     datatypes::{DataType, FieldRef, Schema},
 };
 use arrow_buffer::Buffer;
-use novarocks_constant_contract::ConstantPool;
+use novarocks_constant_types::ConstantPool;
 
 use std::alloc::Layout;
 
@@ -272,7 +272,7 @@ pub(super) fn preflight<W: ResourceWork>(
     // bounded DFS pending vector. Conservatively include every source walk.
     if !work.parent() {
         for _ in 0..5 {
-            requests.growing_vec::<novarocks_type_contract::TypeTraversalFrame<'_>, _>(
+            requests.growing_vec::<novarocks_scalar_types::TypeTraversalFrame<'_>, _>(
                 input.nodes.len(),
                 work,
             )?;

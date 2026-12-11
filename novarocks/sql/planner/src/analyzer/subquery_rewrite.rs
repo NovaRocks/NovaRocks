@@ -29,8 +29,8 @@
 //! alternate rewrite path.
 
 use arrow::datatypes::DataType;
+use novarocks_scalar_types::{EvaluationDemand, ValueLogicalType};
 use novarocks_sql_parser::ast;
-use novarocks_type_contract::{EvaluationDemand, ValueLogicalType};
 
 use crate::analysis::*;
 use crate::analysis::{AnalyzedOutputField as OutputColumn, AnalyzedProjectItem as ProjectItem};
@@ -61,7 +61,7 @@ fn take_from_or_synthesize_single_row(
         let output_column_id = scope.factory().borrow_mut().create(
             Some("generate_series".to_string()),
             column_name.clone(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         Relation::GenerateSeries(GenerateSeriesRelation {
             start: 1,
@@ -77,20 +77,20 @@ fn take_from_or_synthesize_single_row(
 fn bool_literal(value: bool) -> TypedExpr {
     TypedExpr {
         kind: ExprKind::Literal(LiteralValue::Bool(value)),
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
     }
 }
 
 fn null_bool_literal() -> TypedExpr {
     TypedExpr {
         kind: ExprKind::Literal(LiteralValue::Null),
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
     }
 }
 
 fn is_null_expr(expr: TypedExpr, negated: bool) -> TypedExpr {
     TypedExpr {
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
         kind: ExprKind::IsNull {
             expr: novarocks_sql_parser::ast::AstBox::new(expr),
@@ -113,7 +113,7 @@ fn value_form_marker_query(
         field_name: Some(marker_col_name.clone()),
         column_id: marker_col_id,
         name: marker_col_name.clone(),
-        value_type: novarocks_type_contract::FunctionValueType::new(marker_dtype.clone(), true),
+        value_type: novarocks_scalar_types::FunctionValueType::new(marker_dtype.clone(), true),
 
         is_internal: false,
     };
@@ -137,7 +137,7 @@ fn value_form_marker_query(
                         name: "max".to_string(),
                         args: (vec![TypedExpr {
                             kind: ExprKind::Literal(LiteralValue::Int(1)),
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 marker_dtype.clone(),
                                 false,
                             ),
@@ -147,7 +147,7 @@ fn value_form_marker_query(
                         order_by: (vec![]).into(),
                         resolved,
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         marker_dtype.clone(),
                         true,
                     ),
@@ -547,14 +547,14 @@ impl<'a> AnalyzerContext<'a> {
         let output_id = self.alloc_column_id(
             None,
             output_name.clone(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         );
         let output_column = OutputColumn {
             aliased: false,
             field_name: Some(output_name.clone()),
             column_id: output_id,
             name: output_name,
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             is_internal: true,
         };
@@ -606,11 +606,11 @@ impl<'a> AnalyzerContext<'a> {
         let marker_col_id = self.alloc_column_id(
             Some(relation_alias.clone()),
             marker_col_name.clone(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
         );
         let marker_argument = TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(1)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         };
         let resolved = super::resolve_expr::resolve_aggregate_function_call_with_order(
             &self.binding_finalizer(),
@@ -643,7 +643,7 @@ impl<'a> AnalyzerContext<'a> {
             Some(&relation_alias),
             &marker_col_name,
             marker_col_id,
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
         );
         let exists = is_null_expr(
             TypedExpr {
@@ -652,7 +652,7 @@ impl<'a> AnalyzerContext<'a> {
                     qualifier: Some(relation_alias.clone()),
                     column: marker_col_name.clone(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
             },
             true,
         );
@@ -664,7 +664,7 @@ impl<'a> AnalyzerContext<'a> {
                 field_name: Some(marker_col_name.clone()),
                 column_id: marker_col_id,
                 name: marker_col_name,
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
 
                 is_internal: false,
             }],
@@ -732,7 +732,7 @@ impl<'a> AnalyzerContext<'a> {
             let probe = self.analyze_expr(probe, scope)?;
             if super::resolve_expr::is_json_in_subquery_operand(&probe, scope)
                 || resolved_sub.output_columns.iter().any(|c| {
-                    c.value_type.logical_type() == novarocks_type_contract::ValueLogicalType::Json
+                    c.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Json
                 })
             {
                 return Err(AnalyzeError::unsupported_query_shape(
@@ -861,7 +861,7 @@ impl<'a> AnalyzerContext<'a> {
         )?;
         let join_cond = match sub_filter.clone() {
             Some(f) => Some(TypedExpr {
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Boolean,
                     false,
                 ),
@@ -887,7 +887,7 @@ impl<'a> AnalyzerContext<'a> {
         // The placeholder evaluates by checking the subquery's first column
         // (now exposed on the auxiliary join's output via LEFT OUTER JOIN).
         let replacement = TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             kind: ExprKind::IsNull {
                 expr: novarocks_sql_parser::ast::AstBox::new(TypedExpr {
@@ -973,7 +973,7 @@ impl<'a> AnalyzerContext<'a> {
         attach_aux_join(join, side, sub_rel, sub_filter);
 
         let replacement = TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             kind: ExprKind::IsNull {
                 expr: novarocks_sql_parser::ast::AstBox::new(TypedExpr {
@@ -1133,7 +1133,7 @@ impl<'a> AnalyzerContext<'a> {
         let match_col_id = self.alloc_column_id(
             Some(sq_alias.clone()),
             match_col.clone(),
-            novarocks_type_contract::FunctionValueType::new(indicator_dtype.clone(), true),
+            novarocks_scalar_types::FunctionValueType::new(indicator_dtype.clone(), true),
         );
         if let QueryBody::Select(ref mut sel) = modified_sub.body {
             sel.distinct = true;
@@ -1141,7 +1141,7 @@ impl<'a> AnalyzerContext<'a> {
                 field_name: Some(match_col.clone()),
                 expr: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Int(1)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         indicator_dtype.clone(),
                         false,
                     ),
@@ -1155,7 +1155,7 @@ impl<'a> AnalyzerContext<'a> {
             field_name: Some(match_col.clone()),
             column_id: match_col_id,
             name: match_col.clone(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 indicator_dtype.clone(),
                 true,
             ),
@@ -1181,7 +1181,7 @@ impl<'a> AnalyzerContext<'a> {
             Some(&sq_alias),
             &match_col,
             match_col_id,
-            novarocks_type_contract::FunctionValueType::new(indicator_dtype.clone(), true),
+            novarocks_scalar_types::FunctionValueType::new(indicator_dtype.clone(), true),
         );
         let null_marker = if sub_col.value_type.nullable() {
             Some(self.build_value_form_marker_relation(
@@ -1241,7 +1241,7 @@ impl<'a> AnalyzerContext<'a> {
                     qualifier: Some(sq_alias),
                     column: match_col,
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(indicator_dtype, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(indicator_dtype, true),
             },
             true,
         );
@@ -1253,7 +1253,7 @@ impl<'a> AnalyzerContext<'a> {
         if lhs_typed.value_type.nullable() {
             let lhs_null_unknown = match nonempty_exists {
                 Some(any_exists) => TypedExpr {
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -1275,7 +1275,7 @@ impl<'a> AnalyzerContext<'a> {
             when_then.push((null_exists, null_bool_literal()));
         }
         let replacement = TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 DataType::Boolean,
                 nullable_result,
             ),
@@ -1315,7 +1315,7 @@ impl<'a> AnalyzerContext<'a> {
         let exists_col_id = self.alloc_column_id(
             Some(sq_alias.clone()),
             match_col.clone(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         if let QueryBody::Select(ref mut sel) = modified_sub.body {
             sel.distinct = false;
@@ -1324,7 +1324,7 @@ impl<'a> AnalyzerContext<'a> {
                 field_name: Some(match_col.clone()),
                 expr: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Int(1)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -1339,7 +1339,7 @@ impl<'a> AnalyzerContext<'a> {
             field_name: Some(match_col.clone()),
             column_id: exists_col_id,
             name: match_col.clone(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }];
@@ -1355,7 +1355,7 @@ impl<'a> AnalyzerContext<'a> {
             Some(&sq_alias),
             &match_col,
             exists_col_id,
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
 
         let placeholder = std::mem::replace(&mut join.left, dummy_relation());
@@ -1366,7 +1366,7 @@ impl<'a> AnalyzerContext<'a> {
             join_type: JoinKind::LeftOuter,
             condition: Some(TypedExpr {
                 kind: ExprKind::Literal(LiteralValue::Bool(true)),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Boolean,
                     false,
                 ),
@@ -1374,7 +1374,7 @@ impl<'a> AnalyzerContext<'a> {
         }));
 
         let replacement = TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             kind: ExprKind::IsNull {
                 expr: novarocks_sql_parser::ast::AstBox::new(TypedExpr {
@@ -1383,7 +1383,7 @@ impl<'a> AnalyzerContext<'a> {
                         qualifier: Some(sq_alias),
                         column: match_col,
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -1629,7 +1629,7 @@ impl<'a> AnalyzerContext<'a> {
                     for pred in &corr_preds[1..] {
                         self.check_control()?;
                         c = TypedExpr {
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Boolean,
                                 false,
                             ),
@@ -1651,7 +1651,7 @@ impl<'a> AnalyzerContext<'a> {
                     .and_then(|f| remove_correlation_preds_from_expr(f, &corr_preds));
                 match remaining {
                     Some(rem) => Some(TypedExpr {
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Boolean,
                             false,
                         ),
@@ -1700,7 +1700,7 @@ impl<'a> AnalyzerContext<'a> {
         let exists_col_id = self.alloc_column_id(
             Some(sq_alias.clone()),
             match_col.clone(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
 
         if let QueryBody::Select(ref mut sel) = resolved_sub.body {
@@ -1710,7 +1710,7 @@ impl<'a> AnalyzerContext<'a> {
                 field_name: Some(match_col.clone()),
                 expr: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Int(1)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -1725,7 +1725,7 @@ impl<'a> AnalyzerContext<'a> {
             field_name: Some(match_col.clone()),
             column_id: exists_col_id,
             name: match_col.clone(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }];
@@ -1739,7 +1739,7 @@ impl<'a> AnalyzerContext<'a> {
                 field_name: Some(match_col.clone()),
                 column_id: exists_col_id,
                 name: match_col.clone(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: false,
             }],
@@ -1749,7 +1749,7 @@ impl<'a> AnalyzerContext<'a> {
             Some(&sq_alias),
             &match_col,
             exists_col_id,
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let current_from = take_from_or_synthesize_single_row(&mut select.from, scope);
         select.from = Some(Relation::Join(novarocks_sql_parser::ast::AstBox::new(
@@ -1760,7 +1760,7 @@ impl<'a> AnalyzerContext<'a> {
                 join_type: JoinKind::LeftOuter,
                 condition: Some(TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Bool(true)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -1769,7 +1769,7 @@ impl<'a> AnalyzerContext<'a> {
         )));
 
         let replacement = TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             kind: ExprKind::IsNull {
                 expr: novarocks_sql_parser::ast::AstBox::new(TypedExpr {
@@ -1778,7 +1778,7 @@ impl<'a> AnalyzerContext<'a> {
                         qualifier: Some(sq_alias),
                         column: match_col,
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -1852,7 +1852,7 @@ impl<'a> AnalyzerContext<'a> {
             .iter()
             .any(|e| super::resolve_expr::is_json_in_subquery_operand(e, scope))
             || resolved_sub.output_columns.iter().any(|c| {
-                c.value_type.logical_type() == novarocks_type_contract::ValueLogicalType::Json
+                c.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Json
             });
         if has_json {
             let [lhs] = lhs_typed_list.as_slice() else {
@@ -1903,9 +1903,9 @@ impl<'a> AnalyzerContext<'a> {
         let single_variant_mark = value_form
             && lhs_typed_list.len() == 1
             && lhs_typed.value_type.logical_type()
-                == novarocks_type_contract::ValueLogicalType::Variant
+                == novarocks_scalar_types::ValueLogicalType::Variant
             && sub_output_col.value_type.logical_type()
-                == novarocks_type_contract::ValueLogicalType::Variant;
+                == novarocks_scalar_types::ValueLogicalType::Variant;
         if (single_composite || single_variant_mark)
             && !json_query_references_outer_scope(&resolved_sub, &inner_scope, scope)
         {
@@ -2027,7 +2027,7 @@ impl<'a> AnalyzerContext<'a> {
                 self.check_control()?;
                 let nullable = acc.value_type.nullable() || next.value_type.nullable();
                 acc = TypedExpr {
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         nullable,
                     ),
@@ -2202,7 +2202,7 @@ impl<'a> AnalyzerContext<'a> {
             if lhs_typed.value_type.nullable() {
                 let lhs_null_unknown = match nonempty_exists {
                     Some(any_exists) => TypedExpr {
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Boolean,
                             false,
                         ),
@@ -2224,7 +2224,7 @@ impl<'a> AnalyzerContext<'a> {
                 when_then.push((null_exists, null_bool_literal()));
             }
             let replacement = TypedExpr {
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Boolean,
                     nullable_result,
                 ),
@@ -2333,7 +2333,7 @@ impl<'a> AnalyzerContext<'a> {
     fn coerce_json_mark_operand(
         &self,
         operand: TypedExpr,
-        common: &novarocks_type_contract::FunctionValueType,
+        common: &novarocks_scalar_types::FunctionValueType,
         span: novarocks_sql_parser::Span,
     ) -> Result<TypedExpr, AnalyzeError> {
         if operand.value_type.data_type() == &DataType::Null {
@@ -2464,7 +2464,7 @@ impl<'a> AnalyzerContext<'a> {
         let selected = self
             .function_catalog
             .resolve_scalar_operator_binding(
-                novarocks_type_contract::OperatorFunction::Equal,
+                novarocks_scalar_types::OperatorFunction::Equal,
                 novarocks_functions::FunctionBindingRequest {
                     arguments: &arguments,
                     logical_argument_count: arguments.len(),
@@ -2477,7 +2477,7 @@ impl<'a> AnalyzerContext<'a> {
             .binding_finalizer()
             .finish(selected, "JSON IN key equality", span)?;
 
-        let ty = novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true);
+        let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true);
         let mark = self.alloc_column_id(None, format!("__in_mark_{}", sq_info.id), ty.clone());
         let output = JoinKind::LeftMark { mark }
             .mark_output()
@@ -2536,8 +2536,8 @@ impl<'a> AnalyzerContext<'a> {
     /// be sent to the scalar null-aware key path or treated as ordinary anti.
     fn legacy_membership_pair_nullable(
         &self,
-        left: &novarocks_type_contract::FunctionValueType,
-        right: &novarocks_type_contract::FunctionValueType,
+        left: &novarocks_scalar_types::FunctionValueType,
+        right: &novarocks_scalar_types::FunctionValueType,
         negated: bool,
         span: novarocks_sql_parser::Span,
     ) -> Result<bool, AnalyzeError> {
@@ -2574,7 +2574,7 @@ impl<'a> AnalyzerContext<'a> {
         span: novarocks_sql_parser::Span,
     ) -> Result<(), AnalyzeError> {
         use crate::analysis::RelationMarkSpec;
-        use novarocks_type_contract::{FunctionValueType, OperatorFunction, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, OperatorFunction, ValueLogicalType};
 
         let clause = locate_scalar_placeholder_clause(select, sq_id).ok_or_else(|| {
             AnalyzeError::unsupported_query_shape(
@@ -2756,7 +2756,7 @@ impl<'a> AnalyzerContext<'a> {
             self.check_control()?;
             let nullable = key_cond.value_type.nullable() || right.value_type.nullable();
             key_cond = TypedExpr {
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Boolean,
                     nullable,
                 ),
@@ -2775,7 +2775,7 @@ impl<'a> AnalyzerContext<'a> {
                         filter,
                         TypedExpr {
                             kind: ExprKind::Literal(LiteralValue::Bool(false)),
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Boolean,
                                 false,
                             ),
@@ -2789,7 +2789,7 @@ impl<'a> AnalyzerContext<'a> {
                         self.constant_policy,
                     )?;
                     Ok(TypedExpr {
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Boolean,
                             false,
                         ),
@@ -2816,7 +2816,7 @@ impl<'a> AnalyzerContext<'a> {
             Some(f) => {
                 let nullable = key_cond.value_type.nullable() || f.value_type.nullable();
                 Some(TypedExpr {
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         nullable,
                     ),
@@ -2942,7 +2942,7 @@ impl<'a> AnalyzerContext<'a> {
                 Some(&sq_alias),
                 &scalar_output_name,
                 scalar_output_id,
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     scalar_data_type.clone(),
                     scalar_nullable,
                 ),
@@ -2968,7 +2968,7 @@ impl<'a> AnalyzerContext<'a> {
                     qualifier: Some(sq_alias.clone()),
                     column: scalar_output_name,
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     scalar_data_type,
                     scalar_nullable,
                 ),
@@ -4298,7 +4298,7 @@ fn extract_corr_preds_inner(
     out: &mut Vec<CorrelationPred>,
 ) {
     if let Some((op, [left, right])) = crate::common::binary_operator::typed_operands(expr)
-        && (op.comparison().is_some() || op == novarocks_type_contract::OperatorFunction::Identical)
+        && (op.comparison().is_some() || op == novarocks_scalar_types::OperatorFunction::Identical)
     {
         let left_outer_only = is_outer_only_ref(left, inner_scope, outer_scope);
         let right_outer_only = is_outer_only_ref(right, inner_scope, outer_scope);
@@ -4567,7 +4567,7 @@ fn relation_first_output_column(rel: &Relation, scope: &AnalyzerScope) -> Option
                     field_name: Some(g.column_name.clone()),
                     column_id: g.output_column_id,
                     name: g.column_name.clone(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -4747,14 +4747,14 @@ fn has_single_row_output(query: &ResolvedQuery) -> bool {
         query.output_columns.as_slice(),
         [column] if matches!(
             column.value_type.value_type().kind(),
-            novarocks_type_contract::ValueKind::Struct(_)
+            novarocks_scalar_types::ValueKind::Struct(_)
         )
     )
 }
 
 fn has_composite_comparison(
-    left: &novarocks_type_contract::FunctionValueType,
-    right: &novarocks_type_contract::FunctionValueType,
+    left: &novarocks_scalar_types::FunctionValueType,
+    right: &novarocks_scalar_types::FunctionValueType,
 ) -> bool {
     use crate::common::binary_operator::uses_structural_comparison;
 
@@ -4777,7 +4777,7 @@ fn mark_demand_case(condition: TypedExpr, selected: TypedExpr, otherwise: TypedE
     }
 }
 
-fn json_mark_operand(value_type: &novarocks_type_contract::FunctionValueType) -> bool {
+fn json_mark_operand(value_type: &novarocks_scalar_types::FunctionValueType) -> bool {
     value_type.logical_type() == ValueLogicalType::Json
         || (value_type.logical_type() == ValueLogicalType::Physical
             && value_type.data_type() == &DataType::Null
@@ -4835,7 +4835,7 @@ impl MarkDemand<'_, '_> {
         negated: bool,
     ) -> Result<TypedExpr, AnalyzeError> {
         let equality = self.analyzer.analyze_binary_operator(
-            novarocks_type_contract::OperatorFunction::Identical,
+            novarocks_scalar_types::OperatorFunction::Identical,
             expression,
             bool_literal(value),
             self.span,
@@ -5039,7 +5039,7 @@ impl MarkDemand<'_, '_> {
             }
             ExprKind::Nested(expr) => self.visit(expr, guard, demand),
             ExprKind::FunctionCall { args, binding, .. } => {
-                use novarocks_type_contract::ArgumentControl;
+                use novarocks_scalar_types::ArgumentControl;
                 let position = args
                     .iter()
                     .position(|arg| expr_contains_placeholder(arg, self.subquery))
@@ -5573,7 +5573,7 @@ fn remove_placeholder_from_expr(expr: &TypedExpr, placeholder_id: usize) -> Type
             if left_is && right_is {
                 TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Bool(identity)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -5586,7 +5586,7 @@ fn remove_placeholder_from_expr(expr: &TypedExpr, placeholder_id: usize) -> Type
                 let new_left = remove_placeholder_from_expr(left, placeholder_id);
                 let new_right = remove_placeholder_from_expr(right, placeholder_id);
                 TypedExpr {
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -5603,7 +5603,7 @@ fn remove_placeholder_from_expr(expr: &TypedExpr, placeholder_id: usize) -> Type
             if is_placeholder(inner, placeholder_id) {
                 TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Bool(true)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -5631,14 +5631,15 @@ fn recompute_case_result_type(
             result_type = then_expr.value_type.data_type().clone();
         } else {
             result_type =
-                novarocks_types::wider_type(&result_type, then_expr.value_type.data_type());
+                novarocks_scalar_types::wider_type(&result_type, then_expr.value_type.data_type());
         }
     }
     if let Some(expr) = else_expr {
         if result_type == DataType::Null {
             result_type = expr.value_type.data_type().clone();
         } else {
-            result_type = novarocks_types::wider_type(&result_type, expr.value_type.data_type());
+            result_type =
+                novarocks_scalar_types::wider_type(&result_type, expr.value_type.data_type());
         }
     }
     if result_type == DataType::Null {
@@ -5655,9 +5656,9 @@ fn cast_case_branch_if_needed(expr: TypedExpr, target: &DataType) -> TypedExpr {
                 cast_mode: None,
                 expr: novarocks_sql_parser::ast::AstBox::new(expr),
                 target: target.clone(),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(target.clone(), true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(target.clone(), true),
         }
     } else {
         expr
@@ -5841,7 +5842,7 @@ fn replace_placeholder_in_expr(
             }
 
             TypedExpr {
-                value_type: novarocks_type_contract::FunctionValueType::new(result_type, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(result_type, true),
 
                 kind: ExprKind::Case {
                     ieee_float_equality: *ieee_float_equality,
@@ -5916,7 +5917,7 @@ fn remove_correlation_preds_from_expr(
             let right_remaining = remove_correlation_preds_from_expr(right, corr_preds);
             match (left_remaining, right_remaining) {
                 (Some(l), Some(r)) => Some(TypedExpr {
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -6078,7 +6079,7 @@ fn factor_common_correlation_from_or(
         if remaining.is_empty() {
             // Branch was only the correlation pred — becomes TRUE
             new_branches.push(TypedExpr {
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Boolean,
                     false,
                 ),
@@ -6156,7 +6157,7 @@ fn disjoin(mut exprs: Vec<TypedExpr>) -> TypedExpr {
     }
     let first = exprs.remove(0);
     exprs.into_iter().fold(first, |acc, e| TypedExpr {
-        value_type: novarocks_type_contract::FunctionValueType::new(
+        value_type: novarocks_scalar_types::FunctionValueType::new(
             DataType::Boolean,
             acc.value_type.nullable() || e.value_type.nullable(),
         ),
@@ -6176,7 +6177,7 @@ fn conjoin(mut exprs: Vec<TypedExpr>) -> TypedExpr {
     }
     let first = exprs.remove(0);
     exprs.into_iter().fold(first, |acc, e| TypedExpr {
-        value_type: novarocks_type_contract::FunctionValueType::new(
+        value_type: novarocks_scalar_types::FunctionValueType::new(
             DataType::Boolean,
             acc.value_type.nullable() || e.value_type.nullable(),
         ),
@@ -6196,7 +6197,7 @@ mod tests {
     #[test]
     fn shadowing_qualification_preserves_explicit_array_cast_modes_and_complete_sources() {
         use crate::column_id::ColumnId;
-        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
         use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
         let factory = Rc::new(RefCell::new(crate::column_id::ColumnRefFactory::new()));
         let mut inner = AnalyzerScope::new(Rc::clone(&factory));
@@ -6500,7 +6501,7 @@ mod tests {
                     field_name: Some("x".to_string()),
                     expr: TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Int(1)),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int32,
                             false,
                         ),
@@ -6522,7 +6523,7 @@ mod tests {
                 field_name: Some("x".to_string()),
                 column_id: crate::column_id::ColumnId(1),
                 name: "x".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
                 is_internal: false,
             }],

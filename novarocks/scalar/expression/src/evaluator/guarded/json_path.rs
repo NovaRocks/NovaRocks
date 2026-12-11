@@ -18,7 +18,7 @@
 use super::regexp::Cell;
 use super::*;
 use crate::evaluator::mapped;
-use novarocks_constant_contract::ConstantReference;
+use novarocks_constant_types::ConstantReference;
 use novarocks_function_types::json_path::{
     JsonPathCall, JsonPathExistsError, JsonPathInputFormat, JsonPathPolicy, JsonPathQueryBehavior,
     JsonPathValueBehavior,

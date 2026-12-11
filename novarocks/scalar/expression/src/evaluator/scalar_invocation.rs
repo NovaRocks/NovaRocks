@@ -50,7 +50,7 @@ impl PreparedCall<'_> {
         matches!(self, Self::Invocation(_))
     }
     pub(super) fn permits_selected_row_reuse(self) -> bool {
-        use novarocks_type_contract::{ArgumentControl, FunctionInstanceState};
+        use novarocks_scalar_types::{ArgumentControl, FunctionInstanceState};
 
         let Self::Kernel(prepared) = self else {
             return false;

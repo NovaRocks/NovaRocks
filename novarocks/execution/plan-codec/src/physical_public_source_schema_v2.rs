@@ -31,11 +31,11 @@ use novarocks_connector_contract::{
     ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape,
 };
 use novarocks_proto::{arrow_type::ArrowFieldMetadataEntry, physical_package_v2 as wire};
-use novarocks_type_contract::owned_resources::{
+use novarocks_scalar_types::owned_resources::{
     hashmap,
     layout::{LayoutResourceError, arc_layout},
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ValueSchemaCreation, ValueSchemaCreationFactory,
     ValueSchemaCreationScope, ValueSchemaScopeBeginFailure, ValueTypeStorageLifetime,
 };

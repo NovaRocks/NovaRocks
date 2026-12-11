@@ -20,7 +20,8 @@
 //! Reading this record grants no control. Each domain must independently
 //! validate its session grant, token, process, action and once budget.
 use crate::session::invalid;
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, WorkerProcessId};
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::path::Path;
@@ -256,8 +257,8 @@ pub struct StatementTaskBinding {
 impl StatementTaskBinding {
     pub fn new(
         statement: StatementExecutionBinding,
-        stage: novarocks_types::StageId,
-        task: novarocks_types::TaskId,
+        stage: novarocks_execution_types::StageId,
+        task: novarocks_execution_types::TaskId,
         remote_destination: WorkerProcessId,
     ) -> io::Result<Self> {
         let selected = Self {
@@ -271,9 +272,10 @@ impl StatementTaskBinding {
     }
     fn validate(&self) -> io::Result<()> {
         self.statement.validate()?;
-        novarocks_types::StageId::new(self.stage_id)
+        novarocks_execution_types::StageId::new(self.stage_id)
             .map_err(|_| invalid("invalid selected stage"))?;
-        novarocks_types::TaskId::new(self.task_id).map_err(|_| invalid("invalid selected task"))?;
+        novarocks_execution_types::TaskId::new(self.task_id)
+            .map_err(|_| invalid("invalid selected task"))?;
         let destination: WorkerProcessId = self
             .remote_destination_process_id
             .parse()
@@ -306,7 +308,7 @@ mod tests {
     use super::*;
     #[test]
     fn statement_input_extends_only_the_same_internal_session_and_coordinator() {
-        let process = novarocks_types::CoordinatorProcessId::new_v7().to_string();
+        let process = novarocks_cluster_types::testkit::coordinator_process_id().to_string();
         let input = StatementInputNomination {
             target_session_id: "role-session".into(),
             target_launch_id: "role-launch".into(),
@@ -329,7 +331,7 @@ mod tests {
                 0 => other.session_key += 1,
                 1 => {
                     other.coordinator_process_id =
-                        novarocks_types::CoordinatorProcessId::new_v7().to_string()
+                        novarocks_cluster_types::testkit::coordinator_process_id().to_string()
                 }
                 2 => other.statement_run_token.push_str("-other"),
                 _ => other.target_session_id.push_str("-other"),
@@ -363,7 +365,7 @@ mod tests {
             .create(&root)
             .unwrap();
         let path = root.join("binding.json");
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let execution =
             QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(3).unwrap()).unwrap();
         let binding = StatementExecutionBinding::new(
@@ -384,7 +386,7 @@ mod tests {
             "other-session".into(),
             "statement-two".into(),
             2,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             execution,
         )
         .unwrap();
@@ -405,7 +407,7 @@ mod tests {
 
         let root = std::env::temp_dir().join(format!(
             "g2-target-concurrent-{}",
-            WorkerProcessId::new_v7()
+            novarocks_cluster_types::testkit::worker_process_id()
         ));
         std::fs::DirBuilder::new()
             .mode(0o700)
@@ -418,7 +420,7 @@ mod tests {
             "first-session".into(),
             "first-statement".into(),
             0,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             execution,
         )
         .unwrap();
@@ -426,7 +428,7 @@ mod tests {
             "second-session".into(),
             "second-statement".into(),
             0,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             execution,
         )
         .unwrap();
@@ -480,15 +482,17 @@ mod tests {
 
     #[test]
     fn selected_task_record_is_private_exact_and_requires_a_remote_destination() {
-        let root =
-            std::env::temp_dir().join(format!("g2-selected-task-{}", WorkerProcessId::new_v7()));
+        let root = std::env::temp_dir().join(format!(
+            "g2-selected-task-{}",
+            novarocks_cluster_types::testkit::worker_process_id()
+        ));
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&root)
             .unwrap();
         let path = root.join("selected.task.json");
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let statement = StatementExecutionBinding::new(
             "selected-session".into(),
             "selected-statement".into(),
@@ -497,11 +501,16 @@ mod tests {
             QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap(),
         )
         .unwrap();
-        let stage = novarocks_types::StageId::new(3).unwrap();
-        let task = novarocks_types::TaskId::new(4).unwrap();
+        let stage = novarocks_execution_types::StageId::new(3).unwrap();
+        let task = novarocks_execution_types::TaskId::new(4).unwrap();
         assert!(StatementTaskBinding::new(statement.clone(), stage, task, process).is_err());
-        let selected =
-            StatementTaskBinding::new(statement, stage, task, WorkerProcessId::new_v7()).unwrap();
+        let selected = StatementTaskBinding::new(
+            statement,
+            stage,
+            task,
+            novarocks_cluster_types::testkit::worker_process_id(),
+        )
+        .unwrap();
         selected.write_private(&path).unwrap();
         assert_eq!(StatementTaskBinding::read_private(&path).unwrap(), selected);
         assert!(selected.write_private(&path).is_err());
@@ -522,7 +531,7 @@ mod tests {
             "session".into(),
             "statement".into(),
             0,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap(),
         )
         .unwrap();
@@ -553,7 +562,7 @@ pub struct StatementWorkNomination {
     pub statement_generation: u64,
 }
 impl StatementWorkNomination {
-    pub fn coordinator_process(&self) -> io::Result<novarocks_types::CoordinatorProcessId> {
+    pub fn coordinator_process(&self) -> io::Result<novarocks_cluster_types::CoordinatorProcessId> {
         self.coordinator_process_id
             .parse()
             .map_err(|_| invalid("invalid nominated coordinator process identity"))
@@ -590,7 +599,7 @@ pub struct StatementInputNomination {
     pub sql_sha256: [u8; 32],
 }
 impl StatementInputNomination {
-    pub fn coordinator_process(&self) -> io::Result<novarocks_types::CoordinatorProcessId> {
+    pub fn coordinator_process(&self) -> io::Result<novarocks_cluster_types::CoordinatorProcessId> {
         self.coordinator_process_id
             .parse()
             .map_err(|_| invalid("invalid statement input coordinator process identity"))
@@ -669,7 +678,7 @@ impl RoleProcessReceipt {
         match self.role {
             crate::session::SessionRole::Coordinator => {
                 self.process_id
-                    .parse::<novarocks_types::CoordinatorProcessId>()
+                    .parse::<novarocks_cluster_types::CoordinatorProcessId>()
                     .map_err(|_| invalid("invalid role receipt coordinator process"))?;
             }
             crate::session::SessionRole::Worker => {
@@ -771,10 +780,10 @@ mod role_receipt_tests {
             session_id: "ordinary-runner-session".into(),
             launch_id: "original-backend-launch".into(),
             role: SessionRole::Worker,
-            process_id: novarocks_types::WorkerProcessId::new_v7().to_string(),
+            process_id: novarocks_cluster_types::testkit::worker_process_id().to_string(),
         };
         let replacement = RoleProcessReceipt {
-            process_id: novarocks_types::WorkerProcessId::new_v7().to_string(),
+            process_id: novarocks_cluster_types::testkit::worker_process_id().to_string(),
             ..first.clone()
         };
         first.write_private(&path).unwrap();
@@ -798,7 +807,7 @@ mod role_receipt_tests {
             session_id: "ordinary-runner-session".into(),
             launch_id: "original-backend-launch".into(),
             role: SessionRole::Worker,
-            process_id: novarocks_types::WorkerProcessId::new_v7().to_string(),
+            process_id: novarocks_cluster_types::testkit::worker_process_id().to_string(),
         };
         let path = root.0.join("process.json");
         receipt.write_private(&path).unwrap();

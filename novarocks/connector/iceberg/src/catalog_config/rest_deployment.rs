@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::ops::Range;
 
+use novarocks_cluster_types::ClusterRole;
 use novarocks_spi::connector::NetworkServiceOrigin;
-use novarocks_types::ClusterRole;
 use reqwest::header::{HeaderName, HeaderValue};
 use url::Url;
 

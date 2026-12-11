@@ -21,7 +21,7 @@ use crate::{
     ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorError, ConnectorErrorKind,
     ConnectorWriteBinding, ConnectorWriteFieldToken, PureProviderCompileError,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::{error::Error, sync::Arc};
 
 #[derive(Clone, Debug, Eq, PartialEq)]

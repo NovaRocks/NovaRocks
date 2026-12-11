@@ -17,8 +17,8 @@
 
 //! Actual finite responsibility on the original owned-copy constructor.
 use super::*;
-use novarocks_type_contract::owned_resources::{layout::LayoutResourceError, vec as owned_vec};
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::{layout::LayoutResourceError, vec as owned_vec};
+use novarocks_scalar_types::{
     ValueSchemaCreationFactory, ValueSchemaCreationScope, ValueSchemaScopeBeginFailure,
     ValueTypeStorageLifetime,
 };
@@ -57,10 +57,10 @@ impl<H: std::fmt::Display> std::fmt::Display for WriterOwnedCreationFailure<H> {
 }
 impl<H: std::error::Error + 'static> std::error::Error for WriterOwnedCreationFailure<H> {}
 type Failure<H> = WriterOwnedCreationFailure<H>;
-fn control_resource<H>(error: novarocks_type_contract::ControlResourceError) -> Failure<H> {
+fn control_resource<H>(error: novarocks_scalar_types::ControlResourceError) -> Failure<H> {
     match error {
-        novarocks_type_contract::ControlResourceError::Control(e) => e.into(),
-        novarocks_type_contract::ControlResourceError::SourceModel(_) => {
+        novarocks_scalar_types::ControlResourceError::Control(e) => e.into(),
+        novarocks_scalar_types::ControlResourceError::SourceModel(_) => {
             Failure::Resource(LayoutResourceError::SourceModel)
         }
     }

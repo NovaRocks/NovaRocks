@@ -84,7 +84,7 @@ mod tests {
                 qualifier: None,
                 column: "id".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int32,
                 false,
             ),
@@ -118,7 +118,7 @@ mod tests {
                 qualifier: None,
                 column: "k".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int32,
                 false,
             ),

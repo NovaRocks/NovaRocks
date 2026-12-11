@@ -25,8 +25,8 @@
 pub mod json_path;
 pub mod kernel_failure;
 
-use novarocks_constant_contract::ConstantValue;
-use novarocks_type_contract::{
+use novarocks_constant_types::ConstantValue;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionArgumentType,
     FunctionOverloadId, FunctionValueType, PureCompileControl,
 };
@@ -48,7 +48,7 @@ pub enum FunctionArgument<C = ConstantValue> {
         members: Box<[FunctionCandidate<C>]>,
     },
     Lambda {
-        parameter_types: novarocks_type_contract::FunctionParameterTypes,
+        parameter_types: novarocks_scalar_types::FunctionParameterTypes,
         result_type: FunctionValueType,
     },
 }
@@ -286,8 +286,8 @@ pub enum FunctionBindingError {
     /// The declared special argument form was violated at the call site.
     InvalidArguments(Box<str>),
     InvalidBinding(Box<str>),
-    ValueType(novarocks_type_contract::ValueTypeError),
-    Constant(novarocks_constant_contract::ConstantError),
+    ValueType(novarocks_scalar_types::ValueTypeError),
+    Constant(novarocks_constant_types::ConstantError),
 }
 
 impl fmt::Display for FunctionBindingError {
@@ -362,16 +362,16 @@ impl FunctionBindingError {
     }
 }
 
-impl From<novarocks_type_contract::ValueTypeError> for FunctionBindingError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for FunctionBindingError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::ValueType(error)
     }
 }
 
-impl From<novarocks_constant_contract::ConstantError> for FunctionBindingError {
-    fn from(error: novarocks_constant_contract::ConstantError) -> Self {
+impl From<novarocks_constant_types::ConstantError> for FunctionBindingError {
+    fn from(error: novarocks_constant_types::ConstantError) -> Self {
         match error {
-            novarocks_constant_contract::ConstantError::Control(error) => Self::Control(error),
+            novarocks_constant_types::ConstantError::Control(error) => Self::Control(error),
             error => Self::Constant(error),
         }
     }

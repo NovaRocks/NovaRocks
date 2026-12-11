@@ -69,7 +69,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{ParticipationRef, TaskIdentity};
 use novarocks_worker_decisions::{control::ControlEffect, participation::ParticipationCore};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -1268,14 +1268,12 @@ mod tests {
         identity::{Generation, InputId, Tick},
         mailbox::InputClass,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
         ContentFingerprint, CredentialDomainId, CredentialEpoch, LeaseValidFor, OperationOutcome,
         ParticipationState, TaskOperationId,
     };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_worker_decisions::{
         admission::AdmissionTicketConfig,
         control::{ControlConfig, ControlCore, ControlInput, EstablishSemanticFacts},
@@ -1443,8 +1441,8 @@ mod tests {
                 ParticipationRef::new(
                     QueryExecutionId::new(QueryId::new(8701, 8702), AttemptId::new(1).unwrap())
                         .unwrap(),
-                    CoordinatorProcessId::new_v7(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 )
             });
             let storage = AdmissionStorage {

@@ -24,7 +24,7 @@ use crate::{
     rpc::task_transport::{clone_input_backing, original_run_encoding, wire::EncodedMethodBatch},
     task_execution::intent::{OperationAcknowledgement, OperationIntent},
 };
-use novarocks_execution_contract::{ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{ParticipationRef, TaskOperationId};
 use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::{TransportBudget, operation::ReceiptHeader};
 use novarocks_workload_control::{WorkError, joint_admission::RpcAsyncActionQuote};
@@ -198,7 +198,7 @@ fn original_run_inventory(
         array::<(bool, proto::TaskOperation)>(operations.len())?,
         array::<EncodedMethodBatch>(1)?,
         array::<super::settlement::PendingReceipt>(operations.len())?,
-        novarocks_type_contract::owned_resources::layout::arc_layout(array::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(array::<
             super::queue_input::SendKey,
         >(operations.len())?)
         .map_err(|_| WorkError::ArithmeticOverflow)?,

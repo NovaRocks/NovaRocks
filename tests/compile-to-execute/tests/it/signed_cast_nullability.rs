@@ -37,15 +37,15 @@ use novarocks_plan_codec::{
     },
     resource_preflight_v2::FragmentDecodeResourceModel,
 };
+use novarocks_scalar_types::{
+    CompileControlError, CompilePhase, FunctionArgumentType, FunctionValueType, OperatorFunction,
+    PureCompileControl, TrinoCastMode,
+};
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
 use novarocks_sql_testkit::installed_builtin_owner_catalogue;
 use novarocks_sql_testkit::sql_source_with_declared_fields;
 use novarocks_test_compile_to_execute::compiler_results::{compile_options, validate_package};
 use novarocks_test_compile_to_execute::programs::frozen_reads_with_explicit_source_shape;
-use novarocks_type_contract::{
-    CompileControlError, CompilePhase, FunctionArgumentType, FunctionValueType, OperatorFunction,
-    PureCompileControl, TrinoCastMode,
-};
 use prost::Message;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 

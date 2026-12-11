@@ -22,6 +22,7 @@ use crate::query_execution::lifecycle_plan::{
     AttemptCredentialLeaseCollector, AttemptCredentialStorage,
 };
 use novarocks_coordination_types::{ExecutionEffect, RecoveryMode};
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_query::api::QueryExecutionKind;
 use novarocks_query::preparation::{
     CompletedPhysicalPlanCandidate, ExecutionResourceRequirements, FrozenCostEstimate,
@@ -34,7 +35,6 @@ use novarocks_spi::connector::{
     ConnectorVendedCredentialLeaseSink, CredentialConsumerRole, StorageCredentialScopePrefix,
     VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry,
 };
-use novarocks_types::QueryExecutionId;
 use std::sync::Arc;
 /// Profile is an effect-free read that can replace its attempt only before
 /// the original actor accepts computation readiness. Statistics/Write fixtures
@@ -53,7 +53,7 @@ pub(crate) async fn internal_profile_recovery_description(
 pub(crate) async fn internal_profile_recovery_encoded_description(
     scope: &novarocks_workload_control::WorkScope,
     carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<
     (
         FrozenExecutionDescription,
@@ -193,7 +193,7 @@ pub(crate) fn internal_statistics_description_with_candidate() -> (
 /// package validators. No SQL source journal or provider access is fabricated.
 pub(crate) fn internal_statistics_encoded_description(
     carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<
     (
         FrozenExecutionDescription,
@@ -213,7 +213,7 @@ pub(crate) fn internal_statistics_encoded_description(
 /// Its declared protocol writer roles are not a real TableWriter/M5 claim.
 pub(crate) fn internal_write_encoded_description(
     carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<
     (
         FrozenExecutionDescription,
@@ -240,7 +240,7 @@ fn freeze_internal_fixture_description(
         CompletedPhysicalPlanCandidate,
     ),
     carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<
     (
         FrozenExecutionDescription,

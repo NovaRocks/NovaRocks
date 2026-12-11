@@ -37,8 +37,8 @@ use crate::runtime::{
     runtime_state::RuntimeState,
     task::ExecutionResult,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

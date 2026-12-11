@@ -22,11 +22,10 @@ mod completed_router_placement_fixture {
     use std::num::NonZeroU32;
     use std::sync::Arc;
 
-    use novarocks_execution_contract::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
     use novarocks_query::api::WorkerTopologySnapshot;
-    use novarocks_types::{
-        AttemptId, WorkerProcessId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
 
     use super::super::{
         FrozenAttemptTopology, PreparedManifestFacts, ProjectedEdge, ProjectedFragment,
@@ -48,7 +47,8 @@ mod completed_router_placement_fixture {
             )],
         ) {
             let version = encoded.semantic_candidate.plan().version();
-            let original_source = Arc::clone(encoded.compiled_fragments.get(source_fragment).unwrap());
+            let original_source =
+                Arc::clone(encoded.compiled_fragments.get(source_fragment).unwrap());
             let template = encoded.into_attempt_template(version);
             assert_eq!(
                 writers.len(),
@@ -87,8 +87,8 @@ mod completed_router_placement_fixture {
                     "literal SQL acquires no provider scans"
                 );
                 let processes: [WorkerProcessId; 3] =
-                    std::array::from_fn(|_| WorkerProcessId::new_v7());
-                let coordinator = CoordinatorProcessId::new_v7();
+                    std::array::from_fn(|_| novarocks_cluster_types::testkit::worker_process_id());
+                let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
                 let mut tasks_by_fragment = BTreeMap::new();
                 let mut participations = BTreeMap::new();
                 let mut fragments = Vec::new();
@@ -111,9 +111,9 @@ mod completed_router_placement_fixture {
                     };
                     let mut tasks = Vec::new();
                     for (instance_index, &backend) in processes[..width].iter().enumerate() {
-                        let participation = *participations
-                            .entry(backend)
-                            .or_insert_with(|| ParticipationRef::new(execution, coordinator, backend));
+                        let participation = *participations.entry(backend).or_insert_with(|| {
+                            ParticipationRef::new(execution, coordinator, backend)
+                        });
                         let identity = TaskIdentity::new(
                             execution,
                             stage_id,
@@ -270,7 +270,7 @@ mod completed_router_placement_fixture {
                     .expect("the exact frozen summary receiver is bound");
                 assert_eq!(
                     summary_edge.delivery(),
-                    novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                    novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
                 );
                 assert_eq!(
                     summary_edge

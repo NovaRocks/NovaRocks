@@ -27,7 +27,7 @@ use crate::{
 };
 use arrow::datatypes::DataType;
 use novarocks_proto::physical_control_v2::Empty;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, PartitionCountParameterId, PartitionHashAlgorithm,
     PartitionSpaceId, PureCompileControl,
 };

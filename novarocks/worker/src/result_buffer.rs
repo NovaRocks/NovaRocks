@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use crate::result_batch::{FetchResult, ResultBatch};
 use bytes::Bytes;
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::exchange::BoundedExchangePayload;
 use novarocks_execution::runtime::mem_tracker::{MemTracker, TrackedBytes};
 use novarocks_execution::runtime::observable::Observable;
@@ -28,10 +29,9 @@ use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution::runtime::task::io::{
     ResultAbort, ResultWriteAdmission, ResultWriteCredit,
 };
-use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-use novarocks_execution_contract::task_execution::operation::ResultByteLimit;
+use novarocks_execution_types::task_execution::identity::TaskIdentity;
+use novarocks_execution_types::task_execution::operation::ResultByteLimit;
 use novarocks_memory::MemoryScope;
-use novarocks_types::UniqueId;
 use tokio::sync::Notify;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -92,10 +92,10 @@ impl std::fmt::Display for ResultReservationError {
     }
 }
 impl std::error::Error for ResultReservationError {}
-impl novarocks_execution_contract::failure::FailureProjection for ResultReservationError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for ResultReservationError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         let (reason, requested, limit, scope) = match self {
             Self::ProcessLimit { requested, limit } => (
                 R::ResultProcessReservation,
@@ -1662,10 +1662,8 @@ mod tests {
     use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
     use novarocks_execution::runtime::exchange::encode_chunks_bounded_with_creation;
     use novarocks_execution::runtime::task::io::ResultAbort;
-    use novarocks_types::SlotId;
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_local_program::SlotId;
 
     fn granted_result_credit(admission: ResultWriteAdmission) -> ResultWriteCredit {
         match admission {
@@ -1699,9 +1697,7 @@ mod tests {
             ExecutionFailure,
             io::{TaskIoError, TaskIoErrorKind, TaskIoOperation},
         };
-        use novarocks_execution_contract::failure::{
-            FailureClass, FailureProjection, ResourceScope,
-        };
+        use novarocks_execution_types::failure::{FailureClass, FailureProjection, ResourceScope};
         use std::error::Error;
         let budget = ResultRetainedBudget::new(NonZeroUsize::new(8).unwrap());
         let handle = ResultBufferWriteObligation::open(
@@ -2031,7 +2027,7 @@ mod tests {
     }
 
     fn test_typed_chunk() -> Chunk {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
         };
         let pure = ValueTypeStorageLifetime::pure();
@@ -2081,7 +2077,7 @@ mod tests {
             query_execution,
             StageId::new(seed).expect("nonzero stage"),
             TaskId::new(seed).expect("nonzero task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 
@@ -2758,7 +2754,7 @@ mod tests {
 
     #[test]
     fn query_limit_preserves_the_packet_sequence_and_returns_retained_credit() {
-        use novarocks_execution_contract::failure::{FailureProjection, memory_reason};
+        use novarocks_execution_types::failure::{FailureProjection, memory_reason};
         use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
         use novarocks_memory::{
             AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,

@@ -209,7 +209,7 @@ fn absorption_handles_calendar_precision_and_unicode_bound_direction() {
         ge(ConnectorValue::TimestampMicros(-1))
     ));
 
-    use novarocks_type_contract::{TemporalMicros, TemporalPrecision, TemporalType, TemporalValue};
+    use novarocks_scalar_types::{TemporalMicros, TemporalPrecision, TemporalType, TemporalValue};
     for (storage, precision) in [
         (PrimitiveType::Timestamp, TemporalPrecision::MICROSECONDS),
         (PrimitiveType::TimestampNs, TemporalPrecision::NANOSECONDS),

@@ -1323,7 +1323,7 @@ pub(crate) mod test_support {
         array::{ArrayRef, Int32Array},
         datatypes::{DataType, Field},
     };
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
     use std::sync::{
         Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -1371,7 +1371,7 @@ pub(crate) mod test_support {
         pub(crate) finish_ready: AtomicBool,
         pub(crate) seals: AtomicUsize,
         pub(crate) binds: AtomicUsize,
-        value_slot: novarocks_types::SlotId,
+        value_slot: novarocks_local_program::SlotId,
         first_raw: Mutex<Option<std::sync::Weak<dyn arrow::array::Array>>>,
     }
     impl Probe {
@@ -1546,7 +1546,7 @@ pub(crate) mod test_support {
         tracker
     }
     pub(crate) fn typed_chunk(columns: Vec<(SlotId, &str, DataType, bool, ArrayRef)>) -> Chunk {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
         };
         let storage = ValueTypeStorageLifetime::pure();

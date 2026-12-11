@@ -20,13 +20,13 @@
 use super::support::{Control as SetupControl, claim, function, limits};
 use arrow_array::{Array, Int64Array};
 use arrow_schema::{DataType, Field};
-use novarocks_constant_contract::{
+use novarocks_constant_types::{
     ConstantPolicy, ConstantPool, ConstantPoolId, ConstantPools, ConstantReference, ConstantValue,
 };
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_function_types::{FunctionArgument, FunctionCandidate};
-use novarocks_type_contract::*;
+use novarocks_scalar_types::*;
 use std::sync::{Arc, Mutex};
 
 const CAUSES: [CompileControlError; 3] = [

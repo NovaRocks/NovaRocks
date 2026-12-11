@@ -23,7 +23,7 @@ use arrow_array::{
     Array, ArrayRef, Decimal128Array, Int8Array, Int16Array, Int32Array, Int64Array,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::DecimalOverflowPolicy;
+use novarocks_scalar_types::DecimalOverflowPolicy;
 use std::convert::Infallible;
 #[cfg(test)]
 use std::sync::Arc;

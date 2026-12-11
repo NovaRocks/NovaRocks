@@ -16,13 +16,12 @@
 // under the License.
 
 use super::*;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{AttemptConvergenceClosure, AttemptParticipationConvergence};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{
     ParticipationRef, TaskConvergenceReceipt, TaskConvergenceVersion, TaskExecutionCounters,
     TaskIdentity, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 
 fn task(attempt: u64, stage: u32, task: u32, backend: WorkerProcessId) -> TaskIdentity {
@@ -71,7 +70,7 @@ fn one_stage(tasks: &[TaskIdentity], table_scan: bool) -> Vec<StatementStagePlan
 
 #[test]
 fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
-    use novarocks_execution_contract::{FinalTaskInfo, FinalTaskInfoKey};
+    use novarocks_execution_types::{FinalTaskInfo, FinalTaskInfoKey};
     use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass};
 
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
@@ -104,7 +103,7 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let root = task(1, 7, 1, backend);
     let upstream = task(1, u32::MAX, 2, backend);
     let bytes = StatementExecutionWriter::attempt_retention_bytes(2, [(1, 0), (1, 1)]).unwrap();
@@ -284,7 +283,7 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
 
 #[test]
 fn query_memory_uses_accepted_task_versions_across_attempts_and_history() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail, TaskFailure, TaskResourceFacts, TerminationDetail,
         failure::{FailureClass, FailureFact, FailureReason},
     };
@@ -301,7 +300,7 @@ fn query_memory_uses_accepted_task_versions_across_attempts_and_history() {
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let a = task(1, 1, 1, backend);
     let b = task(2, 1, 1, backend);
     let stats = || registration.execution_snapshot().memory;
@@ -468,7 +467,7 @@ fn query_memory_uses_accepted_task_versions_across_attempts_and_history() {
 
 #[test]
 fn stage_preserves_flushing_and_known_failure_while_peers_exit() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AbortCause, SafeDetail, TaskFailure, TerminationDetail,
         failure::{FailureClass, FailureFact, FailureReason},
     };
@@ -482,7 +481,7 @@ fn stage_preserves_flushing_and_known_failure_while_peers_exit() {
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let first = task(1, 1, 1, backend);
     let peer = task(1, 1, 2, backend);
     writer
@@ -554,7 +553,7 @@ fn stage_preserves_flushing_and_known_failure_while_peers_exit() {
 
 #[test]
 fn success_compatible_task_cancellation_preserves_the_actual_stage_state() {
-    use novarocks_execution_contract::{CancelReason, TerminationDetail};
+    use novarocks_execution_types::{CancelReason, TerminationDetail};
 
     let fixture = Fixture::new(None);
     let registration = fixture.post(None);
@@ -564,7 +563,7 @@ fn success_compatible_task_cancellation_preserves_the_actual_stage_state() {
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let first = task(1, 1, 1, backend);
     let peer = task(1, 1, 2, backend);
     writer
@@ -626,7 +625,7 @@ async fn success_waits_for_receipt_and_combines_actual_replacement_work_once() {
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let first = task(1, 1, 1, backend);
     let replacement = task(2, 1, 1, backend);
     writer
@@ -653,7 +652,7 @@ async fn success_waits_for_receipt_and_combines_actual_replacement_work_once() {
             Arc::new(AttemptConvergenceClosure::Evidence(vec![(
                 ParticipationRef::new(
                     replacement.query_execution_id(),
-                    CoordinatorProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
                     backend,
                 ),
                 AttemptParticipationConvergence::WorkerStoppedAndParticipationFenced,
@@ -717,7 +716,7 @@ async fn error_snapshot_preserves_exact_nodes_without_waiting_for_writer_exit() 
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let writing = task(1, 1, 1, backend);
     let unresolved = task(1, 1, 2, backend);
     writer
@@ -771,9 +770,24 @@ async fn successful_observation_closure_preserves_missing_fields_and_known_zero(
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let prepared = task(1, 1, 1, WorkerProcessId::new_v7());
-    let rejected = task(1, 1, 2, WorkerProcessId::new_v7());
-    let without_io_measurement = task(1, 1, 3, WorkerProcessId::new_v7());
+    let prepared = task(
+        1,
+        1,
+        1,
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let rejected = task(
+        1,
+        1,
+        2,
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let without_io_measurement = task(
+        1,
+        1,
+        3,
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
     writer
         .register_attempt(
             prepared,
@@ -832,7 +846,12 @@ async fn expiry_uses_the_existing_observation_deadline_after_success_settlement(
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let lost = task(1, 1, 1, WorkerProcessId::new_v7());
+    let lost = task(
+        1,
+        1,
+        1,
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
     let original_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     writer
         .register_attempt(
@@ -872,7 +891,12 @@ async fn installed_attempt_without_retention_keeps_success_and_omits_unavailable
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let earlier = task(1, 1, 1, WorkerProcessId::new_v7());
+    let earlier = task(
+        1,
+        1,
+        1,
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
     writer
         .register_attempt(earlier, one_stage(&[earlier], true), true, None)
         .unwrap();
@@ -915,7 +939,12 @@ async fn administrator_can_win_before_client_success_and_read_the_original_error
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let writing = task(1, 1, 1, WorkerProcessId::new_v7());
+    let writing = task(
+        1,
+        1,
+        1,
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
     writer
         .register_attempt(writing, one_stage(&[writing], true), true, None)
         .unwrap();
@@ -977,7 +1006,12 @@ fn refusal_before_original_startup_release_proves_no_worker_work() {
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let task = task(1, 1, 1, WorkerProcessId::new_v7());
+    let task = task(
+        1,
+        1,
+        1,
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
     writer
         .register_attempt(task, one_stage(&[task], true), true, None)
         .unwrap();

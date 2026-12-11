@@ -23,9 +23,9 @@
 /// A view TypeId carries no value NULL promises. Reuse the original recursive
 /// declaration author without changing the analyzed source or its domains.
 pub(crate) fn view_value_type(
-    value: &novarocks_type_contract::FunctionValueType,
+    value: &novarocks_scalar_types::FunctionValueType,
     control: &crate::compiler::SqlCompileControl,
-) -> Result<novarocks_type_contract::FunctionValueType, crate::compiler::SqlCompileError> {
+) -> Result<novarocks_scalar_types::FunctionValueType, crate::compiler::SqlCompileError> {
     declaration_widening::widen_declaration(value, control)
 }
 
@@ -56,6 +56,8 @@ mod definition_effects;
 mod expression_typing;
 pub(crate) use expression_typing::type_optimizer_operator;
 
+#[cfg(test)]
+use crate::column_value_type::ColumnValueType;
 pub(crate) use definition_effects::FinalizedAnalysisCall;
 use definition_effects::{BindingFinalizer, DefinitionEffects};
 #[cfg(any(test, novarocks_dev_controls))]
@@ -422,7 +424,7 @@ pub(crate) fn describe_prepared_query(
             })?;
             description.coerce_parameter(
                 ordinal,
-                &novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                &novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             )?;
         }
     }
@@ -597,9 +599,9 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
     ),
     AnalyzeError,
 > {
-    novarocks_type_contract::PureCompileControl::checkpoint(
+    novarocks_scalar_types::PureCompileControl::checkpoint(
         control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
         0,
     )
     .map_err(AnalyzeError::control)?;
@@ -616,13 +618,13 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
         .transpose()
         .map_err(|error| match error {
             crate::compiler::SqlCompileError::Cancelled => {
-                AnalyzeError::control(novarocks_type_contract::CompileControlError::Cancelled)
+                AnalyzeError::control(novarocks_scalar_types::CompileControlError::Cancelled)
             }
-            crate::compiler::SqlCompileError::DeadlineExceeded => AnalyzeError::control(
-                novarocks_type_contract::CompileControlError::DeadlineExceeded,
-            ),
+            crate::compiler::SqlCompileError::DeadlineExceeded => {
+                AnalyzeError::control(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
+            }
             crate::compiler::SqlCompileError::ResourceExhausted => AnalyzeError::control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             ),
             other => AnalyzeError::internal(other.to_string()),
         })?;
@@ -854,9 +856,9 @@ impl<'a> AnalyzerContext<'a> {
     }
 
     pub(super) fn check_control(&self) -> Result<(), AnalyzeError> {
-        novarocks_type_contract::PureCompileControl::checkpoint(
+        novarocks_scalar_types::PureCompileControl::checkpoint(
             self.control,
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             0,
         )
         .map_err(AnalyzeError::control)
@@ -916,7 +918,7 @@ impl<'a> AnalyzerContext<'a> {
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
         use crate::analysis::LiteralValue;
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let grouping = input.grouping();
         let count = input.len();
         // Count occurrences, including duplicate arguments, before analyzing
@@ -1008,7 +1010,7 @@ impl<'a> AnalyzerContext<'a> {
         self.cast_with_trino_mode(
             mask,
             FunctionValueType::new(public_type, false),
-            novarocks_type_contract::TrinoCastMode::Explicit,
+            novarocks_scalar_types::TrinoCastMode::Explicit,
             input.span(),
         )
     }
@@ -1055,7 +1057,7 @@ impl<'a> AnalyzerContext<'a> {
                         )
                         .map_err(|error| {
                             use crate::compiler::SqlCompileError;
-                            use novarocks_type_contract::CompileControlError;
+                            use novarocks_scalar_types::CompileControlError;
                             match error {
                                 SqlCompileError::Cancelled => {
                                     AnalyzeError::control(CompileControlError::Cancelled)
@@ -1124,7 +1126,7 @@ impl<'a> AnalyzerContext<'a> {
                     qualifier: None,
                     column: call.name.clone(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             });
         }
     }
@@ -1164,7 +1166,7 @@ impl<'a> AnalyzerContext<'a> {
         &self,
         qualifier: Option<String>,
         name: String,
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
     ) -> crate::column_id::ColumnId {
         self.factory
             .borrow_mut()
@@ -1520,7 +1522,7 @@ impl<'a> AnalyzerContext<'a> {
         }
         let mut output_cols = Vec::new();
         output_cols.try_reserve(left_cols.len()).map_err(|_| {
-            AnalyzeError::control(novarocks_type_contract::CompileControlError::ResourceExhausted)
+            AnalyzeError::control(novarocks_scalar_types::CompileControlError::ResourceExhausted)
         })?;
         self.factory
             .borrow_mut()
@@ -1537,7 +1539,7 @@ impl<'a> AnalyzerContext<'a> {
                 && (operator != ast::SetOperator::Union
                     || distinct
                         && value_type.logical_type()
-                            != novarocks_type_contract::ValueLogicalType::Json)
+                            != novarocks_scalar_types::ValueLogicalType::Json)
             {
                 let operation = match operator {
                     ast::SetOperator::Union => "UNION DISTINCT",
@@ -1672,7 +1674,7 @@ impl<'a> AnalyzerContext<'a> {
             let temporal = column.value_type.value_type().temporal().is_some();
             let temporal_array = matches!(
                 column.value_type.value_type().kind(),
-                novarocks_type_contract::ValueKind::List(item) if item.contains_temporal()
+                novarocks_scalar_types::ValueKind::List(item) if item.contains_temporal()
             );
             if !temporal && !temporal_array && self.factory.borrow().prepared_description.is_none()
             {
@@ -1690,7 +1692,7 @@ impl<'a> AnalyzerContext<'a> {
                 if temporal_array
                     && matches!(cell.value_type.data_type(), DataType::List(_))
                     && !cell.value_type.same_value_domain(&column.value_type)
-                    && novarocks_type_contract::array_common_coercion_types_valid_observed(
+                    && novarocks_scalar_types::array_common_coercion_types_valid_observed(
                         &cell.value_type,
                         &column.value_type,
                         || self.check_control(),
@@ -1889,7 +1891,7 @@ impl<'a> AnalyzerContext<'a> {
         // sees a clear error before lowering / codegen.
         for (ordinal, gb) in group_by.iter().enumerate() {
             if gb.value_type.value_type().contains_json_leaf()
-                && gb.value_type.logical_type() != novarocks_type_contract::ValueLogicalType::Json
+                && gb.value_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Json
             {
                 return Err(AnalyzeError::unsupported_query_shape(
                     format!("GROUP BY key {} contains a nested JSON value", ordinal + 1),
@@ -1968,7 +1970,7 @@ impl<'a> AnalyzerContext<'a> {
             for (ordinal, item) in projection.iter().enumerate() {
                 let ty = &item.expr.value_type;
                 if ty.value_type().contains_json_leaf()
-                    && ty.logical_type() != novarocks_type_contract::ValueLogicalType::Json
+                    && ty.logical_type() != novarocks_scalar_types::ValueLogicalType::Json
                 {
                     return Err(AnalyzeError::unsupported_query_shape(
                         format!(
@@ -2593,7 +2595,7 @@ impl<'a> AnalyzerContext<'a> {
             let id = self.alloc_column_id(
                 None,
                 name.clone(),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             );
             grouping_fn_args.push((name.clone(), all_rollup_columns.clone()));
             grouping_fn_ids.push((name, id));
@@ -2605,7 +2607,7 @@ impl<'a> AnalyzerContext<'a> {
                     qualifier: None,
                     column: name.clone(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             });
         }
 
@@ -3131,7 +3133,7 @@ impl<'a> AnalyzerContext<'a> {
                     qualifier,
                     &gs.column_name,
                     gs.output_column_id,
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                 );
                 Ok(())
             }
@@ -3984,10 +3986,11 @@ fn cube_grouping_sets<'s>(groups: &[&'s [ast::Expr]]) -> Vec<Vec<&'s ast::Expr>>
     grouping_sets
 }
 
-fn is_bitmap_or_hll_type(sql_type: &novarocks_types::schema::SqlType) -> bool {
+fn is_bitmap_or_hll_type(sql_type: &novarocks_catalog_types::schema::SqlType) -> bool {
     matches!(
         sql_type,
-        novarocks_types::schema::SqlType::Bitmap | novarocks_types::schema::SqlType::Hll
+        novarocks_catalog_types::schema::SqlType::Bitmap
+            | novarocks_catalog_types::schema::SqlType::Hll
     )
 }
 
@@ -4032,7 +4035,7 @@ mod tests {
         ScanSource, SqlMetadataTableKind, SqlScanKind, SqlScanSource, SqlTableIdentity,
         SqlTableVersionSelector, TableDef,
     };
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::num::{NonZeroU32, NonZeroU64};
 
     #[test]
@@ -4178,7 +4181,7 @@ mod tests {
     #[test]
     fn qualified_struct_base_keeps_its_column_when_an_alias_has_the_same_name() {
         use arrow::datatypes::{DataType, Field};
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         use std::sync::Arc;
 
         struct Catalog {
@@ -4726,7 +4729,7 @@ mod tests {
             .unwrap_err();
             assert_eq!(
                 error.control_error(),
-                Some(novarocks_type_contract::CompileControlError::Cancelled)
+                Some(novarocks_scalar_types::CompileControlError::Cancelled)
             );
             assert_eq!(
                 crate::compiler::SqlCompileError::from(error),
@@ -4777,7 +4780,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error.control_error(),
-            Some(novarocks_type_contract::CompileControlError::Cancelled)
+            Some(novarocks_scalar_types::CompileControlError::Cancelled)
         );
         assert_eq!(
             observation.checks.load(std::sync::atomic::Ordering::SeqCst),
@@ -5887,7 +5890,7 @@ mod tests {
             let probe = spec.mark_probe.as_ref().expect("JSON value-form probe");
             assert_eq!(
                 probe.value_type.logical_type(),
-                novarocks_type_contract::ValueLogicalType::Json
+                novarocks_scalar_types::ValueLogicalType::Json
             );
             assert_eq!(spec.inner.output_columns.len(), 1);
             assert!(!spec.need_check_max_rows);
@@ -5898,7 +5901,7 @@ mod tests {
                 .expect("two original key bindings and key equality");
             assert_eq!(
                 bindings.build_probe.value_type.logical_type(),
-                novarocks_type_contract::ValueLogicalType::Json
+                novarocks_scalar_types::ValueLogicalType::Json
             );
             if spec.inner.output_columns[0].value_type.data_type() == &DataType::Null {
                 let ExprKind::FunctionCall { binding, args, .. } = &bindings.build_probe.kind
@@ -5913,7 +5916,7 @@ mod tests {
             }
             assert_eq!(
                 bindings.equality.function_id,
-                novarocks_type_contract::OperatorFunction::Equal.function_id(),
+                novarocks_scalar_types::OperatorFunction::Equal.function_id(),
             );
             for binding in &bindings.keys {
                 assert_eq!(
@@ -5928,7 +5931,7 @@ mod tests {
                 assert_eq!(result.data_type(), &DataType::Binary);
                 assert_eq!(
                     result.logical_type(),
-                    novarocks_type_contract::ValueLogicalType::Physical
+                    novarocks_scalar_types::ValueLogicalType::Physical
                 );
             }
         }
@@ -5968,7 +5971,7 @@ mod tests {
                     assert!(!prefix.expr.value_type.nullable());
                     assert!(matches!(
                         crate::common::binary_operator::typed_operands(&demand.expr),
-                        Some((novarocks_type_contract::OperatorFunction::Identical, _))
+                        Some((novarocks_scalar_types::OperatorFunction::Identical, _))
                     ));
                 }
                 ApplyClause::Projection => {
@@ -6007,7 +6010,7 @@ mod tests {
             let item = &select_body(&resolved).projection[0].expr;
             assert_eq!(
                 item.value_type.logical_type(),
-                novarocks_type_contract::ValueLogicalType::Json
+                novarocks_scalar_types::ValueLogicalType::Json
             );
             assert!(!item.value_type.nullable());
             assert_eq!(item.value_type.data_type(), &DataType::LargeBinary);
@@ -6806,7 +6809,7 @@ mod tests {
         let error = analyze("SELECT x FROM t", &control).unwrap_err();
         assert_eq!(
             error.control_error(),
-            Some(novarocks_type_contract::CompileControlError::Cancelled)
+            Some(novarocks_scalar_types::CompileControlError::Cancelled)
         );
     }
 
@@ -7195,7 +7198,7 @@ mod tests {
             panic!("expected Select body");
         };
         assert_eq!(sel.projection.len(), 2);
-        let Some((novarocks_type_contract::OperatorFunction::Add, [left, _])) =
+        let Some((novarocks_scalar_types::OperatorFunction::Add, [left, _])) =
             crate::common::binary_operator::typed_operands(&sel.projection[1].expr)
         else {
             panic!("expected bound addition in second projection");
@@ -7266,7 +7269,7 @@ mod tests {
 
     #[test]
     fn empty_grouping_sets_keep_exact_repeat_multiplicity_and_count_binding() {
-        let count_type = novarocks_type_contract::FunctionValueType::new(DataType::Int64, false);
+        let count_type = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false);
         let mut canonical_binding = None;
         for (group_by, repeats) in [
             ("GROUPING SETS (())", 1),
@@ -7765,7 +7768,7 @@ mod tests {
                             &select.projection[0].expr.kind,
                             ExprKind::Cast {
                                 expr,
-                                cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+                                cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
                                 ..
                             } if matches!(expr.kind, ExprKind::ColumnRef { .. })
                         ));
@@ -8423,7 +8426,7 @@ mod tests {
         assert_eq!(target, &arrow::datatypes::DataType::Boolean);
         assert_eq!(
             *cast_mode,
-            Some(novarocks_type_contract::TrinoCastMode::Implicit)
+            Some(novarocks_scalar_types::TrinoCastMode::Implicit)
         );
         parse_and_analyze(
             "select count_if(NULL), bool_or(CAST(o_orderkey AS BOOLEAN)) from orders",
@@ -8481,9 +8484,9 @@ mod tests {
             assert_eq!(
                 *cast_mode,
                 Some(if name == "sum" {
-                    novarocks_type_contract::TrinoCastMode::Explicit
+                    novarocks_scalar_types::TrinoCastMode::Explicit
                 } else {
-                    novarocks_type_contract::TrinoCastMode::Try
+                    novarocks_scalar_types::TrinoCastMode::Try
                 })
             );
             assert_eq!(
@@ -8526,7 +8529,7 @@ mod tests {
         assert_eq!(target, &arrow::datatypes::DataType::Utf8View);
         assert_eq!(
             *cast_mode,
-            Some(novarocks_type_contract::TrinoCastMode::Explicit)
+            Some(novarocks_scalar_types::TrinoCastMode::Explicit)
         );
         assert_eq!(
             args[0].value_type.data_type().clone(),
@@ -8567,7 +8570,7 @@ mod tests {
         assert_eq!(target, &arrow::datatypes::DataType::Utf8View);
         assert_eq!(
             *cast_mode,
-            Some(novarocks_type_contract::TrinoCastMode::Explicit)
+            Some(novarocks_scalar_types::TrinoCastMode::Explicit)
         );
         assert_eq!(
             expr.value_type.data_type().clone(),
@@ -8580,7 +8583,7 @@ mod tests {
             );
             let ExprKind::Cast {
                 expr,
-                cast_mode: Some(novarocks_type_contract::TrinoCastMode::Implicit),
+                cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
                 ..
             } = &position.kind
             else {
@@ -8593,7 +8596,7 @@ mod tests {
             let ExprKind::Cast {
                 expr: literal,
                 target: arrow::datatypes::DataType::Int32,
-                cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+                cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
                 ..
             } = &expr.kind
             else {
@@ -8665,7 +8668,7 @@ mod tests {
             assert!(matches!(
                 argument.kind,
                 ExprKind::Cast {
-                    cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+                    cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
                     ..
                 }
             ));
@@ -8806,7 +8809,7 @@ mod tests {
         ) -> Result<crate::catalog::ResolvedAnalyzerTable, String> {
             use crate::catalog::SqlViewColumn;
             use crate::planning::catalog::{bind_derived_metadata_view, resolved_metadata_table};
-            use novarocks_type_contract::FunctionValueType;
+            use novarocks_scalar_types::FunctionValueType;
 
             assert_eq!((catalog, database, table), (Some("ice"), "db", "orders"));
             assert_eq!(metadata_table_type, SqlMetadataTableKind::Files);
@@ -9325,7 +9328,7 @@ mod tests {
             factory.create(
                 None,
                 format!("seed{i}"),
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),

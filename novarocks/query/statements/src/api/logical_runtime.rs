@@ -22,7 +22,7 @@ pub use crate::coordination::LogicalRegistryCommit;
 use crate::coordination::executor::ConsumerObservationPort;
 use crate::coordination::executor::LogicalExecutors;
 use novarocks_coordination_types::{AttemptActivationIdentity, QueryExecutionError};
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use novarocks_logical_execution::{
     LogicalRequestToken, LogicalSourceId,
     cancel::LogicalCancellationReason,

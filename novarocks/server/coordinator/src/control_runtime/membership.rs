@@ -28,7 +28,7 @@ use novarocks_control_runtime::{
     coalescing_input::{CoalescingInput, Merge},
 };
 use novarocks_control_runtime_core::identity::{InputId, ScopeId};
-use novarocks_execution_contract::{ParticipationRef, RuntimeEndpoint};
+use novarocks_execution_types::{ParticipationRef, RuntimeEndpoint};
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationBinding, WorkerProcessObservationPort,
     WorkerTopologyError,
@@ -542,6 +542,7 @@ fn start_membership_service(
 mod tests {
     use super::*;
     use crate::control_runtime::actor::TestActor;
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::{
         actor::{ActorConfig, ActorStep},
         actor_turn::ActorRuntime,
@@ -552,9 +553,7 @@ mod tests {
         identity::{ActorId, Generation, Tick},
         mailbox::{InputClass, InputEnvelope},
     };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     struct Recorder(Arc<Mutex<Vec<MembershipView>>>);
     impl TestActor for Recorder {
@@ -624,11 +623,11 @@ mod tests {
             .unwrap()
             .into_standing_input()
             .unwrap_or_else(|_| panic!("one original ordinary standing input"));
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let endpoint = RuntimeEndpoint::new("127.0.0.1", 19091).unwrap();
         let participation = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(1, 1), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             backend,
         );
         let MembershipRegistration { target, errors } = MembershipTarget::register(
@@ -687,7 +686,7 @@ mod tests {
         let f = fixture();
         f.registry.publish(1, &f.port);
         f.registry.publish(2, &f.port);
-        let replacement = WorkerProcessId::new_v7();
+        let replacement = novarocks_cluster_types::testkit::worker_process_id();
         *f.port.value.lock().unwrap() = WorkerProcessObservation::Replaced {
             current_process: replacement,
         };

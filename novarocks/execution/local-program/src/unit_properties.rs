@@ -17,11 +17,11 @@
 
 //! Fragment shape/ref gates borrow real compiled units; port-role derivation is
 //! covered by PhysicalPlan's node_roots::tests rather than a second root bank.
+use crate::SlotId;
 use crate::*;
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
-use novarocks_type_contract::{EvaluationDemand, FunctionValueType};
-use novarocks_types::SlotId;
+use novarocks_scalar_types::{EvaluationDemand, FunctionValueType};
 use std::{num::NonZeroUsize, sync::Arc};
 
 fn r(ordinal: u32) -> ProgramRootRef {
@@ -32,7 +32,7 @@ fn key(probe: u32, build: u32, null_safe: bool) -> ProgramJoinKey {
         probe: r(probe),
         build: r(build),
         null_safe,
-        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
     }
 }
 fn condition() -> ProgramJoinCondition {

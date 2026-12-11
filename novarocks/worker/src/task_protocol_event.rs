@@ -21,10 +21,10 @@
 //! Worker only classifies the settled receipt or lifecycle fact once, so an
 //! adapter cannot accidentally reinterpret an idempotent replay as an apply.
 
-use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
-use novarocks_execution_contract::task_execution::lease::LeaseSequence;
-use novarocks_execution_contract::task_execution::operation::{OperationOutcome, ReleaseOutcome};
-use novarocks_execution_contract::task_execution::status::TaskState;
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::lease::LeaseSequence;
+use novarocks_execution_types::task_execution::operation::{OperationOutcome, ReleaseOutcome};
+use novarocks_execution_types::task_execution::status::TaskState;
 use novarocks_worker_decisions::participation::ParticipationAbortOrigin;
 
 use crate::{CreateTaskOutcome, ParticipationOutcome, ReleaseParticipationOutcome};
@@ -166,17 +166,10 @@ mod tests {
         CreateTaskOutcome, OperationReceipt, ParticipationOutcome, ReleaseAcknowledgement,
         ReleaseParticipationOutcome,
     };
-    use novarocks_execution_contract::task_execution::identity::{
-        ParticipationRef, TaskIdentity, TaskOperationId,
-    };
-    use novarocks_execution_contract::task_execution::operation::{
-        OperationOutcome, ReleaseOutcome,
-    };
-    use novarocks_execution_contract::task_execution::transition::ParticipationState;
-    use novarocks_types::identity::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
-    };
+    use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+    use novarocks_execution_types::task_execution::operation::{OperationOutcome, ReleaseOutcome};
+    use novarocks_execution_types::task_execution::transition::ParticipationState;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
     fn participation() -> ParticipationRef {
         ParticipationRef::new(
@@ -185,8 +178,8 @@ mod tests {
                 AttemptId::new(1).expect("attempt is nonzero"),
             )
             .expect("query id is nonzero"),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 
@@ -203,7 +196,7 @@ mod tests {
     fn only_domain_progressions_become_events() {
         let participation = participation();
         let establish: ParticipationOutcome = OperationReceipt::rejected(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationOutcome::ParticipationConflict,
             "test",
         );
@@ -213,7 +206,7 @@ mod tests {
         ));
 
         let create: CreateTaskOutcome = OperationReceipt::rejected(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationOutcome::Idempotent,
             "test",
         );
@@ -223,7 +216,7 @@ mod tests {
         ));
 
         let rejected: ParticipationOutcome = OperationReceipt::rejected(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationOutcome::InvalidStateOrRequest,
             "test",
         );
@@ -237,7 +230,7 @@ mod tests {
     fn release_event_requires_a_real_release() {
         let participation = participation();
         let receipt: ReleaseParticipationOutcome = OperationReceipt::acknowledged(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationOutcome::Accepted,
             ReleaseAcknowledgement::new(
                 participation,

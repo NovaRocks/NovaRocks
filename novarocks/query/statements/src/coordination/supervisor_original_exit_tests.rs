@@ -49,7 +49,6 @@ impl std::task::Wake for OriginalExitPanicWake {
 }
 struct OriginalExitWakePanic;
 
-
 #[tokio::test]
 async fn observed_unissued_start_keeps_ready_exit_and_original_footer_separate() {
     let (control, root) = governance().await;
@@ -324,7 +323,7 @@ async fn actual_root_abort_closes_ingress_before_first_poll_and_after_real_prepa
             Handle::current(),
             Arc::new(BindingBackendPort),
             QueryProcessNamespace::new(0x8e),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
         // No await between spawning this original root and aborting it in the
@@ -443,7 +442,7 @@ async fn cancelled_real_preparation_wait_closes_original_session_before_local_ex
             Handle::current(),
             Arc::new(BindingBackendPort),
             QueryProcessNamespace::new(0x8f),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
         let mut input = match client.prepare_observed_start(

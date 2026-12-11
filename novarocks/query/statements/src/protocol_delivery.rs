@@ -32,7 +32,7 @@ use crate::session_control::{
     GovernedStatementVisibilitySealOutcome, StatementCommandCompletion, StatementToken,
 };
 use crate::session_error::QueryServiceError;
-use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_workload_control::WorkError;
 
 /// Shared move-only owner for any governed query result presented to a client.

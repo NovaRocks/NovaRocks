@@ -23,7 +23,7 @@ use novarocks_coordination_types::{
     ExecutionFailure,
     logical_port::{AttemptAuthorization, AttemptAuthorizationFailure},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, CredentialUpdate, EstablishParticipation, LeaseValidFor, OperationOutcome,

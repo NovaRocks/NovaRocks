@@ -19,12 +19,12 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex};
 
 use arrow::datatypes::{DataType, Field};
+use novarocks_catalog_types::schema::{ColumnDef, SqlType};
 use novarocks_functions::{ConstantValidation, FunctionArgumentType, FunctionResultType};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionValueType,
     PureCompileControl, TemporalPrecision, TemporalType, ValueLogicalType,
 };
-use novarocks_types::schema::{ColumnDef, SqlType};
 
 use crate::analysis::{ExprKind, QueryBody, ResolvedQuery, TypedExpr};
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
@@ -277,7 +277,7 @@ fn canonical_hidden_array_literal_materializes_common_width_and_keeps_null_and_n
         let coercion = &call(first).2[0];
         let ExprKind::Cast {
             expr: original,
-            cast_mode: Some(novarocks_type_contract::TrinoCastMode::Implicit),
+            cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
             target: DataType::Int16,
             ..
         } = &coercion.kind
@@ -297,7 +297,7 @@ fn canonical_hidden_array_literal_materializes_common_width_and_keeps_null_and_n
         assert!(matches!(
             explicit.kind,
             ExprKind::Cast {
-                cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+                cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
                 ..
             }
         ));

@@ -63,7 +63,7 @@ fn preserves_left(jk: &crate::common::JoinKind) -> bool {
 
 fn shuffle_source(arena: &ScalarArena, keys: &[PhysicalHashJoinEqCondition]) -> HashSource {
     if keys.iter().any(|key| {
-        novarocks_type_contract::contains_variant(arena.value_type(key.left).value_type())
+        novarocks_scalar_types::contains_variant(arena.value_type(key.left).value_type())
     }) {
         HashSource::VariantJoin
     } else {
@@ -126,11 +126,11 @@ fn shuffle_join_eq_condition_is_supported(
         && {
             let left = arena.value_type(eq.left);
             let right = arena.value_type(eq.right);
-            let variant = novarocks_type_contract::contains_variant(left.value_type())
-                || novarocks_type_contract::contains_variant(right.value_type());
+            let variant = novarocks_scalar_types::contains_variant(left.value_type())
+                || novarocks_scalar_types::contains_variant(right.value_type());
             !variant
                 || (left.value_type().kind() == right.value_type().kind()
-                    && novarocks_type_contract::PartitionHashAlgorithm::VariantV1
+                    && novarocks_scalar_types::PartitionHashAlgorithm::VariantV1
                         .supports_partition_value_type(left))
         }
 }
@@ -346,7 +346,7 @@ impl PhysicalHashJoinOp {
             .condition
             .keys()
             .iter()
-            .any(|key| key.match_relation == novarocks_type_contract::JoinKeyMatch::JsonCanonical)
+            .any(|key| key.match_relation == novarocks_scalar_types::JoinKeyMatch::JsonCanonical)
         {
             return PhysicalPropertySet::any();
         }
@@ -577,14 +577,14 @@ mod tests {
                 qualifier: None,
                 column: format!("c{id}"),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, false),
         }
     }
 
     fn nested_col(id: u32) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(col(id))),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -598,9 +598,9 @@ mod tests {
                 cast_mode: None,
                 expr: novarocks_sql_parser::ast::AstBox::new(input),
                 target: target.clone(),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(target, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(target, false),
         }
     }
 
@@ -677,7 +677,7 @@ mod tests {
                 )
                 .unwrap(),
                 null_safe,
-                match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
             })
             .collect();
         TestHashJoinOp {
@@ -825,7 +825,7 @@ mod tests {
             JoinDistribution::Unknown,
         );
         op.condition.keys_mut()[1].match_relation =
-            novarocks_type_contract::JoinKeyMatch::JsonCanonical;
+            novarocks_scalar_types::JoinKeyMatch::JsonCanonical;
 
         let alternatives = op.derive_required_alternatives(&PhysicalPropertySet::any(), 2);
         assert_eq!(alternatives[0].kind, PropertyAlternativeKind::BroadcastJoin);
@@ -1165,7 +1165,7 @@ mod tests {
                 qualifier: Some("a".into()),
                 column: "id".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int32,
                 false,
             ),
@@ -1176,7 +1176,7 @@ mod tests {
                 qualifier: Some("b".into()),
                 column: "id".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int32,
                 false,
             ),

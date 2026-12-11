@@ -26,7 +26,7 @@ use arrow_array::{
 };
 use arrow_schema::DataType;
 use novarocks_function_types::kernel_failure::ARRAY_ELEMENT_COMPARISON_INDETERMINATE;
-use novarocks_type_contract::{KeyComparison, KeyRelation, key_domains_match_observed, key_leaf};
+use novarocks_scalar_types::{KeyComparison, KeyRelation, key_domains_match_observed, key_leaf};
 use novarocks_value_arrays::ValueFailure;
 use novarocks_value_arrays::hash_eq::{
     BoundKeyArray, KeyLookup, KeyPreparationFailure, KeyRows, PreparedKeyOperations,
@@ -149,7 +149,7 @@ impl PreparedRelation {
                 left.value_type(),
                 item.value_type(),
                 &mut |_| observe(),
-            )? || !novarocks_type_contract::arrow_data_types_exact_observed(
+            )? || !novarocks_scalar_types::arrow_data_types_exact_observed(
                 left.data_type(),
                 item.data_type(),
                 &mut observe,
@@ -160,7 +160,7 @@ impl PreparedRelation {
             }
             if operation == Operation::Intersect {
                 let right = right.as_ref().expect("required second List argument");
-                if !novarocks_type_contract::arrow_data_types_exact_observed(
+                if !novarocks_scalar_types::arrow_data_types_exact_observed(
                     right.data_type(),
                     item.data_type(),
                     &mut observe,

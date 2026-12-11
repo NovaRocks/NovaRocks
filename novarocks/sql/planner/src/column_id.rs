@@ -85,8 +85,8 @@ pub(crate) struct ColumnMeta {
     pub value_origin: ColumnId,
     pub name: String,
     pub qualifier: Option<String>,
-    pub value_type: novarocks_type_contract::FunctionValueType,
-    pub logical_type: Option<novarocks_types::schema::SqlType>,
+    pub value_type: novarocks_scalar_types::FunctionValueType,
+    pub logical_type: Option<novarocks_catalog_types::schema::SqlType>,
     pub retired_read_fields: Vec<(String, novarocks_spi::connector::ConnectorRetiredReadField)>,
     pub json_list_provenance: bool,
 }
@@ -143,8 +143,8 @@ impl ColumnRefFactory {
     pub(crate) fn try_reserve_columns(
         &mut self,
         additional: usize,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
-        use novarocks_type_contract::CompileControlError::ResourceExhausted;
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
+        use novarocks_scalar_types::CompileControlError::ResourceExhausted;
         let count = u32::try_from(additional).map_err(|_| ResourceExhausted)?;
         self.next_id.checked_add(count).ok_or(ResourceExhausted)?;
         self.columns
@@ -157,7 +157,7 @@ impl ColumnRefFactory {
         &mut self,
         qualifier: Option<String>,
         name: String,
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
     ) -> ColumnId {
         let id = ColumnId(self.next_id);
         self.next_id += 1;
@@ -207,7 +207,7 @@ impl ColumnRefFactory {
     pub(crate) fn value_type(
         &self,
         id: ColumnId,
-    ) -> Option<&novarocks_type_contract::FunctionValueType> {
+    ) -> Option<&novarocks_scalar_types::FunctionValueType> {
         self.columns
             .get(id.0.checked_sub(1)? as usize)
             .and_then(|column| column.as_ref().map(|column| &column.value_type))
@@ -242,7 +242,7 @@ impl ColumnRefFactory {
     pub(crate) fn set_logical_type(
         &mut self,
         id: ColumnId,
-        logical_type: Option<novarocks_types::schema::SqlType>,
+        logical_type: Option<novarocks_catalog_types::schema::SqlType>,
     ) {
         let index = id.0.checked_sub(1).expect("ColumnId starts at one") as usize;
         self.columns[index]
@@ -267,17 +267,20 @@ impl ColumnRefFactory {
     pub(crate) fn borrowed_logical_type(
         &self,
         id: ColumnId,
-    ) -> Option<&novarocks_types::schema::SqlType> {
+    ) -> Option<&novarocks_catalog_types::schema::SqlType> {
         let index = id.0.checked_sub(1)? as usize;
         self.columns.get(index)?.as_ref()?.logical_type.as_ref()
     }
 
-    pub(crate) fn logical_type(&self, id: ColumnId) -> Option<novarocks_types::schema::SqlType> {
+    pub(crate) fn logical_type(
+        &self,
+        id: ColumnId,
+    ) -> Option<novarocks_catalog_types::schema::SqlType> {
         if let Some(logical) = self.borrowed_logical_type(id) {
             return Some(logical.clone());
         }
-        use novarocks_type_contract::ValueLogicalType;
-        use novarocks_types::schema::SqlType;
+        use novarocks_catalog_types::schema::SqlType;
+        use novarocks_scalar_types::ValueLogicalType;
         match self.value_type(id)?.logical_type() {
             ValueLogicalType::Json => Some(SqlType::Json),
             ValueLogicalType::Hll => Some(SqlType::Hll),
@@ -412,7 +415,7 @@ mod tests {
         let first = factory.create(
             None,
             "a".to_string(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         assert_eq!(first, ColumnId(1));
 
@@ -425,7 +428,7 @@ mod tests {
         let next = factory.create(
             None,
             "b".to_string(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
         );
         assert_eq!(next, ColumnId(5));
         assert_eq!(factory.column_name(next), "b");
@@ -433,10 +436,8 @@ mod tests {
     #[test]
     fn type_provenance_does_not_merge_distinct_relation_occurrences() {
         let mut factory = ColumnRefFactory::new();
-        let ty = novarocks_type_contract::FunctionValueType::new(
-            arrow::datatypes::DataType::Int64,
-            true,
-        );
+        let ty =
+            novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, true);
         let producer = factory.create(None, "x".into(), ty.clone());
         let left = factory.create(Some("left".into()), "x".into(), ty.clone());
         let right = factory.create(Some("right".into()), "x".into(), ty.clone());
@@ -456,7 +457,7 @@ mod tests {
         let mut factory = ColumnRefFactory::new();
         let json = crate::test_value_types::string_structure(&[("payload", true, true)], false);
         let binary =
-            novarocks_type_contract::FunctionValueType::new(json.data_type().clone(), false);
+            novarocks_scalar_types::FunctionValueType::new(json.data_type().clone(), false);
         assert_eq!(json.data_type(), binary.data_type());
         let source = factory.create(None, "source".into(), json.clone());
         let widened = factory.create(None, "widened".into(), json.with_nullable(true).unwrap());

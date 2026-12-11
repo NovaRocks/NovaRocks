@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, PureCompileControl, owned_resources::copy::copy_string,
 };
 use std::{alloc::Layout, sync::Mutex};

@@ -1294,7 +1294,7 @@ mod tests {
         crate::analysis::OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -1370,7 +1370,7 @@ mod tests {
             .map(|id| {
                 scalars.intern(
                     ScalarNode::ColumnRef(ColumnId::new_for_test(id)),
-                    novarocks_type_contract::FunctionValueType::new(
+                    novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
                         false,
                     ),
@@ -1427,7 +1427,7 @@ mod tests {
                 kind: crate::analysis::ExprKind::Literal(crate::analysis::LiteralValue::Int(
                     left_value,
                 )),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -1441,7 +1441,7 @@ mod tests {
                 kind: crate::analysis::ExprKind::Literal(crate::analysis::LiteralValue::Int(
                     right_value,
                 )),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -1450,7 +1450,7 @@ mod tests {
         )
         .unwrap();
         OptimizerPhysicalHashJoinEqCondition {
-            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
             left,
             right,
             null_safe: false,
@@ -1460,7 +1460,7 @@ mod tests {
     fn column_ref(arena: &mut ScalarArena, id: u32) -> ScalarId {
         arena.intern(
             ScalarNode::ColumnRef(ColumnId::new_for_test(id)),
-            novarocks_type_contract::FunctionValueType::new(
+            novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -1471,7 +1471,7 @@ mod tests {
         let child = column_ref(arena, id);
         arena.intern(
             ScalarNode::Nested(child),
-            novarocks_type_contract::FunctionValueType::new(
+            novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -1484,7 +1484,7 @@ mod tests {
         right_id: u32,
     ) -> OptimizerPhysicalHashJoinEqCondition {
         OptimizerPhysicalHashJoinEqCondition {
-            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
             left: column_ref(arena, left_id),
             right: column_ref(arena, right_id),
             null_safe: false,
@@ -1497,7 +1497,7 @@ mod tests {
         right_id: u32,
     ) -> OptimizerPhysicalHashJoinEqCondition {
         OptimizerPhysicalHashJoinEqCondition {
-            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
             left: nested_column_ref(arena, left_id),
             right: column_ref(arena, right_id),
             null_safe: false,
@@ -2187,7 +2187,7 @@ mod tests {
             &mut arena,
             &crate::analysis::TypedExpr {
                 kind: crate::analysis::ExprKind::Literal(crate::analysis::LiteralValue::Bool(true)),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Boolean,
                     false,
                 ),
@@ -2246,7 +2246,7 @@ mod tests {
             &mut arena,
             &crate::analysis::TypedExpr {
                 kind: crate::analysis::ExprKind::Literal(crate::analysis::LiteralValue::Bool(true)),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Boolean,
                     false,
                 ),
@@ -2369,7 +2369,7 @@ mod tests {
             &mut arena,
             &crate::analysis::TypedExpr {
                 kind: crate::analysis::ExprKind::Literal(crate::analysis::LiteralValue::Bool(true)),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Boolean,
                     false,
                 ),
@@ -3611,7 +3611,7 @@ mod tests {
             &mut scalars,
             &crate::analysis::TypedExpr {
                 kind: crate::analysis::ExprKind::Literal(crate::analysis::LiteralValue::Bool(true)),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Boolean,
                     false,
                 ),

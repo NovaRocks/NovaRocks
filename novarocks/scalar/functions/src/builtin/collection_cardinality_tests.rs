@@ -33,7 +33,7 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionInstanceState,
     FunctionNullBehavior, FunctionVolatility, PureCompileControl, SemanticParameters,
@@ -356,7 +356,7 @@ fn cardinality_two_actual_records_keep_selected_fresh_frozen_complete_sources_an
                     .unwrap(),
             );
             assert!(
-                matches!(&selected.argument_types[0], FunctionArgumentType::Value(actual) if novarocks_type_contract::arrow_data_types_exact(actual.data_type(), source.data_type()) && actual.nullable() == source.nullable() && actual.logical_type() == source.logical_type())
+                matches!(&selected.argument_types[0], FunctionArgumentType::Value(actual) if novarocks_scalar_types::arrow_data_types_exact(actual.data_type(), source.data_type()) && actual.nullable() == source.nullable() && actual.logical_type() == source.logical_type())
             );
             assert_eq!(selected.result_type, FunctionResultType::Scalar(target()));
             let FunctionArgumentType::Value(selected_source) = &selected.argument_types[0] else {
@@ -433,7 +433,7 @@ fn cardinality_two_actual_records_keep_selected_fresh_frozen_complete_sources_an
             );
             assert_eq!(
                 canonical.effects().argument_control,
-                novarocks_type_contract::ArgumentControl::OrderedNull
+                novarocks_scalar_types::ArgumentControl::OrderedNull
             );
             assert_eq!(
                 canonical.effects().instance_state,
@@ -493,9 +493,9 @@ fn cardinality_two_actual_records_keep_selected_fresh_frozen_complete_sources_an
             let child_effects = ScopedExpressionEffects::pure_value(context)
                 .join_same_region(ScopedExpressionEffects::primitive(
                     child_context,
-                    novarocks_type_contract::ExpressionEffects {
+                    novarocks_scalar_types::ExpressionEffects {
                         may_raise_row_error: true,
-                        ..novarocks_type_contract::ExpressionEffects::PURE_VALUE
+                        ..novarocks_scalar_types::ExpressionEffects::PURE_VALUE
                     },
                 ))
                 .unwrap();
@@ -601,7 +601,7 @@ fn cardinality_hand_counts_keep_empty_null_children_and_nested_payloads_untouche
     assert_eq!(rich.to_data(), original);
     // Full ConstantValue validation is the actual nested grammar author.
     let checked = pool_with_type(&rich, rich_type);
-    assert!(novarocks_type_contract::arrow_data_types_exact(
+    assert!(novarocks_scalar_types::arrow_data_types_exact(
         checked.value_type().data_type(),
         rich.data_type()
     ));
@@ -701,7 +701,7 @@ fn cardinality_complete_dictionary_field_identity_and_unknown_metadata_are_not_a
     let source_array = rich_list(17, true);
     let foreign_header = rich_list(18, false);
     assert_eq!(source_array.data_type(), foreign_header.data_type());
-    assert!(!novarocks_type_contract::arrow_data_types_exact(
+    assert!(!novarocks_scalar_types::arrow_data_types_exact(
         source_array.data_type(),
         foreign_header.data_type()
     ));
@@ -781,7 +781,7 @@ fn cardinality_complete_dictionary_field_identity_and_unknown_metadata_are_not_a
 
     let mut changed_fields = fields.to_vec();
     let mut metadata = changed_fields[0].metadata().clone();
-    metadata.remove(novarocks_type_contract::NR_LOGICAL_TYPE_KEY);
+    metadata.remove(novarocks_scalar_types::NR_LOGICAL_TYPE_KEY);
     changed_fields[0] = Arc::new(changed_fields[0].as_ref().clone().with_metadata(metadata));
     let changed_item = item
         .as_ref()

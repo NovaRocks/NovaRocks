@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Wake, Waker};
 
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
+use novarocks_execution_types::result_support::ResultSupportGeometry;
 
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
@@ -51,7 +51,7 @@ use crate::runtime::task::io::{
 #[cfg(test)]
 use arrow::datatypes::DataType;
 #[cfg(test)]
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 const NAME: &str = "BOUNDED_ROOT_RESULT_SINK";
 
@@ -134,7 +134,7 @@ impl RootResultSinkFactory {
             // One transient producer snapshot per driver. Its neutral detail
             // is bounded but owns a String allocation independently of Self.
             + std::mem::size_of::<RootProducerState>()
-            + novarocks_execution_contract::status::SAFE_DETAIL_MAX_BYTES
+            + novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES
             // Driver sink/finish callbacks and their Arc registrations,
             // driver sink/finish forwarding, live slots and notify snapshots.
             + 32 * std::mem::size_of::<usize>();
@@ -811,9 +811,9 @@ mod tests {
         TaskIoError, TaskIoErrorKind, TaskIoOperation,
     };
     use arrow::array::Int32Array;
-    use novarocks_execution_contract::TaskIdentity;
+    use novarocks_execution_types::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::time::Duration;
@@ -846,7 +846,7 @@ mod tests {
                         .unwrap(),
                     StageId::new(1).unwrap(),
                     TaskId::new(1).unwrap(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
                 contract: Arc::new(RootOutputContract::new(
                     RootProfileId::V1,
@@ -1369,7 +1369,7 @@ mod tests {
         Arc<crate::runtime::task_control::test_support::DeferredOwner>,
         Arc<crate::runtime::task_control::TaskExecutionControl>,
     ) {
-        use novarocks_execution_contract::TaskFailurePhase;
+        use novarocks_execution_types::TaskFailurePhase;
         let owner = crate::runtime::task_control::test_support::DeferredOwner::new();
         let control = Arc::new(owner.view(TaskFailurePhase::Execution));
         let state = RuntimeState::new(
@@ -2356,30 +2356,30 @@ mod tests {
         health: Arc<crate::runtime::execution_health::ExecutionHealth>,
         cleanup: Mutex<[Option<novarocks_failure_types::FailureFact>; 4]>,
     }
-    impl novarocks_execution_contract::TaskConclusionPort<crate::runtime::task::ExecutionFailure>
+    impl novarocks_execution_types::TaskConclusionPort<crate::runtime::task::ExecutionFailure>
         for InputExitTaskPort
     {
         fn identity(&self) -> TaskIdentity {
-            novarocks_execution_contract::TaskConclusionPort::identity(self.owner.as_ref())
+            novarocks_execution_types::TaskConclusionPort::identity(self.owner.as_ref())
         }
         fn accepted(
             &self,
         ) -> Option<
             Arc<
-                novarocks_execution_contract::AcceptedTaskConclusion<
+                novarocks_execution_types::AcceptedTaskConclusion<
                     crate::runtime::task::ExecutionFailure,
                 >,
             >,
         > {
-            novarocks_execution_contract::TaskConclusionPort::accepted(self.owner.as_ref())
+            novarocks_execution_types::TaskConclusionPort::accepted(self.owner.as_ref())
         }
         fn submit(
             &self,
-            proposed: novarocks_execution_contract::TaskConclusionProposal<
+            proposed: novarocks_execution_types::TaskConclusionProposal<
                 crate::runtime::task::ExecutionFailure,
             >,
         ) {
-            novarocks_execution_contract::TaskConclusionPort::submit(self.owner.as_ref(), proposed)
+            novarocks_execution_types::TaskConclusionPort::submit(self.owner.as_ref(), proposed)
         }
     }
     impl crate::runtime::task_control::TaskExecutionPort for InputExitTaskPort {
@@ -2389,7 +2389,7 @@ mod tests {
         fn report_cleanup(
             &self,
             cause: &crate::runtime::task::ExecutionFailure,
-            _: novarocks_execution_contract::TaskFailurePhase,
+            _: novarocks_execution_types::TaskFailurePhase,
         ) {
             use novarocks_failure_types::FailureProjection;
             let mut cleanup = self.cleanup.lock().unwrap();
@@ -2400,9 +2400,9 @@ mod tests {
         fn report_unresolved_exit(
             &self,
             fact: novarocks_failure_types::FailureFact,
-            phase: novarocks_execution_contract::TaskFailurePhase,
+            phase: novarocks_execution_types::TaskFailurePhase,
         ) {
-            use novarocks_execution_contract::TaskConclusionPort;
+            use novarocks_execution_types::TaskConclusionPort;
             self.health.report_unresolved(
                 crate::runtime::execution_health::ExecutionExitOrigin::Task {
                     identity: self.identity(),
@@ -2430,7 +2430,7 @@ mod tests {
         RuntimeState,
         Arc<InputExitTaskPort>,
     ) {
-        use novarocks_execution_contract::{TaskConclusionPort, TaskFailurePhase};
+        use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
         let port = Arc::new(InputExitTaskPort {
             owner: crate::runtime::task_control::test_support::Owner::new(),
             health: Arc::new(crate::runtime::execution_health::ExecutionHealth::new()),
@@ -2560,9 +2560,7 @@ mod tests {
 
     #[test]
     fn accepted_original_cancelled_before_prepare_retires_real_backing_before_its_permit() {
-        use novarocks_execution_contract::{
-            CancelReason, TaskConclusionPort, TaskConclusionProposal,
-        };
+        use novarocks_execution_types::{CancelReason, TaskConclusionPort, TaskConclusionProposal};
         let (session, mut sink, state, port) = input_exit_task_fixture();
         let drops = Arc::new(AtomicUsize::new(0));
         let chunk = foreign_exit_chunk(
@@ -2595,7 +2593,7 @@ mod tests {
 
     #[test]
     fn unaccepted_original_drop_panic_keeps_its_permit_and_exact_task_cause_after_host_exit() {
-        use novarocks_execution_contract::{TaskConclusionPort, TaskFailurePhase};
+        use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
         use novarocks_failure_types::{
             FailureClass, FailureFact, FailureProjection, FailureReason, domain,
         };
@@ -2740,7 +2738,7 @@ mod tests {
 
     #[test]
     fn accepted_slot_followed_by_host_error_still_waits_for_actual_producer_exit() {
-        use novarocks_execution_contract::TaskConclusionPort;
+        use novarocks_execution_types::TaskConclusionPort;
         use novarocks_failure_types::FailureProjection;
         let (session, mut sink, state, port) = input_exit_task_fixture();
         let drops = Arc::new(AtomicUsize::new(0));

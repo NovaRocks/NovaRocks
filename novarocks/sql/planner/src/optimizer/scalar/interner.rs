@@ -23,7 +23,7 @@ use std::hash::Hasher;
 
 use arrow::datatypes::DataType;
 use novarocks_functions::{ConstantError, ConstantValue};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueTypeError,
 };
 
@@ -309,10 +309,10 @@ fn node_fields<'a>(
             f.number(8)?;
             f.number(match cast_mode {
                 None => 0,
-                Some(novarocks_type_contract::TrinoCastMode::Explicit) => 1,
-                Some(novarocks_type_contract::TrinoCastMode::Try) => 2,
-                Some(novarocks_type_contract::TrinoCastMode::Implicit) => 3,
-                Some(novarocks_type_contract::TrinoCastMode::StoreAssignment) => 4,
+                Some(novarocks_scalar_types::TrinoCastMode::Explicit) => 1,
+                Some(novarocks_scalar_types::TrinoCastMode::Try) => 2,
+                Some(novarocks_scalar_types::TrinoCastMode::Implicit) => 3,
+                Some(novarocks_scalar_types::TrinoCastMode::StoreAssignment) => 4,
             })?;
             f.id(*child)?;
             f.push(Token::Type(target))?;
@@ -395,9 +395,9 @@ fn bytes_hash(
     Ok(())
 }
 fn type_hash(ty: &DataType, work: &mut CompileCheckpoints<'_>) -> Result<u64, InternerError> {
-    novarocks_type_contract::arrow_data_type_fingerprint_with_profile_observed(
+    novarocks_scalar_types::arrow_data_type_fingerprint_with_profile_observed(
         ty,
-        novarocks_type_contract::ArrowTypeProfile::CanonicalValue,
+        novarocks_scalar_types::ArrowTypeProfile::CanonicalValue,
         &mut || work.step().map_err(InternerError::from),
     )
 }
@@ -466,10 +466,10 @@ fn tokens_equal(
             (Token::Number(a), Token::Number(b)) => a == b,
             (Token::Bytes(a), Token::Bytes(b)) => bytes_equal(a, b, work)?,
             (Token::Type(a), Token::Type(b)) => {
-                novarocks_type_contract::arrow_data_types_exact_with_profile_observed(
+                novarocks_scalar_types::arrow_data_types_exact_with_profile_observed(
                     a,
                     b,
-                    novarocks_type_contract::ArrowTypeProfile::CanonicalValue,
+                    novarocks_scalar_types::ArrowTypeProfile::CanonicalValue,
                     || work.step().map_err(InternerError::from),
                 )?
             }

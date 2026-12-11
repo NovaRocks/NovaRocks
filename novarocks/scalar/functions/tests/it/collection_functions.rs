@@ -41,7 +41,7 @@ use novarocks_functions::{
     ScalarEvaluationInstance, ScopedExpressionEffects, Selection,
     builtin::catalogue::build_builtin_engine_function_catalog,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionValueType,
     PureCompileControl, SemanticParameters,
@@ -753,7 +753,7 @@ fn element_at_is_one_based_and_keeps_array_and_map_overloads_distinct() {
 #[test]
 fn map_entries_projects_anonymous_fields_and_concat_keeps_last_value() {
     use arrow_array::StructArray;
-    use novarocks_type_contract::ValueKind;
+    use novarocks_scalar_types::ValueKind;
 
     let list = |items: Vec<Option<i32>>| -> ArrayRef {
         Arc::new(ListArray::from_iter_primitive::<types::Int32Type, _, _>([

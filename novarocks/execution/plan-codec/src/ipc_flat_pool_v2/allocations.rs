@@ -22,7 +22,7 @@
 //! the final stream, without a body Vec, Array::to_data, or general IPC writer.
 
 use crate::physical_type_v2::TypeCodecError;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 use std::alloc::Layout;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

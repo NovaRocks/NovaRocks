@@ -20,7 +20,7 @@
 use super::{ParticipationHostRecord, TaskHostOwner};
 use crate::control_runtime::task::RootHandoffCensus;
 use crate::root_result_channel::RootOwnershipSnapshot;
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 
 impl ParticipationHostRecord {
     fn root_terminal_record(&self, task: TaskIdentity) -> Option<bool> {

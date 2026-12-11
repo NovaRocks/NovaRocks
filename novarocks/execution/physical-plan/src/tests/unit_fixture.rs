@@ -19,7 +19,7 @@
 //! These helpers never infer a root, call request, control shape or effect.
 use crate::{ExprId, FragmentBuilder, NodeId, ValueType};
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope, UnitError};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -151,7 +151,7 @@ pub(crate) fn seal_pure_unit(builder: &mut FragmentBuilder, node: NodeId) {
 /// This declaration is independent of the binding's legacy metadata. Tests
 /// which reject missing/incorrect claims must use the real constructor directly.
 pub(crate) fn with_immutable_relation_claims(fragment: crate::Fragment) -> crate::Fragment {
-    use novarocks_type_contract::*;
+    use novarocks_scalar_types::*;
     let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
     let mut claims = Vec::new();
     crate::visit_relational_calls_observed::<crate::FrozenCallError>(

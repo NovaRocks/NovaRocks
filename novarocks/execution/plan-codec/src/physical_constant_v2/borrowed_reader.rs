@@ -29,10 +29,10 @@ use crate::{
 };
 use arrow::datatypes::Field;
 use novarocks_arrow_ipc_frame::VerifierOptions;
-use novarocks_constant_contract::{ConstantPolicy, ConstantPool, ConstantSourceOwner};
+use novarocks_constant_types::{ConstantPolicy, ConstantPool, ConstantSourceOwner};
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace;
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, FunctionValueType, PureCompileControl,
     ValueSchemaCreation, ValueTypeStorageLifetime,
 };
@@ -145,9 +145,9 @@ impl PreparedReader<'_, '_, '_> {
     pub(crate) fn materialize_with_paired_creator_observed<H>(
         self,
         source: ConstantSourceOwner,
-        temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        retained: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        pool: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        retained: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        pool: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         admit: &mut CreatorReaderAdmit<'_, H>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<ConstantPool, ProjectionFailure<FlatReaderError, H>> {

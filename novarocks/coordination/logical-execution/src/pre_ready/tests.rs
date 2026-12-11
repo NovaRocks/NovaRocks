@@ -16,15 +16,16 @@
 // under the License.
 
 use super::*;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
     ExecutionEffect, ExecutionFailureSite, IdSeed, OperationIds, RecoveryMode,
     TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{AttemptId, QueryId};
+use novarocks_execution_types::{
     OperationKind, ParticipationRef, SafeDetail,
     failure::{FailureClass, FailureFact},
 };
-use novarocks_types::{AttemptId, CoordinatorProcessId, QueryId, WorkerProcessId};
 use std::num::NonZeroU64;
 
 fn activation(attempt: u64) -> AttemptActivationIdentity {

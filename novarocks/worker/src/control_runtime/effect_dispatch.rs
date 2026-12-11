@@ -23,7 +23,7 @@ use novarocks_control_runtime::{
     effect_dispatch::{self, EffectLanePolicy, EffectRelease},
 };
 use novarocks_control_runtime_core::identity::ActorId;
-use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{ParticipationRef, TaskIdentity};
 use novarocks_worker_decisions::{control::ControlEffect, participation::ParticipationEffect};
 
 pub(crate) use effect_dispatch::{EffectRef, IndexedBatches};

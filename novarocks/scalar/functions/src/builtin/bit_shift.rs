@@ -23,7 +23,7 @@ use arrow_array::{
     types::{ArrowPrimitiveType, Int8Type, Int16Type, Int32Type, Int64Type},
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 
 use crate::{
     EvaluatedArgument, FunctionArgumentType, FunctionValueType, KernelEvaluationControl,

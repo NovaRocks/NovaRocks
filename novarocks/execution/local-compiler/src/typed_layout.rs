@@ -18,15 +18,15 @@
 //! Pure compiler creation of exact execution layouts from explicit type authors.
 //! Requests observe representation and original control; they grant no memory.
 use arrow_schema::{Field, FieldRef, Schema};
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     LayoutCompileError, LayoutCreationFailure, LayoutError, StaticLayout,
 };
-use novarocks_type_contract::owned_resources::layout::arc_layout;
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::layout::arc_layout;
+use novarocks_scalar_types::{
     CompileCheckpoints, FunctionValueType, TypedValueBinding, ValueSchemaCreation,
     ValueTypeStorageLifetime,
 };
-use novarocks_types::SlotId;
 use std::{alloc::Layout, sync::Arc};
 
 pub(crate) struct TypedLayoutBuilder {

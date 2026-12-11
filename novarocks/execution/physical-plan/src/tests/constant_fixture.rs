@@ -18,8 +18,8 @@
 //! Test-owned checked scalar sources. The owning fixture keeps the returned
 //! table for the lifetime of every fragment using one of its references.
 use crate::{ConstantPoolId, ConstantPools, ConstantReference, ExprKind, ValueType};
-use novarocks_constant_contract::{ConstantPolicy, ConstantValue};
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_constant_types::{ConstantPolicy, ConstantValue};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::Arc;
 
 struct Control;
@@ -148,7 +148,7 @@ impl ConstantFixture {
         &mut self,
         value: i128,
         ty: &ValueType,
-    ) -> Result<ExprKind, novarocks_constant_contract::ConstantError> {
+    ) -> Result<ExprKind, novarocks_constant_types::ConstantError> {
         let value = ConstantValue::from_largeint(
             Arc::new(ty.try_to_field("fixture").unwrap()),
             ty.clone(),

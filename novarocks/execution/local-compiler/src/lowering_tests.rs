@@ -34,7 +34,7 @@ use novarocks_physical_plan::{
     FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
     ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
     FunctionInstanceState, FunctionValueType, PureCompileControl, SemanticParameters,
 };
@@ -179,8 +179,8 @@ fn package_with_case(
         &FixtureControl,
     )
     .unwrap();
-    let pool = novarocks_constant_contract::ConstantPoolId::new(0);
-    let mut constants = novarocks_constant_contract::ConstantPools::empty();
+    let pool = novarocks_constant_types::ConstantPoolId::new(0);
+    let mut constants = novarocks_constant_types::ConstantPools::empty();
     constants
         .insert(pool, predicate_value.pool().clone())
         .unwrap();
@@ -190,7 +190,7 @@ fn package_with_case(
         .add(
             None,
             predicate_type,
-            ExprKind::Constant(novarocks_constant_contract::ConstantReference {
+            ExprKind::Constant(novarocks_constant_types::ConstantReference {
                 pool,
                 ordinal: predicate_value.ordinal(),
             }),
@@ -334,7 +334,7 @@ fn package_with_case(
             novarocks_physical_plan::LimitPhase::Single,
         )
         .unwrap();
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &FixtureControl,
         CompilePhase::Validate,
     )
@@ -371,9 +371,7 @@ fn package_with_case(
                         environment: &[],
                         parameters: &parameters,
                         decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                        proof_scope: novarocks_type_contract::CallProofScope::Region(
-                            context.region,
-                        ),
+                        proof_scope: novarocks_scalar_types::CallProofScope::Region(context.region),
                     },
                     selected.clone(),
                     PureCallPreparation::Scalar {

@@ -588,7 +588,7 @@ fn p05_float32_precision_policy_and_date_epoch_extrema_are_independent() {
 
 #[test]
 fn p05_extended_preparation_types_nullability_and_effects_follow_each_semantic_branch() {
-    use novarocks_type_contract::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
+    use novarocks_scalar_types::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
     let context = ExpressionEffectContext {
         use_id: ExpressionUseId::new(1),
         region: EvaluationRegionId::new(0),

@@ -1092,7 +1092,7 @@ mod tests {
         FunctionBindingRequest, FunctionKind, FunctionValueType, KernelEvaluationControl,
         KernelFailure, builtin::catalogue::builtin_engine_function_catalog,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, CompilePhase, DecimalOverflowPolicy, PureCompileControl,
     };
     use std::{sync::Arc, time::Duration};

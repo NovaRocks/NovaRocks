@@ -19,8 +19,8 @@
 //! Earliest deadline is only a wake index; it cannot select the first failure.
 use super::{ExpiredOperation, OperationDispatcher};
 use crate::capacity::StepContext;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::MonotonicInstant;
-use novarocks_types::WorkerProcessId;
 use std::ops::Bound::{Excluded, Unbounded};
 
 #[derive(Debug)]

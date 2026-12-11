@@ -34,16 +34,16 @@ use novarocks_functions::{
     ConstantError, ConstantValue, KernelDiagnostic, KernelEvaluationControl, KernelFailure,
     selected_copy::{self, CopyConstructionError, CopyError, CopyIndexView},
 };
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     ProgramNodeKind, ProgramRootRef, StaticLayout, StaticValues, StaticValuesCell,
 };
 use novarocks_physical_plan::{FragmentPackage, PhysicalNode};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueTypeVisit,
     validate_arrow_carrier_parameters_observed,
     validate_value_type_structure_with_profile_observed,
 };
-use novarocks_types::SlotId;
 use std::sync::Arc;
 
 /// One admitted Values cell: a compile-time constant materialized into the
@@ -199,14 +199,14 @@ fn reserve_created<T, H>(
     values: &mut Vec<T>,
     count: usize,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(), crate::FragmentCreationError<H>> {
     let capacity = values
         .len()
         .checked_add(count)
-        .ok_or(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic)?;
+        .ok_or(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic)?;
     let layout = std::alloc::Layout::array::<T>(capacity).map_err(|_| {
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
     })?;
     crate::creation::request(layout, creation, work)?;
     reserve_vec(values, count, work)?;
@@ -219,7 +219,7 @@ pub(crate) fn lower_values_with_creation<H>(
     expressions: &LoweredExpressions,
     slots: &[SlotId],
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = lower_core_with_creation(package, node, expressions, slots, &mut work, creation);
@@ -231,7 +231,7 @@ fn lower_core_with_creation<H>(
     expressions: &LoweredExpressions,
     slots: &[SlotId],
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let novarocks_physical_plan::NodeKind::Values { rows } = &node.kind else {
         return Err((FragmentCompileError::Invalid("Values source kind differs")).into());
@@ -324,7 +324,7 @@ fn lower_core_with_creation<H>(
         work.flush()?;
         validate_value_type_structure_with_profile_observed::<crate::FragmentCreationError<H>>(
             ty.data_type(),
-            novarocks_type_contract::ArrowTypeProfile::CanonicalValue,
+            novarocks_scalar_types::ArrowTypeProfile::CanonicalValue,
             |visit| {
                 if let ValueTypeVisit::TypeNode(data_type) = visit {
                     validate_arrow_carrier_parameters_observed::<ConstantError>(data_type, || {

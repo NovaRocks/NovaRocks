@@ -48,11 +48,11 @@ impl MvColumnMap {
     /// MV-scan column ids.
     pub(crate) fn try_new(
         dims: Vec<(NormExpr, OutputColumn)>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Option<Self>, crate::compiler::SqlCompileError> {
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             control,
-            novarocks_type_contract::CompilePhase::LowerProgram,
+            novarocks_scalar_types::CompilePhase::LowerProgram,
         )?;
         let mut by_norm = NormIndex::new();
         for (expr, col) in dims {
@@ -82,7 +82,7 @@ impl MvColumnMap {
         arena: &mut ScalarArena,
         expr: ScalarId,
         query_base_names: &HashMap<ColumnId, String>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
         self.rewrite_expression(arena, expr, query_base_names, false, control)
     }
@@ -95,7 +95,7 @@ impl MvColumnMap {
         arena: &mut ScalarArena,
         expr: ScalarId,
         query_base_names: &HashMap<ColumnId, String>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
         self.rewrite_expression(arena, expr, query_base_names, true, control)
     }
@@ -106,7 +106,7 @@ impl MvColumnMap {
         expr: ScalarId,
         query_base_names: &HashMap<ColumnId, String>,
         retain_required_evaluation: bool,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
         if (!retain_required_evaluation || arena.effects(expr).can_skip_for_earlier_filter())
             && let Some(n) = normalize(arena, expr, query_base_names, control)?
@@ -152,7 +152,7 @@ fn rewrite_children(
         &mut ScalarArena,
         ScalarId,
     ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
     let rewritten = match node {
         ScalarNode::LocalValue(_) => return Ok(Some(original)),
@@ -301,7 +301,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }
@@ -321,7 +321,7 @@ mod tests {
     fn int_lit(v: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -334,7 +334,7 @@ mod tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn compensation_keeps_original_failing_expression_even_when_mv_stores_its_value() {
-        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
 
         let control = crate::optimizer::test_optimizer_control();
         let mut arena = ScalarArena::new();
@@ -549,7 +549,7 @@ mod tests {
                     distinct,
                 ),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         };
         assert_ne!(
             normalize(&agg(false), &nm).expect("count(a)"),
@@ -591,7 +591,7 @@ mod tests {
         );
 
         let rewritten = rewrite_typed(&map, &query_expr, &q_names).expect("rewrite ok");
-        let Some((novarocks_type_contract::OperatorFunction::Multiply, [left, right])) =
+        let Some((novarocks_scalar_types::OperatorFunction::Multiply, [left, right])) =
             crate::common::binary_operator::typed_operands(&rewritten)
         else {
             panic!("expected selected multiplication, got {:?}", rewritten.kind);
@@ -644,7 +644,7 @@ mod tests {
                 when_then: (vec![(when, then)]).into(),
                 else_expr: else_expr.map(novarocks_sql_parser::ast::AstBox::new),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         }
     }
 
@@ -679,7 +679,7 @@ mod tests {
 
     #[test]
     fn actual_mv_mapping_preserves_interner_control_categories() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use std::sync::Mutex;
         struct Stop {
             reason: CompileControlError,
@@ -722,7 +722,7 @@ mod tests {
                 let source = if positive_only {
                     crate::common::binary_operator::intern_test_predicate(
                         &mut arena,
-                        novarocks_type_contract::OperatorFunction::InList,
+                        novarocks_scalar_types::OperatorFunction::InList,
                         vec![leaf; 321],
                     )
                 } else {
@@ -767,7 +767,7 @@ mod tests {
 
     #[test]
     fn actual_mv_mapping_first_missing_child_skips_later_interner_work() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Stop(AtomicUsize);
         impl PureCompileControl for Stop {
@@ -795,7 +795,7 @@ mod tests {
             BinOp::Sub,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let map = test_map(vec![(
             NormExpr::Column {
@@ -823,7 +823,7 @@ mod tests {
 
     fn resolved_scalar_call(
         source: &OutputColumn,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
     ) -> TypedExpr {
         let args = vec![col_ref(source)];
         let binding = crate::binding::SqlFunctionBinding::resolve_for_plan(
@@ -856,7 +856,7 @@ mod tests {
     fn resolved_ordered_aggregate(
         source: &OutputColumn,
         order_by: Vec<crate::analysis::SortItem>,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
     ) -> TypedExpr {
         let args = vec![col_ref(source)];
         let resolved = crate::functions::resolve_sql_aggregate_binding(
@@ -904,7 +904,7 @@ mod tests {
 
     #[test]
     fn mv_mapping_preserves_actual_scalar_selection_and_call_policy() {
-        use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+        use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
         let mv_source = col(1, "a");
         let query_source = col(9, "a");
         let mv_names = names(&[(1, "a")]);
@@ -939,10 +939,7 @@ mod tests {
                 .is_none()
             );
             let floating_source = OutputColumn {
-                value_type: novarocks_type_contract::FunctionValueType::new(
-                    DataType::Float64,
-                    true,
-                ),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Float64, true),
                 ..query_source.clone()
             };
             let floating = resolved_scalar_call(&floating_source, policy);
@@ -971,7 +968,7 @@ mod tests {
 
     #[test]
     fn mv_mapping_preserves_selected_binary_order_and_exact_cast_policy() {
-        use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+        use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
         let mv_a = col(1, "a");
         let mv_b = col(2, "b");
         let query_a = col(9, "a");
@@ -988,7 +985,7 @@ mod tests {
                 )
             };
             let cast = |a: &OutputColumn, policy| TypedExpr {
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Decimal128(3, 0),
                     true,
                 ),
@@ -1044,7 +1041,7 @@ mod tests {
 
     #[test]
     fn mv_mapping_ordered_aggregate_preserves_actual_binding_policy_and_all_sort_facts() {
-        use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+        use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
         let mv_a = col(1, "a");
         let mv_b = col(2, "b");
         let mv_c = col(3, "c");
@@ -1109,7 +1106,7 @@ mod tests {
 
     #[test]
     fn mv_mapping_rewrites_actual_aggregate_order_channels_and_rejects_missing_sort_source() {
-        use novarocks_type_contract::DecimalOverflowPolicy::ReportError;
+        use novarocks_scalar_types::DecimalOverflowPolicy::ReportError;
         let a = col(1, "a");
         let b = col(2, "b");
         let c = col(3, "c");

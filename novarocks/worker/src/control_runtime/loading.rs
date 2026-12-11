@@ -29,7 +29,7 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::{ConsumerId, ScopeId, ScopedWorkRef, WorkId};
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CreateTask, TaskCreationInput, TaskFailurePhase, TaskIdentity,
     failure::{FailureClass, FailureFact},
 };
@@ -450,7 +450,7 @@ impl LoaderJob {
                         );
                         // Neutral projection belongs to the same admitted loader call.
                         // Codec getters never run on a metadata poller.
-                        use novarocks_execution_contract::TaskDomainUpdate;
+                        use novarocks_execution_types::TaskDomainUpdate;
                         use novarocks_worker_decisions::{
                             domain::TaskDomainInput, participation::TaskShape,
                         };

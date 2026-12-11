@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_contract::membership::{EmptyNodeVersion, NodeVersion};
+use novarocks_cluster_types::{EmptyNodeVersion, NodeVersion};
 
 #[cfg(novarocks_dev_controls)]
 const BUILD_KIND: &str = "test-controls";

@@ -21,7 +21,7 @@ use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
 use crate::runtime::task::ExecutionResult;
 use arrow::array::{Array, ArrayRef, NullArray};
 use arrow::datatypes::DataType;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -100,8 +100,8 @@ pub(crate) fn validate_final_result_identity_input_source(
     pair_count: usize,
     pairs: impl Iterator<Item = ExecutionResult<(SlotId, SlotId)>>,
 ) -> ExecutionResult<()> {
-    use novarocks_type_contract::ValueLogicalType;
-    use novarocks_types::logical::NR_LOGICAL_TYPE_KEY;
+    use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
+    use novarocks_scalar_types::ValueLogicalType;
 
     fn marker(field: &arrow::datatypes::Field) -> ExecutionResult<Option<ValueLogicalType>> {
         let Some(value) = field.metadata().get(NR_LOGICAL_TYPE_KEY) else {
@@ -187,7 +187,7 @@ pub(crate) fn validate_final_result_identity_input_source(
     }
 
     fn check_cached(
-        source: &novarocks_type_contract::ValueTypeRef,
+        source: &novarocks_scalar_types::ValueTypeRef,
         target: &arrow::datatypes::Field,
     ) -> ExecutionResult<()> {
         let actual = source.domain();
@@ -275,11 +275,11 @@ pub(crate) fn validate_final_result_identity_input_source(
                     "typed final result input requires its explicit typed source binding",
                 ));
             }
-            let actual = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+            let actual = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                 actual_slot.typed_binding().clone(),
             )
             .map_err(crate::runtime::task::ExecutionFailure::from_domain)?;
-            let expected = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+            let expected = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                 target.typed_binding().clone(),
             )
             .map_err(crate::runtime::task::ExecutionFailure::from_domain)?;
@@ -359,7 +359,7 @@ pub(crate) fn project_reserve<T>(
     count: usize,
     owner: &dyn crate::exec::pipeline::operator::InputConstructionOwner,
 ) -> Result<Vec<T>, crate::exec::pipeline::operator::ConstructionFailure> {
-    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
     if count != 0 {
         owner.request(
             std::alloc::Layout::array::<T>(count).map_err(|_| LayoutResourceError::Arithmetic)?,
@@ -410,11 +410,11 @@ pub(crate) fn project_field_owned(
 
 pub(crate) fn project_schema_owned(
     slots: Vec<ChunkSlotSchema>,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     owner: &dyn crate::exec::pipeline::operator::InputConstructionOwner,
 ) -> Result<ChunkSchemaRef, crate::exec::pipeline::operator::ConstructionFailure> {
     use crate::exec::pipeline::operator::ConstructionFailure;
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     let schema = ChunkSchema::try_new_typed_observed::<ConstructionFailure>(
         slots,
         storage,
@@ -432,8 +432,8 @@ pub(crate) fn project_schema_owned(
 }
 
 fn project_binding_fits(
-    source: &novarocks_type_contract::TypedValueBinding,
-    target: &novarocks_type_contract::TypedValueBinding,
+    source: &novarocks_scalar_types::TypedValueBinding,
+    target: &novarocks_scalar_types::TypedValueBinding,
     ordinal: usize,
     owner: &dyn crate::exec::pipeline::operator::InputConstructionOwner,
 ) -> Result<bool, crate::exec::pipeline::operator::ConstructionFailure> {
@@ -453,13 +453,13 @@ fn project_binding_fits(
     {
         return Ok(true);
     }
-    let source = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+    let source = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
         source.clone_observed(work)?,
     )
     .map_err(|source| {
         ConstructionFailure::Source(crate::runtime::task::SharedDomainFailure::new(source))
     })?;
-    let target = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+    let target = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
         target.clone_observed(work)?,
     )
     .map_err(|source| {
@@ -477,7 +477,7 @@ pub(crate) fn materialize_project_output_owned<'a>(
     mut source_type_at: impl FnMut(
         usize,
     ) -> Result<
-        &'a novarocks_type_contract::TypedValueBinding,
+        &'a novarocks_scalar_types::TypedValueBinding,
         crate::exec::pipeline::operator::ConstructionFailure,
     >,
     mut encoding_at: impl FnMut(
@@ -486,7 +486,7 @@ pub(crate) fn materialize_project_output_owned<'a>(
         ProjectEncodingSource<'a>,
         crate::exec::pipeline::operator::ConstructionFailure,
     >,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     owner: &dyn crate::exec::pipeline::operator::InputConstructionOwner,
 ) -> ExecutionResult<Chunk> {
     use crate::exec::pipeline::operator::ConstructionFailure;
@@ -540,7 +540,7 @@ pub(crate) fn materialize_project_output_owned<'a>(
                 // UNKNOWN has no payload or nested metadata. Materialize its
                 // length under this Project's construction owner before
                 // releasing the expression's bufferless custody wrapper.
-                use novarocks_type_contract::owned_resources::layout::arc_layout;
+                use novarocks_scalar_types::owned_resources::layout::arc_layout;
                 owner.request(
                     arc_layout(std::alloc::Layout::new::<NullArray>())
                         .map_err(ConstructionFailure::from)?,
@@ -665,10 +665,10 @@ mod tests {
     use arrow::datatypes::{Field, Int32Type, Schema};
     use arrow::record_batch::RecordBatch;
     use novarocks_failure_types::FailureProjection;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::arrow_logical_type::{LogicalType, field_with_logical_type};
+    use novarocks_scalar_types::{
         ValueField, ValueKind, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
     };
-    use novarocks_types::logical::{LogicalType, field_with_logical_type};
     use std::collections::HashMap;
 
     fn final_output(data_type: DataType, domain: LogicalType) -> ChunkSchemaRef {
@@ -688,7 +688,7 @@ mod tests {
             .unwrap(),
         )
     }
-    fn typed_output(declaration: &novarocks_type_contract::FunctionValueType) -> ChunkSchemaRef {
+    fn typed_output(declaration: &novarocks_scalar_types::FunctionValueType) -> ChunkSchemaRef {
         Arc::new(
             ChunkSchema::try_new_typed(
                 vec![
@@ -747,7 +747,7 @@ mod tests {
                 Err(RootArrayStorageError::CarrierOuterOwnerMismatch)
             );
 
-            let declaration = novarocks_type_contract::FunctionValueType::new(DataType::Null, true);
+            let declaration = novarocks_scalar_types::FunctionValueType::new(DataType::Null, true);
             let output_schema = typed_output(&declaration);
             let factory = try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -824,7 +824,7 @@ mod tests {
     }
     fn typed_fixture_input_direct(
         field: Field,
-        declaration: &novarocks_type_contract::FunctionValueType,
+        declaration: &novarocks_scalar_types::FunctionValueType,
         array: ArrayRef,
         slot: SlotId,
     ) -> Chunk {
@@ -894,7 +894,7 @@ mod tests {
             match marker {
                 Some(marker) => {
                     field.with_metadata(std::collections::HashMap::<String, String>::from([(
-                        novarocks_types::logical::NR_LOGICAL_TYPE_KEY.to_owned(),
+                        novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_owned(),
                         marker.to_owned(),
                     )]))
                 }
@@ -941,7 +941,7 @@ mod tests {
         let child = match marker {
             Some(value) => {
                 child.with_metadata(std::collections::HashMap::<String, String>::from([(
-                    novarocks_types::logical::NR_LOGICAL_TYPE_KEY.to_owned(),
+                    novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_owned(),
                     value.to_owned(),
                 )]))
             }
@@ -1054,7 +1054,7 @@ mod tests {
     #[test]
     fn final_identity_preserves_complete_domains_and_ignores_source_attributes_without_payload_copy()
      {
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let declaration = FunctionValueType::try_with_logical_type(
             DataType::Binary,
             true,
@@ -1112,7 +1112,7 @@ mod tests {
 
     #[test]
     fn final_identity_keeps_supported_dictionary_carriers() {
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let declaration = FunctionValueType::new(DataType::Utf8, true);
         let array: ArrayRef = Arc::new(
             vec![Some("{}"), None, Some("[]"), Some("null")]
@@ -1250,7 +1250,7 @@ mod tests {
 
     #[test]
     fn final_identity_preserves_complete_nested_declaration_without_marker_hydration() {
-        use novarocks_type_contract::{FunctionValueType, ValueLayout};
+        use novarocks_scalar_types::{FunctionValueType, ValueLayout};
         let pure = ValueTypeStorageLifetime::pure();
         let declaration = FunctionValueType::try_from_value(
             ValueTypeRef::try_new(
@@ -1375,8 +1375,7 @@ mod tests {
             .unwrap(),
         ) as ArrayRef;
         let field = Field::new("source", array.data_type().clone(), true);
-        let declaration =
-            novarocks_type_contract::FunctionValueType::new(DataType::LargeUtf8, true);
+        let declaration = novarocks_scalar_types::FunctionValueType::new(DataType::LargeUtf8, true);
         let input =
             typed_fixture_input_direct(field, &declaration, Arc::clone(&array), SlotId::new(1));
         let original = array.to_data();
@@ -1411,7 +1410,7 @@ mod tests {
 
     #[test]
     fn final_identity_refuses_nonidentity_or_indexed_layout_and_generic_domain_drift() {
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let output = final_output(DataType::Binary, LogicalType::Bitmap);
         let input = final_binary_input(None, None, None, false);
         for (identity, pair_count, pair) in [
@@ -1463,7 +1462,7 @@ mod tests {
     }
     #[test]
     fn project_runtime_keeps_full_json_declaration_and_separate_source_attributes() {
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let declaration = FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,
@@ -1581,7 +1580,7 @@ mod tests {
     }
     #[test]
     fn project_preserves_explicit_output_chunk_schema() {
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let declaration = FunctionValueType::try_with_logical_type(
             DataType::Binary,
             false,
@@ -1627,7 +1626,7 @@ mod owned_project_tests {
     use crate::exec::pipeline::operator::{ConstructionFailure, InputConstructionOwner};
     use arrow::array::{DictionaryArray, Int32Array, StringArray};
     use arrow::datatypes::{Field, Int32Type};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, TypedValueBinding, ValueField, ValueKind, ValueLayout, ValueTypeRef,
         ValueTypeStorageHold, ValueTypeStorageLifetime,
     };
@@ -1849,7 +1848,7 @@ mod owned_project_tests {
     fn project_owned_rejects_nested_nominal_erasure_before_reconstruction() {
         let storage = ValueTypeStorageLifetime::pure();
         let json = ValueTypeRef::try_new(
-            ValueKind::Nominal(novarocks_type_contract::ValueLogicalType::Json),
+            ValueKind::Nominal(novarocks_scalar_types::ValueLogicalType::Json),
             true,
             storage.clone(),
         )

@@ -46,14 +46,14 @@ use tracing::debug;
 /// Bounds for construction observations; actual installed tracker limits still
 /// decide each request. This is no separate query or batch capacity grant.
 pub fn representation_construction_profile()
--> Result<InputConstructionProfile, novarocks_type_contract::CompileControlError> {
+-> Result<InputConstructionProfile, novarocks_scalar_types::CompileControlError> {
     let max_bytes = usize::try_from(i64::MAX)
-        .map_err(|_| novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+        .map_err(|_| novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
     Ok(InputConstructionProfile {
         max_request_bytes: max_bytes,
         max_opaque_bytes: max_bytes,
         max_work: usize::MAX,
-        max_depth: novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH,
+        max_depth: novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH,
     })
 }
 

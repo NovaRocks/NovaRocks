@@ -23,7 +23,7 @@ use allocator_api2::{
     alloc::{Allocator, Global},
     vec::Vec as AllocatedVec,
 };
-use novarocks_type_contract::{ValueKind, ValueTypeRef, key_character_bytes_observed};
+use novarocks_scalar_types::{ValueKind, ValueTypeRef, key_character_bytes_observed};
 use novarocks_value_arrays::{ValueError, ValueViolation};
 use std::{alloc::Layout, cmp::Ordering, ops::Range};
 

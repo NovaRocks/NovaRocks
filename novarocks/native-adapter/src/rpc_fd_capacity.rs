@@ -27,8 +27,8 @@
 //! process users. This module neither changes a process limit nor acquires a
 //! descriptor.
 
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
-use novarocks_types::ClusterRole;
+use novarocks_cluster_types::ClusterRole;
+use novarocks_execution_types::result_support::ResultSupportGeometry;
 use std::io;
 
 use crate::rpc_transport_admission::AdmissionDimensions;

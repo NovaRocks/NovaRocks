@@ -21,8 +21,10 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 
 use super::{Chunk, ChunkSchema, ChunkSlotSchema};
-use novarocks_types::SlotId;
-use novarocks_types::logical::{LogicalType, field_with_logical_type, logical_type_of_field};
+use novarocks_local_program::SlotId;
+use novarocks_scalar_types::arrow_logical_type::{
+    LogicalType, field_with_logical_type, logical_type_of_field,
+};
 
 #[test]
 fn strict_rejects_duplicate_slot_id() {
@@ -74,7 +76,7 @@ fn chunk_schema_recovers_logical_metadata_and_unique_id() {
     assert_eq!(slot.data_type(), &DataType::Binary);
     assert_eq!(
         slot.field_schema().logical_type(),
-        Some(novarocks_type_contract::ValueLogicalType::Hll)
+        Some(novarocks_scalar_types::ValueLogicalType::Hll)
     );
     assert_eq!(logical_type_of_field(slot.field()), Some(LogicalType::Hll));
     assert_eq!(slot.name(), "a");
@@ -83,10 +85,10 @@ fn chunk_schema_recovers_logical_metadata_and_unique_id() {
 
 fn typed_slot(
     field: Field,
-    value: novarocks_type_contract::ValueTypeRef,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    value: novarocks_scalar_types::ValueTypeRef,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 ) -> ChunkSlotSchema {
-    use novarocks_type_contract::{TypedValueBinding, ValueLayout};
+    use novarocks_scalar_types::{TypedValueBinding, ValueLayout};
     let layout = ValueLayout::try_new(field.data_type(), storage.clone()).unwrap();
     let binding = TypedValueBinding::try_new(value, layout).unwrap();
     ChunkSlotSchema::try_new_typed(SlotId::new(91), Arc::new(field), binding, None, storage)
@@ -95,7 +97,7 @@ fn typed_slot(
 
 #[test]
 fn typed_chunk_zero_channels_retains_positive_row_count() {
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     let schema =
         Arc::new(ChunkSchema::try_new_typed(Vec::new(), ValueTypeStorageLifetime::pure()).unwrap());
     let chunk = Chunk::try_new_typed_with_columns_observed::<
@@ -123,7 +125,7 @@ fn typed_chunk_zero_channels_retains_positive_row_count() {
 fn typed_chunk_normalizes_actual_arrays_and_shares_semantics_and_payload() {
     use arrow::array::{Array, ArrayRef, ListArray};
     use arrow::buffer::OffsetBuffer;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueKind, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
     };
     let storage = ValueTypeStorageLifetime::pure();
@@ -202,7 +204,7 @@ fn typed_chunk_refusal_and_required_null_do_not_widen_or_mutate_source() {
     use super::ArrayNormalizationStep;
     use arrow::array::{ArrayRef, Int32Array, ListArray};
     use arrow::buffer::OffsetBuffer;
-    use novarocks_type_contract::{ValueKind, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueTypeRef, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let item =
         ValueTypeRef::try_new(ValueKind::Scalar(DataType::Int32), true, storage.clone()).unwrap();
@@ -264,7 +266,7 @@ fn typed_chunk_refusal_and_required_null_do_not_widen_or_mutate_source() {
 
 #[test]
 fn typed_chunk_schema_drop_leaves_binding_child_and_projection_lifetimes_live() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueKind, ValueTypeRef, ValueTypeStorageHold, ValueTypeStorageLifetime,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -307,7 +309,7 @@ fn typed_chunk_schema_drop_leaves_binding_child_and_projection_lifetimes_live() 
 fn typed_slice_releases_intermediate_wrapper_hold_and_keeps_shared_creation_hold() {
     use arrow::array::{ArrayRef, ListArray, StringArray};
     use arrow::buffer::OffsetBuffer;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueKind, ValueTypeRef, ValueTypeStorageHold, ValueTypeStorageLifetime,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -378,7 +380,7 @@ fn typed_slice_releases_intermediate_wrapper_hold_and_keeps_shared_creation_hold
 fn typed_required_dictionary_uses_referenced_values_nulls_and_slice_coordinates() {
     use arrow::array::{Array, ArrayRef, DictionaryArray, Int32Array, StringArray};
     use arrow::datatypes::Int32Type;
-    use novarocks_type_contract::{ValueKind, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueTypeRef, ValueTypeStorageLifetime};
     let values: ArrayRef = Arc::new(StringArray::from(vec![None, Some("good")]));
     let encoded = |keys: Vec<i32>| -> ArrayRef {
         Arc::new(
@@ -433,7 +435,7 @@ fn typed_nested_required_dictionary_respects_struct_parent_null_mask() {
     use arrow::array::{Array, ArrayRef, DictionaryArray, Int32Array, StringArray, StructArray};
     use arrow::buffer::NullBuffer;
     use arrow::datatypes::Int32Type;
-    use novarocks_type_contract::{ValueField, ValueKind, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueField, ValueKind, ValueTypeRef, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let values: ArrayRef = Arc::new(StringArray::from(vec![None, Some("good")]));
     let dictionary: ArrayRef = Arc::new(
@@ -509,7 +511,7 @@ fn typed_required_dictionary_observes_bounded_rows_and_stops_on_refusal() {
     use super::ArrayNormalizationStep;
     use arrow::array::{ArrayRef, DictionaryArray, Int32Array, StringArray};
     use arrow::datatypes::Int32Type;
-    use novarocks_type_contract::{ValueKind, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueTypeRef, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let values: ArrayRef = Arc::new(StringArray::from(vec![None, Some("good")]));
     let array: ArrayRef = Arc::new(

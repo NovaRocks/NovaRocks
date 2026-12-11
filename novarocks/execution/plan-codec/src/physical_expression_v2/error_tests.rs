@@ -16,9 +16,9 @@
 // under the License.
 
 use super::*;
-use novarocks_constant_contract::ConstantError;
+use novarocks_constant_types::ConstantError;
 use novarocks_physical_plan::{ConstantPoolId, ConstantReferenceError};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::sync::Mutex;
 
 struct Control(Mutex<Vec<u32>>);
@@ -78,10 +78,10 @@ fn receiving_ordinary_dependency_errors_keep_the_completed_tail_and_typed_detail
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
     work.step().unwrap();
     let error = ConstantReferenceError::Table(
-        novarocks_constant_contract::ConstantTableError::MissingPool(ConstantPoolId::new(u32::MAX)),
+        novarocks_constant_types::ConstantTableError::MissingPool(ConstantPoolId::new(u32::MAX)),
     );
     assert!(matches!(namespace::finish::<()>(work, Err(error.into())),
-        Err(ExpressionCodecError::Constant(ConstantReferenceError::Table(novarocks_constant_contract::ConstantTableError::MissingPool(id))))
+        Err(ExpressionCodecError::Constant(ConstantReferenceError::Table(novarocks_constant_types::ConstantTableError::MissingPool(id))))
         if id.get() == u32::MAX));
     assert_eq!(*control.0.lock().unwrap(), [0, 1]);
 }

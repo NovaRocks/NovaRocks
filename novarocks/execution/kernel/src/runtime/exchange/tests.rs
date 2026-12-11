@@ -18,7 +18,7 @@
 // These fixtures explicitly declare ordinary physical values. Arrow
 // annotations are source facts and do not author any nominal domain.
 pub(super) fn plain_declaration(schema: &ChunkSchema) -> ChunkSchemaRef {
-    use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
     let slots = schema
         .slots()
         .iter()
@@ -59,7 +59,8 @@ use super::{
     encode_exchange_payload_envelope, register_expected_chunk_schema,
 };
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
-use novarocks_types::{SlotId, UniqueId};
+use novarocks_cluster_types::UniqueId;
+use novarocks_local_program::SlotId;
 use std::io::Write as _;
 
 use crate::runtime::runtime_state::RuntimeErrorState;
@@ -68,12 +69,12 @@ use crate::runtime::task::io::exchange_unit::{
 };
 use crate::runtime::task_control::test_support::Owner;
 use bytes::Bytes;
-use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence;
-use novarocks_execution_contract::{
+use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitSequence;
+use novarocks_execution_types::{
     ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskConclusionPort, TaskFailurePhase,
     TaskIdentity,
 };
-use novarocks_types::{StageId, TaskId};
+use novarocks_execution_types::{StageId, TaskId};
 
 /// Explicit fixture declarations author these values; production never learns
 /// semantics from a first payload or Arrow annotations.
@@ -398,7 +399,7 @@ fn online_window_returns_original_cancellation_and_can_retry_the_unchanged_sourc
     let recipe = super::online_unit::prepare_recipe(&schema, &[], factory.as_ref()).unwrap();
     let control = StopAfter {
         steps: AtomicUsize::new(0),
-        cause: KernelFailure::from_domain(novarocks_type_contract::CompileControlError::Cancelled),
+        cause: KernelFailure::from_domain(novarocks_scalar_types::CompileControlError::Cancelled),
     };
     let error =
         super::online_unit::encode(&recipe, &chunk, factory.as_ref(), &control).unwrap_err();
@@ -423,7 +424,7 @@ fn first_unit_message(wire: &[u8], columns: usize) -> arrow::ipc::MessageHeader 
 }
 
 fn window_fixture(slot_type: DataType, input: ArrayRef) -> (ChunkSchemaRef, Chunk) {
-    use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
     let pure = ValueTypeStorageLifetime::pure();
     let value = FunctionValueType::new(slot_type.clone(), true);
     let schema_for = |carrier| {
@@ -453,7 +454,7 @@ fn window_fixture(slot_type: DataType, input: ArrayRef) -> (ChunkSchemaRef, Chun
 fn compiled_recipe_ignores_root_aliases_but_preserves_logical_nullability() {
     use crate::exec::pipeline::operator::ConstructionFailure;
     use novarocks_local_program::StaticLayout;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
         ValueTypeStorageLifetime,
     };
@@ -552,7 +553,7 @@ fn compiled_recipe_ignores_root_aliases_but_preserves_logical_nullability() {
 }
 
 fn required_wire_schema(nullable: bool) -> ChunkSchemaRef {
-    use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
     let ty = FunctionValueType::new(DataType::Int32, nullable);
     let slot = ChunkSlotSchema::try_new_typed(
         SlotId::new(41),
@@ -787,7 +788,7 @@ impl UnitFixture {
             32 * 1024 * 1024,
             std::time::Duration::from_secs(30),
             std::num::NonZeroUsize::new(
-                novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
             )
             .expect("unit bound"),
         )
@@ -824,7 +825,7 @@ impl UnitFixture {
                 Arc::new(RuntimeErrorState::for_task(Arc::new(
                     task.view(TaskFailurePhase::Execution),
                 ))),
-                novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
+                novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
                     as u64,
                 None,
             )
@@ -1202,7 +1203,8 @@ fn bounded_writer_rejects_over_cap_without_mutating_buffer() {
 #[test]
 fn root_ipc_source_annotations_cannot_change_frozen_nested_domains() {
     use arrow::array::new_null_array;
-    use novarocks_types::logical::{LogicalType, NR_LOGICAL_TYPE_KEY};
+    use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
+    use novarocks_scalar_types::arrow_logical_type::LogicalType;
     fn marked(field: Field, marker: Option<&str>) -> Field {
         match marker {
             Some(value) => {
@@ -1252,7 +1254,7 @@ fn root_ipc_source_annotations_cannot_change_frozen_nested_domains() {
                 Some(LogicalType::Bitmap.metadata_value())
             },
         );
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TypedValueBinding, ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
             ValueTypeStorageLifetime,
         };
@@ -1805,7 +1807,7 @@ fn decode_root_result_chunks_uses_expected_schema_positionally() {
 #[test]
 fn exchange_publication_retains_descriptor_metadata_ownership() {
     use crate::exec::chunk::{RootArrayStorageLimits, borrowed_root_chunk_storage};
-    use novarocks_types::arrow_metadata_owner::{
+    use novarocks_local_program::arrow_metadata_owner::{
         ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnerLimits,
     };
     let owner = ArrowMetadataOwner::try_new(
@@ -2338,7 +2340,7 @@ fn rpc_senders_keep_independent_wire_metadata_by_exact_identity() {
 #[test]
 fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
     use super::ExchangeColumnBinding;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
 
@@ -2835,7 +2837,7 @@ impl crate::exec::pipeline::operator::InputConstructionFactory for PausedDecoder
     fn retain_decoded_source(
         &self,
         array: ArrayRef,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
         work: &dyn crate::exec::pipeline::operator::InputConstructionOwner,
     ) -> Result<ArrayRef, crate::exec::pipeline::operator::ConstructionFailure> {
         self.inner.retain_decoded_source(array, storage, work)
@@ -3018,7 +3020,7 @@ fn later_uncredited_unit_keeps_the_custodied_batch_prefix_and_original_failure()
 fn receiver_memory_failure_stops_ingress_and_retains_its_task_origin() {
     use crate::runtime::task::ExecutionFailure;
     use crate::runtime::task::io::exchange_unit::EXCHANGE_ROUTE_FAILURE_STOP;
-    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_execution_types::failure::FailureProjection;
     use novarocks_memory::{
         AttemptMemoryLimit, ExceededMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
     };
@@ -3064,9 +3066,9 @@ fn receiver_memory_refusal_stops_the_route_before_task_publication() {
     use crate::runtime::query_memory::QueryMemoryBinding;
     use crate::runtime::task::io::exchange_unit::EXCHANGE_ROUTE_FAILURE_STOP;
     use crate::runtime::task_control::test_support::DeferredOwner;
-    use novarocks_execution_contract::ExchangeInputOrder;
-    use novarocks_execution_contract::failure::FailureProjection;
-    use novarocks_execution_contract::local_memory::LocalMemoryLimitFacts;
+    use novarocks_execution_types::ExchangeInputOrder;
+    use novarocks_execution_types::failure::FailureProjection;
+    use novarocks_execution_types::local_memory::LocalMemoryLimitFacts;
     use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 
     let chunk = exchange_test_chunk("k2");

@@ -36,7 +36,7 @@ use novarocks_control_runtime_core::{
     identity::{ActorId, Generation, InputId, ScopedWorkRef},
     mailbox::InputClass,
 };
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use novarocks_worker_decisions::{
     control::ControlEffect,
     creation::PayloadId,
@@ -268,7 +268,7 @@ impl ParticipationInternal {
     /// completed-disposal fact is consumed. Its identity may then be retried.
     pub(super) fn try_submit_rejected_creation(
         &mut self,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
         payload: PayloadId,
     ) -> Result<Option<InputId>, ActorTurnError> {
         self.try_submit_continuation(ParticipationInput::RejectedCreationRetired { task, payload })
@@ -277,7 +277,7 @@ impl ParticipationInternal {
     /// carried only after its actual disposal and all independent tails exit.
     pub(super) fn try_submit_task_custody_retired(
         &mut self,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
         payload: PayloadId,
         close_epoch: Generation,
     ) -> Result<Option<InputId>, ActorTurnError> {
@@ -292,7 +292,7 @@ impl ParticipationInternal {
     pub(super) fn try_submit_task_read_resume(
         &mut self,
         request: InputId,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) -> Result<Option<InputId>, ActorTurnError> {
         self.try_submit_continuation(ParticipationInput::ResumeTaskRead { request, task })
     }

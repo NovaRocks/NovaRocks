@@ -11,6 +11,7 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-cluster-types.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-expression.workspace = true
 novarocks-connector-contract.workspace = true
@@ -34,14 +35,13 @@ xxhash-rust.workspace = true
 rand.workspace = true
 allocator-api2.workspace = true
 novarocks-arrow-ipc-frame.workspace = true
-novarocks-types.workspace = true
-novarocks-execution-contract.workspace = true
+novarocks-execution-types.workspace = true
 novarocks-functions.workspace = true
 novarocks-local-program.workspace = true
 novarocks-memory.workspace = true
 novarocks-memory-failure.workspace = true
 novarocks-spi.workspace = true
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 novarocks-value-arrays.workspace = true
 once_cell.workspace = true
 sha2.workspace = true
@@ -51,6 +51,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+novarocks-catalog-types.workspace = true
 novarocks-iceberg = { workspace = true, features = ["reader-test-fixture"] }
 novarocks-test-compile-to-execute.workspace = true
 novarocks-sql-testkit.workspace = true

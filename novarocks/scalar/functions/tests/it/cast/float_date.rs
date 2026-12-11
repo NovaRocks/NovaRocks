@@ -25,13 +25,13 @@ use novarocks_functions::*;
 use novarocks_functions::{
     ConstantPolicy, ConstantPool, KernelDiagnostic, SelectedValues, Selection,
 };
-use novarocks_type_contract::CompileControlError;
-use novarocks_type_contract::CompilePhase;
-use novarocks_type_contract::DecimalOverflowPolicy;
-use novarocks_type_contract::ExpressionEffectContext;
-use novarocks_type_contract::FunctionValueType;
-use novarocks_type_contract::PureCompileControl;
-use novarocks_type_contract::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
+use novarocks_scalar_types::CompileControlError;
+use novarocks_scalar_types::CompilePhase;
+use novarocks_scalar_types::DecimalOverflowPolicy;
+use novarocks_scalar_types::ExpressionEffectContext;
+use novarocks_scalar_types::FunctionValueType;
+use novarocks_scalar_types::PureCompileControl;
+use novarocks_scalar_types::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,

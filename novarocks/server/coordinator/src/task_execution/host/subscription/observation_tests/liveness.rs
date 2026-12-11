@@ -29,7 +29,7 @@ use novarocks_attempt::{
 use novarocks_control_runtime::history::HistoryCapture;
 use novarocks_control_runtime_core::history::HistoryFact;
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::{TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion};
+use novarocks_execution_types::{TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion};
 
 pub(super) type Capture = Arc<Mutex<Option<(InputEnvelope, AttemptInput)>>>;
 

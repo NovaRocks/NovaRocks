@@ -35,14 +35,14 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_constant_contract::{ConstantPools, ConstantValue};
+use novarocks_constant_types::{ConstantPools, ConstantValue};
 use novarocks_expression_types::{ExprKind, ExprPort, RootOrdinal, RootScope, ValueId};
 use novarocks_functions::{
     KernelDiagnostic, KernelEvaluationControl, KernelFailure, ScalarInvocationActivation,
     ScalarInvocationScope, SelectedValues, Selection,
     opaque_memory::{OpaqueReservation, OpaqueRetainedCharge},
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, EvaluationDemand, FunctionValueType, OperatorFunction, SemanticParameters,
     ValueTypeStorageHold, ValueTypeStorageLifetime,
 };
@@ -427,7 +427,7 @@ fn fixed_binary_case_roots_preserve_values_and_input_lifetime() {
 
 #[test]
 fn compiled_canonical_empty_result_keeps_its_own_creator_independent_of_equal_source() {
-    use novarocks_type_contract::ValueLayout;
+    use novarocks_scalar_types::ValueLayout;
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Creator(Arc<AtomicUsize>);
     impl ValueTypeStorageHold for Creator {}

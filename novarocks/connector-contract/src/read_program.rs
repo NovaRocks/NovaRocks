@@ -21,7 +21,7 @@ use crate::{
     ConnectorReadRelationRecipe, ConnectorReadRelationRecipeDraft, FrozenConnectorScan,
     MAX_STATIC_SCAN_RETAINED_BYTES, PureProviderCompileError, StaticConnectorScanError,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
 };
 use std::{error::Error, fmt};
@@ -388,7 +388,7 @@ mod tests {
         ));
         assert_eq!(
             budget.0.lock().unwrap().iter().sum::<u32>(),
-            novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK
+            novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK
         );
     }
     #[test]

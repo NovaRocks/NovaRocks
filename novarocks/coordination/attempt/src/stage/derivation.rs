@@ -19,7 +19,7 @@
 //! transport position or I/O capability is owned by these pure cursors.
 use super::EdgeOpenTracker;
 use crate::{capacity::StepContext, error::TaskExecutionError};
-use novarocks_execution_contract::{ExchangeEdgeId, TaskIdentity};
+use novarocks_execution_types::{ExchangeEdgeId, TaskIdentity};
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -204,9 +204,10 @@ mod tests {
         graph::TaskGraph,
         start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef},
     };
-    use novarocks_execution_contract::descriptor::FragmentNodeId;
-    use novarocks_execution_contract::{ExchangeDeliveryRequirement, ParticipationRef};
-    use novarocks_types::{StageId, TaskId, UniqueId, WorkerProcessId};
+    use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+    use novarocks_execution_types::descriptor::FragmentNodeId;
+    use novarocks_execution_types::{ExchangeDeliveryRequirement, ParticipationRef};
+    use novarocks_execution_types::{StageId, TaskId};
     use std::num::NonZeroU64;
     struct Turn(usize);
     impl StepContext for Turn {

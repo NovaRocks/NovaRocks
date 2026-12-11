@@ -47,7 +47,7 @@ use novarocks_physical_plan::{
     PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, ValueId,
     ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     PureCompileControl, SemanticParameters,
 };
@@ -223,7 +223,7 @@ pub(crate) fn freeze_materialized_writer_calls(
     fragment: &novarocks_physical_plan::Fragment,
     catalog: &novarocks_functions::PureEngineFunctionCatalog,
     parameters: &SemanticParameters,
-    decimal_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     control: &dyn PureCompileControl,
 ) -> novarocks_physical_plan::FrozenFragmentCalls {
     use novarocks_functions::{
@@ -235,7 +235,7 @@ pub(crate) fn freeze_materialized_writer_calls(
     use novarocks_physical_plan::{
         FrozenPhysicalCall, NodeKind, PhysicalCallSite, StaticFunctionArgument,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CallProofScope, ExpressionEffects, RelationCallId, RelationEffectContext,
     };
     let mut frozen = Vec::new();

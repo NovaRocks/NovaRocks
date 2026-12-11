@@ -17,13 +17,13 @@
 
 use std::collections::BTreeMap;
 
+use novarocks_catalog_types::naming::{
+    DEFAULT_CATALOG, TableIdentity, normalize_identifier, resolve_catalog_namespace_name,
+};
 use novarocks_spi::connector::{
     ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
 };
 use novarocks_sql_parser::ast::{Ident, ObjectName};
-use novarocks_types::naming::{
-    DEFAULT_CATALOG, TableIdentity, normalize_identifier, resolve_catalog_namespace_name,
-};
 
 use crate::planning::catalog::MetadataTableKind;
 
@@ -142,7 +142,7 @@ fn quoted_catalog<'a>(
     catalog: Option<&str>,
     database: &str,
 ) -> Option<(
-    novarocks_types::naming::CatalogNamespaceIdentity,
+    novarocks_catalog_types::naming::CatalogNamespaceIdentity,
     ConnectorInstanceId,
     &'a Ident,
 )> {

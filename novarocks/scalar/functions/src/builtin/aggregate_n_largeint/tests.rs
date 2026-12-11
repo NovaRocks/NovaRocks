@@ -22,7 +22,7 @@ use super::*;
 use crate::builtin::aggregate_n_largeint_resources::tests::{Host, causes, clean, control};
 use crate::builtin::catalogue::builtin_engine_function_catalog;
 use arrow_array::{Int64Array, ListArray};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallEffects, CallProofScope, CompileControlError, DecimalOverflowPolicy, ExpressionUseId,
     FunctionEffectDeclaration, SemanticParameters,
 };
@@ -151,8 +151,8 @@ fn source_with(
         Some(ExpressionUseId::new(44)),
     ];
     let parameters = SemanticParameters::default();
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(42),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(42),
     );
     let input = CallEffectInput {
         function_id: &fixture.id,

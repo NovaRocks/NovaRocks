@@ -19,7 +19,7 @@ use super::*;
 use crate::column_id::ColumnId;
 use crate::compiler::SqlCompileError;
 use arrow::datatypes::{DataType, Field, Fields, TimeUnit};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
 };
 use std::sync::{Arc, Mutex};

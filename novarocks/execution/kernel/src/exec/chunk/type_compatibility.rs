@@ -162,7 +162,7 @@ fn check_exact_inner(
         }
         (Utf8 | LargeUtf8 | Utf8View, Dictionary(key, value))
             if key.as_ref() == &Int32
-                && novarocks_type_contract::dictionary_value_layout(expected).as_ref()
+                && novarocks_scalar_types::dictionary_value_layout(expected).as_ref()
                     == Some(value.as_ref()) =>
         {
             Ok(())

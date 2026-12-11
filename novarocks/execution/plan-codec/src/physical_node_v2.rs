@@ -34,7 +34,7 @@ use crate::{
 use novarocks_connector_contract::ConnectorIdentityError;
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::{alloc::Layout, fmt, mem::size_of};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,7 +136,7 @@ impl From<ConnectorPayloadCodecError> for NodeCodecError {
 }
 impl From<p::ConstantReferenceError> for NodeCodecError {
     fn from(error: p::ConstantReferenceError) -> Self {
-        use novarocks_constant_contract::ConstantError;
+        use novarocks_constant_types::ConstantError;
         match error {
             p::ConstantReferenceError::Control(cause)
             | p::ConstantReferenceError::Constant(ConstantError::Control(cause)) => {
@@ -706,8 +706,8 @@ mod error_tests;
 #[cfg(test)]
 mod owner_tests;
 
-impl From<novarocks_constant_contract::ConstantTableError> for NodeCodecError {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+impl From<novarocks_constant_types::ConstantTableError> for NodeCodecError {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(p::ConstantReferenceError::from(error))
     }
 }

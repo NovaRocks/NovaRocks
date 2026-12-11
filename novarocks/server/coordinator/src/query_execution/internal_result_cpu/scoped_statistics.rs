@@ -441,7 +441,7 @@ impl InternalResultCpu {
     }
     pub(crate) fn statistics_port_metadata_bytes_for_composition() -> Result<NonZeroU64, WorkError>
     {
-        use novarocks_type_contract::owned_resources::layout::arc_layout;
+        use novarocks_scalar_types::owned_resources::layout::arc_layout;
         let bytes = arc_layout(std::alloc::Layout::new::<ScopedProviderCreatorCpu>())
             .map_err(|_| WorkError::ArithmeticOverflow)?
             .size()

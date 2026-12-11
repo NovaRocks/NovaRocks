@@ -19,9 +19,9 @@
 
 use std::num::NonZeroUsize;
 
-use novarocks_execution_contract::{CatalogManifest, CatalogManifestPage, CatalogManifestRoot};
+use novarocks_cluster_types::WorkerProcessId as DomainWorkerProcessId;
+use novarocks_execution_types::{CatalogManifest, CatalogManifestPage, CatalogManifestRoot};
 use novarocks_proto::novarocks as wire;
-use novarocks_types::WorkerProcessId as DomainWorkerProcessId;
 use prost::Message;
 
 use crate::membership::{WorkerProcessId, decode_catalog_manifest_root, required_process_id};

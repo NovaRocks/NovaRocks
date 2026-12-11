@@ -184,7 +184,7 @@ impl<T: arrow::datatypes::ArrowNativeType> LocalResultBuffer<T> {
             None
         } else {
             let layout =
-                novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
+                novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
                     ArrowBacking<T>,
                 >())
                 .map_err(|_| local_work_error(WorkError::ArithmeticOverflow))?;

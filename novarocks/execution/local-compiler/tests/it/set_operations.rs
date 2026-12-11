@@ -17,7 +17,7 @@
 
 use super::fragment_fixture::{compile, empty_values, numeric_catalogue, output_value, package};
 use arrow_schema::DataType;
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression::testkit::HarnessControl;
 use novarocks_local_compiler::FragmentCompileError;
 use novarocks_local_program::{ProgramNodeKind, SetOpKind};

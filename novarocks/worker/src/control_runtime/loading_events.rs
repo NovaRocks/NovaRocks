@@ -33,7 +33,7 @@ use novarocks_control_runtime_core::{
     completion::Consumption,
     identity::{ConsumerId, ScopeId, WorkId},
 };
-use novarocks_execution_contract::{OperationOutcome, TaskIdentity};
+use novarocks_execution_types::{OperationOutcome, TaskIdentity};
 use novarocks_worker_decisions::{
     creation::AdmissionRefusal,
     participation::{ParticipationInput, PhysicalFact},
@@ -762,16 +762,16 @@ mod tests {
         task_publication::commit_task_projection,
     };
     use crate::task_proposal_ingress::RetiredCut;
+    use novarocks_cluster_types::UniqueId;
     use novarocks_control_runtime::actor_turn::{ActorTurnError, InputPhase};
     use novarocks_control_runtime_core::{
         identity::{ActorId, InputId, Tick},
         mailbox::InputClass,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AbortCause, CreateTask, CreationContent, ExchangeTopology, FrozenBytes, TaskCreationInput,
         TaskDescriptor,
     };
-    use novarocks_types::UniqueId;
     use novarocks_worker_decisions::participation::ParticipationCommand;
     use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
     use std::{any::Any, num::NonZeroUsize, sync::atomic::AtomicUsize};
@@ -1036,7 +1036,7 @@ mod tests {
                 task: host.port().identity(),
                 generation: epoch,
                 intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
-                    novarocks_execution_contract::AbortCause::LeaseExpired,
+                    novarocks_execution_types::AbortCause::LeaseExpired,
                 ),
             },
         );

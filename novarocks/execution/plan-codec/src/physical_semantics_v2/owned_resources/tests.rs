@@ -25,7 +25,7 @@ use novarocks_physical_plan::{
     ProviderReadOccurrenceId, PruningColumnTrace, PruningDomainField, PruningDomainSite,
     PruningDomainWitness, PruningInputEdge, PruningSourceWitness,
 };
-use novarocks_type_contract::{SemanticParameterId, SemanticParameterKey, SemanticParameterRef};
+use novarocks_scalar_types::{SemanticParameterId, SemanticParameterKey, SemanticParameterRef};
 use std::alloc::Layout;
 const SOURCE: usize = 64 * 1024 * 1024;
 fn ceilings() -> NodeProjectionLimits {
@@ -217,13 +217,13 @@ fn pruning_observed_has_independent_wire_and_layout_oracles() {
     assert_eq!(owned, source);
     // Root Vec once; five real nested Vec->Box pairs; target tree and Arc once.
     assert_eq!(read.allocation_requests_upper_bound, 13);
-    let target = novarocks_type_contract::owned_resources::btree::node_layout_typed::<
+    let target = novarocks_scalar_types::owned_resources::btree::node_layout_typed::<
         (NodeId, ProviderReadOccurrenceId, u8),
         (),
     >()
     .unwrap()
     .size();
-    let arc = novarocks_type_contract::owned_resources::layout::arc_layout(
+    let arc = novarocks_scalar_types::owned_resources::layout::arc_layout(
         Layout::array::<PruningDomainWitness>(1).unwrap(),
     )
     .unwrap()

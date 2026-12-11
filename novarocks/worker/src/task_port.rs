@@ -35,7 +35,7 @@ use novarocks_execution::runtime::{
     observable::Observable,
     task::ExecutionFailure,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcceptedConclusion, AcceptedTaskConclusion, ConclusionSourceError, RetainedTaskSource,
     SafeDetail, TaskConclusion, TaskConclusionProposal, TaskFailurePhase, TaskIdentity, TaskStatus,
     failure::FailureFact,
@@ -329,7 +329,7 @@ impl TaskExecutionView {
         }
     }
     fn observe_retired(&self, phase: TaskFailurePhase) {
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         self.health.report_unresolved(
             ExecutionExitOrigin::Task {
                 identity: self.identity,
@@ -350,10 +350,10 @@ impl std::fmt::Display for ProtocolOwnerFailed {
     }
 }
 impl std::error::Error for ProtocolOwnerFailed {}
-impl novarocks_execution_contract::failure::FailureProjection for ProtocolOwnerFailed {
+impl novarocks_execution_types::failure::FailureProjection for ProtocolOwnerFailed {
     fn failure_fact(&self) -> FailureFact {
         FailureFact::new(
-            novarocks_execution_contract::failure::FailureClass::Invariant,
+            novarocks_execution_types::failure::FailureClass::Invariant,
             crate::failure_reason::WorkerFailureReason::ProtocolOwnerFailed.reason(),
         )
     }
@@ -536,7 +536,7 @@ impl TaskRuntimePort {
         let mut status = TaskStatus::try_new_with_installed(
             self.identity,
             version,
-            novarocks_execution_contract::TaskState::Failing,
+            novarocks_execution_types::TaskState::Failing,
             Some(termination.clone()),
             current.status.output(),
             current.status.installed(),
@@ -621,7 +621,7 @@ impl TaskRuntimePort {
         self.is_stopped() || self.execution_retired.load(Ordering::Acquire)
     }
 }
-impl novarocks_execution_contract::TaskConclusionPort<ExecutionFailure> for TaskExecutionView {
+impl novarocks_execution_types::TaskConclusionPort<ExecutionFailure> for TaskExecutionView {
     fn identity(&self) -> TaskIdentity {
         self.identity
     }
@@ -698,11 +698,11 @@ mod tests {
         mailbox::{InputClass, InputEnvelope},
         scope::{WorkAdmission, WorkKind},
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AbortCause, TaskOutputFacts, TaskState, TaskStatusVersion,
         failure::{FailureClass, FailureProjection},
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_worker_decisions::proposal_summary::{ConclusionState, Diagnostics};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -810,7 +810,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(502, 503), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let wakes = Arc::new(AtomicUsize::new(0));
         let pending = source_notice.unwrap_or_else(|| Arc::new(Notice(wakes.clone())));
@@ -1203,7 +1203,7 @@ mod tests {
                         f.port.identity(),
                         NonZeroU64::new(generation).unwrap(),
                         TaskConclusion::Terminated(
-                            novarocks_execution_contract::TerminationDetail::Aborted(
+                            novarocks_execution_types::TerminationDetail::Aborted(
                                 AbortCause::PeerTaskFailed,
                             ),
                         ),
@@ -1570,7 +1570,7 @@ mod tests {
         assert!(!projection.status().installed());
         assert!(!projection.status().is_terminal());
         let failure = projection.accepted().unwrap();
-        let TaskConclusion::Terminated(novarocks_execution_contract::TerminationDetail::Failed(
+        let TaskConclusion::Terminated(novarocks_execution_types::TerminationDetail::Failed(
             detail,
         )) = failure.neutral().conclusion()
         else {
@@ -1587,7 +1587,7 @@ mod tests {
 
         for conclusion in [
             TaskConclusion::Succeeded,
-            TaskConclusion::Terminated(novarocks_execution_contract::TerminationDetail::Aborted(
+            TaskConclusion::Terminated(novarocks_execution_types::TerminationDetail::Aborted(
                 AbortCause::PeerTaskFailed,
             )),
         ] {

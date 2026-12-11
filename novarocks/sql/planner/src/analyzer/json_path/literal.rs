@@ -16,13 +16,13 @@
 
 use std::borrow::Cow;
 
-use novarocks_constant_contract::ConstantValue;
+use novarocks_constant_types::ConstantValue;
 use novarocks_expression::typing::{
     LiteralEmission, LiteralSyntax, NodeShape, NodeTyping, TypingContext, TypingError, type_node,
 };
+use novarocks_scalar_types::CompileCheckpoints;
 use novarocks_sql_parser::json_path::{NumberKind, PathNode, Step, decode_path_string_observed};
 use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::CompileCheckpoints;
 
 use super::{PathAnalysisError, PathDiagnosticKind, diagnostic};
 

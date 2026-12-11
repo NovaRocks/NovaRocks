@@ -26,7 +26,7 @@ use crate::{
 };
 use arrow_array::{ArrayRef, DictionaryArray, StringViewArray, types::Int32Type};
 use arrow_buffer::{NullBuffer, ScalarBuffer};
-use novarocks_type_contract::ValueTypeStorageHold;
+use novarocks_scalar_types::ValueTypeStorageHold;
 use std::sync::{
     Weak,
     atomic::{AtomicUsize, Ordering},

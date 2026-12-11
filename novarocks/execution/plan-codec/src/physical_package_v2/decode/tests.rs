@@ -24,7 +24,7 @@ use crate::physical_package_v2::encode::{PackageEncodeError, encode_fragment_pac
 use crate::physical_package_v2::provider_sources::tests::checked_read;
 use crate::physical_package_v2::test_support::decode_limits;
 use crate::physical_type_v2::PackageTypeMaterializationScope;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use prost::Message;
@@ -58,7 +58,7 @@ fn encode(package: &p::FragmentPackage) -> Result<Vec<u8>, PackageEncodeError> {
 fn json_constants_validate_only_reachable_nominal_cells() {
     use arrow::array::{Array, LargeBinaryArray, StructArray};
     use arrow::datatypes::{DataType, Field};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -135,7 +135,7 @@ fn package_wire_validates_reachable_json_in_nullable_row_array_map() {
     use arrow::buffer::OffsetBuffer;
     use arrow::datatypes::{DataType, Field};
     use novarocks_functions::json_value::JsonValueError;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -490,7 +490,7 @@ fn refused(bytes: &[u8]) -> PackageDecodeError {
 fn higher_order_claim_preserves_exact_body_and_rejects_non_control_null_policies() {
     use novarocks_expression_types::UnitError;
     use novarocks_proto::physical_semantics_v2::NullBehavior;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ArgumentControl, EffectContractError, EvaluationDemand, FunctionNullBehavior,
     };
 
@@ -837,7 +837,7 @@ fn complete_packages_round_trip_logical_depth_and_wide_constant_geometry() {
         buffer::OffsetBuffer,
         datatypes::{DataType, Field},
     };
-    use novarocks_type_contract::{FunctionValueType, MAX_VALUE_TYPE_DEPTH};
+    use novarocks_scalar_types::{FunctionValueType, MAX_VALUE_TYPE_DEPTH};
     use std::sync::Arc;
 
     let leaf: ArrayRef = Arc::new(Int64Array::from(vec![73]));
@@ -875,7 +875,7 @@ fn complete_packages_round_trip_logical_depth_and_wide_constant_geometry() {
             Arc::clone(&field),
             value,
             carrier.to_data(),
-            novarocks_constant_contract::ConstantValidation::INPUT_DERIVED,
+            novarocks_constant_types::ConstantValidation::INPUT_DERIVED,
             CompilePhase::Validate,
             &control,
         )
@@ -1305,7 +1305,7 @@ fn whole_package_type_host_refusal_is_nominal_without_completion_callback() {
 #[test]
 fn json_path_package_preserves_definition_recipe_custody_and_all_guards() {
     use novarocks_function_types::json_path::JsonPathStep;
-    use novarocks_type_contract::GuardKind;
+    use novarocks_scalar_types::GuardKind;
 
     let package = super::super::definition_sources::tests::json_path_package();
     let bytes = encode(&package).unwrap();
@@ -1495,7 +1495,7 @@ fn number_constants_roundtrip_and_reject_damaged_carriers() {
     use arrow::array::{Array, ArrayRef, LargeBinaryArray, ListArray, StructArray};
     use arrow::buffer::OffsetBuffer;
     use arrow::datatypes::{DataType, Field};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, Number, NumberError, ValueField, ValueKind, ValueLayout,
         ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
     };

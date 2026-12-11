@@ -265,7 +265,7 @@ impl RejectedAdmissionPartial {
         &mut self,
         ports: &super::super::task_io::TaskIoPorts,
         registration: &novarocks_control_runtime::actor_turn::ActorRegistration,
-        participation: novarocks_execution_contract::ParticipationRef,
+        participation: novarocks_execution_types::ParticipationRef,
     ) -> Result<bool, ParticipationRequestError> {
         if self.job.is_some() {
             let capacity = ports

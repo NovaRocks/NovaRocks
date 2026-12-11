@@ -324,15 +324,15 @@ fn scalar_invocation_lifecycle_every_actual_callback_cause_has_no_tail() {
 }
 #[test]
 fn scalar_invocation_lifecycle_atomic_effect_forbids_replay_earlier_and_boolean_reorder() {
-    let effects = novarocks_type_contract::ExpressionEffects {
+    let effects = novarocks_scalar_types::ExpressionEffects {
         may_raise_invocation_data: true,
-        ..novarocks_type_contract::ExpressionEffects::PURE_VALUE
+        ..novarocks_scalar_types::ExpressionEffects::PURE_VALUE
     };
     assert!(!effects.permits_boolean_reordering());
     assert!(!effects.permits_same_row_kernel_replay());
     assert!(!effects.permits_earlier_evaluation());
     assert!(
-        novarocks_type_contract::ExpressionEffects::PURE_VALUE
+        novarocks_scalar_types::ExpressionEffects::PURE_VALUE
             .join(effects)
             .may_raise_invocation_data
     );

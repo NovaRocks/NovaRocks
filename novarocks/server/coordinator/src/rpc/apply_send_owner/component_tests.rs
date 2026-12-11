@@ -32,7 +32,7 @@ impl RpcTransportReadyWake for Wake {
 }
 fn original_charge(supervisor: &RpcTransportSupervisor) -> ApplyReservations {
     let waiter = supervisor.register_waiter(Arc::new(Wake)).unwrap();
-    let peer = novarocks_types::WorkerProcessId::new_v7();
+    let peer = novarocks_cluster_types::testkit::worker_process_id();
     let mut queue = supervisor
         .try_reserve_queue(&waiter, peer, RpcTransportLane::Ordinary, 1, 1)
         .unwrap();

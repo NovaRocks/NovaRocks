@@ -77,7 +77,7 @@ impl TrackedStateAllocator {
         &self,
     ) -> Result<
         crate::runtime::mem_tracker::TrackerLimitFailureRequestFacts,
-        novarocks_type_contract::ControlResourceError,
+        novarocks_scalar_types::ControlResourceError,
     > {
         self.tracker
             .as_ref()
@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn pooled_state_refusal_keeps_the_query_consumers_through_kernel() {
-        use novarocks_execution_contract::local_memory::{
+        use novarocks_execution_types::local_memory::{
             LocalMemoryConsumer, LocalMemoryConsumerBytes, LocalMemoryConsumers,
             LocalMemoryLimitFacts,
         };
@@ -486,7 +486,9 @@ mod tests {
         assert_eq!(
             LocalMemoryConsumers::decode(detail.as_str()).unwrap(),
             [LocalMemoryConsumerBytes {
-                consumer: LocalMemoryConsumer::Stage(novarocks_types::StageId::new(3).unwrap()),
+                consumer: LocalMemoryConsumer::Stage(
+                    novarocks_execution_types::StageId::new(3).unwrap()
+                ),
                 bytes: 768
             }],
         );

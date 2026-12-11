@@ -27,11 +27,11 @@ use novarocks_fs::{
     FsAccessResolver, ObjectStoreConfig, SecretValue, TokioFileIoRuntime, TokioFileIoSpawner,
     TokioRefreshExecutor,
 };
+use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use novarocks_spi::connector::{
     ConnectorAddFilesRecursion, ConnectorError, ConnectorErrorKind, ConnectorPayloadByteBudget,
     ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorStopOwner,
 };
-use novarocks_type_contract::owned_resources::layout::arc_layout;
 
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog::listing_admission::ListingAdmission;

@@ -20,19 +20,18 @@
 #[path = "it/task_statistics.rs"]
 mod task_statistics;
 
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, AcquireParticipationAdmissionTicket, AdmissionTicketId, CancelReason, LeaseReceipt,
     LeaseSequence, LeaseValidFor, OperationOutcome, ParticipationConvergenceReceipt,
     ParticipationConvergenceState, ParticipationConvergenceVersion, ParticipationRef,
     ParticipationState, TaskConclusion, TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState,
     TaskStatus, TaskStatusVersion, TerminationDetail,
 };
-use novarocks_types::identity::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_worker_decisions::{
     admission::{
         AdmissionCore, AdmissionTicketConfig, AdmissionTicketObservation, AdmissionTicketRedemption,
@@ -335,7 +334,7 @@ fn assert_domain_reply(
 }
 fn actual_stop_version(
     step: &ParticipationStep,
-) -> novarocks_execution_contract::TaskConvergenceVersion {
+) -> novarocks_execution_types::TaskConvergenceVersion {
     step.effects
         .iter()
         .find_map(|effect| match effect {
@@ -343,7 +342,7 @@ fn actual_stop_version(
                 version,
                 first_actual_stop: true,
                 ..
-            } => novarocks_execution_contract::TaskConvergenceVersion::new(*version).ok(),
+            } => novarocks_execution_types::TaskConvergenceVersion::new(*version).ok(),
             _ => None,
         })
         .expect("the first actual-stop receipt")
@@ -351,7 +350,7 @@ fn actual_stop_version(
 fn final_info_reply(
     step: &ParticipationStep,
     token: InputId,
-) -> std::sync::Arc<novarocks_execution_contract::FinalTaskInfo> {
+) -> std::sync::Arc<novarocks_execution_types::FinalTaskInfo> {
     let reply = step
         .requests
         .iter()
@@ -745,7 +744,7 @@ fn abort_predecessor_is_applied_before_a_late_loader_result() {
             task: task(1),
             generation: Generation::new(2).unwrap(),
             intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
-                novarocks_execution_contract::AbortCause::QueryFailed,
+                novarocks_execution_types::AbortCause::QueryFailed,
             ),
         },
         ParticipationInput::Physical {
@@ -1053,7 +1052,7 @@ fn release_waits_for_each_physical_fact_and_for_actual_host_release() {
         original.body.as_ref(),
         &ParticipationReplyBody::Release {
             participation: participation(),
-            release: novarocks_execution_contract::ReleaseOutcome::NotReady,
+            release: novarocks_execution_types::ReleaseOutcome::NotReady,
             state: ParticipationState::Quiescing,
             termination_cause: None,
         }
@@ -1130,7 +1129,7 @@ fn release_waits_for_each_physical_fact_and_for_actual_host_release() {
         original.body.as_ref(),
         &ParticipationReplyBody::Release {
             participation: participation(),
-            release: novarocks_execution_contract::ReleaseOutcome::Released,
+            release: novarocks_execution_types::ReleaseOutcome::Released,
             state: ParticipationState::TerminalRetained,
             termination_cause: None,
         }
@@ -1213,7 +1212,7 @@ fn release_waits_for_each_physical_fact_and_for_actual_host_release() {
             ParticipationCommand::AwaitTaskReadSeal {
                 task: task(1),
                 command: novarocks_worker_decisions::participation::TaskReadCommand::FinalInfo {
-                    stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                    stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
                 },
             },
             &mut port,
@@ -1462,13 +1461,13 @@ fn terminal_participation_commands() -> Vec<ParticipationCommand> {
         ParticipationCommand::UpdateParticipation {
             payload: PayloadId(99),
             update: novarocks_worker_decisions::domain::ParticipationDomainInput::Filter {
-                version: novarocks_execution_contract::DomainVersion::FIRST,
-                fingerprint: novarocks_execution_contract::ContentFingerprint::from_bytes([2; 16]),
+                version: novarocks_execution_types::DomainVersion::FIRST,
+                fingerprint: novarocks_execution_types::ContentFingerprint::from_bytes([2; 16]),
             },
         },
         ParticipationCommand::GetFinalInfo {
             task: task(1),
-            stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+            stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
         },
         ParticipationCommand::GetDynamicFilters {
             task: task(1),
@@ -2066,7 +2065,7 @@ fn reconnect_recovers_selected_fact_and_later_keys_wait_for_live_delivery() {
 
 #[test]
 fn source_fence_follows_first_status_and_survives_replay() {
-    use novarocks_execution_contract::QuiesceParticipationReceipt;
+    use novarocks_execution_types::QuiesceParticipationReceipt;
     use std::sync::Arc;
 
     let mut source = ObservationSource::new(participation(), 1, 1024);
@@ -2342,7 +2341,7 @@ fn preparation_publication_hold_defers_runtime_exit_without_requiring_the_normal
 }
 #[test]
 fn preparation_failure_phase_is_chosen_at_the_installed_cut_by_the_core() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail, TaskFailure, TaskFailurePhase,
         failure::{FailureClass, FailureFact, FailureReason, domain},
     };
@@ -2423,7 +2422,7 @@ fn resources_converged_cannot_precede_the_actual_runtime_stop_receipt() {
 
 #[test]
 fn a_losing_summary_releases_its_source_without_republishing_the_accepted_generation() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail, TaskFailure,
         failure::{FailureClass, FailureFact, FailureReason, domain},
     };
@@ -2490,7 +2489,7 @@ fn a_losing_summary_releases_its_source_without_republishing_the_accepted_genera
 
 #[test]
 fn source_disposal_is_addressed_to_the_exact_task_when_occurrence_ordinals_match() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail, TaskFailure,
         failure::{FailureClass, FailureFact, FailureReason, domain},
     };
@@ -2592,7 +2591,7 @@ fn expired_create_replay_checks_the_entity_before_claiming_nothing_was_created()
 
 #[test]
 fn pending_task_close_cuts_do_not_keep_an_unhandled_metric_timer_due() {
-    use novarocks_execution_contract::TaskResourceFacts;
+    use novarocks_execution_types::TaskResourceFacts;
     let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
@@ -2666,7 +2665,7 @@ fn pending_task_close_cuts_do_not_keep_an_unhandled_metric_timer_due() {
                 task: task(1),
                 generation: close_generation,
                 intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
-                    novarocks_execution_contract::AbortCause::QueryFailed,
+                    novarocks_execution_types::AbortCause::QueryFailed,
                 ),
             },
             &mut port,
@@ -2686,7 +2685,7 @@ fn pending_task_close_cuts_do_not_keep_an_unhandled_metric_timer_due() {
 }
 #[test]
 fn final_info_requires_the_actual_stop_and_freezes_original_operator_facts() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         OperatorStatistics, SafeDetail, TaskResourceFacts, TaskWriterFacts,
     };
     let mut core = core(2);
@@ -2744,7 +2743,7 @@ fn final_info_requires_the_actual_stop_and_freezes_original_operator_facts() {
             operation(3),
             ParticipationCommand::GetFinalInfo {
                 task: task(1),
-                stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
             },
         ),
     );
@@ -2757,7 +2756,7 @@ fn final_info_requires_the_actual_stop_and_freezes_original_operator_facts() {
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
-            counters: novarocks_execution_contract::TaskExecutionCounters::no_work(),
+            counters: novarocks_execution_types::TaskExecutionCounters::no_work(),
             operators: Some(
                 novarocks_worker_decisions::participation::TerminalStatistics {
                     statistics: statistics.clone(),
@@ -2781,7 +2780,7 @@ fn final_info_requires_the_actual_stop_and_freezes_original_operator_facts() {
     let info = final_info_reply(&final_step, port.request_token(operation(4)));
     assert_eq!(
         info.key(),
-        novarocks_execution_contract::FinalTaskInfoKey::new(task(1), stop_version)
+        novarocks_execution_types::FinalTaskInfoKey::new(task(1), stop_version)
     );
     assert_eq!(info.operator_statistics(), statistics);
     assert!(info.operator_statistics_truncated());
@@ -2806,7 +2805,7 @@ fn control_with_pending_limit(
     .unwrap()
 }
 fn semantics() -> novarocks_worker_decisions::control::EstablishSemanticFacts {
-    use novarocks_execution_contract::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
+    use novarocks_execution_types::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
     novarocks_worker_decisions::control::EstablishSemanticFacts {
         requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
@@ -3045,23 +3044,23 @@ fn root_routes_existing_establish_fields_without_interpreting_entity_equality() 
             0 => *ticket = AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
             1 => {
                 semantics.catalog =
-                    novarocks_execution_contract::ContentFingerprint::from_bytes([9; 16])
+                    novarocks_execution_types::ContentFingerprint::from_bytes([9; 16])
             }
             2 => {
                 semantics.shared_filter =
-                    novarocks_execution_contract::ContentFingerprint::from_bytes([9; 16])
+                    novarocks_execution_types::ContentFingerprint::from_bytes([9; 16])
             }
             3 => {
                 semantics.query_options =
-                    novarocks_execution_contract::ContentFingerprint::from_bytes([9; 16])
+                    novarocks_execution_types::ContentFingerprint::from_bytes([9; 16])
             }
             4 => {
                 semantics.credential_domain_id =
-                    novarocks_execution_contract::CredentialDomainId::new(2)
+                    novarocks_execution_types::CredentialDomainId::new(2)
             }
             5 => {
                 semantics.credential_epoch =
-                    novarocks_execution_contract::CredentialEpoch::new(2).unwrap()
+                    novarocks_execution_types::CredentialEpoch::new(2).unwrap()
             }
             6 => {
                 semantics.initial_lease_valid_for =
@@ -3645,7 +3644,7 @@ fn closed_establishment_decision(
 
 #[test]
 fn materialize_preserves_the_complete_original_establishment_for_the_participation_core() {
-    use novarocks_execution_contract::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
+    use novarocks_execution_types::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
     let mut control = control();
     let mut port = Port::default();
@@ -3727,7 +3726,7 @@ fn materialize_preserves_the_complete_original_establishment_for_the_participati
 
 #[test]
 fn matching_participation_and_generation_do_not_replace_the_original_establish_header() {
-    use novarocks_execution_contract::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
+    use novarocks_execution_types::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
     let original = ParticipationEstablishment {
         operation: operation(2),
         ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),
@@ -4308,7 +4307,7 @@ fn coordinator_fence_blocks_late_materialization_and_new_entity_routing() {
 }
 #[test]
 fn covered_reconnect_replays_only_keys_changed_after_the_applied_prefix() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         ParticipationConvergenceReceipt, ParticipationConvergenceState,
         ParticipationConvergenceVersion, TaskConvergenceReceipt, TaskConvergenceVersion,
     };
@@ -4316,7 +4315,7 @@ fn covered_reconnect_replays_only_keys_changed_after_the_applied_prefix() {
     let convergence = TaskConvergenceReceipt::actual_stopped(
         task(1),
         TaskConvergenceVersion::FIRST,
-        novarocks_execution_contract::TaskExecutionCounters::default(),
+        novarocks_execution_types::TaskExecutionCounters::default(),
     );
     let participation_convergence = ParticipationConvergenceReceipt::new(
         participation(),
@@ -4404,7 +4403,7 @@ fn retiring_subscriber_keeps_its_bounded_storage_slot_until_incremental_cleanup_
 
 #[test]
 fn task_close_cuts_do_not_overtake_old_summaries_or_serialize_other_tasks() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail, TaskFailure,
         failure::{FailureClass, FailureEvidence, FailureFact, FailureReason, domain},
     };
@@ -4462,7 +4461,7 @@ fn task_close_cuts_do_not_overtake_old_summaries_or_serialize_other_tasks() {
             task: task(1),
             generation: Generation::new(2).unwrap(),
             intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
-                novarocks_execution_contract::AbortCause::QueryFailed
+                novarocks_execution_types::AbortCause::QueryFailed
             ),
         }));
         assert_eq!(
@@ -4476,7 +4475,7 @@ fn task_close_cuts_do_not_overtake_old_summaries_or_serialize_other_tasks() {
             task: task(2),
             generation: Generation::new(2).unwrap(),
             intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
-                novarocks_execution_contract::AbortCause::QueryFailed
+                novarocks_execution_types::AbortCause::QueryFailed
             ),
         }));
         let another_abort = core
@@ -4499,7 +4498,7 @@ fn task_close_cuts_do_not_overtake_old_summaries_or_serialize_other_tasks() {
                     task: task(2),
                     generation: Generation::new(2).unwrap(),
                     intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
-                        novarocks_execution_contract::AbortCause::QueryFailed,
+                        novarocks_execution_types::AbortCause::QueryFailed,
                     ),
                 },
                 &mut port,
@@ -4544,7 +4543,7 @@ fn task_close_cuts_do_not_overtake_old_summaries_or_serialize_other_tasks() {
                     task: task(1),
                     generation: Generation::new(2).unwrap(),
                     intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
-                        novarocks_execution_contract::AbortCause::QueryFailed,
+                        novarocks_execution_types::AbortCause::QueryFailed,
                     ),
                 },
                 &mut port,
@@ -4611,7 +4610,7 @@ fn task_close_cuts_do_not_overtake_old_summaries_or_serialize_other_tasks() {
 }
 #[test]
 fn a_preparation_failure_before_its_ordered_close_is_not_preempted_by_participation_abort() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail, TaskFailure, TaskFailurePhase,
         failure::{FailureClass, FailureFact, FailureReason, domain},
     };
@@ -4667,7 +4666,7 @@ fn a_preparation_failure_before_its_ordered_close_is_not_preempted_by_participat
             task: task(1),
             generation: Generation::new(2).unwrap(),
             intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
-                novarocks_execution_contract::AbortCause::QueryFailed,
+                novarocks_execution_types::AbortCause::QueryFailed,
             ),
         },
         &mut port,
@@ -4679,7 +4678,7 @@ fn a_preparation_failure_before_its_ordered_close_is_not_preempted_by_participat
 }
 #[test]
 fn an_applied_close_waits_for_core_consumption_but_not_the_failure_sources_actual_drop() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail, TaskFailure,
         failure::{FailureClass, FailureFact, FailureReason, domain},
     };
@@ -4734,7 +4733,7 @@ fn an_applied_close_waits_for_core_consumption_but_not_the_failure_sources_actua
                 task: task(1),
                 generation: Generation::new(2).unwrap(),
                 intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
-                    novarocks_execution_contract::AbortCause::QueryFailed,
+                    novarocks_execution_types::AbortCause::QueryFailed,
                 ),
             },
             &mut port,
@@ -4847,7 +4846,7 @@ fn expired_repeated_abort_reply_roles_do_not_leave_ghost_waiters_behind_a_slow_t
                 task: task(1),
                 generation: Generation::new(2).unwrap(),
                 intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
-                    novarocks_execution_contract::AbortCause::QueryFailed,
+                    novarocks_execution_types::AbortCause::QueryFailed,
                 ),
             },
             &mut port,
@@ -5100,7 +5099,7 @@ fn a_creation_wait_position_survives_until_its_last_real_reply_token_exits() {
     assert_eq!(port.calls.len(), 1);
 }
 fn typed_resource_refusal() -> AdmissionRefusal {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         OperationDomainFailure, SafeDetail,
         failure::{
             FailureClass, FailureFact, FailureReason, ResourceDimension, ResourceFacts,
@@ -6013,7 +6012,7 @@ fn completion_step(
     step
 }
 fn completion_failure(source: u64) -> Proposal {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail, TaskFailure,
         failure::{FailureClass, FailureEvidence, FailureFact, FailureReason, domain},
     };
@@ -6058,7 +6057,7 @@ fn completion_intent_waits_for_the_original_action_and_fact_exit_without_waiting
         ParticipationInput::CompletionExited {
             task: task(1),
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     let record = core.task(task(1)).unwrap();
@@ -6082,7 +6081,7 @@ fn completion_intent_waits_for_the_original_action_and_fact_exit_without_waiting
             ParticipationInput::CompletionExited {
                 task: task(1),
                 operators: None,
-                counters: novarocks_execution_contract::TaskExecutionCounters::default()
+                counters: novarocks_execution_types::TaskExecutionCounters::default()
             }
         )
         .effects
@@ -6106,7 +6105,7 @@ fn completion_exit_can_precede_success_intent_and_later_output_facts_close_it() 
         ParticipationInput::CompletionExited {
             task: task(1),
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     assert!(core.task(task(1)).unwrap().conclusion.accepted.is_none());
@@ -6202,7 +6201,7 @@ fn the_last_original_publication_hold_retries_success_without_waiting_for_whole_
         ParticipationInput::CompletionExited {
             task: task(1),
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     completion_step(
@@ -6263,7 +6262,7 @@ fn successful_root_production_waits_for_output_and_drain_reply_follows_the_termi
         ParticipationInput::CompletionExited {
             task: task(1),
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     assert_eq!(core.task(task(1)).unwrap().state, TaskState::Flushing);
@@ -6352,7 +6351,7 @@ fn a_cancellation_between_success_intent_and_exit_keeps_its_conclusion_and_indep
         ParticipationInput::CompletionExited {
             task: task(1),
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     let record = core.task(task(1)).unwrap();
@@ -6378,7 +6377,7 @@ fn a_stopped_root_success_intent_is_completed_as_the_later_cancellation_without_
         ParticipationInput::CompletionExited {
             task: task(1),
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     assert_eq!(core.task(task(1)).unwrap().state, TaskState::Running);
@@ -6463,7 +6462,7 @@ fn a_cancel_seal_wait_replays_only_after_resume_and_keeps_the_original_terminal_
         ParticipationInput::CompletionExited {
             task: task(1),
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     let terminal = core.status(task(1)).unwrap().clone();
@@ -6628,7 +6627,7 @@ fn a_read_seal_wait_keeps_its_original_deadline_and_late_resume_cannot_revive_it
             ParticipationCommand::AwaitTaskReadSeal {
                 task: task(1),
                 command: TaskReadCommand::FinalInfo {
-                    stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                    stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
                 },
             },
             &mut port,
@@ -6672,7 +6671,7 @@ fn a_read_seal_wait_keeps_its_original_deadline_and_late_resume_cannot_revive_it
         ParticipationCommand::AwaitTaskReadSeal {
             task: task(1),
             command: TaskReadCommand::FinalInfo {
-                stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
             },
         },
         &mut port,
@@ -6715,7 +6714,7 @@ fn a_read_seal_wait_keeps_its_original_deadline_and_late_resume_cannot_revive_it
             ParticipationCommand::AwaitTaskReadSeal {
                 task: task(2),
                 command: TaskReadCommand::FinalInfo {
-                    stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                    stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
                 },
             },
             &mut port,
@@ -6809,7 +6808,7 @@ fn a_peer_placeholder_refines_to_the_original_failure_before_completion_exit_and
         ParticipationInput::CompletionExited {
             task: task(1),
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     assert_eq!(core.task(task(1)).unwrap().state, TaskState::Failed);
@@ -6865,7 +6864,7 @@ fn both_predecessor_summaries_are_adjudicated_before_a_pending_completion_can_se
         ParticipationInput::CompletionExited {
             task: task(1),
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     completion_step(
@@ -6940,7 +6939,7 @@ fn finishing_a_prior_termination_clears_the_waiting_intent_and_late_success_neve
         ParticipationInput::CompletionExited {
             task: task(1),
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     assert_eq!(core.task(task(1)).unwrap().state, TaskState::Canceled);
@@ -6961,7 +6960,7 @@ fn completion_intent_rejects_unowned_uninstalled_or_incomplete_positive_output_f
         ParticipationInput::CompletionExited {
             task: task(1),
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     ] {
         assert_eq!(
@@ -7006,7 +7005,7 @@ fn completion_intent_rejects_unowned_uninstalled_or_incomplete_positive_output_f
 #[test]
 fn completion_summary_with_lease_expiry_source_release_and_task_retirement_stays_in_the_fifteen_unit_budget()
  {
-    use novarocks_execution_contract::failure::FailureEvidence;
+    use novarocks_execution_types::failure::FailureEvidence;
     use novarocks_worker_decisions::proposal_summary::ProposalSummary;
     let candidate = |kind, source| match kind {
         0 => None,
@@ -7044,8 +7043,7 @@ fn completion_summary_with_lease_expiry_source_release_and_task_retirement_stays
                         ParticipationInput::CompletionExited {
                             task: task(1),
                             operators: None,
-                            counters: novarocks_execution_contract::TaskExecutionCounters::default(
-                            ),
+                            counters: novarocks_execution_types::TaskExecutionCounters::default(),
                         },
                     );
                     for fact in [
@@ -7137,7 +7135,7 @@ fn task_close_retries_a_stopped_pending_success_as_the_existing_abort() {
         ParticipationInput::CompletionExited {
             task: task(1),
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     completion_step(
@@ -7158,7 +7156,7 @@ fn task_close_retries_a_stopped_pending_success_as_the_existing_abort() {
             task: task(1),
             generation: Generation::new(2).unwrap(),
             intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
-                novarocks_execution_contract::AbortCause::PeerTaskFailed,
+                novarocks_execution_types::AbortCause::PeerTaskFailed,
             ),
         },
     );
@@ -7193,7 +7191,7 @@ fn a_root_drain_applies_its_positive_output_before_finishing_a_buffered_peer_abo
         ParticipationInput::CompletionExited {
             task: task(1),
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     completion_step(
@@ -7306,7 +7304,7 @@ fn one_finish_with_output_event_preserves_its_causal_failure_source_and_positive
 
 #[test]
 fn summary_consumed_contains_the_actual_bounded_diagnostics_author_view() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail, TaskFailurePhase,
         failure::{FailureClass, FailureFact, FailureReason, domain},
     };
@@ -7349,7 +7347,7 @@ fn summary_consumed_contains_the_actual_bounded_diagnostics_author_view() {
 
 #[test]
 fn the_exact_stop_snapshot_survives_later_convergence_and_compaction() {
-    use novarocks_execution_contract::{OperatorStatistics, SafeDetail};
+    use novarocks_execution_types::{OperatorStatistics, SafeDetail};
     let (mut core, mut port) = completion_fixture();
     let statistics = |rows| {
         vec![OperatorStatistics::new(1, SafeDetail::truncating("scan")).with_output_rows(rows)]
@@ -7391,7 +7389,7 @@ fn the_exact_stop_snapshot_survives_later_convergence_and_compaction() {
                     truncated: false,
                 },
             ),
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     let stop_version = actual_stop_version(&stopped);
@@ -7439,7 +7437,7 @@ fn the_exact_stop_snapshot_survives_later_convergence_and_compaction() {
     let advanced = task_record.convergence.snapshot();
     assert!(advanced.retired() && advanced.version() > stop_version.get());
     let wrong_version =
-        novarocks_execution_contract::TaskConvergenceVersion::new(advanced.version()).unwrap();
+        novarocks_execution_types::TaskConvergenceVersion::new(advanced.version()).unwrap();
     let payload = task_record.payload;
     let close_epoch = task_record.applied_close_generation;
     completion_step(
@@ -7929,7 +7927,7 @@ fn a_routed_decision_uses_its_participation_time_instead_of_root_delivery_time()
 }
 
 fn materialization_refusal() -> AdmissionRefusal {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         OperationDomainFailure, SafeDetail,
         failure::{FailureClass, FailureFact, FailureReason, domain},
         operation::DomainFailureOutcome,

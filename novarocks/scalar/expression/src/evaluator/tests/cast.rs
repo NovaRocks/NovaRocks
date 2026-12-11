@@ -28,7 +28,7 @@ use arrow::array::{
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
 use novarocks_functions::Selection;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     DecimalOverflowPolicy, ExpressionEffectContext, ExpressionUseId, FunctionValueType,
 };
 use std::sync::Arc;

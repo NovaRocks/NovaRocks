@@ -50,7 +50,7 @@ use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_connector_contract as c;
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::*;
+use novarocks_scalar_types::*;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex},
@@ -299,7 +299,7 @@ pub(in crate::physical_package_v2) fn checked_read(metadata: bool) -> p::Fragmen
     let attrs = |original: &arrow::datatypes::Metadata| {
         // Borrow Arrow attributes, then author the independent domain HashMap
         // with its original reserve and copied String invoice.
-        let table = novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<
+        let table = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
             String,
             String,
         >(original.len())
@@ -399,7 +399,7 @@ pub(in crate::physical_package_v2) fn checked_writer() -> p::FragmentPackage {
                         ("large".into(), "雪".repeat(6826) + "ab"),
                         ("embedded".into(), "a\0b".into()),
                     ])),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                 )
                 .unwrap(),
             ],

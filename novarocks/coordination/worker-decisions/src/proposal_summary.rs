@@ -20,7 +20,7 @@
 //! Only neutral facts and custody IDs enter this module. The caller disposes
 //! every returned losing source after releasing its ingress lock.
 
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ConclusionDecision, SafeDetail, TaskConclusion, TaskFailurePhase, TerminationDetail,
     decide_conclusion, decide_reported_failure,
     failure::{FailureEvidence, FailureFact},
@@ -647,8 +647,8 @@ impl CausalSegments {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::failure::{FailureClass, FailureReason, domain};
-    use novarocks_execution_contract::{AbortCause, CancelReason, TaskFailure};
+    use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
+    use novarocks_execution_types::{AbortCause, CancelReason, TaskFailure};
     use std::num::NonZeroU16;
 
     #[test]

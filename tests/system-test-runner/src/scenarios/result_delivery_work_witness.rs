@@ -17,7 +17,7 @@
 
 use crate::scenario::ScenarioContext;
 use anyhow::{Context, Result, ensure};
-use novarocks_execution_contract::{TaskIdentity, result_support::ResultSupportGeometry};
+use novarocks_execution_types::{TaskIdentity, result_support::ResultSupportGeometry};
 use novarocks_failpoint::observation_marker::{
     QUERY_MEMORY_RELEASED, ROOT_ASYNC_MEMORY_COMPLETED, lookup,
 };
@@ -243,14 +243,14 @@ pub(super) fn observe_retirement(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
     fn root() -> TaskIdentity {
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(13, 27), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(3).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 

@@ -256,7 +256,7 @@ fn full_types_metadata_and_nullability_are_exact_even_in_the_same_bucket() {
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         false,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     assert_ne!(
@@ -422,7 +422,7 @@ fn exact_selected_binding_facts_participate_even_with_identical_call_spelling() 
 
 #[test]
 fn forced_collisions_preserve_scalar_aggregate_and_window_call_policies() {
-    use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+    use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
     let control = Control::good();
     let mut arena = ScalarArena::new();
     let argument = arena
@@ -652,8 +652,8 @@ fn typed_map64_interning_and_cast_target_collisions_keep_logical_depth() {
     let value = FunctionValueType::new(map64_carrier(DataType::Int64), false);
     assert_eq!(value.value_type().depth(), 64);
     assert!(
-        novarocks_type_contract::arrow_data_type_fingerprint_observed::<
-            novarocks_type_contract::ValueTypeError,
+        novarocks_scalar_types::arrow_data_type_fingerprint_observed::<
+            novarocks_scalar_types::ValueTypeError,
         >(value.data_type(), &mut || Ok(()))
         .is_ok(),
     );
@@ -679,7 +679,7 @@ fn typed_map64_interning_and_cast_target_collisions_keep_logical_depth() {
         cast_mode: None,
         child: first,
         target: value.data_type().clone(),
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     };
     let cast_id = arena
         .intern_observed(cast(), value.clone(), &Control::good())

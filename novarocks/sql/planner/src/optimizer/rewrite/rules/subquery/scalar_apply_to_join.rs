@@ -223,7 +223,7 @@ fn apply_opt(
     let cnt_id = factory.create(
         None,
         "count(1)".to_string(),
-        novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
     );
     let anyval_id = factory.create(None, "any_value".to_string(), {
         let mut value_type = inner_scalar_value_type.clone();
@@ -236,7 +236,7 @@ fn apply_opt(
     let assert_id = factory.create(
         None,
         "__subquery_assertion".to_string(),
-        novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
     );
     drop(factory);
 
@@ -302,7 +302,7 @@ fn apply_opt(
     let cnt_output = OutputColumn {
         column_id: cnt_id,
         name: "count(1)".to_string(),
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
         is_internal: false,
     };
@@ -377,14 +377,14 @@ fn apply_opt(
             child: cnt_ref,
             negated: false,
         },
-        novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         &ctx.control_view(),
     )?;
     let one = scalar_utils::int_literal(arena, 1, &ctx.control_view())?;
     let cnt_le_1 = crate::optimizer::scalar::intern_scalar_operator(
         ctx.function_catalog(),
         arena,
-        novarocks_type_contract::OperatorFunction::LessThanOrEqual,
+        novarocks_scalar_types::OperatorFunction::LessThanOrEqual,
         [cnt_ref, one],
         ctx.decimal_overflow_policy(),
         &ctx.control_view(),
@@ -441,8 +441,8 @@ fn build_output_project_items(
     right: &OptExpr,
     inner_output_column_id: ColumnId,
     output_col: &OutputColumn,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<ScalarProjectItem>, SqlCompileError> {
     let mut items = scalar_utils::left_project_items(left, arena, control)?;
     let inner_value_type = scalar_utils::opt_output_columns(right, arena)
@@ -594,7 +594,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(dt, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(dt, false),
         }
     }
 
@@ -605,7 +605,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(dt, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(dt, true),
         }
     }
 
@@ -614,7 +614,7 @@ mod tests {
             BinOp::Eq,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -641,7 +641,7 @@ mod tests {
                 columns: vec![OutputColumn {
                     column_id: T1_K,
                     name: "k".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -671,7 +671,7 @@ mod tests {
                     OutputColumn {
                         column_id: T2_K,
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -681,7 +681,7 @@ mod tests {
                     OutputColumn {
                         column_id: T2_V2,
                         name: "v2".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -724,7 +724,7 @@ mod tests {
                 aggregates: vec![AggregateCall {
                     name: "max".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -738,7 +738,7 @@ mod tests {
                 output_columns: vec![OutputColumn {
                     column_id: MAX_RESULT,
                     name: "max(v2)".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -769,7 +769,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: APPLY_OUT,
                     name: "subq".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -868,7 +868,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: APPLY_OUT,
                     name: "subq".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -948,7 +948,7 @@ mod tests {
                 aggregates: vec![AggregateCall {
                     name: "max".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -963,7 +963,7 @@ mod tests {
                     OutputColumn {
                         column_id: T2_K,
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -973,7 +973,7 @@ mod tests {
                     OutputColumn {
                         column_id: MAX_RESULT,
                         name: "max(v2)".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -1000,7 +1000,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: APPLY_OUT,
                     name: "subq".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -1098,7 +1098,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: APPLY_OUT,
                     name: "subq".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -1277,7 +1277,7 @@ mod tests {
         );
 
         // Right: cnt <= 1
-        let Some((novarocks_type_contract::OperatorFunction::LessThanOrEqual, [le_left, le_right])) =
+        let Some((novarocks_scalar_types::OperatorFunction::LessThanOrEqual, [le_left, le_right])) =
             crate::common::binary_operator::typed_operands(right_or)
         else {
             panic!(
@@ -1327,7 +1327,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: APPLY_OUT,
                     name: "subq".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),

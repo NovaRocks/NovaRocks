@@ -27,7 +27,7 @@ use crate::kernel_control::invalid;
 use crate::opaque_memory::OpaqueReservation;
 use arrow_array::{Array, LargeBinaryArray, ListArray, MapArray, StructArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, TemporalType, ValueField, ValueKind, ValueLogicalType, ValueTypeRef,
 };
 use std::cmp::Ordering;

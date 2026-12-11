@@ -35,21 +35,21 @@ fn table(
     let values = decode_type_table(&wire, limits, &Control::good()).unwrap();
     let encode_control = FixtureEncodeControl;
     let mut encode_work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&encode_control, CompilePhase::Encode)
+        novarocks_scalar_types::CompileCheckpoints::try_new(&encode_control, CompilePhase::Encode)
             .unwrap();
     let source =
         encode_source_field_table_pure_in(&[(u32::MAX, field)], limits, &mut encode_work).unwrap();
     encode_work.finish().unwrap();
     let mut exact = |_: std::alloc::Layout| Ok::<(), ()>(());
     let mut opaque = |_: usize| Ok::<(), ()>(());
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut exact,
         &mut opaque,
     );
     let decode_control = Control::good();
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&decode_control, CompilePhase::Decode)
+        novarocks_scalar_types::CompileCheckpoints::try_new(&decode_control, CompilePhase::Decode)
             .unwrap();
     let fields = decode_source_field_table_input_derived_with_creator(
         &source,
@@ -138,7 +138,7 @@ fn borrowed_flat_reader_retains_real_type_table_field_arc_and_selected_ordinals(
     let (types, source_fields) = table(&field, &ty);
     let decode_control = Control::good();
     let mut source_work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&decode_control, CompilePhase::Decode)
+        novarocks_scalar_types::CompileCheckpoints::try_new(&decode_control, CompilePhase::Decode)
             .unwrap();
     let field = source_fields
         .field_observed(u32::MAX, &mut source_work)

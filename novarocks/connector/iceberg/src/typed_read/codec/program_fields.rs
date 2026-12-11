@@ -33,14 +33,14 @@ use crate::typed_read::{
 };
 use arrow::datatypes::{DataType, Field, FieldRef, TimeUnit};
 use novarocks_connector_contract::{ConnectorReadPublicFacts, PureProviderCompileError};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, ValueLogicalType,
+};
 use novarocks_spi::connector::read_stack::{
     ConnectorReadPublicSchema, ConnectorTableHandle, SchemaTableName,
 };
 use novarocks_spi::connector::{
     ConnectorCodecError, ConnectorCodecErrorKind, ConnectorError, ConnectorFieldPath,
-};
-use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, ValueLogicalType,
 };
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 use std::{collections::BTreeMap, sync::Arc};
@@ -827,10 +827,10 @@ mod tests {
         ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadInputVersion,
         ConnectorReadProperties, ConnectorReadStaticFacts,
     };
+    use novarocks_scalar_types::{CompilePhase, PureCompileControl};
     use novarocks_spi::connector::read_stack::{
         ConnectorReadSchemaCreation, SchemaTableName, TupleDomain,
     };
-    use novarocks_type_contract::{CompilePhase, PureCompileControl};
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -922,7 +922,7 @@ mod tests {
         use novarocks_connector_contract::{
             ConnectorReadExecutionSchema, ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape,
         };
-        use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
         let storage = ValueTypeStorageLifetime::pure();
         let mut facts = Vec::new();
         let source_fields = fields
@@ -1127,7 +1127,7 @@ mod tests {
         ]);
         let relation = IcebergRuntimeRelation::Table(table(&schema, BTreeMap::new()));
         rejected(&relation, &columns, &storage_public);
-        let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+        let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
         let mut request = |_| Ok(());
         let mut observe = |_| Ok(());
         let mut creation =
@@ -1337,8 +1337,8 @@ mod tests {
                 ValueLogicalType::Physical,
             ],
         );
+        use novarocks_scalar_types::ValueTypeStorageLifetime;
         use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
-        use novarocks_type_contract::ValueTypeStorageLifetime;
         let storage = ValueTypeStorageLifetime::pure();
         let mut request = |_| Ok(());
         let mut observe = |_| Ok(());
@@ -1454,7 +1454,7 @@ mod tests {
         use crate::iceberg::spec::StructType;
         use crate::schema_mapping::nominal_declaration::NominalSourceDomain;
         use crate::typed_read::IcebergPinnedDataFileSet;
-        use novarocks_type_contract::ValueKind;
+        use novarocks_scalar_types::ValueKind;
         let schema = schema(vec![NestedField::optional(
             1,
             "pair",
@@ -1491,7 +1491,7 @@ mod tests {
         let raw = pair.dereference(&[3]).unwrap();
         let mut request = |_| Ok(());
         let mut observe = |_| Ok(());
-        let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+        let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
             storage.clone(),
             &mut request,
@@ -1712,7 +1712,7 @@ mod tests {
                     *sorted,
                 );
                 assert!(
-                    novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                    novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                         bad_type,
                         bad[5].is_nullable(),
                         ValueLogicalType::Physical

@@ -26,8 +26,8 @@ use crate::worker_test_support::test_worker_data_runtime;
 use bytes::Bytes;
 use hyper::body::Body;
 use hyper::http::{Request, Response};
+use novarocks_cluster_types::RpcEndpoint;
 use novarocks_proto_codec::rpc::RpcMethod;
-use novarocks_types::{RpcEndpoint, WorkerProcessId};
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -80,7 +80,7 @@ async fn positions_returned(admission: &RpcTransportAdmission) {
 #[tokio::test]
 async fn exact_key_connecting_position_refuses_before_the_connector_runs() {
     let (runtime, admission) = admitted();
-    let process = WorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     // Nothing listens here: reaching the transport connector would fail with
     // a connection error rather than the admission refusal asserted below.
     let endpoint = RpcEndpoint::from_host_port("127.0.0.1", 1).unwrap();
@@ -112,7 +112,12 @@ async fn production_cache_miss_uses_same_key_gate_before_tcp_and_recovers_failed
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
     let method = RpcMethod::DeliverExchangeUnit;
-    let key = RpcChannelKey::new(Some(WorkerProcessId::new_v7()), endpoint, method).unwrap();
+    let key = RpcChannelKey::new(
+        Some(novarocks_cluster_types::testkit::worker_process_id()),
+        endpoint,
+        method,
+    )
+    .unwrap();
     let blocker = admission
         .try_dial(TransportClass::Data, Some(key.inline_identity().unwrap()))
         .unwrap();

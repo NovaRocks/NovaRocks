@@ -18,13 +18,12 @@
 //! Existing actor, transport and destructor mechanics are covered by their owners.
 
 use super::*;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{IdSeed, OperationIds, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_execution_types::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, CredentialUpdate, EstablishParticipation,
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
 };
 use std::{sync::Arc, time::Duration};
 

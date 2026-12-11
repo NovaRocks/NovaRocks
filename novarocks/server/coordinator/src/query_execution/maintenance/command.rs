@@ -631,7 +631,7 @@ fn io_terminal_error(
     .with_execution_failure(Some(
         novarocks_query::execution_error::ExecutionFailureInput::new(
             error.failure_fact(),
-            novarocks_execution_contract::SafeDetail::truncating("metadata I/O admission refused"),
+            novarocks_execution_types::SafeDetail::truncating("metadata I/O admission refused"),
             novarocks_query::execution_error::ExecutionFailureSite::Coordinator,
         ),
     ))

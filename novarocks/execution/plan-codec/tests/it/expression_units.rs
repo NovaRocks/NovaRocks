@@ -20,7 +20,7 @@ use novarocks_physical_plan as p;
 use novarocks_plan_codec::{
     physical_package_v2::*, resource_preflight_v2::FragmentDecodeResourceModel,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
 use prost::Message;
@@ -187,7 +187,7 @@ fn pair_with_constant(cv: p::ConstantValue, unary: bool) -> p::FragmentPackage {
 #[test]
 fn expression_unit_round_trips_temporal_precision_and_observable_value_zone() {
     use arrow::array::{Array, FixedSizeBinaryArray};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
         TimeZoneKey, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
@@ -364,9 +364,9 @@ fn unit_root_wire_presence_and_fragment_root_header_boundary_remain_explicit() {
         }
     }
     for count in [
-        novarocks_type_contract::MAX_CONTROL_USE_REFERENCES - 2,
-        novarocks_type_contract::MAX_CONTROL_USE_REFERENCES - 1,
-        novarocks_type_contract::MAX_CONTROL_USE_REFERENCES,
+        novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES - 2,
+        novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES - 1,
+        novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES,
     ] {
         let mut source = encoded.clone();
         let unit = source.fragment.as_mut().unwrap().nodes[1]
@@ -382,7 +382,7 @@ fn unit_root_wire_presence_and_fragment_root_header_boundary_remain_explicit() {
             &PackageDecodeLimits::FROZEN,
             &Control,
         );
-        if count < novarocks_type_contract::MAX_CONTROL_USE_REFERENCES {
+        if count < novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES {
             assert!(matches!(
                 result,
                 Err(PackageDecodeError::Expression(novarocks_plan_codec::physical_expression_v2::ExpressionCodecError::InvalidShape("unit root definition is absent")))
@@ -393,7 +393,7 @@ fn unit_root_wire_presence_and_fragment_root_header_boundary_remain_explicit() {
                 Err(PackageDecodeError::Expression(
                     novarocks_plan_codec::physical_expression_v2::ExpressionCodecError::Unit(
                         novarocks_expression_types::UnitError::Flow(
-                            novarocks_type_contract::ExpressionControlFlowError::TooManyItems
+                            novarocks_scalar_types::ExpressionControlFlowError::TooManyItems
                         )
                     )
                 ))
@@ -407,7 +407,7 @@ fn receiver_original_creator_refusals_and_escaping_unit_diagnostic_keep_their_ow
     use novarocks_plan_codec::{
         host_projection_v2::ProjectionFailure, physical_expression_v2::ExpressionCodecError,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueSchemaCreation, ValueTypeStorageHold, ValueTypeStorageLifetime,
     };
     use std::{alloc::Layout, cell::RefCell};
@@ -523,7 +523,7 @@ fn receiver_original_creator_refusals_and_escaping_unit_diagnostic_keep_their_ow
 
 #[test]
 fn receiver_factory_flow_keeps_raw_argument_payload_in_the_same_retained_scope() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueSchemaCreation, ValueSchemaCreationFactory, ValueSchemaCreationScope,
         ValueSchemaScopeBeginFailure, ValueTypeStorageHold, ValueTypeStorageLifetime,
         owned_resources::layout::{LayoutResourceError, arc_layout},
@@ -638,7 +638,7 @@ fn receiver_factory_flow_keeps_raw_argument_payload_in_the_same_retained_scope()
         1,
         "only the cloned flow's original retained scope may remain"
     );
-    let argument = Layout::new::<novarocks_type_contract::ExpressionUseId>();
+    let argument = Layout::new::<novarocks_scalar_types::ExpressionUseId>();
     assert!(
         ledger
             .layouts

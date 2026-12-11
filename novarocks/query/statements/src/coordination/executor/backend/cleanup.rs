@@ -65,7 +65,7 @@ pub struct BackendCleanupPreparation {
 pub struct BackendCleanupActive {
     pub activation: AttemptActivationIdentity,
     /// Passive facts from the same retained port, never a new read capability.
-    pub read_root: Option<novarocks_execution_contract::TaskIdentity>,
+    pub read_root: Option<novarocks_execution_types::TaskIdentity>,
     pub read_closing: bool,
     pub read_sealed: bool,
     pub resources_exited: bool,

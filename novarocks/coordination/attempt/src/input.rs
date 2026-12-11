@@ -23,7 +23,7 @@ use crate::start::PayloadRef;
 use novarocks_coordination_types::{
     AttemptActionId, AttemptRequestToken, LogicalToAttempt, MonotonicInstant,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CreateTaskReceipt, OperationKind, ParticipationAdmissionTicketReceipt,
     ParticipationConvergenceReceipt, ParticipationReceipt, ParticipationRef,
     QuiesceParticipationReceipt, ReleaseOutcome, TaskConvergenceReceipt, TaskIdentity,
@@ -57,12 +57,12 @@ pub enum LocalDispatchResult {
 
 #[derive(Clone, Debug)]
 pub enum OperationReplyResult {
-    Worker(novarocks_execution_contract::operation::OperationResult<AckPayload>),
+    Worker(novarocks_execution_types::operation::OperationResult<AckPayload>),
     Local {
         result: LocalDispatchResult,
         failure: Option<crate::failure::HostProjectedFailure>,
         protocol_failure: Option<crate::failure::ProtocolFailure>,
-        detail: Option<novarocks_execution_contract::SafeDetail>,
+        detail: Option<novarocks_execution_types::SafeDetail>,
     },
 }
 
@@ -421,7 +421,7 @@ pub enum ExecutorFact {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MembershipObservation {
     ExactOriginal,
-    ExactReplacement(novarocks_types::WorkerProcessId),
+    ExactReplacement(novarocks_cluster_types::WorkerProcessId),
     Unobserved,
 }
 
@@ -491,7 +491,7 @@ pub enum UpdateAdmission {
 pub enum DynamicFilterRead {
     Empty,
     Available {
-        version: novarocks_execution_contract::DomainVersion,
+        version: novarocks_execution_types::DomainVersion,
         feedback: PayloadRef,
     },
     Unavailable(HostFailureRef),
@@ -522,7 +522,7 @@ impl FinalTaskInfoRef {
 #[derive(Clone, Copy, Debug)]
 pub struct FinalTaskInfoProjection {
     pub reference: FinalTaskInfoRef,
-    pub key: novarocks_execution_contract::FinalTaskInfoKey,
+    pub key: novarocks_execution_types::FinalTaskInfoKey,
 }
 
 /// Diagnostics remain observations. Read failure never becomes query failure.
@@ -531,7 +531,7 @@ pub struct FinalTaskInfoProjection {
 #[derive(Clone, Debug)]
 pub enum DiagnosticRead {
     Available(FinalTaskInfoProjection),
-    Unavailable(novarocks_execution_contract::OperationOutcome),
+    Unavailable(novarocks_execution_types::OperationOutcome),
     Failed(HostFailureRef),
 }
 
@@ -542,7 +542,7 @@ impl OperationReply {
     pub const fn kind(&self) -> OperationKind {
         self.kind
     }
-    pub fn worker_outcome(&self) -> Option<novarocks_execution_contract::OperationOutcome> {
+    pub fn worker_outcome(&self) -> Option<novarocks_execution_types::OperationOutcome> {
         match &self.result {
             OperationReplyResult::Worker(result) => Some(result.outcome()),
             OperationReplyResult::Local { .. } => None,
@@ -562,7 +562,7 @@ impl OperationReply {
         }
     }
     pub fn payload(&self) -> &AckPayload {
-        use novarocks_execution_contract::operation::OperationResult;
+        use novarocks_execution_types::operation::OperationResult;
         match &self.result {
             OperationReplyResult::Worker(OperationResult::Verdict {
                 acknowledgement: Some(payload),
@@ -571,7 +571,7 @@ impl OperationReply {
             _ => &AckPayload::None,
         }
     }
-    pub fn detail(&self) -> Option<&novarocks_execution_contract::SafeDetail> {
+    pub fn detail(&self) -> Option<&novarocks_execution_types::SafeDetail> {
         match &self.result {
             OperationReplyResult::Worker(result) => result.detail(),
             OperationReplyResult::Local { detail, .. } => detail.as_ref(),
@@ -579,9 +579,9 @@ impl OperationReply {
     }
     pub fn worker_header(
         &self,
-    ) -> Option<novarocks_execution_contract::operation::OperationResult<std::convert::Infallible>>
+    ) -> Option<novarocks_execution_types::operation::OperationResult<std::convert::Infallible>>
     {
-        use novarocks_execution_contract::operation::OperationResult;
+        use novarocks_execution_types::operation::OperationResult;
         match &self.result {
             OperationReplyResult::Worker(OperationResult::Verdict {
                 outcome, detail, ..
@@ -600,7 +600,7 @@ impl OperationReply {
         }
     }
     pub fn is_applied(&self) -> bool {
-        use novarocks_execution_contract::OperationOutcome as O;
+        use novarocks_execution_types::OperationOutcome as O;
         matches!(self.worker_outcome(), Some(O::Accepted | O::Idempotent))
     }
     pub fn local_failure(&self) -> Option<&crate::failure::ProtocolFailure> {

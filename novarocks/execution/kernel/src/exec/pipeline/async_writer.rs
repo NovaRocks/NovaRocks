@@ -47,10 +47,10 @@ use crate::runtime::mem_tracker::{MemTracker, TrackedBytes};
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::connector_failure::{ConnectorCallFailure, ConnectorOperation};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
-use novarocks_execution_contract::status::SafeDetail;
+use novarocks_execution_types::status::SafeDetail;
 use novarocks_failure_types::BoundedDetail;
 use novarocks_failure_types::ResourceDimension;
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 /// Backpressure thresholds for one writer's retained input. The page that
 /// reaches or crosses a threshold is admitted and charged to the query.
@@ -96,9 +96,12 @@ impl WriterAppendBatch {
         )?;
         // RecordBatch::clone shares Schema/Array Arcs but clones its actual
         // Vec<ArrayRef> backing. Quote that same operation before the clone.
-        owner.request(std::alloc::Layout::array::<arrow::array::ArrayRef>(
-            projection.columns().len(),
-        ).map_err(|_| novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic)?)?;
+        owner.request(
+            std::alloc::Layout::array::<arrow::array::ArrayRef>(projection.columns().len())
+                .map_err(|_| {
+                    novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
+                })?,
+        )?;
         let batch = projection.record_batch().clone();
         Ok(Self {
             position_shard_source: None,
@@ -2186,7 +2189,7 @@ pub(crate) mod tests {
             .into_output(bytes as u64)
             .unwrap();
         let slots = (0..batch.num_columns())
-            .map(|ordinal| novarocks_types::SlotId(ordinal as u32 + 1))
+            .map(|ordinal| novarocks_local_program::SlotId(ordinal as u32 + 1))
             .collect::<Vec<_>>();
         let schema = crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
             batch.schema().as_ref(),
@@ -2306,7 +2309,7 @@ pub(crate) mod tests {
             .expect("freeze connector output reservation");
         let chunk_schema = crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
             batch.schema().as_ref(),
-            &[novarocks_types::SlotId(1)],
+            &[novarocks_local_program::SlotId(1)],
         )
         .expect("connector chunk schema");
         let mut chunk = crate::exec::chunk::Chunk::try_new_with_chunk_schema(batch, chunk_schema)
@@ -2428,7 +2431,7 @@ pub(crate) mod tests {
 
     pub(super) fn fixture_append_batch(batch: RecordBatch) -> WriterAppendBatch {
         let slots = (0..batch.num_columns())
-            .map(|i| novarocks_types::SlotId::new(u32::try_from(i + 1).unwrap()))
+            .map(|i| novarocks_local_program::SlotId::new(u32::try_from(i + 1).unwrap()))
             .collect::<Vec<_>>();
         let schema = crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
             batch.schema().as_ref(),
@@ -3185,7 +3188,7 @@ pub(crate) mod tests {
     fn typed_append_custody_survives_pending_provider_future_until_success_or_abort_exit() {
         use crate::exec::chunk::{Chunk, typed_fixture};
         use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
-        use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
         for abort in [false, true] {
             let calls = Arc::new(Calls::default());
             let gate = Arc::new(Notify::new());
@@ -3205,7 +3208,7 @@ pub(crate) mod tests {
             let source = batch(3);
             let declared = typed_fixture::layout(
                 source.schema(),
-                &[novarocks_types::SlotId::new(1)],
+                &[novarocks_local_program::SlotId::new(1)],
                 &[FunctionValueType::new(DataType::Int32, false)],
             );
             let schema = factory.create_compiled_chunk_schema(&declared).unwrap();
@@ -3411,7 +3414,7 @@ pub(crate) mod tests {
             .expect("install exact query limit");
         let chunk_schema = crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
             input.schema().as_ref(),
-            &[novarocks_types::SlotId(1)],
+            &[novarocks_local_program::SlotId(1)],
         )
         .unwrap();
         let mut chunk =
@@ -3447,7 +3450,7 @@ pub(crate) mod tests {
             array::Int64Array,
             buffer::{Buffer, ScalarBuffer},
         };
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ValueTypeStorageHold, owned_resources::layout::LayoutResourceError,
         };
 
@@ -4069,7 +4072,10 @@ pub(crate) mod tests {
         assert!(source_bytes > projected_bytes);
         let chunk_schema = crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
             source.schema().as_ref(),
-            &[novarocks_types::SlotId(1), novarocks_types::SlotId(2)],
+            &[
+                novarocks_local_program::SlotId(1),
+                novarocks_local_program::SlotId(2),
+            ],
         )
         .unwrap();
         let mut chunk =
@@ -4117,7 +4123,7 @@ pub(crate) mod tests {
         let bytes = crate::exec::chunk::record_batch_bytes(&input);
         let chunk_schema = crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
             input.schema().as_ref(),
-            &[novarocks_types::SlotId(1)],
+            &[novarocks_local_program::SlotId(1)],
         )
         .unwrap();
         let mut chunk =
@@ -4177,7 +4183,7 @@ pub(crate) mod tests {
         let bytes = crate::exec::chunk::record_batch_bytes(&input);
         let chunk_schema = crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
             input.schema().as_ref(),
-            &[novarocks_types::SlotId(1)],
+            &[novarocks_local_program::SlotId(1)],
         )
         .unwrap();
         let mut chunk =
@@ -5010,7 +5016,7 @@ pub(crate) mod tests {
     #[test]
     fn actual_actor_finish_refines_peer_but_abort_failure_only_reports_cleanup() {
         use crate::runtime::task_control::test_support::Owner;
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             AbortCause, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
         };
         struct Execution {
@@ -5607,7 +5613,7 @@ pub(crate) mod tests {
     fn never_polled_executor_cancellation_keeps_the_original_accepted_queue_and_typed_funding() {
         use crate::exec::chunk::{Chunk, typed_fixture};
         use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
-        use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
         let runtime = runtime();
         let executor = runtime.services().sink_io().clone();
         let (entered, entering) = std::sync::mpsc::channel();
@@ -5656,7 +5662,7 @@ pub(crate) mod tests {
         let array = Arc::downgrade(original.column(0));
         let declared = typed_fixture::layout(
             original.schema(),
-            &[novarocks_types::SlotId::new(1)],
+            &[novarocks_local_program::SlotId::new(1)],
             &[FunctionValueType::new(DataType::Int32, false)],
         );
         let schema = factory.create_compiled_chunk_schema(&declared).unwrap();

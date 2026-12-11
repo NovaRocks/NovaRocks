@@ -29,7 +29,7 @@ use crate::exec::{
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::InputColumnProjection;
 use novarocks_functions::{KernelEvaluationControl, selected_copy};
-use novarocks_type_contract::ValueSchemaCreation;
+use novarocks_scalar_types::ValueSchemaCreation;
 
 #[derive(Clone, Copy)]
 pub(crate) struct JoinPairRow {

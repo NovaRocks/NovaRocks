@@ -518,7 +518,7 @@ mod tests {
     use arrow::array::{ListArray, NullArray};
     use arrow::buffer::OffsetBuffer;
     use arrow::datatypes::{DataType, Field};
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     #[test]
     fn compiled_window_cursor_splits_cumulative_i32_offsets_across_groups() {

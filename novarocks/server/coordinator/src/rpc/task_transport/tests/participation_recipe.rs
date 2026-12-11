@@ -19,7 +19,7 @@
 //! No Root identity, output kind, result segment, End or ACK exists here.
 //! These external facts are not BE execution or FE local-exit evidence.
 use super::*;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     LeaseReceipt, ParticipationAdmissionTicketReceipt, ReleaseOutcome,
 };
 use novarocks_task_codec::operation::{DecodedOperation as D, DecodedUpdateParticipation as U};
@@ -143,10 +143,10 @@ impl ParticipationOnly {
     pub(super) fn declare_final_info(
         &mut self,
         task: TaskIdentity,
-        operators: Vec<novarocks_execution_contract::OperatorStatistics>,
+        operators: Vec<novarocks_execution_types::OperatorStatistics>,
         truncated: bool,
     ) -> Result<(), Status> {
-        if operators.len() > novarocks_execution_contract::status::FINAL_TASK_INFO_MAX_OPERATORS {
+        if operators.len() > novarocks_execution_types::status::FINAL_TASK_INFO_MAX_OPERATORS {
             return Err(Status::resource_exhausted(
                 "original final-info payload exceeds its bound",
             ));
@@ -172,7 +172,7 @@ impl ParticipationOnly {
     ) -> Result<Response<proto::GetFinalTaskInfoResponse>, Status> {
         let request = codec::decode_get_final_task_info(
             &request,
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             FieldPath::root("participation_only_final_info"),
         )
         .map_err(|_| {
@@ -190,10 +190,8 @@ impl ParticipationOnly {
                     "final info requires the original created terminal Task",
                 )
             })?;
-        let key = novarocks_execution_contract::FinalTaskInfoKey::new(
-            task,
-            TaskConvergenceVersion::FIRST,
-        );
+        let key =
+            novarocks_execution_types::FinalTaskInfoKey::new(task, TaskConvergenceVersion::FIRST);
         if request.key() != key {
             return Err(Status::failed_precondition(
                 "the original actual-stop address is required",
@@ -207,7 +205,7 @@ impl ParticipationOnly {
                 "original final-info read already consumed",
             ));
         }
-        let info = novarocks_execution_contract::FinalTaskInfo::try_new(
+        let info = novarocks_execution_types::FinalTaskInfo::try_new(
             key,
             original.operators.clone(),
             original.truncated,
@@ -222,7 +220,7 @@ impl ParticipationOnly {
     }
     fn create(
         &mut self,
-        descriptor: &novarocks_execution_contract::TaskDescriptor,
+        descriptor: &novarocks_execution_types::TaskDescriptor,
     ) -> Result<(TaskStatus, Vec<proto::TaskStatusStreamEvent>), Status> {
         let task = descriptor.identity();
         let slot = self.tasks.get(&task).ok_or_else(|| {
@@ -287,7 +285,7 @@ impl ParticipationOnly {
                         TaskConvergenceReceipt::actual_stopped(
                             task,
                             TaskConvergenceVersion::FIRST,
-                            novarocks_execution_contract::TaskExecutionCounters::default(),
+                            novarocks_execution_types::TaskExecutionCounters::default(),
                         ),
                     ),
                     Some(stopped_revision),
@@ -620,7 +618,7 @@ impl ParticipationOnly {
                     TaskConvergenceReceipt::actual_stopped(
                         *task,
                         TaskConvergenceVersion::FIRST,
-                        novarocks_execution_contract::TaskExecutionCounters::default(),
+                        novarocks_execution_types::TaskExecutionCounters::default(),
                     ),
                 );
                 sender
@@ -763,7 +761,7 @@ impl TaskWirePeer {
 
 #[tokio::test]
 async fn participation_only_peer_has_no_root_result_even_for_its_declared_task() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let part = participation(backend);
     let declared = identity(1, backend);
     let peer = TaskWirePeer::default();
@@ -789,10 +787,10 @@ async fn participation_only_peer_has_no_root_result_even_for_its_declared_task()
 
 #[test]
 fn participation_only_roster_rejects_foreign_and_duplicate_tasks_before_any_rpc() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let part = participation(backend);
     let declared = identity(1, backend);
-    let foreign = identity(1, WorkerProcessId::new_v7());
+    let foreign = identity(1, novarocks_cluster_types::testkit::worker_process_id());
     assert_eq!(
         ParticipationOnly::new(part, &[foreign])
             .err()

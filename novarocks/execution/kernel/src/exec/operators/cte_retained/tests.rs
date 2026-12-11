@@ -26,12 +26,12 @@ use arrow::{
     datatypes::DataType,
 };
 use novarocks_failure_types::{FailureClass, FailureProjection, ResourceDimension, ResourceScope};
+use novarocks_local_program::SlotId;
 use novarocks_memory::{
     ExternalRef, MemoryScope,
     attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator},
 };
-use novarocks_type_contract::FunctionValueType;
-use novarocks_types::SlotId;
+use novarocks_scalar_types::FunctionValueType;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     num::NonZeroU64,
@@ -474,7 +474,7 @@ fn retained_dictionary_is_compacted_before_first_visibility_for_all_readers() {
     let original = Arc::downgrade(&values);
     use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
     use arrow::array::Array;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     let array = Arc::new(DictionaryArray::<Int32Type>::new(
         Int32Array::from(vec![Some(0), None, Some(0)]),
         values,

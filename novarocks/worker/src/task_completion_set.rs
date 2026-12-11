@@ -32,7 +32,7 @@ use novarocks_execution::runtime::{
     execution_health::{ExecutionExitOrigin, ExecutionHealth},
     task::ExecutionFailure,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AdmittedFinisher, AdmittedWorkParts, CompletionWorkCapability, TaskFailurePhase, TaskIdentity,
     failure::{FailureClass, FailureFact},
 };
@@ -285,9 +285,7 @@ impl TaskCompletionSet {
     #[cfg(test)]
     pub(crate) fn publish_settlement_barrier(
         &self,
-        snapshot: Option<
-            Arc<novarocks_execution_contract::AcceptedTaskConclusion<ExecutionFailure>>,
-        >,
+        snapshot: Option<Arc<novarocks_execution_types::AcceptedTaskConclusion<ExecutionFailure>>>,
     ) {
         self.settlement.publish_barrier(snapshot);
     }
@@ -365,7 +363,7 @@ mod tests {
         identity::{ConsumerId, DimensionId, Generation},
         scope::{WorkAdmission, WorkKind},
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::sync::{
         Barrier,
         atomic::{AtomicUsize, Ordering},
@@ -480,7 +478,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(531, 532), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let (roles, admitted) = TaskCompletionSet::from_admitted(
             identity,

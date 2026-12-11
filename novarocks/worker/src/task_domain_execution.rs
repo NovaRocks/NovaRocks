@@ -19,9 +19,9 @@
 
 use std::fmt;
 
-use novarocks_execution_contract::operation::DomainFailureOutcome;
+use novarocks_execution_types::operation::DomainFailureOutcome;
 
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     DomainProgression, OperationOutcome, TaskDescriptor, TaskDomainReceipt, TaskDomainUpdate,
     TaskFailureCategory, TaskOperationId,
 };
@@ -69,13 +69,13 @@ impl DomainExecutionRejection {
     }
     pub(crate) fn operation_failure(
         &self,
-    ) -> novarocks_execution_contract::operation::OperationDomainFailure {
+    ) -> novarocks_execution_types::operation::OperationDomainFailure {
         match &self.cause {
             DomainExecutionCause::Host(host) => host.operation_failure(),
             DomainExecutionCause::Policy(policy) => {
-                novarocks_execution_contract::operation::OperationDomainFailure::new(
-                    novarocks_execution_contract::failure::FailureProjection::failure_fact(policy),
-                    novarocks_execution_contract::SafeDetail::truncating(policy.detail()),
+                novarocks_execution_types::operation::OperationDomainFailure::new(
+                    novarocks_execution_types::failure::FailureProjection::failure_fact(policy),
+                    novarocks_execution_types::SafeDetail::truncating(policy.detail()),
                 )
             }
         }
@@ -87,7 +87,7 @@ impl DomainExecutionRejection {
         match self.cause {
             DomainExecutionCause::Host(host) => host,
             DomainExecutionCause::Policy(policy) => {
-                let detail = novarocks_execution_contract::SafeDetail::truncating(policy.detail());
+                let detail = novarocks_execution_types::SafeDetail::truncating(policy.detail());
                 HostRejection::from_domain_with_detail(
                     TaskFailureCategory::Protocol,
                     policy,
@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn domain_projection_execution_host_source_survives_the_domain_boundary() {
         use novarocks_execution::runtime::task::ExecutionFailure;
-        use novarocks_execution_contract::{OperationOutcome, TaskFailureCategory};
+        use novarocks_execution_types::{OperationOutcome, TaskFailureCategory};
         use std::error::Error;
         let original =
             ExecutionFailure::from(novarocks_functions::KernelFailure::ResourceExhausted);

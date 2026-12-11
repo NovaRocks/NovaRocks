@@ -261,7 +261,7 @@ mod tests {
     use crate::optimizer::rewrite::tree_binder::bind_tree;
     use crate::optimizer::scalar::ScalarArena;
     use crate::planner::table::TableDef;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     use crate::planner::optimizer_bridge::scalar::intern_typed;
     use arrow::datatypes::DataType;
@@ -279,7 +279,7 @@ mod tests {
 
     fn col_typed_expr(name: &str) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             kind: ExprKind::ColumnRef {
                 column_id: test_col_id(name),
@@ -291,7 +291,7 @@ mod tests {
 
     fn int_lit_expr(v: i64) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             kind: ExprKind::Literal(LiteralValue::Int(v)),
         }
@@ -302,7 +302,7 @@ mod tests {
             BinOp::Eq,
             a,
             b,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -310,7 +310,7 @@ mod tests {
         OutputColumn {
             column_id: test_col_id(name),
             name: name.into(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }
@@ -482,7 +482,7 @@ mod tests {
                     BinOp::Div,
                     int_lit_expr(12),
                     total,
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 ),
                 int_lit_expr(4),
             );

@@ -23,11 +23,11 @@ use novarocks_functions::{
     FunctionBindingError, FunctionSpecializationFailure, FunctionVolatility,
     ResolvedFunctionBinding,
 };
-use novarocks_sql_parser::Span;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     DecimalOverflowPolicy, FunctionId, FunctionOverloadId, FunctionValueType, PureCompileControl,
     SemanticParameterKey, StatementTimeEnvironment,
 };
+use novarocks_sql_parser::Span;
 
 use crate::{
     analyze_error::{AnalyzeError, AnalyzeErrorKind},
@@ -418,7 +418,7 @@ impl<'a> BindingFinalizer<'a> {
         binding: SqlFunctionBinding,
         name: &str,
         span: Span,
-        facts: [Option<novarocks_type_contract::SemanticParameterRef>; 2],
+        facts: [Option<novarocks_scalar_types::SemanticParameterRef>; 2],
     ) -> Result<SqlFunctionBinding, AnalyzeError> {
         let [start, zone] = facts;
         let keys: &[SemanticParameterKey] = match (start, zone) {

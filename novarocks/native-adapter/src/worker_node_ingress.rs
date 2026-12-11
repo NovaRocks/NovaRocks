@@ -22,7 +22,7 @@ use crate::{
     static_package_admission::StaticPackageAdmission,
     task_protocol::{TaskOperationBatchApplier, host_rejection_status},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AdmissionTicketId, OperationOutcome, ParticipationRef, ReleaseOutcome, TaskOperationId,
     UpdateParticipation, operation::OperationResult,
 };
@@ -63,7 +63,7 @@ pub struct WorkerNodeTaskIngress {
     #[cfg(novarocks_dev_controls)]
     test_update_host: std::sync::OnceLock<Arc<dyn novarocks_worker::TaskExecutionHost>>,
     #[cfg(novarocks_dev_controls)]
-    worker_drain_process: std::sync::OnceLock<novarocks_types::WorkerProcessId>,
+    worker_drain_process: std::sync::OnceLock<novarocks_cluster_types::WorkerProcessId>,
 }
 impl WorkerNodeTaskIngress {
     pub fn new(
@@ -88,7 +88,7 @@ impl WorkerNodeTaskIngress {
         &self,
         controls: Arc<crate::test_controls::RpcTestControls>,
         execution: Arc<dyn novarocks_worker::TaskExecutionHost>,
-        worker_drain_process: Option<novarocks_types::WorkerProcessId>,
+        worker_drain_process: Option<novarocks_cluster_types::WorkerProcessId>,
     ) -> Result<(), String> {
         if let Some(process) = worker_drain_process {
             self.worker_drain_process
@@ -144,7 +144,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 // A new independent RPC nonce, never a hash/reinterpretation
                 // of the caller's operation ID. The Worker chooses replay.
                 let ticket =
-                    AdmissionTicketId::try_from_bytes(TaskOperationId::new_v7().to_bytes())
+                    AdmissionTicketId::try_from_bytes(uuid::Uuid::now_v7().into_bytes())
                         .map_err(|_| Status::internal("RPC ticket nonce issuer produced zero"))?;
                 match self.control.acquire(request, ticket, deadline).await {
                     Ok(original) => encode_control(identity, original),
@@ -430,7 +430,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 #[cfg(novarocks_dev_controls)]
                 let terminal_nonempty = request.domains().iter().any(|domain| {
                     matches!(domain,
-                        novarocks_execution_contract::TaskDomainUpdate::SplitAssignment(intent)
+                        novarocks_execution_types::TaskDomainUpdate::SplitAssignment(intent)
                             if intent.no_more_splits() && intent.offer().range().is_some())
                 });
                 // Only an explicitly refined grant may pause actual input, and
@@ -630,7 +630,7 @@ fn encode_create(
             operation,
             OperationResult::Verdict {
                 outcome: OperationOutcome::InvalidStateOrRequest,
-                detail: Some(novarocks_execution_contract::SafeDetail::truncating(
+                detail: Some(novarocks_execution_types::SafeDetail::truncating(
                     "Task descriptor requires its exact catalog handle subset",
                 )),
                 acknowledgement: None,
@@ -712,7 +712,7 @@ fn encode_cancel(
                 operation,
                 OperationResult::Verdict {
                     outcome: reason.outcome(),
-                    detail: Some(novarocks_execution_contract::SafeDetail::truncating(
+                    detail: Some(novarocks_execution_types::SafeDetail::truncating(
                         reason.cancel_safe_detail(),
                     )),
                     acknowledgement: None,
@@ -960,7 +960,8 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         use novarocks_proto_codec::FieldPath;
         let request = novarocks_task_codec::operation::decode_fetch_dynamic_filters(
             &request,
-            TaskOperationId::new_v7(),
+            TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid TaskOperationId"),
             FieldPath::root("fetch_task_dynamic_filters"),
         )
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
@@ -1028,7 +1029,8 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         use novarocks_proto_codec::FieldPath;
         let request = novarocks_task_codec::operation::decode_get_final_task_info(
             &request,
-            TaskOperationId::new_v7(),
+            TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid TaskOperationId"),
             FieldPath::root("get_final_task_info"),
         )
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
@@ -1086,7 +1088,7 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
 
 fn encode_task_domain(
     operation: TaskOperationId,
-    task: novarocks_execution_contract::TaskIdentity,
+    task: novarocks_execution_types::TaskIdentity,
     original: WorkerTaskDelivery,
 ) -> Result<Receipt, Status> {
     check_operation(operation, original.operation())?;
@@ -1127,7 +1129,7 @@ fn encode_task_domain(
 #[cfg(novarocks_dev_controls)]
 fn drop_task_update_ack(
     controls: &crate::test_controls::RpcTestControls,
-    task: novarocks_execution_contract::TaskIdentity,
+    task: novarocks_execution_types::TaskIdentity,
     terminal_nonempty: bool,
     original: &WorkerParticipationReplyBody,
     reservation: &mut Option<Box<dyn novarocks_worker::TestTaskUpdateConsumptionReservation>>,

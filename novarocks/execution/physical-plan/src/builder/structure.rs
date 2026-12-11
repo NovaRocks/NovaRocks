@@ -19,7 +19,7 @@ use super::*;
 use crate::validation::{
     ValidationContext, bounded_count, validate_fragment_construction_after_admission,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 

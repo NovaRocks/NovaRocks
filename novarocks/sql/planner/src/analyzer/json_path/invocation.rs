@@ -23,10 +23,10 @@ use novarocks_function_types::json_path::{
     JsonPathValueBehavior, JsonPathWrapper,
 };
 use novarocks_functions::json_path::supports_path_scalar_type;
-use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, FunctionValueType, TemporalType, ValueKind, ValueLogicalType,
 };
+use novarocks_sql_parser::{Span, ast};
 
 use super::{PathAnalysisError, PathDiagnosticKind, diagnostic};
 

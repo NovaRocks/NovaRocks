@@ -19,11 +19,11 @@
 use super::*;
 use arrow::array::{ArrayRef, Int64Array, StructArray};
 use novarocks_local_program::StaticLayout;
-use novarocks_type_contract::owned_resources::metadata_materialization::{
+use novarocks_scalar_types::owned_resources::metadata_materialization::{
     MaterializedFieldNamespace, MaterializedMetadataMap, OriginalFieldMaterialization,
     TypedSchemaMaterializations, materialize_value_field,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -192,7 +192,7 @@ fn by_schema_origin_unknown_deleted_table_never_becomes_fresh_from_capacity() {
     let (source, _) = source();
     assert!(source.field_origin(&field).is_none());
     let projected = source.clone_field_original(&field);
-    assert!(matches!(projected, novarocks_type_contract::owned_resources::metadata_materialization::ProjectedMaterializedField::Foreign(_)));
+    assert!(matches!(projected, novarocks_scalar_types::owned_resources::metadata_materialization::ProjectedMaterializedField::Foreign(_)));
 }
 
 #[test]
@@ -248,11 +248,11 @@ fn by_schema_origin_compilation_preserves_first_typed_control_without_footer() {
 
 #[derive(Debug, PartialEq)]
 enum CloneProbeError {
-    Metadata(novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError),
+    Metadata(novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError),
     Refused,
 }
-impl From<novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError> for CloneProbeError {
-    fn from(error: novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError) -> Self {
+impl From<novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError> for CloneProbeError {
+    fn from(error: novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError) -> Self {
         Self::Metadata(error)
     }
 }
@@ -337,9 +337,9 @@ fn by_schema_origin_clone_invoice_has_no_empty_backing_and_keeps_first_borrow_re
     assert_eq!(calls, 1);
 }
 
-impl From<novarocks_type_contract::ValueTypeError> for CloneProbeError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
-        Self::Metadata(novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError::ValueType(error))
+impl From<novarocks_scalar_types::ValueTypeError> for CloneProbeError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
+        Self::Metadata(novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError::ValueType(error))
     }
 }
 
@@ -359,7 +359,7 @@ fn by_schema_origin_field_clone_requests_owned_dictionary_boxes_but_shares_neste
     let mut map = MaterializedMetadataMap::with_capacity(1);
     map.insert("original".into(), "retained".into());
     let field = map.into_field(Field::new("root", dtype, true));
-    let mut scratch = [None; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH];
+    let mut scratch = [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
     let mut calls = 0;
     let request = field
         .original_field_clone_request(&mut scratch, &mut || -> Result<(), CloneProbeError> {
@@ -390,7 +390,7 @@ fn by_schema_origin_field_clone_requests_owned_dictionary_boxes_but_shares_neste
 
 #[test]
 fn by_schema_origin_publication_receipt_precedes_all_new_sidecar_work() {
-    use novarocks_type_contract::owned_resources::metadata_materialization::{
+    use novarocks_scalar_types::owned_resources::metadata_materialization::{
         MetadataMaterializationError, MetadataSidecarRequest,
     };
     let namespace = MaterializedFieldNamespace::from_original_loans(Arc::from([]));
@@ -450,16 +450,16 @@ fn by_schema_origin_inherited_owned_nullable_keeps_exact_original_occurrence() {
 
 #[derive(Debug, PartialEq)]
 enum KernelCloneProbeError {
-    Source(novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError),
+    Source(novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError),
     Kernel(novarocks_functions::KernelFailure),
-    Resource(novarocks_type_contract::ControlResourceError),
+    Resource(novarocks_scalar_types::ControlResourceError),
 }
-impl From<novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError> for KernelCloneProbeError {
-    fn from(error: novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError) -> Self { Self::Source(error) }
+impl From<novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError> for KernelCloneProbeError {
+    fn from(error: novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError) -> Self { Self::Source(error) }
 }
-impl From<novarocks_type_contract::ValueTypeError> for KernelCloneProbeError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
-        Self::Source(novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError::ValueType(error))
+impl From<novarocks_scalar_types::ValueTypeError> for KernelCloneProbeError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
+        Self::Source(novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError::ValueType(error))
     }
 }
 #[test]
@@ -491,15 +491,15 @@ fn by_schema_origin_borrowed_namespace_preserves_seven_first_causes_without_foot
     }
 }
 
-impl From<novarocks_type_contract::ControlResourceError> for KernelCloneProbeError {
-    fn from(error: novarocks_type_contract::ControlResourceError) -> Self {
+impl From<novarocks_scalar_types::ControlResourceError> for KernelCloneProbeError {
+    fn from(error: novarocks_scalar_types::ControlResourceError) -> Self {
         Self::Resource(error)
     }
 }
 
 #[test]
 fn by_schema_origin_semantic_clone_shares_immutable_storage_without_requests() {
-    use novarocks_type_contract::{ValueKind, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueTypeRef, ValueTypeStorageLifetime};
     let item =
         ValueTypeRef::try_new(ValueKind::String, true, ValueTypeStorageLifetime::pure()).unwrap();
     let tree = ValueTypeRef::try_new(
@@ -538,8 +538,8 @@ fn by_schema_origin_reconcile_invoice_uses_each_actual_root_nested_and_sidecar_s
     let (source, child) = source();
     let bound = layout(source, &Control::default());
     let contract = ChunkSchema::from_compiled_layout(&bound).unwrap();
-    let mut traversal = [None; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH];
-    let mut owned = [None; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH];
+    let mut traversal = [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
+    let mut owned = [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
     let facts = contract
         .original_reconcile_metadata_request_observed::<KernelCloneProbeError>(
             &mut traversal,
@@ -592,8 +592,8 @@ fn by_schema_origin_reconcile_invoice_uses_each_actual_root_nested_and_sidecar_s
     assert!(
         foreign
             .original_reconcile_metadata_request_observed::<KernelCloneProbeError>(
-                &mut [None; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH],
-                &mut [None; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH],
+                &mut [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH],
+                &mut [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH],
                 &mut || {
                     called = true;
                     Ok(())
@@ -614,8 +614,8 @@ fn by_schema_origin_reconcile_invoice_every_callback_preserves_seven_causes() {
     let mut count = 0;
     contract
         .original_reconcile_metadata_request_observed::<KernelCloneProbeError>(
-            &mut [None; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH],
-            &mut [None; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH],
+            &mut [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH],
+            &mut [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH],
             &mut || {
                 count += 1;
                 Ok(())
@@ -637,8 +637,8 @@ fn by_schema_origin_reconcile_invoice_every_callback_preserves_seven_causes() {
             let mut calls = 0;
             let result = contract
                 .original_reconcile_metadata_request_observed::<KernelCloneProbeError>(
-                    &mut [None; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH],
-                    &mut [None; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH],
+                    &mut [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH],
+                    &mut [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH],
                     &mut || {
                         let ordinal = calls;
                         calls += 1;
@@ -660,7 +660,7 @@ mod metadata_allocation_tests;
 
 #[test]
 fn m07_dual_origin_projection_keeps_actual_field_arc_and_new_root_receipt() {
-    use novarocks_types::arrow_metadata_owner::{
+    use novarocks_local_program::arrow_metadata_owner::{
         ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnerLimits,
     };
     let control = Control::default();

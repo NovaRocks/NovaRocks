@@ -21,9 +21,10 @@
 //! substitutes for SQL, publication, resource convergence or process exit.
 use super::*;
 use anyhow::ensure;
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::TaskIdentity;
+use novarocks_execution_types::{StageId, TaskId};
 use novarocks_failpoint::target_binding::StatementExecutionBinding;
-use novarocks_types::{StageId, TaskId, UniqueId};
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
@@ -445,7 +446,8 @@ fn inventory(
         );
         let process = binding.process()?;
         anyhow::ensure!(
-            field(&fields, "backend")?.parse::<novarocks_types::WorkerProcessId>()? == process,
+            field(&fields, "backend")?.parse::<novarocks_cluster_types::WorkerProcessId>()?
+                == process,
             "prepared Task marker names another BE process"
         );
         let identity = TaskIdentity::new(
@@ -663,14 +665,14 @@ fn reader_inventory(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     fn binding() -> StatementExecutionBinding {
         StatementExecutionBinding::new(
             "row-level-be".into(),
             "row-level-statement".into(),
             0,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
         )
         .unwrap()
@@ -729,7 +731,7 @@ mod tests {
         assert!(inventory(&log, Some(&binding), "1:2:1", 4).is_err());
         let wrong = log.replace(
             &binding.worker_process_id,
-            &WorkerProcessId::new_v7().to_string(),
+            &novarocks_cluster_types::testkit::worker_process_id().to_string(),
         );
         assert!(inventory(&wrong, Some(&binding), "1:2:1", 4).is_err());
     }

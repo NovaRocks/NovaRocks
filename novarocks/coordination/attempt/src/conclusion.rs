@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_contract::{TaskIdentity, TerminationDetail};
+use novarocks_execution_types::{TaskIdentity, TerminationDetail};
 
 use novarocks_coordination_types::SelectedTaskTermination;
 
@@ -73,9 +73,9 @@ impl TerminationLatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason};
-    use novarocks_execution_contract::{AbortCause, SafeDetail, TaskFailure, TaskFailurePhase};
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason};
+    use novarocks_execution_types::{AbortCause, SafeDetail, TaskFailure, TaskFailurePhase};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::num::NonZeroU16;
 
     #[test]

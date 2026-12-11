@@ -26,7 +26,7 @@ use crate::runtime::task::ExecutionFailureCause;
 use arrow::datatypes::DataType;
 use novarocks_functions::FunctionKind;
 
-use novarocks_type_contract::{FunctionValueType, OperatorFunction};
+use novarocks_scalar_types::{FunctionValueType, OperatorFunction};
 fn whole_invocation_probe(step: usize, later_root_error: bool) {
     use WindowBound::{CurrentRow, UnboundedPreceding};
     let shape = Shape {

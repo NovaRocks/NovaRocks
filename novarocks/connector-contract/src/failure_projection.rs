@@ -271,7 +271,7 @@ mod pure_provider_projection_tests {
                     .is::<crate::PureProviderCatalogError>()
             );
         }
-        let original = novarocks_type_contract::CompileControlError::Cancelled;
+        let original = novarocks_scalar_types::CompileControlError::Cancelled;
         let error = crate::PureProviderCompileError::<Infallible>::Control(original.clone());
         assert_eq!(error.failure_fact(), original.failure_fact());
         assert_eq!(error.source().unwrap().downcast_ref(), Some(&original));

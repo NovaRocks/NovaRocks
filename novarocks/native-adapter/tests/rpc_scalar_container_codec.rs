@@ -28,6 +28,7 @@ use arrow::array::{
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow::datatypes::{DataType, Field, Fields};
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
+use novarocks_local_program::SlotId;
 use novarocks_native_adapter::root_scalar_container_codec::RpcScalarContainerEncoder;
 use novarocks_native_adapter::root_scalar_leaf_codec::RpcScalarLeafError;
 use novarocks_result_render::RenderTurnStatus;
@@ -35,8 +36,8 @@ use novarocks_result_types::{
     NamedScalarField, RootProfileV1, ScalarField, ScalarLeafError, ScalarProfileV1, ScalarRecord,
     ScalarSchema, ScalarValue, ScalarValueType,
 };
-use novarocks_types::SlotId;
-use novarocks_types::logical::{LogicalType, NR_LOGICAL_TYPE_KEY};
+use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
+use novarocks_scalar_types::arrow_logical_type::LogicalType;
 
 const SLOT: u32 = 7;
 

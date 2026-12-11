@@ -18,8 +18,8 @@
 use arrow::datatypes::DataType;
 use novarocks_expression::typing::NodeShape;
 use novarocks_functions::builtin::json_sql::{JsonEncoding, JsonFunction, is_json, is_text};
+use novarocks_scalar_types::{FunctionValueType, TrinoCastMode, ValueKind};
 use novarocks_sql_parser::ast;
-use novarocks_type_contract::{FunctionValueType, TrinoCastMode, ValueKind};
 
 use crate::analysis::{ExprKind, TypedExpr};
 use crate::analyze_error::AnalyzeError;
@@ -161,7 +161,7 @@ impl AnalyzerContext<'_> {
             if matches!(source.value_type.value_type().kind(), ValueKind::Binary)
                 || !matches!(
                     source.value_type.value_type().kind(),
-                    ValueKind::Nominal(novarocks_type_contract::ValueLogicalType::Uuid)
+                    ValueKind::Nominal(novarocks_scalar_types::ValueLogicalType::Uuid)
                         | ValueKind::Temporal(_)
                         | ValueKind::Scalar(DataType::Date32)
                 )
@@ -401,7 +401,7 @@ impl AnalyzerContext<'_> {
                 span,
                 &types,
                 typing,
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 authors,
                 work,
             )
@@ -441,7 +441,7 @@ impl AnalyzerContext<'_> {
             arguments.push(value);
         }
 
-        let id = novarocks_type_contract::FunctionId::try_new(
+        let id = novarocks_scalar_types::FunctionId::try_new(
             analyzed.request.parts().policy.function_id_text(),
         )
         .map_err(|error| AnalyzeError::internal(error.to_string()))?;
@@ -565,8 +565,8 @@ fn json_encoding(format: ast::JsonFormat) -> JsonEncoding {
 mod tests {
     use arrow::datatypes::DataType;
     use novarocks_functions::{FunctionArgumentType, FunctionResultType};
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
     use novarocks_sql_parser::{Span, build};
-    use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
 
     use super::*;
     use crate::analysis::{ExprKind, LiteralValue};
@@ -893,7 +893,7 @@ mod tests {
         let actual = ctx.analyze_expr(&array, &scope).unwrap_err();
         assert_eq!(
             actual.control_error(),
-            Some(novarocks_type_contract::CompileControlError::Cancelled)
+            Some(novarocks_scalar_types::CompileControlError::Cancelled)
         );
     }
 
@@ -935,7 +935,7 @@ mod tests {
             &self,
             name: &str,
             args: &[DataType],
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedFunctionSignature,
             novarocks_functions::FunctionResolutionError,
@@ -948,7 +948,7 @@ mod tests {
             &self,
             name: &str,
             args: &[novarocks_functions::FunctionArgument],
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedFunctionBinding,
             novarocks_functions::FunctionBindingError,
@@ -962,7 +962,7 @@ mod tests {
             function: &novarocks_functions::FunctionId,
             overload: &novarocks_functions::FunctionOverloadId,
             request: novarocks_functions::FunctionBindingRequest<'_>,
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedFunctionBinding,
             novarocks_functions::FunctionBindingError,
@@ -977,7 +977,7 @@ mod tests {
             function: &novarocks_functions::FunctionId,
             kind: novarocks_functions::FunctionKind,
             overload: &novarocks_functions::FunctionOverloadId,
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::PureOverloadDeclaration<'a>,
             novarocks_functions::FunctionSpecializationFailure,
@@ -992,7 +992,7 @@ mod tests {
             &self,
             name: &str,
             args: &[DataType],
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedAggregateSignature,
             novarocks_functions::FunctionResolutionError,
@@ -1004,7 +1004,7 @@ mod tests {
             &self,
             name: &str,
             args: &[DataType],
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedAggregateSignature,
             novarocks_functions::FunctionResolutionError,

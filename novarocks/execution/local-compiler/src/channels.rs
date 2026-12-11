@@ -21,13 +21,13 @@
 
 use std::{collections::BTreeMap, error::Error, fmt, sync::Arc};
 
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId};
 use novarocks_physical_plan::{FragmentPackage, NodeId, NodeKind, ValueId};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
     ValueTypeError,
 };
-use novarocks_types::SlotId;
 
 use crate::assert_rows::reserve_vec;
 use crate::unpivot::{UnpivotInputPort, UnpivotLoweringError, plan_unpivot_channels};
@@ -187,7 +187,7 @@ pub(crate) fn resolve_tree_channels_with_creation<H>(
     root_first: &[NodeId],
     multicast_aliases: &[usize],
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<PlannedChannels, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result =
@@ -200,7 +200,7 @@ fn resolve_core_with_creation<H>(
     root_first: &[NodeId],
     multicast_aliases: &[usize],
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<PlannedChannels, crate::FragmentCreationError<H>> {
     let fragment = package.fragment();
     if root_first.first() != Some(&fragment.root()) || root_first.len() != fragment.nodes().len() {
@@ -893,7 +893,7 @@ fn resolve_core_with_creation<H>(
             })
             .ok_or(CompileControlError::ResourceExhausted)?;
         if next_node >= novarocks_local_program::MAX_PROGRAM_NODES
-            || width > novarocks_type_contract::MAX_CONTROL_DEFINITIONS
+            || width > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS
         {
             return Err(CompileControlError::ResourceExhausted.into());
         }

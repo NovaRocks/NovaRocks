@@ -25,9 +25,9 @@ use crate::planner::payload::{AggregateCall, PlanRepeatNode};
 use crate::planner::physical::{AggregateOutputLayout, PhysicalHashAggregateNode};
 use arrow::array::{Array, Int64Array};
 use arrow::datatypes::Field;
-use novarocks_constant_contract::ConstantPool;
+use novarocks_constant_types::ConstantPool;
 use novarocks_functions::{FunctionArgument, FunctionResultType};
-use novarocks_type_contract::DecimalOverflowPolicy;
+use novarocks_scalar_types::DecimalOverflowPolicy;
 use std::sync::Mutex;
 
 #[path = "lowered_partial_aggregate_canonical_tests.rs"]
@@ -112,12 +112,12 @@ fn aggregate_with_modifiers(
         result.nullable(),
     );
     output.value_type = result.clone();
-    let state_source = novarocks_type_contract::AggregateStateInterpretation {
+    let state_source = novarocks_scalar_types::AggregateStateInterpretation {
         distinct,
-        order_keys: novarocks_type_contract::AggregateStateOrderKeys::from_pure_boxed(
+        order_keys: novarocks_scalar_types::AggregateStateOrderKeys::from_pure_boxed(
             order
                 .iter()
-                .map(|key| novarocks_type_contract::AggregateStateOrderKey {
+                .map(|key| novarocks_scalar_types::AggregateStateOrderKey {
                     ascending: key.asc,
                     nulls_first: key.nulls_first,
                 })
@@ -459,7 +459,7 @@ fn single_aggregate_keeps_nested_field_metadata_and_nominal_json_source_facts() 
             ValueType::try_with_logical_type(
                 DataType::LargeBinary,
                 false,
-                novarocks_type_contract::ValueLogicalType::Json,
+                novarocks_scalar_types::ValueLogicalType::Json,
             )
             .unwrap(),
         ),
@@ -599,7 +599,7 @@ fn single_array_agg_original_nonzero_cv_and_order_keep_backing_field_and_policy(
     assert!(!state_source.distinct);
     assert_eq!(
         state_source.order_keys.as_ref(),
-        &[novarocks_type_contract::AggregateStateOrderKey {
+        &[novarocks_scalar_types::AggregateStateOrderKey {
             ascending: false,
             nulls_first: true,
         }]

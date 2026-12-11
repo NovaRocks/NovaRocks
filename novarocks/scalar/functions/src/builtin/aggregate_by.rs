@@ -141,11 +141,11 @@ impl PreparedAggregateKernel for ByKernel {
     fn clone_for_local_phase(
         &self,
         contract: Arc<AggregateCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<Self>, KernelFailure> {
         control
             .checkpoint(
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 0,
             )
             .map_err(crate::kernel_control::compile_failure)?;
@@ -375,7 +375,7 @@ impl std::fmt::Debug for OriginalByInputProfile<'_> {
 pub(super) fn validate_contract(
     contract: &AggregateCallContract,
     domain: ByPreparationDomain,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
     let [
         FunctionArgumentType::Value(value),

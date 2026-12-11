@@ -20,8 +20,8 @@ use super::*;
 use novarocks_functions::{
     EngineFunctionCatalog, EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel,
 };
+use novarocks_scalar_types::OperatorFunction;
 use novarocks_sql::compiler::SqlCompileControl;
-use novarocks_type_contract::OperatorFunction;
 
 pub(crate) fn test_required_constant_interpreter() -> RequiredConstantInterpreter {
     test_product().0

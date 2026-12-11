@@ -31,7 +31,7 @@
 
 use std::io;
 
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
+use novarocks_execution_types::result_support::ResultSupportGeometry;
 
 use crate::root_result_unary::{ROOT_CONTROL_FRAME_MAX_BYTES, ROOT_DATA_FRAME_MAX_BYTES};
 use crate::rpc_lane::{RpcLane, StreamDirection};

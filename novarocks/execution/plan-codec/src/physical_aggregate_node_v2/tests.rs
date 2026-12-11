@@ -40,7 +40,7 @@ use crate::{
 use arrow::datatypes::{DataType, Field};
 use novarocks_expression_types::{ExprId, RootOrdinal};
 use novarocks_proto::physical_control_v2::Empty;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateArgumentContract, AggregateStateFormatId, CompileControlError,
     FunctionArgumentType, FunctionId, FunctionKind, FunctionOverloadId, FunctionValueType,
     PureCompileControl, SemanticParameters, ValueLogicalType,
@@ -224,7 +224,7 @@ fn aggregate(phase: p::AggregatePhase) -> p::AggregateBinding {
             FunctionId::try_new("test/f").unwrap(),
             FunctionOverloadId::try_new("test/o").unwrap(),
             FunctionKind::Aggregate,
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 FunctionArgumentType::Value(dictionary()),
             ])),
             nested(),
@@ -387,7 +387,7 @@ fn unit_from_sources(
     control: &dyn PureCompileControl,
 ) -> novarocks_expression_types::BoundExprSet {
     use novarocks_expression_types::{BoundExprSetBuilder, ExprPort, RootScope, UnitLimits};
-    use novarocks_type_contract::{CompileCheckpoints, EvaluationDemand};
+    use novarocks_scalar_types::{CompileCheckpoints, EvaluationDemand};
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
     });
@@ -753,11 +753,11 @@ fn aggregate_all_phases_grouping_and_intentional_source_aliases_preserve_identit
             for call in calls(&mut n).iter_mut() {
                 call.binding.logical_argument_count = 2;
                 call.binding.function.argument_types =
-                    novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+                    novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                         FunctionArgumentType::Value(dictionary()),
                         FunctionArgumentType::Lambda {
                             parameter_types:
-                                novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from(
+                                novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from(
                                     [nested(), FunctionValueType::new(DataType::Int64, true)],
                                 )),
                             result_type: nominal(),
@@ -1056,17 +1056,17 @@ fn aggregate_real_signature_and_lambda_collections_obey_tighter_parent_before_wa
         let mut n = node();
         calls(&mut n)[0].binding.logical_argument_count = if lambda { 2 } else { 320 };
         calls(&mut n)[0].binding.function.argument_types = if lambda {
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 FunctionArgumentType::Value(dictionary()),
                 FunctionArgumentType::Lambda {
-                    parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         vec![nested(); 320].into_boxed_slice(),
                     ),
                     result_type: nominal(),
                 },
             ]))
         } else {
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                 vec![FunctionArgumentType::Value(dictionary()); 320].into_boxed_slice(),
             )
         };
@@ -1897,17 +1897,17 @@ fn aggregate_caller_owned_actual320_signatures_and_lambda_copy_preserve_source_p
         let mut n = node();
         calls(&mut n)[0].binding.logical_argument_count = if lambda { 2 } else { 320 };
         calls(&mut n)[0].binding.function.argument_types = if lambda {
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 FunctionArgumentType::Value(dictionary()),
                 FunctionArgumentType::Lambda {
-                    parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         vec![nested(); 320].into_boxed_slice(),
                     ),
                     result_type: nominal(),
                 },
             ]))
         } else {
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                 vec![FunctionArgumentType::Value(dictionary()); 320].into_boxed_slice(),
             )
         };

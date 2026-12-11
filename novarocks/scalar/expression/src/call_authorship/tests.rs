@@ -16,7 +16,7 @@
 // under the License.
 
 use super::controls::installed_scalar_control_shape;
-use novarocks_type_contract::{ArgumentControl, ControlShape};
+use novarocks_scalar_types::{ArgumentControl, ControlShape};
 
 #[test]
 fn installed_scalar_shapes_follow_the_owner_and_reject_relational_controls() {

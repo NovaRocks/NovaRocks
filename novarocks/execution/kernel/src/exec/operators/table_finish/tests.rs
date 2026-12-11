@@ -487,9 +487,9 @@ impl TransformKernel for FinalizeErrorAggregate {
 /// carry no aggregate implementation and do not calculate an expected value.
 fn protocol_layout(
     schema: &Schema,
-    slots: &[novarocks_types::SlotId],
+    slots: &[novarocks_local_program::SlotId],
 ) -> novarocks_local_program::StaticLayout {
-    use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
     let bindings = schema
         .fields()
         .iter()
@@ -772,7 +772,7 @@ fn scripted_final_chunk(
 ) -> Chunk {
     use crate::exec::chunk::ChunkSlotSchema;
     use novarocks_local_program::{ProgramCallSite, ProgramNodeKind, ProgramStateTemplate};
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     let ProgramNodeKind::TableFinish {
         writer_multiplex_layout,
         final_aggregates,
@@ -2762,11 +2762,11 @@ mod compiled_fixture {
         WriterRelationFieldRole, WriterRelationSchema, WriterTarget, WriterTargetField,
         extract_fragment_packages,
     };
-    use novarocks_spi::connector::write_stack::{root_write_result_schema, writer_output_schema};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
         SemanticParameters,
     };
+    use novarocks_spi::connector::write_stack::{root_write_result_schema, writer_output_schema};
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
     const LIST_POOL: ConstantPoolId = ConstantPoolId::new(1);
@@ -2974,7 +2974,7 @@ mod compiled_fixture {
     }
 
     fn any_value_request(binding: &AggregateBinding) -> PhysicalCallRequest {
-        let [novarocks_type_contract::FunctionArgumentType::Value(input)] =
+        let [novarocks_scalar_types::FunctionArgumentType::Value(input)] =
             binding.function.argument_types.as_ref()
         else {
             panic!("any_value has one value argument")
@@ -3111,7 +3111,7 @@ mod compiled_fixture {
             &fragment,
             catalog,
             parameters,
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             &FixtureControl,
         );
         let fragment = fragment
@@ -4657,7 +4657,7 @@ fn logical_change_summary_finish_preloaded_separate_end_requires_no_future_produ
         assert_eq!(close.stream, *expected);
         assert!(
             matches!(close.disposition,
-            novarocks_execution_contract::ExchangeCloseDisposition::Consumed { final_sequence }
+            novarocks_execution_types::ExchangeCloseDisposition::Consumed { final_sequence }
             if final_sequence.get() == 2),
             "finish must consume this exact source's distinct End sequence"
         );

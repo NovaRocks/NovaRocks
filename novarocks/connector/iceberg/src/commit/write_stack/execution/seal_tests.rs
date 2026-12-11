@@ -182,7 +182,7 @@ impl Fixture {
                                 novarocks_spi::connector::ConnectorWriteFieldBinding::try_new_typed(
                                     novarocks_spi::connector::ConnectorWriteFieldToken::from_bytes(token),
                                     field.as_ref().clone(),
-                                    novarocks_type_contract::FunctionValueType::new(field.data_type().clone(), field.is_nullable()),
+                                    novarocks_scalar_types::FunctionValueType::new(field.data_type().clone(), field.is_nullable()),
                                 ).unwrap()
                             }).collect(),
                         };

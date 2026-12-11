@@ -49,7 +49,7 @@ use novarocks_connector_contract::{
 };
 use novarocks_expression_types::{ExprId, RootOrdinal};
 use novarocks_proto::physical_control_v2::Empty;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, PureCompileControl, SemanticParameters,
 };
 use std::sync::{Arc, Mutex};
@@ -349,7 +349,7 @@ fn unit_from_sources(
     control: &dyn PureCompileControl,
 ) -> novarocks_expression_types::BoundExprSet {
     use novarocks_expression_types::{BoundExprSetBuilder, ExprPort, RootScope, UnitLimits};
-    use novarocks_type_contract::{CompileCheckpoints, EvaluationDemand};
+    use novarocks_scalar_types::{CompileCheckpoints, EvaluationDemand};
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
     });

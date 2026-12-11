@@ -46,7 +46,7 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AdvanceParticipationDomain, ParticipationRef, TaskOperationId, UpdateTask,
 };
 use std::{

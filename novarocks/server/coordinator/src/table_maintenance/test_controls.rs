@@ -559,7 +559,7 @@ mod tests {
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
             }
-            let process = novarocks_types::CoordinatorProcessId::new_v7();
+            let process = novarocks_cluster_types::testkit::coordinator_process_id();
             let grants = tokens
                 .iter()
                 .flat_map(|token| {
@@ -826,7 +826,7 @@ mod tests {
         foreign_session.target_session_id = "foreign-session".into();
         let mut foreign_process = original.clone();
         foreign_process.coordinator_process_id =
-            novarocks_types::CoordinatorProcessId::new_v7().to_string();
+            novarocks_cluster_types::testkit::coordinator_process_id().to_string();
         for foreign in [foreign_session, foreign_process] {
             assert!(controls.pin_statement_input(&foreign).is_err());
         }

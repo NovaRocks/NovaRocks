@@ -254,16 +254,18 @@ impl CompiledWriterBindings {
                     .get(kind)
                     .and_then(|ordinal| inputs.get(*ordinal as usize))
                     .and_then(|input| program.exchange_inputs().get(input));
-                let valid = match (receiver, binding.summaries.get(kind)) {
-                    (Some(receiver), Some(bound)) => !bound.sources.is_empty()
-                        && receiver.role
-                            == novarocks_local_program::ProgramOutputRole::Summary(kind)
-                        && receiver.delivery
-                            == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
-                        && i32::try_from(receiver.receiver_node).ok() == Some(bound.receiver_node),
-                    (None, None) => input_roles.summaries.get(kind).is_none(),
-                    _ => false,
-                };
+                let valid =
+                    match (receiver, binding.summaries.get(kind)) {
+                        (Some(receiver), Some(bound)) => !bound.sources.is_empty()
+                            && receiver.role
+                                == novarocks_local_program::ProgramOutputRole::Summary(kind)
+                            && receiver.delivery
+                                == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
+                            && i32::try_from(receiver.receiver_node).ok()
+                                == Some(bound.receiver_node),
+                        (None, None) => input_roles.summaries.get(kind).is_none(),
+                        _ => false,
+                    };
                 if !valid {
                     return Err(crate::exec::fragment::error::program_binding_failure(
                         FragmentBindingErrorKind::InvalidAssignment,

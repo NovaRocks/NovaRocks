@@ -24,16 +24,16 @@ use std::collections::BTreeSet;
 use std::num::{NonZeroU64, NonZeroUsize};
 
 use bytes::Bytes;
-use novarocks_execution_contract::exchange_flow::ExchangeStreamIdentity;
-use novarocks_execution_contract::failure::FailureFact;
-use novarocks_execution_contract::ordered_retained_stream::exchange::{
+use novarocks_cluster_types::UniqueId;
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::exchange_flow::ExchangeStreamIdentity;
+use novarocks_execution_types::failure::FailureFact;
+use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeBatchRange, ExchangeEnd,
     ExchangeStreamFacts, ExchangeUnitCloseDisposition, ExchangeUnitRange, ExchangeUnitSequence,
 };
 use novarocks_proto::novarocks as wire;
 use novarocks_proto_codec::{FieldPath, ProtocolError};
-use novarocks_types::UniqueId;
-use novarocks_types::identity::WorkerProcessId;
 use prost::Message;
 
 use crate::exchange_flow_codec::{decode_stream, encode_stream};

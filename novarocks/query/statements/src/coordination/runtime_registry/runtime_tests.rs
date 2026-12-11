@@ -25,8 +25,8 @@ use crate::api::logical_runtime::{
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionEffect, IdSeed, MonotonicInstant, RecoveryMode,
 };
+use novarocks_execution_types::AttemptId;
 use novarocks_logical_execution::{LogicalSourceId, cancel::LogicalCancellationReason, start::*};
-use novarocks_types::identity::AttemptId;
 use std::{
     future::Future,
     num::{NonZeroU32, NonZeroU64, NonZeroUsize},
@@ -441,7 +441,7 @@ async fn dropping_latest_waiter_does_not_steal_previous_original_wakeup() {
 
 #[tokio::test]
 async fn successor_convergence_uses_exact_activation_beyond_initial_empty_roster() {
-    use novarocks_types::identity::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();
     let reservation = handle.reserve(execution(), vec![]).unwrap();
@@ -781,8 +781,8 @@ async fn runtime_receipt_refusal_returns_original_proof_and_stale_generation_is_
 fn participation(execution: QueryExecutionId) -> ParticipationRef {
     ParticipationRef::new(
         execution,
-        novarocks_types::identity::CoordinatorProcessId::new_v7(),
-        novarocks_types::identity::WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }
 
@@ -810,10 +810,10 @@ fn return_only_backend(
         &mut pending,
         crate::api::ActivatedAttempt::completion(activation),
     );
-    let root = novarocks_execution_contract::TaskIdentity::new(
+    let root = novarocks_execution_types::TaskIdentity::new(
         participation.query_execution_id(),
-        novarocks_types::StageId::new(1).unwrap(),
-        novarocks_types::TaskId::new(1).unwrap(),
+        novarocks_execution_types::StageId::new(1).unwrap(),
+        novarocks_execution_types::TaskId::new(1).unwrap(),
         participation.worker_process_id(),
     );
     reservation

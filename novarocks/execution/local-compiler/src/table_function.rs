@@ -46,6 +46,7 @@ use novarocks_functions::{
     PureCallPreparation, PureCallSpecialization, PureEngineFunctionCatalog, PureKernelAbi,
     ScopedRelationalEffects,
 };
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     DiagnosticSourceNodeId, LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance,
     MetricAggregation, OperatorMetricAggregation, ProgramCallSite, ProgramChannelLayoutRole,
@@ -56,11 +57,10 @@ use novarocks_physical_plan::{
     BoundTableFunction, Fragment, FragmentPackage, FunctionArgumentType, NodeId, NodeKind,
     PhysicalCallSite, PhysicalNode, TableFunctionOutput, ValueId,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, ExpressionEffects,
     FunctionKind, FunctionValueType, PureCompileControl,
 };
-use novarocks_types::SlotId;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Admit one physical TableFunction occurrence before any lowering work. The
@@ -331,7 +331,7 @@ pub(crate) fn lower_table_function_with_creation<H>(
     expressions: &crate::expressions::RootMap,
     pass_through_definitions: &[ProgramRootRef],
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredTableFunction, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = lower_core_with_creation(
@@ -357,7 +357,7 @@ fn lower_core_with_creation<H>(
     expressions: &crate::expressions::RootMap,
     pass_through_definitions: &[ProgramRootRef],
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredTableFunction, crate::FragmentCreationError<H>> {
     let fragment = package.fragment();
     let NodeKind::TableFunction {
@@ -618,7 +618,7 @@ fn layout_with_creation<H>(
     slots: &[SlotId],
     labels: bool,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<StaticLayout, crate::FragmentCreationError<H>> {
     let result = package
         .result()
@@ -664,7 +664,7 @@ fn layout_with_creation<H>(
 /// installed owner. `effects` holds the prepared effects of every expression
 /// occurrence, so each argument root contributes its actual effects; `nodes`
 /// names the local node each physical node lowers to.
-pub(crate) fn prepare_table_calls<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+pub(crate) fn prepare_table_calls<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
     functions: &PureEngineFunctionCatalog,
     effects: &crate::expressions::LoweredExpressions,
@@ -711,7 +711,7 @@ pub(crate) fn prepare_table_calls<H, F: novarocks_type_contract::ValueSchemaCrea
     Ok(())
 }
 
-fn prepare_call<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn prepare_call<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
     functions: &PureEngineFunctionCatalog,
     effects: &crate::expressions::LoweredExpressions,

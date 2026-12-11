@@ -27,7 +27,7 @@ use crate::{
 };
 use arrow_array::{Float64Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     EvaluationDemand, EvaluationRegionId, ExpressionEffectContext, ExpressionUseId,
     FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior, PureCompileControl,
@@ -96,9 +96,9 @@ fn causes() -> [KernelFailure; 7] {
         KernelFailure::InstanceFailed,
     ]
 }
-fn context() -> novarocks_type_contract::RelationEffectContext {
-    novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(41),
+fn context() -> novarocks_scalar_types::RelationEffectContext {
+    novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(41),
     )
 }
 struct Fixture {

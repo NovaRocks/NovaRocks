@@ -28,6 +28,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use arrow::datatypes::DataType;
+use novarocks_cluster_types::UniqueId;
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_local_program::{
     JoinDistributionMode, JoinType, LocalProgram, NestedLoopJoinType, ProgramNodeKind,
@@ -40,11 +41,10 @@ use novarocks_physical_plan::{
     PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, RowMultiplicity,
     ValueId, ValueOrigin, extract_fragment_packages,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArithmeticOperator, EvaluationDemand, FunctionValueType, SemanticParameters,
     arithmetic_result_value_type_with_op,
 };
-use novarocks_types::UniqueId;
 
 use super::aggregate_fixture::{
     LoopbackTransmitter, destination, dop, hash, result_sink, stream_sink, try_compile, try_run,
@@ -364,7 +364,7 @@ fn add_join(
             left: value_root(builder, join, int64(true), l[0], RootScope::Port(0)),
             right: value_root(builder, join, int64(true), r[0], RootScope::Port(1)),
             null_safe,
-            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
         }),
         Family::NestLoop => None,
     };
@@ -385,7 +385,7 @@ fn add_join(
         };
         builder.operator(
             join,
-            novarocks_type_contract::OperatorFunction::LessThan,
+            novarocks_scalar_types::OperatorFunction::LessThan,
             [x, y],
         )
     });
@@ -1385,7 +1385,7 @@ fn overflowing(
     assert_eq!(ty, int64(true));
     builder.operator(
         owner,
-        novarocks_type_contract::OperatorFunction::Add,
+        novarocks_scalar_types::OperatorFunction::Add,
         [read, max],
     )
 }
@@ -1420,7 +1420,7 @@ pub(super) fn overflow_plan(at: Overflow) -> PhysicalPlan {
             .unwrap()
     };
     let key = JoinKey {
-        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
         left: {
             let definition = if at == Overflow::ProbeKey {
                 overflowing(&mut builder, join, l[0])
@@ -1452,7 +1452,7 @@ pub(super) fn overflow_plan(at: Overflow) -> PhysicalPlan {
         let y = read(&mut builder, r[1]);
         builder.operator(
             join,
-            novarocks_type_contract::OperatorFunction::LessThan,
+            novarocks_scalar_types::OperatorFunction::LessThan,
             [x, y],
         )
     });
@@ -1844,7 +1844,7 @@ fn join_nested_fixture_slot(
     child_nullable: bool,
 ) -> crate::exec::chunk::ChunkSlotSchema {
     use arrow::datatypes::Field;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TypedValueBinding, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -1872,7 +1872,7 @@ fn join_nested_fixture_slot(
     )
     .unwrap();
     crate::exec::chunk::ChunkSlotSchema::try_new_typed(
-        novarocks_types::SlotId::new(id),
+        novarocks_local_program::SlotId::new(id),
         Arc::new(Field::new(format!("v{id}"), dtype, root_nullable)),
         binding,
         None,
@@ -1885,7 +1885,7 @@ fn join_nested_fixture_source(id: u32, json: bool) -> crate::exec::chunk::Chunk 
     use arrow::array::{ArrayRef, LargeBinaryArray, ListArray};
     use arrow::buffer::{OffsetBuffer, ScalarBuffer};
     use arrow::datatypes::Field;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     let schema = Arc::new(
         crate::exec::chunk::ChunkSchema::try_new_typed(
             vec![join_nested_fixture_slot(id, json, false, true)],
@@ -1911,7 +1911,7 @@ fn join_nested_fixture_source(id: u32, json: bool) -> crate::exec::chunk::Chunk 
 fn compiled_join_gather_rejects_nested_domain_and_child_null_drift() {
     use crate::exec::operators::hashjoin::{JoinGatherError, PagedJoinGather};
     use crate::runtime::mem_tracker::MemTracker;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     let left = join_nested_fixture_source(901, true);
     let right = join_nested_fixture_source(902, false);
     let tracker = MemTracker::new_root("join complete nested binding refusal");
@@ -1953,7 +1953,7 @@ fn compiled_join_gather_null_extension_requires_declared_nullable_binding() {
         CanonicalJoinOutput, JoinGatherError, JoinPairRow, PagedJoinGather,
     };
     use crate::runtime::mem_tracker::MemTracker;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     let left = join_nested_fixture_source(901, true);
     let right = join_nested_fixture_source(902, false);
     let tracker = MemTracker::new_root("join declared outer NULL extension");
@@ -2061,7 +2061,7 @@ fn compiled_join_output_last_batch_ref_keeps_original_source_creator() {
     use crate::exec::chunk::{ArrayNormalizationStep, Chunk};
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::runtime::mem_tracker::MemTracker;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     for nested in [false, true] {
         let (program, mut operator, mut build, mut finalize, input, error) =
             schema_owner_join_operators(nested);
@@ -2754,9 +2754,7 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
     };
     use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::task_control::test_support::Owner;
-    use novarocks_execution_contract::{
-        TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
-    };
+    use novarocks_execution_types::{TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase};
     use std::num::NonZeroU64;
     for (nested, task_owned) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut packages = packages(&single_plan_with_dop(
@@ -3238,7 +3236,7 @@ fn authored_naa_plan(
                     RootScope::Port(1),
                 ),
                 null_safe,
-                match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
             })
             .collect::<Vec<_>>()
             .into_boxed_slice()
@@ -3267,7 +3265,7 @@ fn authored_naa_plan(
                 .unwrap();
             Some(builder.operator(
                 join,
-                novarocks_type_contract::OperatorFunction::GreaterThan,
+                novarocks_scalar_types::OperatorFunction::GreaterThan,
                 [build, probe],
             ))
         }
@@ -3751,7 +3749,7 @@ fn hash_left_mark_preserves_probe_occurrences_and_reuses_null_aware_key_facts() 
                             left: probe,
                             right: build,
                             null_safe: false,
-                            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                         }]),
                         scope_keys: Box::default(),
                         eligibility: None,

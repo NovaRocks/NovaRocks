@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_sql::column_value_type::ColumnValueType;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 #[cfg(test)]
@@ -163,7 +164,7 @@ impl DmlRowMutationEffectSet {
 }
 
 fn mor_change_stream_input_request(
-    target_columns: &[novarocks_types::schema::ColumnDef],
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
     signed: &novarocks_spi::connector::ConnectorMutationMatchContract,
 ) -> Result<novarocks_spi::connector::ConnectorWriteInputRequest, String> {
     use novarocks_execution::exec::row_position::{
@@ -172,7 +173,7 @@ fn mor_change_stream_input_request(
     };
     use novarocks_spi::connector::{ConnectorWriteFieldRequest, ConnectorWriteInputRequest};
 
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     let field =
         |name: &str, value: FunctionValueType| -> Result<ConnectorWriteFieldRequest, String> {
             ConnectorWriteFieldRequest::try_new_typed(
@@ -510,7 +511,7 @@ pub(crate) struct PreparedUpdateMutation {
     pub(crate) stmt: PreparedUpdateStatement,
     pub(crate) current_catalog: Option<String>,
     pub(crate) target: crate::catalog_application::resolver::TargetBackend,
-    pub(crate) target_columns: Vec<novarocks_types::schema::ColumnDef>,
+    pub(crate) target_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
     pub(crate) target_ref: String,
     /// The one exact connector generation admitted with this statement.
     pub(crate) planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
@@ -535,7 +536,7 @@ pub(crate) struct PreparedMergeMutation {
     pub(crate) stmt: PreparedMergeStatement,
     pub(crate) current_catalog: Option<String>,
     pub(crate) target: crate::catalog_application::resolver::TargetBackend,
-    pub(crate) target_columns: Vec<novarocks_types::schema::ColumnDef>,
+    pub(crate) target_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
     pub(crate) target_ref: String,
     /// See [`PreparedUpdateMutation::mode`].
     pub(crate) table_write_mode: novarocks_spi::connector::ConnectorRowMutationStrategy,
@@ -786,7 +787,7 @@ fn mutation_target_relation(
 }
 
 fn mutation_source_table_name(
-    resolved: &novarocks_types::naming::TableIdentity,
+    resolved: &novarocks_catalog_types::naming::TableIdentity,
     target: &crate::catalog_application::resolver::TargetBackend,
 ) -> Result<ast::ObjectName, String> {
     let parts = if resolved.catalog != target.catalog {
@@ -810,7 +811,7 @@ fn mutation_source_relation(
 ) -> Result<ast::Relation, String> {
     match source {
         PreparedMutationSource::Table { name, alias } => {
-            let resolved = novarocks_types::naming::resolve_catalog_table_name(
+            let resolved = novarocks_catalog_types::naming::resolve_catalog_table_name(
                 &name.parts,
                 current_catalog,
                 &target.namespace,
@@ -840,7 +841,7 @@ fn mutation_source_relation(
 
 fn update_assignment_projection(
     assignments: &[PreparedMutationAssignment],
-    target_columns: &[novarocks_types::schema::ColumnDef],
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
 ) -> Result<Vec<(ast::Ident, ast::Expr)>, String> {
     assignments
         .iter()
@@ -920,7 +921,7 @@ fn build_update_mor_producer(
     target: &crate::catalog_application::resolver::TargetBackend,
     stmt: &PreparedUpdateStatement,
     current_catalog: Option<&str>,
-    target_columns: &[novarocks_types::schema::ColumnDef],
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
     target_ref: &str,
 ) -> Result<
     (
@@ -976,7 +977,7 @@ fn build_merge_match_query(
     on: ast::Expr,
     matched_predicate: Option<ast::Expr>,
     not_matched_predicate: Option<ast::Expr>,
-    target_columns: &[novarocks_types::schema::ColumnDef],
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
     matched_assignments: Vec<(ast::Ident, ast::Expr)>,
     insert_values: Vec<(ast::Ident, ast::Expr)>,
     matched_action: Option<i32>,
@@ -1079,7 +1080,7 @@ fn build_merge_mor_producer(
     target: &crate::catalog_application::resolver::TargetBackend,
     stmt: &PreparedMergeStatement,
     current_catalog: Option<&str>,
-    target_columns: &[novarocks_types::schema::ColumnDef],
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
     insert_columns: Option<&[MergeInsertColumn]>,
     target_ref: &str,
 ) -> Result<
@@ -1169,7 +1170,7 @@ fn build_merge_mor_producer(
 
 fn validate_update_assignments(
     assignments: &[PreparedMutationAssignment],
-    target_columns: &[novarocks_types::schema::ColumnDef],
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
 ) -> Result<(), novarocks_sql::analyze_error::AnalyzeError> {
     use novarocks_sql::analyze_error::AnalyzeError;
     let target_names = target_columns
@@ -1244,7 +1245,7 @@ impl std::ops::Deref for MergeInsertColumns {
 
 fn resolve_merge_insert_columns(
     action: &PreparedMergeNotMatchedAction,
-    target_columns: &[novarocks_types::schema::ColumnDef],
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
 ) -> Result<MergeInsertColumns, String> {
     let target_names_lower: Vec<String> = target_columns
         .iter()

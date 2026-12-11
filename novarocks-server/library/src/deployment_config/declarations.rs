@@ -19,11 +19,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::OnceLock;
 
+use novarocks_cluster_types::ClusterRole;
 pub use novarocks_config_declaration::{
     CatalogDeclarationSet, CatalogPropertyDeclaration, Component, DeclarationSet, DefaultPolicy,
     FilePurpose, Impact, Policy, PropertyDeclaration, Recovery, Role, Roles, ValueSyntax,
 };
-use novarocks_types::ClusterRole;
 use serde::{Deserialize, Deserializer};
 
 use super::report::DiagnosticKind;

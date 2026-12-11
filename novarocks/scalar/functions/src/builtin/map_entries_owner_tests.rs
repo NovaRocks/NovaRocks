@@ -25,7 +25,7 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{CompileControlError, CompilePhase, DecimalOverflowPolicy};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, DecimalOverflowPolicy};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -113,7 +113,7 @@ fn fixture(sorted: bool) -> ArrayRef {
     let binding = FunctionValueType::try_with_logical_type(
         external.data_type().clone(),
         true,
-        novarocks_type_contract::ValueLogicalType::Physical,
+        novarocks_scalar_types::ValueLogicalType::Physical,
     )
     .unwrap();
     crate::test_value_ingress::array_for_binding(&external, &binding).unwrap()

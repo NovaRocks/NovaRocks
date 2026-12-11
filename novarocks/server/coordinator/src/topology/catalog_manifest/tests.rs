@@ -17,13 +17,13 @@
 
 use super::*;
 use crate::topology::{ClusterWorkerOpenConfig, NodeVersionStatus};
-use novarocks_execution_contract::membership::NodeVersion;
-use novarocks_execution_contract::{CatalogManifest, WorkerProcessDescriptor};
+use novarocks_cluster_types::ClusterRole;
+use novarocks_cluster_types::NodeVersion;
+use novarocks_execution_types::{CatalogManifest, WorkerProcessDescriptor};
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyPort,
 };
 use novarocks_spi::connector::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
-use novarocks_types::ClusterRole;
 use tokio::sync::Notify;
 
 const LOCAL_VERSION: &str = "novarocks-00000006";
@@ -53,7 +53,7 @@ fn backend(
     version: &str,
     commitment: Option<CatalogManifestCommitment>,
 ) -> WorkerProcessDescriptor {
-    let process = WorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     let descriptor = WorkerProcessDescriptor::try_new(
         process,
         RuntimeEndpoint::new("be.test", port).unwrap(),
@@ -62,7 +62,7 @@ fn backend(
         "test",
         NodeVersion::try_new(version).unwrap(),
         4096,
-        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
+        Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
     match commitment {

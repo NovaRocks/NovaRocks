@@ -24,8 +24,8 @@ use std::{collections::BTreeMap, fmt};
 
 use novarocks_connector_contract::{ConnectorReadPublicFacts, ConnectorWriteRecipe};
 #[cfg(test)]
-use novarocks_type_contract::arrow_data_types_exact;
-use novarocks_type_contract::{
+use novarocks_scalar_types::arrow_data_types_exact;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
     ValueTypeError, arrow_fields_exact,
 };
@@ -54,8 +54,8 @@ impl From<CompileControlError> for ProviderLinkError {
         Self::Control(error)
     }
 }
-impl From<novarocks_type_contract::ExecutionValueTypeError> for ProviderLinkError {
-    fn from(error: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ExecutionValueTypeError> for ProviderLinkError {
+    fn from(error: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::ValueType(ValueTypeError::from(error))
     }
 }

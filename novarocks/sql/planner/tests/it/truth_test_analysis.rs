@@ -17,6 +17,7 @@
 use crate::fixtures::{compile_table_free, expression_sources, session};
 use arrow::datatypes::{DataType, Field};
 use novarocks_expression_types::{ExprKind, ExprNode};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, OperatorFunction};
 use novarocks_sql::{
     analyze_error::AnalyzeErrorKind,
     compiler::{
@@ -24,7 +25,6 @@ use novarocks_sql::{
     },
 };
 use novarocks_sql_testkit::{sql_source_with_single_field, try_sql_source_with_declared_fields};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, OperatorFunction};
 
 fn boolean_constant(plan: &SqlAuthoredPhysicalPlan, node: &ExprNode) -> Option<bool> {
     let ExprKind::Constant(reference) = node.kind else {

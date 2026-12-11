@@ -23,14 +23,14 @@ use crate::{
 use crate::{FunctionKind, FunctionResultType};
 use arrow_array::{Array, ArrayRef, BooleanArray, Int32Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{ArgumentControl, EvaluationDemand, ExpressionUseId};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{ArgumentControl, EvaluationDemand, ExpressionUseId};
+use novarocks_scalar_types::{
     CallEffects, CallProofScope, CompileControlError, DecimalOverflowPolicy, EvaluationRegionId,
     ExpressionEffects, FunctionEffectDeclaration, FunctionFailureBehavior, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility, ObservableEffects,
     SemanticParameters,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, ExpressionEffectContext};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, ExpressionEffectContext};
 use std::{
     sync::{
         Mutex,
@@ -108,7 +108,7 @@ impl Owner {
                 constant: None,
             },
             FunctionArgument::Lambda {
-                parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                     Box::from([i64_type(false), i32_type(false)]),
                 ),
                 result_type: result,
@@ -123,7 +123,7 @@ impl Owner {
             selected: Arc::new(FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new("fixture/lambda-body/exact-signature")
                     .unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     arguments
                         .iter()
                         .map(FunctionArgument::argument_type)
@@ -285,7 +285,7 @@ impl FunctionBindingResolver for Owner {
     fn resolve(
         &self,
         _: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         panic!("exact specialization must not reselect")
     }
@@ -293,7 +293,7 @@ impl FunctionBindingResolver for Owner {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         if !std::ptr::eq(selected, self.selected.as_ref())
             || !crate::binding::arguments_equal_for_test(

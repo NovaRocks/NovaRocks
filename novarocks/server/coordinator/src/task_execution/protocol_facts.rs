@@ -21,7 +21,8 @@ use super::completion::{WriteCompletionTracker, WriteVerdict};
 use super::error::TaskExecutionError;
 use super::graph::TaskGraph;
 use novarocks_coordination_types::{AttemptActivationIdentity, SelectedTaskTermination};
-use novarocks_execution_contract::{TaskIdentity, TaskStatus};
+use novarocks_execution_types::{QueryExecutionId, TaskId};
+use novarocks_execution_types::{TaskIdentity, TaskStatus};
 use novarocks_query::api::PlanSeal;
 use novarocks_query::query_control::{
     StatementExecutionWriter, StatementTaskAcceptance, StatementTaskObservation,
@@ -29,14 +30,13 @@ use novarocks_query::query_control::{
 use novarocks_result_types::PerKind;
 #[cfg(test)]
 use novarocks_result_types::SummaryKind;
-use novarocks_types::{QueryExecutionId, TaskId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 pub(super) fn apply_reply_contract_violation()
 -> novarocks_query::execution_error::ExecutionFailureInput {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail,
         failure::{FailureClass, FailureFact, FailureReason, domain},
     };
@@ -748,12 +748,13 @@ fn protocol_error(message: &'static str) -> TaskExecutionError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::{
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{
         AbortCause, TaskOutputFacts, TaskState, TaskStatusVersion, TaskWriterFacts,
         TerminationDetail,
     };
+    use novarocks_execution_types::{AttemptId, QueryId, StageId};
     use novarocks_physical_plan::PlanVersionId;
-    use novarocks_types::{AttemptId, QueryId, StageId, WorkerProcessId};
     fn identity(task: u32) -> TaskIdentity {
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(91, 7), AttemptId::new(1).unwrap()).unwrap(),
@@ -902,7 +903,7 @@ mod tests {
             original.query_execution_id(),
             original.stage_id(),
             original.task_id(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         assert!(
             FrozenAttemptProtocol::from_tasks(
@@ -1064,7 +1065,7 @@ mod tests {
     #[test]
     fn statistics_observer_keeps_complete_frontier_and_original_success_rules() {
         use crate::query_execution::statistics::completion::StatisticsProtocolTracker;
-        use novarocks_execution_contract::CancelReason;
+        use novarocks_execution_types::CancelReason;
         let (mut publisher, mut receiver) = pair(&[]);
         publisher.bind_identity(activation(1)).unwrap();
         publisher
@@ -1133,14 +1134,14 @@ mod tests {
     #[test]
     fn statistics_incompatible_terminal_tasks_refuse_without_a_selected_failure() {
         use crate::query_execution::statistics::completion::StatisticsProtocolTracker;
-        use novarocks_execution_contract::{SafeDetail, TaskFailure};
+        use novarocks_execution_types::{SafeDetail, TaskFailure};
 
         for termination in [
             TerminationDetail::Aborted(AbortCause::QueryFailed),
             TerminationDetail::Failed(TaskFailure::new(
-                novarocks_execution_contract::failure::FailureFact::new(
-                    novarocks_execution_contract::failure::FailureClass::Resource,
-                    novarocks_execution_contract::failure::FailureReason::new(
+                novarocks_execution_types::failure::FailureFact::new(
+                    novarocks_execution_types::failure::FailureClass::Resource,
+                    novarocks_execution_types::failure::FailureReason::new(
                         std::num::NonZeroU16::new(u16::MAX).unwrap(),
                         std::num::NonZeroU16::new(5).unwrap(),
                     ),

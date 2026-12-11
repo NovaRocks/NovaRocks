@@ -27,7 +27,7 @@ use crate::control_runtime::{
 };
 use crate::task_proposal_ingress::{CutSourceAdmission, PairRoute, TaskProposalIngress};
 use novarocks_execution::runtime::task::ExecutionFailure;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, TaskConclusion, TaskConclusionProposal, TaskFailurePhase, TerminationDetail,
     failure::{FailureFact, FailureReason, domain},
 };
@@ -58,7 +58,7 @@ impl FailureProjection for OriginalFailure {
             FailureFact::stop_observation(reason)
         } else {
             FailureFact::new(
-                novarocks_execution_contract::failure::FailureClass::Data,
+                novarocks_execution_types::failure::FailureClass::Data,
                 reason,
             )
         }
@@ -141,7 +141,7 @@ fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake
         ParticipationInput::CompletionExited {
             task,
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
         None,
     );

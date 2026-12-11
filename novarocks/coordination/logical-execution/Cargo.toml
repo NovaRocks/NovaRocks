@@ -11,10 +11,10 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-cluster-types.workspace = true
 novarocks-coordination-types.workspace = true
 novarocks-result-types.workspace = true
-novarocks-execution-contract.workspace = true
-novarocks-types.workspace = true
+novarocks-execution-types.workspace = true
 novarocks-failure-types.workspace = true
 
 [package.metadata.novarocks.test]

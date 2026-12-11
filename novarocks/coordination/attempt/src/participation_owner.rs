@@ -34,7 +34,7 @@ use crate::participation_state::{
     participation_state_is_closed,
 };
 use novarocks_coordination_types::MonotonicInstant;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, LeaseSequence, LeaseValidFor,
     OperationEnvelope, OperationKind, OperationOutcome, ParticipationAdmissionTicketReceipt,
     ParticipationRef, ParticipationState, QuiesceParticipation, QuiesceParticipationReceipt,
@@ -1014,9 +1014,9 @@ impl ParticipationOwner {
                 participation: self.participation,
                 operation_id: ack.operation_id(),
                 kind: OperationKind::AcquireParticipationAdmissionTicket,
-                rejection: novarocks_execution_contract::operation::OperationResult::Verdict {
+                rejection: novarocks_execution_types::operation::OperationResult::Verdict {
                     outcome: OperationOutcome::DomainConflict,
-                    detail: Some(novarocks_execution_contract::SafeDetail::truncating(
+                    detail: Some(novarocks_execution_types::SafeDetail::truncating(
                         "the admission ticket validity differs from the exact request",
                     )),
                     acknowledgement: None,
@@ -1108,7 +1108,7 @@ impl ParticipationOwner {
                     participation: self.participation,
                     operation_id: ack.operation_id(),
                     kind: OperationKind::UpdateParticipation,
-                    rejection: novarocks_execution_contract::operation::OperationResult::Verdict {
+                    rejection: novarocks_execution_types::operation::OperationResult::Verdict {
                         outcome: OperationOutcome::DomainConflict,
                         detail: ack.detail().cloned(),
                         acknowledgement: None,
@@ -1138,7 +1138,19 @@ impl ParticipationOwner {
                         ParticipationTransition::Apply(state) => self.state = state,
                         ParticipationTransition::Idempotent => {}
                         _ => {
-                            return Err(TaskExecutionError::OperationFailed{task:None,create_rejected_without_custody:false,participation:self.participation,operation_id:ack.operation_id(),kind:OperationKind::UpdateParticipation,rejection:novarocks_execution_contract::operation::OperationResult::Verdict{outcome:OperationOutcome::InvalidStateOrRequest,detail:ack.detail().cloned(),acknowledgement:None}});
+                            return Err(TaskExecutionError::OperationFailed {
+                                task: None,
+                                create_rejected_without_custody: false,
+                                participation: self.participation,
+                                operation_id: ack.operation_id(),
+                                kind: OperationKind::UpdateParticipation,
+                                rejection:
+                                    novarocks_execution_types::operation::OperationResult::Verdict {
+                                        outcome: OperationOutcome::InvalidStateOrRequest,
+                                        detail: ack.detail().cloned(),
+                                        acknowledgement: None,
+                                    },
+                            });
                         }
                     }
                 }
@@ -1170,7 +1182,7 @@ impl ParticipationOwner {
                 && matches!(
                     ack.worker_header(),
                     Some(
-                        novarocks_execution_contract::operation::OperationResult::Verdict {
+                        novarocks_execution_types::operation::OperationResult::Verdict {
                             outcome: OperationOutcome::IdentityMismatch,
                             ..
                         }

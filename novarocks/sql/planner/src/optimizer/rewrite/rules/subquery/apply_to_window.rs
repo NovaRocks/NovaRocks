@@ -314,7 +314,7 @@ fn remap_inner_to_outer(
     expr: ScalarId,
     inner_map: &HashMap<ColumnId, (TableIdentity, String)>,
     phys_to_outer: &HashMap<(TableIdentity, String), OutputColumn>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, SqlCompileError> {
     scalar_utils::remap_column_refs(
         arena,
@@ -349,7 +349,7 @@ fn build_value_expr(
     agg_out_col_id: ColumnId,
     win_output: &OutputColumn,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, SqlCompileError> {
     let win_ref = scalar_utils::column_ref(arena, win_output, control)?;
     // Peel exactly one optional leading Project (single-leading-Project assumption:
@@ -687,7 +687,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(dt, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(dt, false),
         }
     }
 
@@ -698,7 +698,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(dt, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(dt, true),
         }
     }
 
@@ -707,7 +707,7 @@ mod tests {
             BinOp::Eq,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -716,7 +716,7 @@ mod tests {
             BinOp::Lt,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -727,7 +727,7 @@ mod tests {
                 op: crate::common::BooleanOp::And,
                 right: novarocks_sql_parser::ast::AstBox::new(right),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         }
     }
 
@@ -736,21 +736,21 @@ mod tests {
             BinOp::Mul,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
     fn str_lit(s: &str) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::String(s.to_string())),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         }
     }
 
     fn float_lit(v: f64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Float(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Float64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false),
         }
     }
 
@@ -775,7 +775,7 @@ mod tests {
                     OutputColumn {
                         column_id: L_ORDERKEY,
                         name: "l_orderkey".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -785,7 +785,7 @@ mod tests {
                     OutputColumn {
                         column_id: L_PARTKEY,
                         name: "l_partkey".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -795,7 +795,7 @@ mod tests {
                     OutputColumn {
                         column_id: L_QUANTITY,
                         name: "l_quantity".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Float64,
                             false,
                         ),
@@ -833,7 +833,7 @@ mod tests {
                     OutputColumn {
                         column_id: P_PARTKEY,
                         name: "p_partkey".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -843,7 +843,7 @@ mod tests {
                     OutputColumn {
                         column_id: P_BRAND,
                         name: "p_brand".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Utf8,
                             false,
                         ),
@@ -881,7 +881,7 @@ mod tests {
                     OutputColumn {
                         column_id: INNER_L_PARTKEY,
                         name: "l_partkey".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -891,7 +891,7 @@ mod tests {
                     OutputColumn {
                         column_id: INNER_L_QUANTITY,
                         name: "l_quantity".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Float64,
                             false,
                         ),
@@ -930,7 +930,7 @@ mod tests {
                 aggregates: vec![AggregateCall {
                     name: "avg".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Float64,
                         true,
                     ),
@@ -949,7 +949,7 @@ mod tests {
                     OutputColumn {
                         column_id: INNER_L_PARTKEY,
                         name: "l_partkey".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -959,7 +959,7 @@ mod tests {
                     OutputColumn {
                         column_id: AVG_RESULT,
                         name: "avg(l_quantity)".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Float64,
                             true,
                         ),
@@ -998,7 +998,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: APPLY_OUT,
                     name: "avg_subq".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Float64,
                         true,
                     ),
@@ -1084,7 +1084,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: APPLY_OUT,
                     name: "val_subq".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Float64,
                         true,
                     ),
@@ -1184,7 +1184,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: APPLY_OUT,
                     name: "subq".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Float64,
                         true,
                     ),
@@ -1224,7 +1224,7 @@ mod tests {
         let filter_over_join = LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
                 predicate: TypedExpr {
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -1470,7 +1470,7 @@ mod tests {
             // The value expression must be `2.0 * WIN_ID`, i.e. the BinaryOp must be Mul.
             // Walk the predicate: find the BinaryOp whose right (or left) is ColumnRef(win_id).
             fn contains_mul_with_win(expr: &TypedExpr, win_id: ColumnId) -> bool {
-                if let Some((novarocks_type_contract::OperatorFunction::Multiply, [left, right])) =
+                if let Some((novarocks_scalar_types::OperatorFunction::Multiply, [left, right])) =
                     crate::common::binary_operator::typed_operands(expr)
                     && [left, right]
                         .into_iter()
@@ -1736,7 +1736,7 @@ mod tests {
                     OutputColumn {
                         column_id: INNER_L_PARTKEY,
                         name: "l_partkey".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1746,7 +1746,7 @@ mod tests {
                     OutputColumn {
                         column_id: INNER_L_QUANTITY,
                         name: "l_quantity".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Float64,
                             false,
                         ),
@@ -1807,12 +1807,12 @@ mod tests {
             col_ref(INNER_L_QUANTITY, "l_quantity", DataType::Float64),
             TypedExpr {
                 kind: ExprKind::Literal(LiteralValue::Float(0.0)),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Float64,
                     false,
                 ),
             },
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let inner_with_filter = LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -1871,12 +1871,12 @@ mod tests {
             col_ref(INNER_L_QUANTITY, "l_quantity", DataType::Float64),
             TypedExpr {
                 kind: ExprKind::Literal(LiteralValue::Float(999.0)),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Float64,
                     false,
                 ),
             },
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let inner_with_filter = LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -1890,7 +1890,7 @@ mod tests {
             aggregates: vec![AggregateCall {
                 name: "avg".to_string(),
                 distinct: false,
-                result_type: novarocks_type_contract::FunctionValueType::new(
+                result_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Float64,
                     true,
                 ),
@@ -1905,7 +1905,7 @@ mod tests {
                 OutputColumn {
                     column_id: INNER_L_PARTKEY,
                     name: "l_partkey".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -1915,7 +1915,7 @@ mod tests {
                 OutputColumn {
                     column_id: AVG_RESULT,
                     name: "avg(l_quantity)".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Float64,
                         true,
                     ),
@@ -1936,10 +1936,7 @@ mod tests {
             output_column: OutputColumn {
                 column_id: APPLY_OUT,
                 name: "avg_subq".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
-                    DataType::Float64,
-                    true,
-                ),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Float64, true),
 
                 is_internal: true,
             },
@@ -1961,9 +1958,9 @@ mod tests {
             col_ref(L_ORDERKEY, "l_orderkey", DataType::Int64),
             TypedExpr {
                 kind: ExprKind::Literal(LiteralValue::Int(100)),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             },
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let pred = and_expr(
             and_expr(
@@ -2001,14 +1998,14 @@ mod tests {
             BinOp::Sub,
             col_ref_nullable(APPLY_OUT, "avg_subq", DataType::Float64),
             float_lit(1.0),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         // high = APPLY_OUT + 1.0
         let high_expr = crate::common::binary_operator::test_operator(
             BinOp::Add,
             col_ref_nullable(APPLY_OUT, "avg_subq", DataType::Float64),
             float_lit(1.0),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let between_conjunct = crate::common::binary_operator::test_inclusive_range(
             col_ref(L_QUANTITY, "l_quantity", DataType::Float64),
@@ -2028,7 +2025,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: APPLY_OUT,
                     name: "avg_subq".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Float64,
                         true,
                     ),
@@ -2129,7 +2126,7 @@ mod tests {
                 aggregates: vec![AggregateCall {
                     name: "avg".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Float64,
                         true,
                     ),
@@ -2147,7 +2144,7 @@ mod tests {
                 output_columns: vec![OutputColumn {
                     column_id: AVG_RESULT,
                     name: "avg(l_quantity)".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Float64,
                         true,
                     ),
@@ -2167,7 +2164,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: APPLY_OUT,
                     name: "avg_subq".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Float64,
                         true,
                     ),

@@ -146,14 +146,14 @@ pub(crate) struct PureConnectorCompileControl(
     pub(crate) novarocks_spi::connector::ConnectorStopView,
 );
 #[cfg(test)]
-impl novarocks_type_contract::PureCompileControl for PureConnectorCompileControl {
+impl novarocks_scalar_types::PureCompileControl for PureConnectorCompileControl {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         if self.0.is_stopped() {
-            Err(novarocks_type_contract::CompileControlError::Cancelled)
+            Err(novarocks_scalar_types::CompileControlError::Cancelled)
         } else {
             Ok(())
         }

@@ -10,24 +10,25 @@ workspace = true
 [features]
 
 [dependencies]
+novarocks-catalog-types.workspace = true
+novarocks-cluster-types.workspace = true
 novarocks-logical-execution.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-coordination-types.workspace = true
 novarocks-function-types.workspace = true
 novarocks-failpoint = { workspace = true, features = ["typed"] }
-novarocks-type-contract.workspace = true
-novarocks-constant-contract.workspace = true
+novarocks-scalar-types.workspace = true
+novarocks-constant-types.workspace = true
 novarocks-config-value.workspace = true
 arrow.workspace = true
 async-trait.workspace = true
-novarocks-execution-contract.workspace = true
+novarocks-execution-types.workspace = true
 novarocks-result-types.workspace = true
 novarocks-result-render.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-spi.workspace = true
 novarocks-sql.workspace = true
-novarocks-types.workspace = true
 novarocks-user-error.workspace = true
 novarocks-workload-control.workspace = true
 chrono.workspace = true

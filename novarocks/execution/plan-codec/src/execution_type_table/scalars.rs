@@ -22,7 +22,7 @@ use super::{
 };
 use arrow::datatypes::{DataType, IntervalUnit, TimeUnit};
 use novarocks_proto::{plan, value_type as logical};
-use novarocks_type_contract::ValueKind;
+use novarocks_scalar_types::ValueKind;
 use wire::arrow_physical_type::Kind;
 
 fn primitive(value: plan::ArrowPrimitiveType) -> Kind {

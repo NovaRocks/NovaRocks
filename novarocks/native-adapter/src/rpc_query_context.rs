@@ -19,6 +19,7 @@
 //! This object owns no query directory, independent query lifetime, expiry
 //! service, registration counter, or task-key route.
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::{
     mem_tracker::{self, MemTracker},
     participation_resources::{ParticipationResources, ParticipationTaskGuard},
@@ -31,12 +32,12 @@ use novarocks_execution::runtime::{
     },
 };
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::TaskIdentity;
 use novarocks_memory::{
     AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, QueryMemoryError,
     lane::CoverageError,
 };
-use novarocks_types::{QueryExecutionId, UniqueId};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -287,9 +288,9 @@ impl std::error::Error for RpcTaskAdmissionError {
         }
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for RpcTaskAdmissionError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for RpcTaskAdmissionError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         match self {
             Self::Binding(error) => error.failure_fact(),
             Self::Record(
@@ -352,9 +353,9 @@ impl RpcTaskAdmissionResources {
         exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
         result_writer: Arc<dyn TaskResultWriter>,
         event_sink: Arc<dyn TaskEventSink>,
-        identity: novarocks_execution_contract::TaskIdentity,
+        identity: novarocks_execution_types::TaskIdentity,
         control: Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>,
-        completion: novarocks_execution_contract::AdmittedWorkParts<
+        completion: novarocks_execution_types::AdmittedWorkParts<
             novarocks_execution::runtime::task::ExecutionFailure,
         >,
     ) -> LocalTaskPrepareContext {

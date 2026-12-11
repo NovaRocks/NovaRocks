@@ -18,11 +18,11 @@
 use novarocks_functions::temporal_value::{
     ParsedTemporal, interval_leading_magnitude, parse_interval,
 };
-use novarocks_sql_parser::ast;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, IntervalField, IntervalQualifier, TemporalPrecision, TemporalType,
     ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
 };
+use novarocks_sql_parser::ast;
 
 use super::TypingError;
 
@@ -33,7 +33,7 @@ pub fn select_temporal_cast(
     argument: &novarocks_functions::FunctionArgument,
     target: &FunctionValueType,
     safe: bool,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<novarocks_functions::ResolvedFunctionBinding>, TypingError> {
     use novarocks_functions::builtin::value_conversion as owner;
     let novarocks_functions::FunctionArgument::Value { value_type, .. } = argument else {
@@ -56,10 +56,9 @@ pub fn select_temporal_cast(
             ))
         })?
     };
-    let function =
-        novarocks_type_contract::FunctionId::try_new(owner::VALUE_CONVERSION_FUNCTION_ID)
-            .map_err(|_| TypingError::InvalidShape("invalid temporal CAST function identity"))?;
-    let overload = novarocks_type_contract::FunctionOverloadId::try_new(overload)
+    let function = novarocks_scalar_types::FunctionId::try_new(owner::VALUE_CONVERSION_FUNCTION_ID)
+        .map_err(|_| TypingError::InvalidShape("invalid temporal CAST function identity"))?;
+    let overload = novarocks_scalar_types::FunctionOverloadId::try_new(overload)
         .map_err(|_| TypingError::InvalidShape("invalid temporal CAST overload identity"))?;
     Ok(Some(catalog.select_exact_scalar(
         &function,
@@ -136,7 +135,7 @@ pub fn at_zone_syntax(
             if matches!(
                 zone.data_type(),
                 arrow::datatypes::DataType::Utf8 | arrow::datatypes::DataType::Utf8View
-            ) && zone.logical_type() == novarocks_type_contract::ValueLogicalType::Physical =>
+            ) && zone.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical =>
         {
             if time {
                 S::AtTimeName
@@ -168,13 +167,13 @@ pub fn bind_temporal_syntax(
     syntax: TemporalSyntax,
     arguments: &[novarocks_functions::FunctionArgument],
     target: &FunctionValueType,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<novarocks_functions::ResolvedFunctionBinding, TypingError> {
-    let function = novarocks_type_contract::FunctionId::try_new(
+    let function = novarocks_scalar_types::FunctionId::try_new(
         novarocks_functions::builtin::temporal_context::FUNCTION_ID,
     )
     .map_err(|_| TypingError::InvalidShape("invalid temporal syntax identity"))?;
-    let overload = novarocks_type_contract::FunctionOverloadId::try_new(syntax.identity())
+    let overload = novarocks_scalar_types::FunctionOverloadId::try_new(syntax.identity())
         .map_err(|_| TypingError::InvalidShape("invalid temporal syntax overload"))?;
     Ok(catalog.select_exact_scalar(
         &function,
@@ -193,12 +192,12 @@ pub fn bind_extract(
     catalog: &dyn super::ScalarBindingCatalog,
     field: ast::ExtractField,
     argument: &novarocks_functions::FunctionArgument,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<novarocks_functions::ResolvedFunctionBinding, TypingError> {
     use TemporalType as T;
     use ast::ExtractField as F;
     use novarocks_functions::FunctionArgument;
-    use novarocks_type_contract::{FunctionId, FunctionOverloadId};
+    use novarocks_scalar_types::{FunctionId, FunctionOverloadId};
 
     let FunctionArgument::Value { value_type, .. } = argument else {
         return Err(TypingError::InvalidShape("EXTRACT requires a value"));
@@ -356,9 +355,9 @@ pub fn temporal_function_value_type(
 ) -> Result<FunctionValueType, TypingError> {
     let storage = ValueTypeStorageLifetime::pure();
     let semantic = ValueTypeRef::try_new(ValueKind::Temporal(temporal), nullable, storage.clone())
-        .map_err(novarocks_type_contract::ValueTypeError::from)?;
+        .map_err(novarocks_scalar_types::ValueTypeError::from)?;
     let layout = ValueLayout::try_new(&temporal.carrier(), storage)
-        .map_err(novarocks_type_contract::ValueTypeError::from)?;
+        .map_err(novarocks_scalar_types::ValueTypeError::from)?;
     Ok(FunctionValueType::try_from_value(semantic, layout)?)
 }
 

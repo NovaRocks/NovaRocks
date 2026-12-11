@@ -121,7 +121,7 @@ fn approx_distinct_kernel_freezes_only_valid_exact_accuracy() {
             &self,
             _: CompilePhase,
             _: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             Ok(())
         }
     }
@@ -182,7 +182,7 @@ fn approx_distinct_kernel_freezes_only_valid_exact_accuracy() {
         let maintenance = crate::AggregateMaintenanceContract::for_binding(
             &bound,
             false,
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             Some(&arguments[1]),
         );
         match expected {

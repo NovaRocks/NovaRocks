@@ -36,7 +36,7 @@ use novarocks_control_runtime_core::{
     identity::{ActorId, InputId, ScopedWorkRef},
     mailbox::InputClass,
 };
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use novarocks_worker_decisions::{control::ControlEffect, participation::ParticipationInput};
 
 pub(super) const OWNER_CONTROL_STORAGE: StorageNeed = StorageNeed {

@@ -16,7 +16,7 @@
 // under the License.
 
 //! Stable Worker-owned reasons. Classification stays with each producer.
-use novarocks_execution_contract::failure::{FailureReason, domain};
+use novarocks_execution_types::failure::{FailureReason, domain};
 use std::num::NonZeroU16;
 #[derive(Clone, Copy)]
 #[repr(u16)]

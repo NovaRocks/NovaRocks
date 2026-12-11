@@ -247,7 +247,7 @@ pub(super) fn install_in(
 pub(in crate::catalog_control) fn scope_error(
     error: novarocks_spi::connector::OriginalResultCheckError,
 ) -> ConnectorError {
-    ConnectorError::compile_interruption(novarocks_type_contract::CompileControlError::from_domain(
+    ConnectorError::compile_interruption(novarocks_scalar_types::CompileControlError::from_domain(
         error,
     ))
 }

@@ -26,13 +26,13 @@
 use std::alloc::Layout;
 
 use novarocks_connector_contract::PureProviderCompileError;
+use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
 use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorMetadata, ConnectorOperationControl,
     ConnectorOperationControlView, ConnectorRequestContext, ConnectorTableMetadata,
     ConnectorTableRequest,
 };
-use novarocks_type_contract::{CompileControlError, ValueTypeStorageLifetime};
 
 pub(crate) fn with_schema_creation<T>(
     context: &ConnectorRequestContext,
@@ -173,7 +173,7 @@ pub(crate) fn connector_schema_error(
 pub(crate) fn declared_test_metadata(
     header: novarocks_spi::connector::ConnectorTableMetadataHeader,
     source: arrow::datatypes::SchemaRef,
-    bindings: Vec<novarocks_type_contract::FunctionValueType>,
+    bindings: Vec<novarocks_scalar_types::FunctionValueType>,
 ) -> ConnectorTableMetadata {
     let context = crate::connector::application::test_request_context();
     with_schema_creation(&context, |creation| {
@@ -186,7 +186,7 @@ pub(crate) fn declared_test_metadata(
 pub(crate) fn declared_test_metadata_with_creation(
     header: novarocks_spi::connector::ConnectorTableMetadataHeader,
     source: arrow::datatypes::SchemaRef,
-    bindings: Vec<novarocks_type_contract::FunctionValueType>,
+    bindings: Vec<novarocks_scalar_types::FunctionValueType>,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<ConnectorTableMetadata, PureProviderCompileError<ConnectorError>> {
     assert_eq!(source.fields().len(), bindings.len());
@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn original_schema_control_source_keeps_its_author_and_interruption_role() {
         use novarocks_failure_types::FailureProjection;
-        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+        use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
         let raw = LayoutResourceError::SourceModel;
         let expected = raw.failure_fact();
         let cause = CompileControlError::from_domain(raw);

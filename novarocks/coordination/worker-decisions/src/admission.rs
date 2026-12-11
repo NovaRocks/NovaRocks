@@ -18,7 +18,7 @@
 //! Pure ticket metadata policy. IDs and the issuer come from the driver;
 //! grants confer protocol rights without reserving execution capacity.
 use crate::lease::MonotonicInstant;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     LeaseValidFor, ParticipationAdmissionTicketReceipt, ParticipationRef, TaskOperationId,
 };

@@ -17,7 +17,7 @@
 
 use std::time::Duration;
 
-use novarocks_execution_contract::{LeaseReceipt, LeaseSequence, LeaseValidFor};
+use novarocks_execution_types::{LeaseReceipt, LeaseSequence, LeaseValidFor};
 
 /// A reading on the opaque monotonic timeline owned by this worker process.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -253,7 +253,7 @@ impl RequestHorizon {
 #[cfg(test)]
 mod tests {
     use super::{InstalledLease, LeaseBounds, LeaseProgression, MonotonicInstant, RequestHorizon};
-    use novarocks_execution_contract::{LeaseSequence, LeaseValidFor};
+    use novarocks_execution_types::{LeaseSequence, LeaseValidFor};
     use std::time::Duration;
 
     fn valid_for(seconds: u64) -> LeaseValidFor {

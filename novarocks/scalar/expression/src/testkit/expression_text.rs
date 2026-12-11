@@ -24,17 +24,17 @@ use crate::{
     author_unit_calls, compile_expr_set_pure,
 };
 use arrow::{datatypes::Schema, error::ArrowError};
-use novarocks_constant_contract::{ConstantError, ConstantPools, ConstantValidation};
+use novarocks_constant_types::{ConstantError, ConstantPools, ConstantValidation};
 use novarocks_expression_types::{
     BoundExprSet, BoundExprSetBuilder, ExprId, ExprPort, RootScope, UnitError, UnitLimits, ValueId,
 };
 use novarocks_functions::{KernelFailure, PureEngineFunctionCatalog};
-use novarocks_sql_parser::{ParserError, Span, UnsupportedCallSyntax, parser::parse_expression};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     FunctionValueType, PureCompileControl, SemanticParameterProjectionError, SemanticParameters,
     ValueTypeError, ValueTypeStorageLifetime,
 };
+use novarocks_sql_parser::{ParserError, Span, UnsupportedCallSyntax, parser::parse_expression};
 use std::{collections::BTreeMap, convert::Infallible, error::Error, fmt, sync::Arc};
 
 mod rows;

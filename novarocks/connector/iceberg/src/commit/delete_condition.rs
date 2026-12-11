@@ -67,8 +67,8 @@ pub(crate) fn delete_seal_backing(
     metadata_identity: &str,
     mut active: impl FnMut() -> std::result::Result<(), novarocks_spi::connector::ConnectorError>,
 ) -> std::result::Result<u64, novarocks_spi::connector::ConnectorError> {
+    use novarocks_scalar_types::owned_resources::{btree, hashmap, layout::arc_layout, vec};
     use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-    use novarocks_type_contract::owned_resources::{btree, hashmap, layout::arc_layout, vec};
     use std::alloc::Layout;
 
     let overflow = || {

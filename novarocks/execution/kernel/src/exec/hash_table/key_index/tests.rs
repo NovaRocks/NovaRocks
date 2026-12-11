@@ -49,7 +49,7 @@ use arrow::{
     array::*,
     datatypes::{DataType, Int32Type},
 };
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_value_arrays::{
     batch::hash::{ByteHashKernel, HashScratch},
     decode::ValueConversionContext,
@@ -386,10 +386,9 @@ fn long_value_control_failure_is_preserved_without_publishing_a_hash_batch() {
     )
     .unwrap();
     let visits = Cell::new(0);
-    let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::DeadlineExceeded,
-    )
-    .into();
+    let cause: ExecutionFailure =
+        ConstructionFailure::Control(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
+            .into();
     let result = hash_batch(
         &prepared,
         &policy,
@@ -411,7 +410,7 @@ fn long_value_control_failure_is_preserved_without_publishing_a_hash_batch() {
 }
 struct RefusingOwner<'a>(&'a dyn InputConstructionOwner, ExecutionFailure);
 impl InputConstructionOwner for RefusingOwner<'_> {
-    fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.0.storage_lifetime()
     }
     fn request(&self, _: Layout) -> Result<(), ConstructionFailure> {
@@ -433,7 +432,7 @@ impl InputConstructionOwner for RefusingOwner<'_> {
 fn original_growth_refusal_wins_before_prepared_storage_allocation() {
     let owner = owner();
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let refusing = RefusingOwner(owner.as_ref(), cause.clone());
@@ -669,10 +668,9 @@ fn long_collision_comparison_preserves_caller_stop_and_unselected_rows_are_rejec
         .unwrap(),
         vec![1, 1]
     );
-    let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::DeadlineExceeded,
-    )
-    .into();
+    let cause: ExecutionFailure =
+        ConstructionFailure::Control(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
+            .into();
     let checks = Cell::new(0usize);
     let error = pairs(&keys, &[0], &keys, &[0], &spec, owner.as_ref(), &|| {
         checks.set(checks.get() + 1);
@@ -965,7 +963,7 @@ fn owned_byte_publication_preserves_the_original_construction_refusal() {
     )
     .unwrap();
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let refusing = RefusingOwner(owner.as_ref(), cause.clone());
@@ -1068,7 +1066,7 @@ fn nominal_json_and_physical_bytes_with_the_same_arrow_carrier_are_distinct_doma
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         false,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     let spec = KeySpec::new(&[bytes], &[NullPolicy::Equal], owner.as_ref(), &|| Ok(())).unwrap();
@@ -2296,7 +2294,7 @@ fn owned_fixed_decimal_rows_are_selected_copied_and_keep_exact_signed_parameters
     assert!(
         stored
             .binding()
-            .exactly_equals_observed::<novarocks_type_contract::ValueTypeError>(&ty, || Ok(()))
+            .exactly_equals_observed::<novarocks_scalar_types::ValueTypeError>(&ty, || Ok(()))
             .unwrap()
     );
     let values = stored
@@ -2441,7 +2439,7 @@ fn owned_fixed_copy_preserves_original_control_and_construction_refusals() {
         ExecutionFailure::from(novarocks_functions::KernelFailure::DeadlineExceeded)
     );
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let refusing = RefusingOwner(owner.as_ref(), cause.clone());
@@ -2463,10 +2461,10 @@ fn owned_fixed_copy_preserves_original_control_and_construction_refusals() {
 
 struct TaggedCreator<'a> {
     original: &'a dyn InputConstructionOwner,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl InputConstructionOwner for TaggedCreator<'_> {
-    fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.storage.clone()
     }
     fn request(&self, layout: Layout) -> Result<(), ConstructionFailure> {
@@ -2487,7 +2485,7 @@ impl InputConstructionOwner for TaggedCreator<'_> {
 
 #[test]
 fn owned_byte_creator_stays_with_the_last_arrow_buffer_alias_after_page_drop() {
-    use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Tag(Arc<AtomicUsize>);
     impl ValueTypeStorageHold for Tag {}
@@ -2652,7 +2650,7 @@ fn owned_byte_page_retains_actual_nullable_binding_and_rejects_another_nominal_d
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         false,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     let other = input(
@@ -2881,7 +2879,7 @@ fn read_only_metadata_refusals_preserve_published_keys_and_presence_never_expose
         ExecutionFailure::from(novarocks_functions::KernelFailure::DeadlineExceeded)
     );
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let refusing = RefusingOwner(owner.as_ref(), cause.clone());
@@ -3160,7 +3158,7 @@ fn nonnull_nested_plain_byte_layouts_share_local_classes_in_every_index_projecti
 
 #[test]
 fn variant_groups_keep_independent_nan_ids_and_original_representatives() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
     };
 

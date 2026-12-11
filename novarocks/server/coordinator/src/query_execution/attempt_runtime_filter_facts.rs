@@ -30,7 +30,7 @@ use novarocks_physical_plan::{
     RuntimeFilterProducerTarget as PhysicalProducerTarget,
 };
 use novarocks_plan_codec::{PhysicalEncodeError, runtime_filter_comparator_digest};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 #[derive(Clone, Debug)]
 pub(crate) enum AttemptRuntimeFilterLogicalDomainFacts {

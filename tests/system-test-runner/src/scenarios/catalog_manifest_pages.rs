@@ -10,7 +10,8 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
-use novarocks_execution_contract::{
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_execution_types::{
     CatalogManifestProgress, CatalogManifestReader, CatalogManifestRoot, VerifiedCatalogManifest,
 };
 use novarocks_proto::{catalog, novarocks as proto};
@@ -18,7 +19,6 @@ use novarocks_proto_codec::catalog_manifest::{
     CatalogManifestPageRequest, CatalogManifestPageResponse,
 };
 use novarocks_rpc_trust::RpcEndpointConnector;
-use novarocks_types::identity::{CoordinatorProcessId, WorkerProcessId};
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Instant;

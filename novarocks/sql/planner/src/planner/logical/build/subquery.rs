@@ -22,7 +22,7 @@ use crate::common::ApplyKind;
 use crate::compiler::SqlCompileError;
 use crate::planner::logical::*;
 use crate::planner::payload::PlanProjectNode;
-use novarocks_type_contract::PureCompileControl;
+use novarocks_scalar_types::PureCompileControl;
 
 use super::output::plan_output_columns;
 use super::query::plan_scoped_query;
@@ -73,7 +73,7 @@ fn project_mark_key(
         return Err("JSON key normalization binding is not scalar".into());
     };
     if value_type.data_type() != &arrow::datatypes::DataType::Binary
-        || value_type.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
+        || value_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
     {
         return Err("JSON key normalization binding must produce ordinary Binary".into());
     }
@@ -302,7 +302,7 @@ pub(super) fn wrap_scalar_applies(
                         qualifier: None,
                         column: col_name,
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(col_type, true),
+                    value_type: novarocks_scalar_types::FunctionValueType::new(col_type, true),
                 },
                 output_column: spec.output_column.planner_column(),
                 correlation_column_ids: spec.correlation_column_ids,

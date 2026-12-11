@@ -307,7 +307,7 @@ mod tests {
     use crate::optimizer::rewrite::tree_binder::bind_tree;
     use crate::optimizer::scalar::ScalarArena;
     use crate::planner::table::TableDef;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     use crate::planner::optimizer_bridge::scalar::intern_typed;
     use arrow::datatypes::DataType;
@@ -320,7 +320,7 @@ mod tests {
 
     fn col_expr(alias: &str, name: &str, id: u32) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
 
             kind: ExprKind::ColumnRef {
                 column_id: col_id(id),
@@ -332,7 +332,7 @@ mod tests {
 
     fn int_lit(v: i64) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
             kind: ExprKind::Literal(LiteralValue::Int(v)),
         }
@@ -340,14 +340,14 @@ mod tests {
 
     fn eq(left: TypedExpr, right: TypedExpr) -> TypedExpr {
         crate::common::binary_operator::test_predicate(
-            novarocks_type_contract::OperatorFunction::Equal,
+            novarocks_scalar_types::OperatorFunction::Equal,
             vec![left, right],
         )
     }
 
     fn and(left: TypedExpr, right: TypedExpr) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
 
             kind: ExprKind::BooleanConnective {
                 left: novarocks_sql_parser::ast::AstBox::new(left),
@@ -361,7 +361,7 @@ mod tests {
         OutputColumn {
             column_id: col_id(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
 
             is_internal: false,
         }
@@ -482,7 +482,7 @@ mod tests {
     #[test]
     fn signed_bound_equality_is_not_rederived_from_its_opposite_side() {
         use novarocks_functions::{FunctionArgument, FunctionBindingRequest, FunctionKind};
-        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, OperatorFunction};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, OperatorFunction};
 
         let mut arena = ScalarArena::new();
         let column = col_expr("l", "a", 1);
@@ -536,7 +536,7 @@ mod tests {
                 &ctx.scalar_arena().borrow(),
                 derived.predicate,
             ),
-            Some((novarocks_type_contract::OperatorFunction::Equal, _)),
+            Some((novarocks_scalar_types::OperatorFunction::Equal, _)),
         ));
         assert!(matches!(
             JoinPredicateMoveAround.apply(propagated, &mut ctx).unwrap(),

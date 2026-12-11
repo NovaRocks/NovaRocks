@@ -20,7 +20,7 @@
 
 use super::*;
 use crate::input::{AckPayload, OperationObservation, OperationReply, OperationReplyResult};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CreateTaskReceipt, OperationOutcome, SafeDetail, TaskFailure, operation::OperationResult,
 };
 
@@ -67,12 +67,12 @@ fn send_original_create(
                     outcome: OperationOutcome::Accepted,
                     detail: None,
                     acknowledgement: Some(AckPayload::Participation(
-                        novarocks_execution_contract::ParticipationReceipt::new(
+                        novarocks_execution_types::ParticipationReceipt::new(
                             part,
-                            novarocks_execution_contract::ParticipationState::Active,
+                            novarocks_execution_types::ParticipationState::Active,
                         )
                         .with_lease(
-                            novarocks_execution_contract::LeaseReceipt::new(
+                            novarocks_execution_types::LeaseReceipt::new(
                                 initial_lease_sequence,
                                 initial_lease_valid_for,
                                 Duration::from_secs(9),
@@ -154,9 +154,9 @@ fn original_late_create_receipt_settles_without_regressing_a_newer_running_snaps
 fn original_catch_up_preserves_accepted_causes_and_only_refines_derived_failure() {
     let original = || {
         TerminationDetail::Failed(TaskFailure::new(
-            novarocks_execution_contract::failure::FailureFact::new(
-                novarocks_execution_contract::failure::FailureClass::Data,
-                novarocks_execution_contract::failure::FailureReason::new(
+            novarocks_execution_types::failure::FailureFact::new(
+                novarocks_execution_types::failure::FailureClass::Data,
+                novarocks_execution_types::failure::FailureReason::new(
                     std::num::NonZeroU16::new(u16::MAX).unwrap(),
                     std::num::NonZeroU16::new(1).unwrap(),
                 ),
@@ -166,9 +166,9 @@ fn original_catch_up_preserves_accepted_causes_and_only_refines_derived_failure(
     };
     let another = || {
         TerminationDetail::Failed(TaskFailure::new(
-            novarocks_execution_contract::failure::FailureFact::new(
-                novarocks_execution_contract::failure::FailureClass::Data,
-                novarocks_execution_contract::failure::FailureReason::new(
+            novarocks_execution_types::failure::FailureFact::new(
+                novarocks_execution_types::failure::FailureClass::Data,
+                novarocks_execution_types::failure::FailureReason::new(
                     std::num::NonZeroU16::new(u16::MAX).unwrap(),
                     std::num::NonZeroU16::new(1).unwrap(),
                 ),

@@ -97,7 +97,7 @@ use crate::exec::pipeline::{
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 #[derive(Clone, Copy, Debug)]
 enum WindowArrowOperation {
@@ -428,7 +428,7 @@ struct Piece {
     batch: Chunk,
     order: Vec<ArrayRef>,
     arguments: Vec<ArrayRef>,
-    _key_storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _key_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 
 struct CompiledWindowProcessor {
@@ -446,8 +446,8 @@ struct CompiledWindowProcessor {
     instances: Option<Vec<CompiledExpressionInstance>>,
     /// Row encoders of the normalized partition and order keys, created from
     /// the first evaluated keys; one encoder owns every comparison.
-    partition_key_types: Option<novarocks_type_contract::ValueTypeStorageLifetime>,
-    order_key_types: Option<novarocks_type_contract::ValueTypeStorageLifetime>,
+    partition_key_types: Option<novarocks_scalar_types::ValueTypeStorageLifetime>,
+    order_key_types: Option<novarocks_scalar_types::ValueTypeStorageLifetime>,
     partition_rows: Option<CreatedSortConverter>,
     order_rows: Option<CreatedSortConverter>,
     /// The partition keys of the last arrived row.
@@ -1209,7 +1209,7 @@ impl CompiledWindowProcessor {
             .ok_or(ConstructionFailure::MissingOwner)?;
         let references = factory.begin_input_construction(chunk)?;
         references.request(std::alloc::Layout::array::<ArrayRef>(self.sites.len())
-            .map_err(|_| ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
+            .map_err(|_| ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
         let mut values = Vec::with_capacity(self.sites.len());
         for (instance, site) in instances.iter_mut().zip(&self.sites) {
             values.push(evaluate_all(
@@ -1693,7 +1693,7 @@ fn slice_observed(
     owner.request(
         std::alloc::Layout::array::<ArrayRef>(values.len()).map_err(|_| {
             ConstructionFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?,
     )?;
@@ -2214,12 +2214,12 @@ mod tests {
     use arrow::compute::{SortColumn, SortOptions, lexsort_to_indices, take};
 
     struct DeclarationControl;
-    impl novarocks_type_contract::PureCompileControl for DeclarationControl {
+    impl novarocks_scalar_types::PureCompileControl for DeclarationControl {
         fn checkpoint(
             &self,
-            _: novarocks_type_contract::CompilePhase,
+            _: novarocks_scalar_types::CompilePhase,
             _: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             Ok(())
         }
     }
@@ -2229,7 +2229,7 @@ mod tests {
         keys: ArrayRef,
         declared_type: arrow::datatypes::DataType,
     ) -> Vec<WindowRowRange> {
-        use novarocks_type_contract::{TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef};
+        use novarocks_scalar_types::{TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef};
         let storage = ValueTypeStorageLifetime::pure();
         let binding = TypedValueBinding::try_new(
             ValueTypeRef::try_new(
@@ -2245,7 +2245,7 @@ mod tests {
             Arc::new(arrow::datatypes::Schema::new(vec![
                 arrow::datatypes::Field::new("key", declared_type, true),
             ])),
-            Arc::from([novarocks_types::SlotId::new(1)]),
+            Arc::from([novarocks_local_program::SlotId::new(1)]),
             vec![(binding.clone(), None)],
             storage,
             |_| Ok(()),

@@ -19,7 +19,7 @@
 use crate::error::TaskExecutionError;
 use crate::input::{AckPayload, OperationReply, UpdateAdmission};
 use crate::operation::{CoordinatorAction, coordinator_action};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     DomainProgression, SplitSequence, TaskDomainReceipt, TaskIdentity, UpdateTaskReceipt,
 };
 
@@ -152,11 +152,11 @@ fn split_receipt_nodes(receipt: &UpdateTaskReceipt) -> Result<Box<[AcceptedPlanN
 mod tests {
     use super::*;
     use crate::input::OperationReplyResult;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{
         OperationKind, OperationOutcome, PlanNodeId, PlanNodeSplitReceipt, SplitWatermark,
         UpdateTaskReceipt, operation::OperationResult,
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
     fn reply(depth: Option<u64>) -> OperationReply {
         let task = TaskIdentity::new(

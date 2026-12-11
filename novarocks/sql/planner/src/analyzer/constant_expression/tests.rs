@@ -83,10 +83,7 @@ fn required_constant_implicit_targets_do_not_use_general_cast_admission() {
         assert_eq!(source.unit().roots().len(), 1);
         let root = source.unit().root(source.root()).unwrap();
         assert_eq!(root.scope, novarocks_expression_types::RootScope::AllPorts);
-        assert_eq!(
-            root.demand,
-            novarocks_type_contract::EvaluationDemand::Value
-        );
+        assert_eq!(root.demand, novarocks_scalar_types::EvaluationDemand::Value);
         assert_eq!(
             &source.unit().definition(root.definition).unwrap().ty,
             prepared.value_type()
@@ -197,7 +194,7 @@ fn required_materialized_value_keeps_its_pool_and_nonzero_ordinal() {
         panic!("unchanged materialized input must remain the actual constant root");
     };
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&control, CompilePhase::Validate)
+        novarocks_scalar_types::CompileCheckpoints::try_new(&control, CompilePhase::Validate)
             .unwrap();
     let emitted = prepared
         .source()
@@ -220,7 +217,7 @@ fn required_materialized_value_keeps_its_pool_and_nonzero_ordinal() {
 #[test]
 fn required_preparation_does_not_fold_and_preserves_original_publication_source() {
     use crate::compiler::SqlFoldDependencyObserver;
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
     struct RejectPublication {
         cause: CompileControlError,
     }
@@ -244,7 +241,7 @@ fn required_preparation_does_not_fold_and_preserves_original_publication_source(
         }
     }
     let source = novarocks_failure_types::SharedFailureCause::new(
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
     );
     let control =
         SqlCompileControl::unbounded().with_fold_dependency_observer(Arc::new(RejectPublication {
@@ -271,7 +268,7 @@ fn required_preparation_does_not_fold_and_preserves_original_publication_source(
 
 #[test]
 fn required_implicit_coercion_uses_semantic_kind_not_encoded_layout() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
     };
     let binding = |kind, layout| {
@@ -356,10 +353,7 @@ fn required_array_varchar_uses_the_whole_expression_author() {
         assert_eq!(source.unit().roots().len(), 1);
         let root = source.unit().root(source.root()).unwrap();
         assert_eq!(root.scope, novarocks_expression_types::RootScope::AllPorts);
-        assert_eq!(
-            root.demand,
-            novarocks_type_contract::EvaluationDemand::Value
-        );
+        assert_eq!(root.demand, novarocks_scalar_types::EvaluationDemand::Value);
         assert_eq!(
             &source.unit().definition(root.definition).unwrap().ty,
             prepared.value_type()
@@ -427,7 +421,7 @@ fn required_array_varchar_identity_keeps_the_complete_original_binding() {
 
 #[test]
 fn required_array_target_checks_semantic_children_before_carrier_casts() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
     };
     for (child_kind, child_carrier) in [
@@ -463,7 +457,7 @@ fn required_array_target_checks_semantic_children_before_carrier_casts() {
 
 #[test]
 fn required_array_unknown_declaration_preserves_original_control_cause() {
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
     struct Stop(CompileControlError);
     impl PureCompileControl for Stop {
         fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
@@ -475,7 +469,7 @@ fn required_array_unknown_declaration_preserves_original_control_cause() {
         CompileControlError::Cancelled,
         CompileControlError::ResourceExhausted,
         CompileControlError::Source(novarocks_failure_types::SharedFailureCause::new(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         )),
     ] {
         let error = required_target_value_type(
@@ -492,7 +486,7 @@ fn required_array_unknown_declaration_preserves_original_control_cause() {
 fn required_scalar_unit_errors_keep_original_resource_fact_and_control_source() {
     use crate::planner::distributed::build::ContractLoweringError;
     use novarocks_failure_types::{FailureClass, FailureProjection};
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
     let original =
         novarocks_expression_types::UnitError::Resource("original unit resource refusal");
     let expected = original.failure_fact();
@@ -509,7 +503,7 @@ fn required_scalar_unit_errors_keep_original_resource_fact_and_control_source() 
         ))
     ));
     let source = novarocks_failure_types::SharedFailureCause::new(
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
     );
     let error = required_lowering_error(ContractLoweringError::from(
         novarocks_expression_types::UnitError::Control(CompileControlError::Source(source.clone())),

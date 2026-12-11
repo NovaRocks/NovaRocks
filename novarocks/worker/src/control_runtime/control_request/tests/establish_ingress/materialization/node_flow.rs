@@ -131,7 +131,7 @@ impl ParticipationHostInstance for Instance {
     }
     fn advance_shared_domain(
         &self,
-        _: &novarocks_execution_contract::task_execution::operation::ParticipationDomainUpdate,
+        _: &novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate,
     ) -> Result<(), HostRejection> {
         panic!("the cold Node scenario has no shared-domain update");
     }
@@ -154,7 +154,7 @@ pub(super) struct Scenario<T = ()> {
     calls: Arc<Calls>,
     task_resources: Option<T>,
     pub(super) diagnostic_task:
-        Mutex<Option<(ParticipationRef, novarocks_execution_contract::TaskIdentity)>>,
+        Mutex<Option<(ParticipationRef, novarocks_execution_types::TaskIdentity)>>,
 }
 impl<T: Send + 'static> Scenario<T> {
     pub(super) fn advance_to_initial_lease_deadline(&self) {
@@ -642,11 +642,11 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
                 }
                 let retry = match delivery.body() {
                     ParticipationReplyBody::Release {
-                        release: novarocks_execution_contract::ReleaseOutcome::Released,
+                        release: novarocks_execution_types::ReleaseOutcome::Released,
                         ..
                     } => false,
                     ParticipationReplyBody::Release {
-                        release: novarocks_execution_contract::ReleaseOutcome::NotReady,
+                        release: novarocks_execution_types::ReleaseOutcome::NotReady,
                         ..
                     } => true,
                     _ => {
@@ -684,9 +684,9 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
             // An unread Root cannot be released as if it were acknowledged.
             // The client explicitly cancels this Participation through its real RPC.
             let cause = if matches!(close, NodeClose::AbortWithLeaseExpiredCause) {
-                novarocks_execution_contract::AbortCause::LeaseExpired
+                novarocks_execution_types::AbortCause::LeaseExpired
             } else {
-                novarocks_execution_contract::AbortCause::QueryFailed
+                novarocks_execution_types::AbortCause::QueryFailed
             };
             let mut abort = match scene.node.submit_participation(
                 participation,

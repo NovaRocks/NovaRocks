@@ -41,7 +41,7 @@ fn explicit_cast(source: TypedExpr, target: DataType) -> TypedExpr {
             cast_mode: Some(TrinoCastMode::Explicit),
             expr: AstBox::new(source),
             target,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         },
     }
 }
@@ -70,7 +70,7 @@ fn typed_and_arena_share_actual_cast_and_comparison_effects() {
         crate::common::BinOp::Eq,
         exact.clone(),
         column(3, FunctionValueType::new(DataType::Int64, false)),
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     );
     for (expr, row_error) in [(exact, false), (parsed, true), (compared, false)] {
         let id = crate::planner::optimizer_bridge::scalar::intern_typed(&mut arena, &expr, control)
@@ -85,7 +85,7 @@ fn typed_and_arena_share_actual_cast_and_comparison_effects() {
 #[test]
 fn conversion_effects_require_the_exact_value_conversion_and_include_the_carrier_tail() {
     use arrow::datatypes::Field;
-    use novarocks_type_contract::NR_LOGICAL_TYPE_KEY;
+    use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
     use std::sync::Arc;
 
     let control = crate::optimizer::test_optimizer_control();

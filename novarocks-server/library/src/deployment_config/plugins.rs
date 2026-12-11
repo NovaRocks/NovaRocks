@@ -21,9 +21,9 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 
+use novarocks_cluster_types::ClusterRole;
 use novarocks_config_value::parse_list;
 use novarocks_connector_contract::CatalogManagementMode;
-use novarocks_types::ClusterRole;
 
 use super::declarations::{
     DeclarationRegistry, PathSelection, PluginActivation, PluginFile, PluginSelector, TrinoRole,

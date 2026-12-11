@@ -24,7 +24,7 @@ use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_local_compiler::FragmentCompileError;
 use novarocks_local_program::{LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     BucketLayoutAlgorithm, EvaluationDemand, PartitionCountParameterId, PartitionHashAlgorithm,
     PartitionSpaceId,
 };

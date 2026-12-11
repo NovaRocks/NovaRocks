@@ -25,7 +25,7 @@ use novarocks_functions::{
     AggregateStateAllocator, ComparisonOperator, ComparisonPrepareError, EvaluatedArgument,
     KernelEvaluationControl, KernelFailure, PreparedComparisonRecipe,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
 };
 use std::alloc::Layout;

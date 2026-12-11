@@ -29,7 +29,7 @@ use novarocks_failure_types::FailureReason;
 use novarocks_function_types::kernel_failure::{
     INVALID_FUNCTION_ARGUMENT, JSON_INPUT_CONVERSION_ERROR,
 };
-use novarocks_type_contract::{CharacterKind, ValueKind};
+use novarocks_scalar_types::{CharacterKind, ValueKind};
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 
 use super::json_sql::{JsonEncoding, JsonFunction, read_scalar};
@@ -639,9 +639,9 @@ fn evaluate_row(
                         .value_argument_types()
                         .next()
                         .ok_or_else(|| invalid("json_scalar has no selected argument type"))?;
-                    if ty.logical_type() == novarocks_type_contract::ValueLogicalType::Number {
+                    if ty.logical_type() == novarocks_scalar_types::ValueLogicalType::Number {
                         let number =
-                            novarocks_type_contract::NumberRef::decode(value.large_binary()?)
+                            novarocks_scalar_types::NumberRef::decode(value.large_binary()?)
                                 .map_err(|cause| internal(&cause.to_string()))?;
                         json_value::encode_sql_number(number, work).map_err(format_failure)?
                     } else {

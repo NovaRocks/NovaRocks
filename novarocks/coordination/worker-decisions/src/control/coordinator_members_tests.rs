@@ -28,17 +28,16 @@ use crate::{
     lease::MonotonicInstant,
     participation::ParticipationEstablishmentDecision,
 };
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, AdmissionTicketId, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, LeaseValidFor, OperationOutcome, ParticipationRef, ParticipationState,
     TaskOperationId,
 };
-use novarocks_types::identity::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::time::Duration;
 
 // One explicit model process owns these requests. The fixture's non-reused
@@ -205,7 +204,7 @@ impl Fixture {
                 acknowledgement: Some(crate::participation::ParticipationAcknowledgement {
                     outcome: OperationOutcome::Accepted,
                     receipt: std::sync::Arc::new(
-                        novarocks_execution_contract::ParticipationReceipt::new(
+                        novarocks_execution_types::ParticipationReceipt::new(
                             participation,
                             ParticipationState::Active,
                         )

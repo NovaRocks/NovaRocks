@@ -19,9 +19,9 @@
 //! These symbolic terminal facts do not attest to runtime physical exit.
 
 use super::*;
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::task::{LocalTaskOutcome, LocalTaskTerminalFact};
-use novarocks_execution_contract::{OperatorStatistics, SafeDetail, TaskOutputFacts, TaskState};
-use novarocks_types::UniqueId;
+use novarocks_execution_types::{OperatorStatistics, SafeDetail, TaskOutputFacts, TaskState};
 use novarocks_worker_decisions::participation::ParticipationCommand;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -103,7 +103,7 @@ fn a_bound_terminal_action_hands_off_one_observation_after_its_cancel_prefix() {
     let final_effects = f.runtime.run(
         ParticipationInput::Request(ParticipationCommand::GetFinalInfo {
             task,
-            stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+            stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
         }),
         Some(operation(20)),
     );
@@ -113,7 +113,7 @@ fn a_bound_terminal_action_hands_off_one_observation_after_its_cancel_prefix() {
             if matches!(
                 reply.result,
                 novarocks_worker_decisions::participation::RequestResult::Outcome(
-                    novarocks_execution_contract::OperationOutcome::InvalidStateOrRequest
+                    novarocks_execution_types::OperationOutcome::InvalidStateOrRequest
                 )
             )
     )));

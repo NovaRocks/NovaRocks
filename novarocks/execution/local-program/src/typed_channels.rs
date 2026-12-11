@@ -24,6 +24,7 @@
 //! JoinScope exposes complete actual field facts only. This is not a proof of
 //! every outer-join output NULL rule or of an arbitrary source/capture path.
 
+use crate::SlotId;
 use crate::creation::{ProgramCreation, ProgramCreationFailure};
 use crate::{
     AnalyticOutputColumn, LocalProgramGraph, ProgramCallSite, ProgramNodeId, ProgramNodeKind,
@@ -34,13 +35,12 @@ use novarocks_functions::{
     validate_function_value_type_observed,
 };
 #[cfg(test)]
-use novarocks_type_contract::ValueSchemaCreation;
-use novarocks_type_contract::{
+use novarocks_scalar_types::ValueSchemaCreation;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
     ValueSchemaCreationScope, ValueTypeError, ValueTypeStorageLifetime,
     arrow_data_types_exact_with_profile_observed,
 };
-use novarocks_types::SlotId;
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
 /// Independent channel-definition bound, not the invocation/use-reference
@@ -235,7 +235,7 @@ impl ProgramTypedChannels {
                         })? {
                             return Err(ProgramChannelTypeError::TypeMismatch.into());
                         }
-                    } else if !novarocks_type_contract::value_layout_matches_carrier_observed::<
+                    } else if !novarocks_scalar_types::value_layout_matches_carrier_observed::<
                         ProgramChannelTypeError,
                     >(
                         ty.typed_binding().layout(),
@@ -258,8 +258,8 @@ impl ProgramTypedChannels {
                     if !layout.is_typed()
                         && field
                             .metadata()
-                            .contains_key(novarocks_type_contract::NR_LOGICAL_TYPE_KEY)
-                        && novarocks_type_contract::field_logical_type(field)? != ty.logical_type()
+                            .contains_key(novarocks_scalar_types::NR_LOGICAL_TYPE_KEY)
+                        && novarocks_scalar_types::field_logical_type(field)? != ty.logical_type()
                     {
                         return Err(ProgramChannelTypeError::TypeMismatch.into());
                     }
@@ -531,7 +531,7 @@ impl ChannelValidation<'_> {
                             }
                             let ty = self.definition(id)?;
                             if !comparator.supports_value_type(ty)
-                                || !novarocks_type_contract::PartitionHashAlgorithm::ExchangeV1
+                                || !novarocks_scalar_types::PartitionHashAlgorithm::ExchangeV1
                                     .supports_partition_value_type(ty)
                             {
                                 return Err(ProgramChannelTypeError::TypeMismatch);
@@ -566,7 +566,7 @@ impl ChannelValidation<'_> {
                         let contract = self.aggregate(site)?;
                         if let Some(reference) = source.filter_root {
                             use novarocks_expression_types::RootScope;
-                            use novarocks_type_contract::EvaluationDemand;
+                            use novarocks_scalar_types::EvaluationDemand;
                             let Some(unit) = self.units.get(reference.unit.index()) else {
                                 return Err(ProgramChannelTypeError::WrongShape);
                             };
@@ -711,7 +711,7 @@ impl ChannelValidation<'_> {
                             .get(ordinal)
                             .ok_or(ProgramChannelTypeError::WrongShape)?;
                         if let Some(storage) = storage {
-                            if novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+                            if novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
                                 source.typed_binding().borrowed(), output.typed_binding().borrowed(),
                                 Some(storage.typed_binding().borrowed()), || work.step().map_err(ProgramChannelTypeError::from),
                             )?.is_none() { return Err(ProgramChannelTypeError::TypeMismatch); }
@@ -1114,7 +1114,7 @@ fn same_carrier(
     if arrow_data_types_exact_with_profile_observed::<ProgramChannelTypeError>(
         actual,
         expected,
-        novarocks_type_contract::ArrowTypeProfile::CanonicalValue,
+        novarocks_scalar_types::ArrowTypeProfile::CanonicalValue,
         || work.step().map_err(Into::into),
     )? {
         Ok(())

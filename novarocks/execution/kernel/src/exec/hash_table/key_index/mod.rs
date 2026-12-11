@@ -146,7 +146,7 @@ fn request<T>(owner: &dyn InputConstructionOwner, count: usize) -> ExecutionResu
     if count != 0 {
         owner.request(Layout::array::<T>(count).map_err(|_| {
             ConstructionFailure::from(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?)?;
     }
@@ -165,18 +165,15 @@ fn vector<T>(owner: &dyn InputConstructionOwner, count: usize) -> ExecutionResul
 }
 fn push_growth<T>(
     values: &Vec<T>,
-) -> Result<novarocks_type_contract::owned_resources::vec::VecPushGrowthFacts, ConstructionFailure>
-{
-    novarocks_type_contract::owned_resources::vec::push_growth(values).map_err(
-        |cause| match cause {
-            novarocks_type_contract::ControlResourceError::Control(cause) => {
-                ConstructionFailure::Control(cause)
-            }
-            novarocks_type_contract::ControlResourceError::SourceModel(cause) => {
-                ConstructionFailure::InvalidSource(cause.to_owned())
-            }
-        },
-    )
+) -> Result<novarocks_scalar_types::owned_resources::vec::VecPushGrowthFacts, ConstructionFailure> {
+    novarocks_scalar_types::owned_resources::vec::push_growth(values).map_err(|cause| match cause {
+        novarocks_scalar_types::ControlResourceError::Control(cause) => {
+            ConstructionFailure::Control(cause)
+        }
+        novarocks_scalar_types::ControlResourceError::SourceModel(cause) => {
+            ConstructionFailure::InvalidSource(cause.to_owned())
+        }
+    })
 }
 fn reserve_push<T>(
     values: &mut Vec<T>,
@@ -198,7 +195,7 @@ fn reserve_push<T>(
 }
 fn shared<T>(owner: &dyn InputConstructionOwner, value: T) -> ExecutionResult<std::sync::Arc<T>> {
     owner.request(
-        novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<T>())
+        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<T>())
             .map_err(ConstructionFailure::from)?,
     )?;
     Ok(std::sync::Arc::new(value))

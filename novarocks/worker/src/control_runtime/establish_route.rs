@@ -49,7 +49,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
     scope::WorkKind,
 };
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use novarocks_worker_decisions::{
     control::{ControlCore, ControlInput},
     creation::RequestReplyTag,

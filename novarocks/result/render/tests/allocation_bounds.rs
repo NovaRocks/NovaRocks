@@ -242,7 +242,7 @@ fn fixed_actual_capacity_and_zero_turn_allocations() {
 #[test]
 fn number_render_turns_use_only_inline_scratch() {
     let text = format!("-{}E-1000", "9".repeat(200));
-    let value: novarocks_type_contract::Number = text.parse().unwrap();
+    let value: novarocks_scalar_types::Number = text.parse().unwrap();
     let (schema, batch) = prepare(
         Arc::new(LargeBinaryArray::from(vec![value.as_bytes()])),
         f(N::Number, P::TrinoValue),

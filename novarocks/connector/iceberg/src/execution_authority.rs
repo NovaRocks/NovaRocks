@@ -46,7 +46,7 @@ use crate::resources::IcebergCatalogRuntime;
 use crate::rest_protocol::auth::{PersistentRestConfig, RestAuthOwner};
 use crate::rest_protocol::http::{RequestContext, RestHttpClient};
 use crate::rest_protocol::routing::require_deployment_credential_origin;
-use novarocks_types::ClusterRole;
+use novarocks_cluster_types::ClusterRole;
 
 const ACQUISITION_OPERATION: &str = "Iceberg execution-node credential acquisition";
 

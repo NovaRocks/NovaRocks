@@ -26,7 +26,7 @@ use std::{future::Future, pin::Pin, time::Instant};
 use crate::query_execution::internal_consumer::domain_state::{
     InternalDomainFailure, InternalDomainSlot,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     SafeDetail, failure::FailureProjection, root_result::RootResultEnd,
 };
 use novarocks_query::api::RetainedRootReply;
@@ -228,7 +228,7 @@ impl CoordinatorResultCapacityProfile {
         self,
     ) -> Result<
         InternalCpuMetadataGeometry,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
         metadata_geometry::geometry()
     }

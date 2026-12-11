@@ -28,7 +28,7 @@ use crate::{
 };
 use arrow_array::{ArrayRef, BooleanArray, UInt64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::{alloc::Layout, cell::RefCell, sync::Arc};
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Operation {
@@ -100,7 +100,7 @@ pub(super) fn validate_profile(
                     source.value_type(),
                     item,
                     &mut observe,
-                )? || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+                )? || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
                     source.data_type(),
                     field.data_type(),
                     &mut observe,
@@ -148,7 +148,7 @@ pub(super) fn validate_profile(
                     key.value_type(),
                     key_semantic,
                     &mut observe,
-                )? && novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+                )? && novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
                     key.data_type(),
                     fields[0].data_type(),
                     &mut observe,
@@ -159,7 +159,7 @@ pub(super) fn validate_profile(
                     value_semantic,
                     &mut observe,
                 )?
-                || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+                || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
                     target.data_type(),
                     fields[1].data_type(),
                     &mut observe,

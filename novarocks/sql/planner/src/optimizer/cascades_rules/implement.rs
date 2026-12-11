@@ -23,7 +23,7 @@
 use std::collections::HashSet;
 
 use arrow::datatypes::DataType;
-use novarocks_type_contract::{JoinKeyMatch, ValueLogicalType};
+use novarocks_scalar_types::{JoinKeyMatch, ValueLogicalType};
 
 use crate::column_id::ColumnId;
 use crate::common::{JoinKind, OutputColumn};
@@ -61,7 +61,7 @@ struct ScalarHashJoinEqCondition {
     left: ScalarId,
     right: ScalarId,
     null_safe: bool,
-    match_relation: novarocks_type_contract::JoinKeyMatch,
+    match_relation: novarocks_scalar_types::JoinKeyMatch,
     origin: ScalarId,
 }
 
@@ -134,7 +134,7 @@ fn place_hash_join_key(
     eq: ScalarHashJoinEqCondition,
     left_ids: &HashSet<ColumnId>,
     right_ids: &HashSet<ColumnId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarHashJoinEqCondition>, crate::compiler::SqlCompileError> {
     if !safe_key_operand(arena, eq.origin)
         || !safe_key_operand(arena, eq.left)
@@ -147,7 +147,7 @@ fn place_hash_join_key(
     };
     let left = arena.value_type(eq.left);
     let right = arena.value_type(eq.right);
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     Ok((left.value_type().kind() == right.value_type().kind()
         && left.data_type() == right.data_type()
         && left.logical_type() == right.logical_type()
@@ -157,7 +157,7 @@ fn place_hash_join_key(
 }
 
 fn comparison_key(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarHashJoinEqCondition> {
-    use novarocks_type_contract::OperatorFunction;
+    use novarocks_scalar_types::OperatorFunction;
 
     let (operator, [left, right]) = crate::common::binary_operator::scalar_operands(arena, expr)?;
     let null_safe = match operator {
@@ -174,7 +174,7 @@ fn comparison_key(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarHashJoinE
         return None;
     };
     use novarocks_functions::FunctionResultType;
-    use novarocks_type_contract::{FunctionArgumentType, FunctionKind};
+    use novarocks_scalar_types::{FunctionArgumentType, FunctionKind};
     let (
         [
             FunctionArgumentType::Value(selected_left),
@@ -287,7 +287,7 @@ fn eq_pair_matches(a: &ScalarHashJoinEqCondition, b: &ScalarHashJoinEqCondition)
 fn try_extract_common_eq_from_or(
     arena: &mut ScalarArena,
     expr: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(Vec<ScalarHashJoinEqCondition>, Option<ScalarId>), crate::compiler::SqlCompileError> {
     let mut branches = Vec::new();
     scalar_expr::split_disjuncts(arena, expr, &mut branches);
@@ -376,7 +376,7 @@ impl Rule for ScanToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -421,7 +421,7 @@ impl Rule for FilterToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -457,7 +457,7 @@ impl Rule for ProjectToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -494,7 +494,7 @@ fn null_aware_hash_condition(
     left_ids: &HashSet<ColumnId>,
     right_ids: &HashSet<ColumnId>,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarJoinCondition>, crate::compiler::SqlCompileError> {
     let Some(author) = &op.naa_author else {
         return Ok(None);
@@ -596,7 +596,7 @@ fn ordinary_hash_condition(
     left_ids: &HashSet<ColumnId>,
     right_ids: &HashSet<ColumnId>,
     inputs: [&[OutputColumn]; 2],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarJoinCondition>, crate::compiler::SqlCompileError> {
     let effects = arena.effects(condition);
     // Hash changes physical pair traversal. Stateful work or invocation Data
@@ -613,7 +613,7 @@ fn ordinary_hash_condition(
     let mut residual = Vec::new();
     let mut can_prune_pairs = true;
     for conjunct in conjuncts {
-        control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+        control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
         let pair = if can_prune_pairs {
             match comparison_key(arena, conjunct) {
                 Some(pair) if pair.match_relation == JoinKeyMatch::JsonCanonical => {
@@ -710,7 +710,7 @@ fn choose_hash_join(
     op: &LogicalJoinOp,
     children: &[GroupId],
     memo: &mut Memo,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<PhysicalHashJoinOp>, crate::compiler::SqlCompileError> {
     let ([left, right], Some(condition), Some(build_side)) = (
         children,
@@ -755,10 +755,10 @@ fn project_json_join_side(
     group: GroupId,
     keys: &mut [PhysicalHashJoinEqCondition],
     side: novarocks_physical_plan::JoinSide,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<GroupId, crate::compiler::SqlCompileError> {
     use crate::optimizer::logical_props::{derive_for_group, make_column_ref_expr};
-    use novarocks_type_contract::CompilePhase;
+    use novarocks_scalar_types::CompilePhase;
 
     let Some(props) = memo.groups[group].logical_props.clone() else {
         return Err("JSON join input is missing its proved output columns"
@@ -844,7 +844,7 @@ impl Rule for JoinToHashJoin {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let Operator::LogicalJoin(op) = &expr.op else {
             return Ok(vec![]);
@@ -887,7 +887,7 @@ impl Rule for JoinToNestLoop {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let Operator::LogicalJoin(op) = &expr.op else {
             return Ok(vec![]);
@@ -933,7 +933,7 @@ impl Rule for AggToHashAgg {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -974,7 +974,7 @@ impl Rule for SortToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1015,7 +1015,7 @@ impl Rule for LimitToPhysical {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1072,7 +1072,7 @@ impl Rule for AssertOneRowToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1106,7 +1106,7 @@ impl Rule for TopNToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1199,7 +1199,7 @@ impl Rule for WindowToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1250,7 +1250,7 @@ impl Rule for CTEAnchorToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1284,7 +1284,7 @@ impl Rule for CTEProduceToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1321,7 +1321,7 @@ impl Rule for CTEConsumeToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1360,7 +1360,7 @@ impl Rule for RepeatToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1404,7 +1404,7 @@ impl Rule for ChangeEventExpandToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1439,7 +1439,7 @@ impl Rule for ContentApplyToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let Operator::LogicalContentApply(op) = &expr.op else {
             return Ok(Vec::new());
@@ -1470,7 +1470,7 @@ impl Rule for PersistentGroupingHashToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let Operator::LogicalPersistentGroupingHash(op) = &expr.op else {
             return Ok(Vec::new());
@@ -1524,7 +1524,7 @@ impl Rule for UnionToPhysical {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1568,7 +1568,7 @@ impl Rule for IntersectToPhysical {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1611,7 +1611,7 @@ impl Rule for ExceptToPhysical {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1654,7 +1654,7 @@ impl Rule for ValuesToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1687,7 +1687,7 @@ impl Rule for SystemTableToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let Operator::LogicalSystemTable(table) = &expr.op else {
             return Ok(vec![]);
@@ -1719,7 +1719,7 @@ impl Rule for GenerateSeriesToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1760,7 +1760,7 @@ impl Rule for TableFunctionToPhysical {
         &self,
         expr: &MExpr,
         _memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -1877,7 +1877,7 @@ mod set_op_tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -1962,7 +1962,7 @@ mod eq_pair_tests {
                 qualifier: None,
                 column: name.into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         }
     }
 
@@ -1979,7 +1979,7 @@ mod eq_pair_tests {
             crate::common::BinOp::Eq,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let origin = intern_typed(
             arena,
@@ -2096,7 +2096,7 @@ mod window_split_tests {
         OutputColumn {
             column_id: window_output_id(name),
             name: name.into(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }
@@ -2109,7 +2109,7 @@ mod window_split_tests {
                 qualifier: None,
                 column: name.into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         }
     }
 
@@ -2278,7 +2278,7 @@ mod two_phase_agg_tests {
                 qualifier: None,
                 column: name.into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         }
     }
 
@@ -2286,7 +2286,7 @@ mod two_phase_agg_tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.into(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -2296,7 +2296,7 @@ mod two_phase_agg_tests {
         AggregateCall {
             name: "count".into(),
             distinct,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             output_column_id: ColumnId::new_for_test(3),
             source: crate::binding::AggregateArgumentSource::uncertified(
                 vec![col(arg)],
@@ -2501,7 +2501,7 @@ mod two_phase_agg_tests {
                 vec![AggregateCall {
                     name: "count".into(),
                     distinct: true,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -2520,7 +2520,7 @@ mod two_phase_agg_tests {
                     OutputColumn {
                         column_id: test_col_id("city"),
                         name: "city".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int32,
                             false,
                         ),
@@ -2530,7 +2530,7 @@ mod two_phase_agg_tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(6),
                         name: "count(distinct id)".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),

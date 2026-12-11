@@ -21,7 +21,7 @@
 use super::support::*;
 use arrow_schema::DataType;
 use novarocks_expression_types::*;
-use novarocks_type_contract::{EvaluationDemand, FunctionArgumentType};
+use novarocks_scalar_types::{EvaluationDemand, FunctionArgumentType};
 
 fn message(builder: BoundExprSetBuilder, ports: Vec<ExprPort>) -> String {
     match no_calls(builder, ports, &Control::good()).unwrap_err() {
@@ -65,7 +65,7 @@ fn lazy_type_issues_keep_cast_connective_case_and_arity_details() {
             None,
             integer(false),
             ExprKind::Cast {
-                cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                 expr: source,
                 target: DataType::Int32,
             },

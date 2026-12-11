@@ -25,7 +25,7 @@ use super::{
 use crate::kernel_control::{compile_failure, invalid};
 use crate::*;
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
     JSON_GROUP_REPRESENTATIVE_NAME, ObservableEffects, PureCompileControl,
@@ -194,7 +194,7 @@ impl AggregateSignatureResolver for AnyValueOwner {
     fn state_argument_contract(
         &self,
         selected_overload: &crate::AggregateOverloadIdentity,
-    ) -> Result<novarocks_type_contract::AggregateStateArgumentContract, FunctionResolutionError>
+    ) -> Result<novarocks_scalar_types::AggregateStateArgumentContract, FunctionResolutionError>
     {
         self.resolver.state_argument_contract(selected_overload)
     }

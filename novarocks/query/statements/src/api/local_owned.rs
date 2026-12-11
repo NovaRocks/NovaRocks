@@ -124,7 +124,7 @@ impl LocalResultProducer {
         &self,
         columns: impl Iterator<Item = (&'a str, Layout)>,
     ) -> Result<ResultPayloadBytes, QueryServiceError> {
-        use novarocks_type_contract::owned_resources::layout::arc_layout;
+        use novarocks_scalar_types::owned_resources::layout::arc_layout;
         let overflow = || local_work_error(WorkError::ArithmeticOverflow);
         let header = arc_layout(Layout::new::<Schema>())
             .map_err(|_| overflow())?
@@ -179,7 +179,7 @@ impl LocalResultProducer {
             let array = column.finish(&self)?;
             fields.push(ResultField::new(
                 name,
-                novarocks_type_contract::FunctionValueType::new(DataType::Utf8, nullable),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, nullable),
             ));
             arrays.push(Arc::new(array) as ArrayRef);
         }
@@ -207,7 +207,7 @@ impl LocalResultProducer {
         let array = column.finish(&self)?;
         let field = ResultField::new(
             name,
-            novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         );
         self.finish_arrays(vec![field], vec![Arc::new(array)], metadata)
     }
@@ -233,7 +233,7 @@ impl LocalResultProducer {
         };
         let field = ResultField::new(
             name,
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let array = Int64Array::new(ScalarBuffer::from(values.into_arrow(&self)?), nulls);
         self.finish_arrays(vec![field], vec![Arc::new(array)], metadata)
@@ -354,7 +354,7 @@ fn reserve_local(
 /// by rendering stay inside the same guarded graph.
 ///
 /// ```compile_fail
-/// use novarocks_query::api::OwnedLocalResult;
+/// use crate::api::OwnedLocalResult;
 /// fn escape(result: OwnedLocalResult) { let _ = result.into_batches(); }
 /// ```
 pub struct OwnedLocalResult {
@@ -387,9 +387,9 @@ fn local_render_schema_bytes(fields: &[ResultField]) -> Result<usize, QueryServi
     let mut wire = 0usize;
     for field in fields {
         match field.value_type().value_type().kind() {
-            novarocks_type_contract::ValueKind::String
-            | novarocks_type_contract::ValueKind::BoundedCharacter(_) => {}
-            novarocks_type_contract::ValueKind::Scalar(
+            novarocks_scalar_types::ValueKind::String
+            | novarocks_scalar_types::ValueKind::BoundedCharacter(_) => {}
+            novarocks_scalar_types::ValueKind::Scalar(
                 arrow::datatypes::DataType::Boolean
                 | arrow::datatypes::DataType::Int32
                 | arrow::datatypes::DataType::Int64
@@ -949,7 +949,7 @@ mod tests {
                         build_arrow_query_result(
                             vec![ResultField::new(
                                 "value",
-                                novarocks_type_contract::FunctionValueType::new(
+                                novarocks_scalar_types::FunctionValueType::new(
                                     DataType::Utf8,
                                     false,
                                 ),
@@ -1011,7 +1011,7 @@ mod tests {
             Ok(QueryResult {
                 columns: vec![ResultField::new(
                     "value",
-                    novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
                 )],
                 batches: Vec::new(),
             })
@@ -1124,19 +1124,19 @@ mod tests {
                 vec![
                     ResultField::new(
                         "active",
-                        novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+                        novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
                     ),
                     ResultField::new(
                         "small",
-                        novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                        novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
                     ),
                     ResultField::new(
                         "large",
-                        novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                     ),
                     ResultField::new(
                         "text",
-                        novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+                        novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
                     ),
                 ],
                 vec![
@@ -1202,35 +1202,35 @@ mod tests {
                         vec![
                             ResultField::new(
                                 "active",
-                                novarocks_type_contract::FunctionValueType::new(
+                                novarocks_scalar_types::FunctionValueType::new(
                                     DataType::Boolean,
                                     false,
                                 ),
                             ),
                             ResultField::new(
                                 "small",
-                                novarocks_type_contract::FunctionValueType::new(
+                                novarocks_scalar_types::FunctionValueType::new(
                                     DataType::Int32,
                                     false,
                                 ),
                             ),
                             ResultField::new(
                                 "large",
-                                novarocks_type_contract::FunctionValueType::new(
+                                novarocks_scalar_types::FunctionValueType::new(
                                     DataType::Int64,
                                     false,
                                 ),
                             ),
                             ResultField::new(
                                 "nulls_fraction",
-                                novarocks_type_contract::FunctionValueType::new(
+                                novarocks_scalar_types::FunctionValueType::new(
                                     DataType::Float64,
                                     true,
                                 ),
                             ),
                             ResultField::new(
                                 "text",
-                                novarocks_type_contract::FunctionValueType::new(
+                                novarocks_scalar_types::FunctionValueType::new(
                                     DataType::Utf8,
                                     true,
                                 ),
@@ -1388,20 +1388,20 @@ mod tests {
                     let mut result = build_arrow_query_result(
                         vec![ResultField::new(
                             "value",
-                            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                         )],
                         vec![Arc::new(Int64Array::from(vec![1]))],
                     )?;
                     result.columns = vec![ResultField::new(
                         "value",
-                        novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+                        novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
                     )];
                     Ok(result)
                 } else {
                     build_arrow_query_result(
                         vec![ResultField::new(
                             "value",
-                            novarocks_type_contract::FunctionValueType::new(DataType::Int16, false),
+                            novarocks_scalar_types::FunctionValueType::new(DataType::Int16, false),
                         )],
                         vec![Arc::new(Int16Array::from(vec![1]))],
                     )

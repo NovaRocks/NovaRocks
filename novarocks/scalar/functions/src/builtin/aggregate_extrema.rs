@@ -31,7 +31,7 @@ use arrow_array::{
 };
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer, i256};
 use arrow_schema::{DataType, TimeUnit};
-use novarocks_type_contract::{TemporalType, TemporalValue};
+use novarocks_scalar_types::{TemporalType, TemporalValue};
 use novarocks_value_arrays::decode::PreparedTemporalArray;
 use std::{alloc::Layout, cmp::Ordering, sync::Arc};
 
@@ -293,11 +293,11 @@ impl PreparedAggregateKernel for ExtremaKernel {
     fn clone_for_local_phase(
         &self,
         contract: Arc<AggregateCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<Self>, KernelFailure> {
         control
             .checkpoint(
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 0,
             )
             .map_err(crate::kernel_control::compile_failure)?;

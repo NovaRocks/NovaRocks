@@ -65,7 +65,7 @@ fn collect_size_leaves(
     control: Option<&dyn ConnectorOperationControl>,
 ) -> Result<bool, ReadFailure> {
     check_read_control(control)?;
-    if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+    if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Ok(false);
     }
     match field.field_type.as_ref() {

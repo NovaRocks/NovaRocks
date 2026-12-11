@@ -18,7 +18,7 @@
 use crate::testkit::numeric_fixtures::{Source, Wrap, cast_fixture_in_mode};
 use crate::{CallAuthorError, CapabilityRefusal};
 use arrow::datatypes::DataType;
-use novarocks_type_contract::{FunctionValueType, TrinoCastMode};
+use novarocks_scalar_types::{FunctionValueType, TrinoCastMode};
 
 #[test]
 fn date_cannot_cast_to_floating_types() {

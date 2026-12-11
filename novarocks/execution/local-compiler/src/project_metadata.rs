@@ -19,14 +19,14 @@
 //! These pure requests establish no scope, domain or allocation permission.
 use crate::FragmentCompileError;
 use arrow_schema::{Field, FieldRef, Schema};
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{ProgramRootRef, StaticLayout};
 use novarocks_physical_plan::NodeId;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompleteMetadataRequestFacts, FunctionValueType, MetadataRequestError,
     TypedValueBinding,
     owned_resources::{layout, metadata_request::MetadataRequestSum, vec},
 };
-use novarocks_types::SlotId;
 use std::{alloc::Layout, convert::Infallible, error::Error};
 
 #[derive(Clone, Copy, Debug)]

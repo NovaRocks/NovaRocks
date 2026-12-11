@@ -38,12 +38,12 @@ use crate::persistence::validation::runtime::{
     RuntimeSourceFieldReference, RuntimeStateSlotFacts,
 };
 use bytes::Bytes;
+use novarocks_scalar_types::{CanonicalFactWriter, FunctionId};
 use novarocks_spi::connector::{ConnectorPreparedCreateDocumentTarget, ProviderSourceType};
+use novarocks_sql::mv_aggregate_layout::{MvAggregateRuntimeLayout, MvAggregateStateRole};
 use novarocks_sql::planning::mv::{
     SqlMvCreatePersistenceFacts, SqlMvPersistenceSourceFieldReference,
 };
-use novarocks_type_contract::{CanonicalFactWriter, FunctionId};
-use novarocks_types::mv_aggregate_layout::{MvAggregateRuntimeLayout, MvAggregateStateRole};
 use sha2::{Digest, Sha256};
 
 const AGGREGATE_IDENTITY_DOMAIN: &str = "novarocks.mv.aggregate";
@@ -478,7 +478,7 @@ fn normal_aggregate_identity(
 
 fn bind_aggregate_states(
     function_identity: &FunctionId,
-    columns: &[&novarocks_types::mv_aggregate_layout::MvAggregateStateColumn],
+    columns: &[&novarocks_sql::mv_aggregate_layout::MvAggregateStateColumn],
     targets: &BTreeMap<&str, &MvCreateTargetFieldObservation>,
     state_slots: &mut Vec<RuntimeStateSlotFacts>,
     target_fields: &mut Vec<RuntimePhysicalFieldFacts>,
@@ -509,7 +509,7 @@ fn bind_aggregate_states(
 }
 
 fn bind_retraction_state(
-    column: &novarocks_types::mv_aggregate_layout::MvAggregateStateColumn,
+    column: &novarocks_sql::mv_aggregate_layout::MvAggregateStateColumn,
     targets: &BTreeMap<&str, &MvCreateTargetFieldObservation>,
     state_slots: &mut Vec<RuntimeStateSlotFacts>,
     target_fields: &mut Vec<RuntimePhysicalFieldFacts>,
@@ -655,7 +655,7 @@ mod tests {
         ConnectorPreparedCreateFieldBinding, ConnectorProviderBindingKey, ConnectorTableIdentity,
         ConnectorTableObjectId, ProviderBindingEpoch,
     };
-    use novarocks_types::mv_aggregate_layout::{MvAggregateRuntimeKind, MvAggregateStateColumn};
+    use novarocks_sql::mv_aggregate_layout::{MvAggregateRuntimeKind, MvAggregateStateColumn};
 
     fn aggregate_id() -> AggregateIdentity {
         AggregateIdentity::try_new(vec![1]).expect("aggregate identity")
@@ -724,7 +724,7 @@ mod tests {
         let columns = [
             MvAggregateStateColumn::new(
                 "__agg_state_avg_avg_sum".to_string(),
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow_schema::DataType::LargeBinary,
                     false,
                 ),
@@ -736,7 +736,7 @@ mod tests {
             ),
             MvAggregateStateColumn::new(
                 "__agg_state_avg_avg_count".to_string(),
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow_schema::DataType::LargeBinary,
                     false,
                 ),
@@ -776,7 +776,7 @@ mod tests {
         let observations = vec![target_observation(0, "__agg_state_count", 11)];
         let column = MvAggregateStateColumn::new(
             "__agg_state_count".to_string(),
-            novarocks_type_contract::FunctionValueType::new(
+            novarocks_scalar_types::FunctionValueType::new(
                 arrow_schema::DataType::LargeBinary,
                 false,
             ),
@@ -811,7 +811,7 @@ mod tests {
         let observations = vec![target_observation(0, "__agg_state___ivm_row_count", 13)];
         let column = MvAggregateStateColumn::new(
             "__agg_state___ivm_row_count".to_string(),
-            novarocks_type_contract::FunctionValueType::new(arrow_schema::DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(arrow_schema::DataType::Int64, false),
             0,
             1,
             MvAggregateRuntimeKind::Count,
@@ -887,7 +887,7 @@ mod tests {
         let avg_columns = [
             MvAggregateStateColumn::new(
                 "__agg_state_avg_avg_sum".to_string(),
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow_schema::DataType::LargeBinary,
                     false,
                 ),
@@ -899,7 +899,7 @@ mod tests {
             ),
             MvAggregateStateColumn::new(
                 "__agg_state_avg_avg_count".to_string(),
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow_schema::DataType::LargeBinary,
                     false,
                 ),
@@ -912,7 +912,7 @@ mod tests {
         ];
         let retraction_column = MvAggregateStateColumn::new(
             "__agg_state___ivm_row_count".to_string(),
-            novarocks_type_contract::FunctionValueType::new(arrow_schema::DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(arrow_schema::DataType::Int64, false),
             0,
             1,
             MvAggregateRuntimeKind::Count,

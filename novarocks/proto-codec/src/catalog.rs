@@ -17,7 +17,7 @@
 
 //! Validated generated catalog carriers.
 
-use novarocks_execution_contract::CatalogManagementMode;
+use novarocks_execution_types::CatalogManagementMode;
 use prost::Message;
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};

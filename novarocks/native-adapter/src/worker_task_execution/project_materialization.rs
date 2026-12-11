@@ -38,8 +38,8 @@ use novarocks_local_compiler::{
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, StaticLayout};
 use novarocks_physical_plan::NodeId;
 #[cfg(test)]
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
+use novarocks_scalar_types::{
     CompleteMetadataRequestFacts, MetadataRequestError, PureCompileControl,
 };
 use novarocks_worker::PreparationControlLoan;

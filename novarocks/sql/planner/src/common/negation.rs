@@ -16,7 +16,7 @@
 // under the License.
 
 use novarocks_functions::FunctionResultType;
-use novarocks_type_contract::OperatorFunction;
+use novarocks_scalar_types::OperatorFunction;
 
 use crate::analysis::{ExprKind, TypedExpr};
 use crate::binding::SqlFunctionBinding;
@@ -85,12 +85,12 @@ pub(crate) fn scalar_boolean_operand(
     is_boolean_not(&binding.function_id).then_some(*operand)
 }
 
-pub(crate) fn is_boolean_not(function: &novarocks_type_contract::FunctionId) -> bool {
+pub(crate) fn is_boolean_not(function: &novarocks_scalar_types::FunctionId) -> bool {
     OperatorFunction::from_function_id(function) == Some(OperatorFunction::BooleanNot)
 }
 
-pub(crate) fn is_negation(function: &novarocks_type_contract::FunctionId) -> bool {
-    use novarocks_type_contract::OperatorFunction;
+pub(crate) fn is_negation(function: &novarocks_scalar_types::FunctionId) -> bool {
+    use novarocks_scalar_types::OperatorFunction;
 
     matches!(
         OperatorFunction::from_function_id(function),

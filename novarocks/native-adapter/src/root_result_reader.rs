@@ -25,10 +25,10 @@ use std::alloc::Layout;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
-use novarocks_execution_contract::root_result::{
+use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadDeferred, RootReadRefusal, RootResultRead, RootResultReply,
 };
-use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_worker::root_result_channel::{
     RootChannelError, RootDeliveryOwner, RootMetadataReservation,
 };
@@ -194,7 +194,7 @@ impl RpcRootResultReader {
     #[cfg(novarocks_dev_controls)]
     fn observe_read_marker(
         &self,
-        identity: novarocks_execution_contract::task_execution::identity::TaskIdentity,
+        identity: novarocks_execution_types::task_execution::identity::TaskIdentity,
         action: novarocks_failpoint::observation_marker::ObservationAction,
         marker: impl FnOnce() -> Option<String>,
     ) {
@@ -361,7 +361,8 @@ impl RpcRootResultReader {
     ) -> RpcRootReadResponse {
         let deadline = self.control.now().saturating_add(request.max_wait());
         let admitted = match self.control.begin_task_root_read(
-            novarocks_execution_contract::TaskOperationId::new_v7(),
+            novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid TaskOperationId"),
             deadline,
             request,
         ) {
@@ -428,12 +429,12 @@ impl RpcRootResultReader {
                 }
                 TaskRootDrainOutcome::EndPublished { .. }
                 | TaskRootDrainOutcome::AlreadyTerminal {
-                    state: novarocks_execution_contract::TaskState::Finished,
+                    state: novarocks_execution_types::TaskState::Finished,
                 } => {}
                 TaskRootDrainOutcome::AlreadyTerminal { .. }
                 | TaskRootDrainOutcome::AwaitTerminalControl
                 | TaskRootDrainOutcome::Refused(_) => {
-                    reply.outcome = novarocks_execution_contract::root_result::RootReadOutcome::AwaitTerminalControl;
+                    reply.outcome = novarocks_execution_types::root_result::RootReadOutcome::AwaitTerminalControl;
                 }
             }
         }
@@ -461,7 +462,7 @@ impl RpcRootResultReader {
 
 #[cfg(any(test, novarocks_dev_controls))]
 fn root_marker_identity(
-    identity: novarocks_execution_contract::task_execution::identity::TaskIdentity,
+    identity: novarocks_execution_types::task_execution::identity::TaskIdentity,
 ) -> String {
     let execution = identity.query_execution_id();
     format!(
@@ -478,7 +479,7 @@ fn root_marker_identity(
 
 #[cfg(any(test, novarocks_dev_controls))]
 fn root_reply_marker(reply: &RootResultReply) -> Option<String> {
-    use novarocks_execution_contract::root_result::RootReadOutcome;
+    use novarocks_execution_types::root_result::RootReadOutcome;
     let prefix = || root_marker_identity(reply.root_task);
     match &reply.outcome {
         RootReadOutcome::Data(data)
@@ -520,7 +521,7 @@ fn refusal(request: &RootResultRead, cause: RootChannelError) -> RpcRootReadResp
     let fact = cause.failure_fact();
     let detail = match cause {
         RootChannelError::Execution(cause)
-            if fact.reason() == novarocks_execution_contract::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT =>
+            if fact.reason() == novarocks_execution_types::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT =>
             cause.safe_detail_for_fact(fact),
         _ => SafeDetail::truncating("root read was refused by its owning channel"),
     };
@@ -541,7 +542,7 @@ fn worker_refusal(
     }
     let fact = cause.failure_fact();
     if fact.reason()
-        == novarocks_execution_contract::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+        == novarocks_execution_types::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
         && let Some(error) = cause.channel_error()
     {
         return refusal(request, error);
@@ -583,7 +584,7 @@ fn write_root_read_fault(
     request: &RootResultRead,
     reply: &mut RootResultReply,
 ) -> Result<Option<RootReadRefusal>, String> {
-    use novarocks_execution_contract::root_result::RootReadOutcome;
+    use novarocks_execution_types::root_result::RootReadOutcome;
     use novarocks_result_types::{InternalResultDomain, RootOutputKind};
     if request.kind() != RootOutputKind::InternalFacts(InternalResultDomain::PreparedWriteCommitV1)
         || !matches!(request.wanted().map(|sequence| sequence.get()), Some(1 | 2))
@@ -658,9 +659,7 @@ fn write_root_read_fault(
 mod write_prefix_tests {
     use super::*;
     use crate::test_controls::tests::{bind_fixture, controlled, end_fixture, task};
-    use novarocks_execution_contract::root_result::{
-        RootReadOutcome, RootResultData, RootResultEnd,
-    };
+    use novarocks_execution_types::root_result::{RootReadOutcome, RootResultData, RootResultEnd};
     use novarocks_result_types::{InternalResultDomain, RootOutputKind, RootProfileId};
     use std::{num::NonZeroU64, time::Duration};
 
@@ -856,12 +855,10 @@ mod write_prefix_tests {
 mod observation_marker_tests {
     use super::*;
     use bytes::Bytes;
-    use novarocks_execution_contract::root_result::{
-        RootReadOutcome, RootResultData, RootResultEnd,
-    };
-    use novarocks_execution_contract::task_execution::identity::TaskIdentity;
+    use novarocks_execution_types::root_result::{RootReadOutcome, RootResultData, RootResultEnd};
+    use novarocks_execution_types::task_execution::identity::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_result_types::{RootOutputKind, RootProfileId};
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::num::NonZeroU64;
 
     fn sequence(value: u64) -> NonZeroU64 {
@@ -874,7 +871,7 @@ mod observation_marker_tests {
                 QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(2).unwrap()).unwrap(),
                 StageId::new(3).unwrap(),
                 TaskId::new(4).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             profile: RootProfileId::V1,
             kind: RootOutputKind::ClientRows,

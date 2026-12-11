@@ -43,10 +43,10 @@ use novarocks_cluster_harness::vended_rest_catalog::{
 use novarocks_cluster_harness::{
     QueryLifecycleStructuredSnapshot, RpcTrustFixture, RpcTrustFixtureMode, TestClusterOwner,
 };
+use novarocks_cluster_types::RpcEndpoint;
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_trust::{RpcEndpointConnector, RpcTrust};
 use novarocks_secret::SecretValue;
-use novarocks_types::RpcEndpoint;
 use prost::Message;
 use std::collections::BTreeSet;
 use std::path::Path;

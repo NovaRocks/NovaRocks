@@ -23,7 +23,7 @@ use arrow::array::{
     UInt64Array,
 };
 use novarocks_functions::{ConstantPool, ConstantValue};
-use novarocks_type_contract::{CompileControlError, FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{CompileControlError, FunctionValueType, ValueLogicalType};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]

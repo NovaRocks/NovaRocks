@@ -96,7 +96,7 @@ impl spi::ConnectorReadWireEncoder for EmptySourceEncoder {
 pub(super) async fn original_plan(
     root: TaskIdentity,
     fragment: u32,
-    task_key: novarocks_types::UniqueId,
+    task_key: novarocks_cluster_types::UniqueId,
     scope: &WorkScope,
     window: &ResultWindowAlias,
     data: &CoordinatorDataRuntime,

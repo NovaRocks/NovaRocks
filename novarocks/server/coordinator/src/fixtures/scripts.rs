@@ -18,14 +18,16 @@
 //! Scripted application contracts. Governance is always the real WC owner;
 //! scripts own no opaque resources and never assert their exit.
 use super::*;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::logical_port::LogicalToAttempt;
 use novarocks_coordination_types::{
     ExecutionEffect, IdSeed, MonotonicInstant, OperationIds, RecoveryMode,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     LeaseValidFor, ParticipationAdmissionTicketReceipt, ParticipationRef,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_logical_execution::{
     effect::{BackendEffect, ConsumerEffect},
     input::{
@@ -40,9 +42,6 @@ use novarocks_logical_execution::{
 use novarocks_query::{
     api::LogicalFuture,
     coordination::executor::{BackendCleanupActive, BackendCleanupInventory},
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
 };
 use novarocks_workload_control::{Stage, WorkClass, WorkRequest, WorkloadControl};
 use std::{

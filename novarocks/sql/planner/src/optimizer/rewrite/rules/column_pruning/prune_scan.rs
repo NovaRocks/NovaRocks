@@ -239,7 +239,7 @@ mod tests {
     use crate::optimizer::scalar::{self, ScalarArena, ScalarNode};
     use crate::planner::table::TableDef;
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::cell::RefCell;
     use std::collections::HashSet;
     use std::rc::Rc;
@@ -272,7 +272,7 @@ mod tests {
                 .map(|(name, id)| OutputColumn {
                     column_id: *id,
                     name: name.to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int32,
                         false,
                     ),
@@ -298,7 +298,7 @@ mod tests {
         let mut ctx = RewriteContext::new(
             RewriteConsumer::Query,
             crate::optimizer::options::SessionOptimizerSettings::default(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
         );
         let arena = Rc::new(RefCell::new(ScalarArena::new()));
@@ -369,19 +369,19 @@ mod tests {
         let mut arena = ScalarArena::new();
         let col_b = arena.intern(
             ScalarNode::ColumnRef(id_b),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         );
         let zero = arena.intern(
             ScalarNode::Literal(scalar::HashableLiteral(crate::analysis::LiteralValue::Int(
                 0,
             ))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         );
         let pred = arena.test_intern_operator(
             crate::analysis::BinOp::Gt,
             col_b,
             zero,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         scan.predicates.push(pred);
 
@@ -394,7 +394,7 @@ mod tests {
         let mut ctx = RewriteContext::new(
             RewriteConsumer::Query,
             crate::optimizer::options::SessionOptimizerSettings::default(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
         );
         ctx.set_scalar_arena(Rc::new(RefCell::new(arena)));

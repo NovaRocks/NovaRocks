@@ -26,7 +26,7 @@ use std::time::Instant;
 // best-effort and stays independent of the user-selected profile cadence.
 const SAMPLE_INTERVAL_NS: i64 = 100_000_000;
 
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     FINAL_TASK_INFO_MAX_OPERATORS, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStatistics,
     PlanNodeId, SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskExecutionCounters, TaskResourceFacts,
     result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,

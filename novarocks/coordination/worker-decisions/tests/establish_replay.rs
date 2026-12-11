@@ -17,17 +17,16 @@
 
 //! Pure owner sequences. Resource IDs and comparison results are explicit
 //! symbolic world facts; these tests do not execute opaque host comparisons.
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, AdmissionTicketId, ContentFingerprint, CredentialDomainId, CredentialEpoch,
     DomainProgression, DomainVersion, LeaseValidFor, OperationOutcome, ParticipationRef,
     ParticipationState, TaskOperationId,
 };
-use novarocks_types::identity::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_worker_decisions::{
     control::EstablishSemanticFacts,
     creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal, PayloadId, RequestReplyTag},

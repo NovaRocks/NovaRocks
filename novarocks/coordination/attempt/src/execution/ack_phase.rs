@@ -28,7 +28,7 @@ use crate::{
         AttemptInputId, AttemptSourceCut, AttemptSourceId, ExecutorFact, OperationObservation,
     },
 };
-use novarocks_execution_contract::OperationKind;
+use novarocks_execution_types::OperationKind;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
@@ -269,7 +269,7 @@ mod tests {
         start::PayloadRef,
     };
     use novarocks_coordination_types::AttemptActionId;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AdmissionTicketId, OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationRef,
         operation::OperationResult,
     };
@@ -282,7 +282,7 @@ mod tests {
     pub(crate) fn admission_intent(
         execution: &mut QueryTaskExecution,
         participation: ParticipationRef,
-    ) -> novarocks_execution_contract::AcquireParticipationAdmissionTicket {
+    ) -> novarocks_execution_types::AcquireParticipationAdmissionTicket {
         let OperationIntent::AcquireParticipationAdmissionTicket(request) = execution
             .owners
             .get_mut(&participation)
@@ -308,7 +308,7 @@ mod tests {
 
     pub(crate) fn dispatch_admission(
         execution: &mut QueryTaskExecution,
-        request: novarocks_execution_contract::AcquireParticipationAdmissionTicket,
+        request: novarocks_execution_types::AcquireParticipationAdmissionTicket,
         sequence: u64,
         outcome: OperationOutcome,
     ) -> OperationObservation {
@@ -384,7 +384,7 @@ mod tests {
 
     pub(crate) fn emit_quiesce(
         execution: &mut QueryTaskExecution,
-        receipt: std::sync::Arc<novarocks_execution_contract::QuiesceParticipationReceipt>,
+        receipt: std::sync::Arc<novarocks_execution_types::QuiesceParticipationReceipt>,
     ) -> OperationObservation {
         let participation = receipt.participation();
         let intent = execution
@@ -594,9 +594,7 @@ mod tests {
     #[test]
     fn establish_prefix_keeps_the_valid_peer_receipt_after_the_first_error() {
         use crate::dispatch::DispatchOperationState;
-        use novarocks_execution_contract::{
-            LeaseReceipt, ParticipationReceipt, ParticipationState,
-        };
+        use novarocks_execution_types::{LeaseReceipt, ParticipationReceipt, ParticipationState};
         use std::time::Duration;
 
         for invalid_start in [false, true] {

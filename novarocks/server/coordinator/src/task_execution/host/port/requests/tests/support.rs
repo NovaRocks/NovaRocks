@@ -53,7 +53,7 @@ use novarocks_coordination_types::{
         AttemptToLogical, AttemptToLogicalBody, LogicalToAttempt, LogicalToAttemptBody,
     },
 };
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{
     num::NonZeroU64,
     sync::{

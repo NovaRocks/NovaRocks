@@ -317,7 +317,7 @@ async fn set_cancel_observation_waits_for_original_cpu_exit_without_property14()
     );
     assert_eq!(
         error.compile_control_error(),
-        Some(novarocks_type_contract::CompileControlError::Cancelled)
+        Some(novarocks_scalar_types::CompileControlError::Cancelled)
     );
     assert_old_live(&fixture);
     drop(error);
@@ -349,7 +349,7 @@ async fn set_whole_cpu_business_failure_is_atomic_and_resource_source_is_not_pro
                     |error| error.code().as_str() != "sql.admit.invalid_session_property"
                 )
             );
-            let Some(novarocks_type_contract::CompileControlError::Source(source)) =
+            let Some(novarocks_scalar_types::CompileControlError::Source(source)) =
                 error.compile_control_error()
             else {
                 panic!("original Root resource refusal remains in the compile-control port");
@@ -529,7 +529,7 @@ fn parse_session_action(source: &str) -> (StatementKind, TrinoSessionWork) {
 #[tokio::test(flavor = "current_thread")]
 async fn trino_set_time_zone_uses_original_scoped_constants_and_effects() {
     use novarocks_query::session_effects::SessionEffects;
-    use novarocks_type_contract::TimeZoneKey;
+    use novarocks_scalar_types::TimeZoneKey;
 
     for (source, expected_zone, expected_error) in [
         ("SET TIME ZONE 'UTC'", Some("UTC"), None),

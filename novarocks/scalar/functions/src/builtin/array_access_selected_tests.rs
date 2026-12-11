@@ -25,7 +25,7 @@ use crate::{
 use arrow_array::{Array, ArrayRef, Int32Array, Int64Array, ListArray, StringArray};
 use arrow_buffer::OffsetBuffer;
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -269,7 +269,7 @@ fn array_element_every_actual_compile_callback_preserves_three_causes_and_named_
                 CompileControlError::Cancelled,
                 CompileControlError::DeadlineExceeded,
                 CompileControlError::ResourceExhausted,
-                CompileControlError::from_domain(novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel),
+                CompileControlError::from_domain(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel),
             ] {
                 let c = Compile {
                     trace: Mutex::new(vec![]),

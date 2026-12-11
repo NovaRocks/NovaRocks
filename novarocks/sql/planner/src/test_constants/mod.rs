@@ -18,9 +18,9 @@
 //! Checked constant sources for hand-authored physical test inputs.
 //! The fixture owns each source table explicitly; consumers pass `constants()`
 //! to the actual physical author rather than synthesizing dangling references.
-use novarocks_constant_contract::{ConstantValidation, ConstantValue};
+use novarocks_constant_types::{ConstantValidation, ConstantValue};
 use novarocks_physical_plan as p;
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::{
     ops::{Deref, DerefMut},
     sync::Arc,
@@ -36,8 +36,8 @@ pub(crate) fn policy() -> ConstantValidation {
     ConstantValidation::bounded(policy_fixture())
 }
 
-pub(crate) fn policy_fixture() -> novarocks_constant_contract::ConstantPolicy {
-    novarocks_constant_contract::ConstantPolicy {
+pub(crate) fn policy_fixture() -> novarocks_constant_types::ConstantPolicy {
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 1024,
         max_array_nodes: 4096,
         max_logical_elements: 1_000_000,
@@ -191,7 +191,7 @@ impl FragmentBuilder {
     // Pure fixture construction consumes exactly its explicit roots/ports.
     // Function fixtures must install their own real requests/control/claims.
     fn seal_pure_units(&mut self) {
-        use novarocks_type_contract::CompileCheckpoints;
+        use novarocks_scalar_types::CompileCheckpoints;
         let nodes = self
             .builder
             .construction_nodes()

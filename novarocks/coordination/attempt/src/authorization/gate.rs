@@ -43,7 +43,7 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptAuthorizationLimits, AttemptRequestToken,
     LogicalToAttemptBody,
 };
-use novarocks_execution_contract::{ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{ParticipationRef, TaskOperationId};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -577,7 +577,7 @@ mod tests {
         start::PayloadRef,
     };
     use novarocks_coordination_types::{AttemptAuthorizationDecision, AttemptIssueSettlement};
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AdmissionTicketId, LeaseSequence, LeaseValidFor, OperationEnvelope, OperationKind,
         OperationOutcome,
     };
@@ -762,7 +762,7 @@ mod tests {
             config::DispatchLane,
             terminal::GatePreparation,
         };
-        use novarocks_types::WorkerProcessId;
+        use novarocks_cluster_types::WorkerProcessId;
 
         struct Units(usize);
         impl StepContext for Units {

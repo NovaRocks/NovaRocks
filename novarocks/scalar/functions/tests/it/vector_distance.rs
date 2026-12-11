@@ -23,7 +23,7 @@ use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
 use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, FunctionArgument, RowDataError, Selection,
 };
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 use std::sync::Arc;
 
 fn list(values: ArrayRef, offsets: Vec<i32>, valid: Option<Vec<bool>>) -> ArrayRef {

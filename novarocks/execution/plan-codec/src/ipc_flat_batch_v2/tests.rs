@@ -27,7 +27,7 @@ use arrow::{
 };
 use arrow_buffer::{Buffer, IntervalDayTime, IntervalMonthDayNano, i256};
 use flatbuffers::FlatBufferBuilder;
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},

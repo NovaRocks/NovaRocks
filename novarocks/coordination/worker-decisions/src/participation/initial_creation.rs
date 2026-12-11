@@ -25,7 +25,7 @@ use crate::{
     domain::{TaskDomainInput, TaskDomainTransaction, TaskDomainTransactionProgress, TaskDomains},
     task::CreationPhase,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     DomainConflict, TaskConclusion, TaskDomainReceipt, TaskFailurePhase, TaskIdentity,
     TerminationDetail,
 };

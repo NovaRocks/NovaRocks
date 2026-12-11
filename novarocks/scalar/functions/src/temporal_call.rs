@@ -16,7 +16,7 @@
 // under the License.
 //! Typed operational source channels retained by one verified call contract.
 use crate::{CallArgumentUses, CallEffectInput, FunctionValueType, KernelFailure};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, ExpressionEffectContext, TemporalSourceFacts, TemporalSourceRole,
 };
 #[derive(Clone, Copy, Debug)]

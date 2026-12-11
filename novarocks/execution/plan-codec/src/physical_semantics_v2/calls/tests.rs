@@ -19,7 +19,7 @@ use super::*;
 use arrow::datatypes::DataType;
 use novarocks_expression_types::{BoundFunction, ExprId, ExprKind};
 use novarocks_physical_plan::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateFormatId, CompileControlError, CompilePhase, ControlShape, EvaluationDemand,
     ExpressionControlFlow, ExpressionEvaluationRegion, ExpressionInvocation,
     FunctionArgumentEvaluation, FunctionId, FunctionKind, FunctionOverloadId, SemanticParameterId,
@@ -69,7 +69,7 @@ fn function(kind: FunctionKind, result_type: ValueType) -> BoundFunction {
         function_id: FunctionId::try_new("fixture/frozen-calls/exact-id").unwrap(),
         overload: FunctionOverloadId::try_new("fixture/frozen-calls/exact-overload").unwrap(),
         kind,
-        argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::default()),
+        argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::default()),
         result_type,
 
         legacy_metadata: Some(novarocks_expression_types::LegacyBindingMetadata {
@@ -302,7 +302,7 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
         })
         .collect();
     struct Membership(usize);
-    impl novarocks_type_contract::ExpressionDefinitionMembership<ExprId> for Membership {
+    impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for Membership {
         fn definition_count(&self) -> usize {
             self.0
         }
@@ -520,8 +520,8 @@ fn relation_fixture(count: usize, id: u32) -> RelationFixture {
     RelationFixture { fragment, calls }
 }
 fn relation_call(site: PhysicalCallSite, id: u32, kind: FunctionKind) -> FrozenPhysicalCall {
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(id),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(id),
     );
     FrozenPhysicalCall {
         site,
@@ -592,7 +592,7 @@ fn special_fixture_with_rows(input_rows: usize) -> RelationFixture {
                     state_format: AggregateStateFormatId::try_new("fixture/semantics-state-v1")
                         .unwrap(),
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     state_interpretation: None,
                 }),
             },
@@ -690,8 +690,8 @@ fn special_fixture_with_rows(input_rows: usize) -> RelationFixture {
                 function: BoundTableFunction::from_exact_signature(
                     FunctionId::try_new("fixture/table-semantics").unwrap(),
                     FunctionOverloadId::try_new("fixture/table-semantics-v1").unwrap(),
-                    novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::default()),
-                    novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(Box::from([
+                    novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::default()),
+                    novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(Box::from([
                         integer(),
                     ])),
                 ),
@@ -987,14 +987,14 @@ fn every_control_and_proof_variant_projects_exactly_including_higher_order() {
     for value in [
         CallProofScope::Unconditional,
         CallProofScope::Relation(
-            novarocks_type_contract::RelationEffectContext::call(
-                novarocks_type_contract::RelationCallId::new(0),
+            novarocks_scalar_types::RelationEffectContext::call(
+                novarocks_scalar_types::RelationCallId::new(0),
             )
             .identity,
         ),
         CallProofScope::Relation(
-            novarocks_type_contract::RelationEffectContext::materialized_input(
-                novarocks_type_contract::RelationCallId::new(u32::MAX),
+            novarocks_scalar_types::RelationEffectContext::materialized_input(
+                novarocks_scalar_types::RelationCallId::new(u32::MAX),
             )
             .identity,
         ),
@@ -1171,7 +1171,7 @@ fn reference_presence_closed_key_uniqueness_and_same_snapshot_are_checked() {
         decode_checked(&fixture, &bad, &TestControl::default()),
         Err(ClaimError::Unit(
             novarocks_expression_types::UnitError::Effects(
-                novarocks_type_contract::EffectContractError::InvalidEnvironmentReference
+                novarocks_scalar_types::EffectContractError::InvalidEnvironmentReference
             )
         ))
     ));

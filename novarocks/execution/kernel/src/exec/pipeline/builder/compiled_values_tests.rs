@@ -35,7 +35,7 @@ use novarocks_physical_plan::{
     PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField,
     ResultPort, ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, EvaluationDemand, FunctionValueType, SemanticParameters,
     arithmetic_result_value_type_with_op,
 };
@@ -181,7 +181,7 @@ fn values_program_with_sources(
                             None,
                             ty,
                             ExprKind::Cast {
-                                cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                                cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                                 expr: constant,
                                 target: types[column].data_type().clone(),
                             },
@@ -193,7 +193,7 @@ fn values_program_with_sources(
                     let sum = arithmetic_result_value_type_with_op(
                         &ty,
                         &operand,
-                        novarocks_type_contract::ArithmeticOperator::Add,
+                        novarocks_scalar_types::ArithmeticOperator::Add,
                     )
                     .unwrap();
                     assert_eq!(sum, ty, "BIGINT + BIGINT fills the nullable BIGINT column");
@@ -209,7 +209,7 @@ fn values_program_with_sources(
                     );
                     builder.operator(
                         VALUES,
-                        novarocks_type_contract::OperatorFunction::Add,
+                        novarocks_scalar_types::OperatorFunction::Add,
                         [left, right],
                     )
                 }

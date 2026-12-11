@@ -28,10 +28,10 @@ use crate::runtime::{
     execution_runtime::test_execution_runtime, query_memory::QueryMemoryBinding,
     runtime_state::RuntimeState, task::ExecutionResult,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_failure_types::FailureProjection;
 use novarocks_memory::attribution::AttributingAllocator;
 use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::{
     Arc,

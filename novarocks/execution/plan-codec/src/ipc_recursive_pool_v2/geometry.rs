@@ -22,7 +22,7 @@ use crate::{
     physical_type_v2::TypeCodecError,
 };
 use arrow::{array::ArrayData, datatypes::DataType};
-use novarocks_type_contract::{CompileCheckpoints, MAX_CANONICAL_ARROW_TYPE_PATH_DEPTH};
+use novarocks_scalar_types::{CompileCheckpoints, MAX_CANONICAL_ARROW_TYPE_PATH_DEPTH};
 
 pub(super) fn invalid() -> TypeCodecError {
     TypeCodecError::InvalidShape("recursive pool writer geometry is not representable")
@@ -348,7 +348,7 @@ fn inspect_policy_core<H>(
     let add = |a, b| policy.numeric(add(a, b));
     if receiving.is_some_and(|limits| data.len() > limits.flat.max_rows) {
         return Err((if policy.0 {
-            novarocks_type_contract::CompileControlError::ResourceExhausted.into()
+            novarocks_scalar_types::CompileControlError::ResourceExhausted.into()
         } else {
             invalid()
         })
@@ -390,7 +390,7 @@ fn inspect_policy_core<H>(
             || u32::try_from(result.buffers).is_err()
         {
             return Err((if policy.0 {
-                novarocks_type_contract::CompileControlError::ResourceExhausted.into()
+                novarocks_scalar_types::CompileControlError::ResourceExhausted.into()
             } else {
                 invalid()
             })

@@ -21,7 +21,7 @@
 use std::{fmt, sync::Arc};
 
 use arrow_array::new_empty_array;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CompilePhase, DecimalOverflowPolicy, ExpressionEffectContext,
     FunctionIntrinsicRowError, FunctionKind, FunctionValueType, PureCompileControl,
     SemanticParameters,
@@ -89,8 +89,8 @@ impl ScalarCallContract {
     }
     pub const fn context(&self) -> ExpressionEffectContext {
         match self.0.context() {
-            novarocks_type_contract::CallEffectContext::Expression(context) => context,
-            novarocks_type_contract::CallEffectContext::Relation(_) => {
+            novarocks_scalar_types::CallEffectContext::Expression(context) => context,
+            novarocks_scalar_types::CallEffectContext::Relation(_) => {
                 panic!("scalar contract contains a relation context")
             }
         }
@@ -611,7 +611,7 @@ pub(crate) fn validate_scalar_output_observed(
     if !output
         .selection()
         .same_rows_observed(selection, || work.step())?
-        || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+        || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
             output.values().data_type(),
             contract.result_type().data_type(),
             || work.step(),

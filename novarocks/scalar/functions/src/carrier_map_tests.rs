@@ -20,7 +20,7 @@
 use super::*;
 use arrow_array::{Int32Array, MapArray, StructArray};
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{collections::HashMap, sync::Mutex};
@@ -168,7 +168,7 @@ fn assert_exact_type(actual: &FunctionValueType, expected: &FunctionValueType) {
     let control = TraceControl::new(None);
     let mut work = CompileCheckpoints::try_new(&control, PHASE).unwrap();
     assert!(
-        novarocks_type_contract::arrow_data_types_exact_borrowed_observed::<KernelFailure>(
+        novarocks_scalar_types::arrow_data_types_exact_borrowed_observed::<KernelFailure>(
             actual.data_type(),
             expected.data_type(),
             || work.step().map_err(kernel_cause),
@@ -250,7 +250,7 @@ fn carrier_map_nullable_key_does_not_relax_entries_or_two_child_shape() {
             FunctionValueType::try_with_logical_type(
                 ty,
                 false,
-                novarocks_type_contract::ValueLogicalType::Physical
+                novarocks_scalar_types::ValueLogicalType::Physical
             )
             .is_err()
         );
@@ -373,7 +373,7 @@ fn nullable_map_key_is_rejected_by_sdk_and_checked_typed_author() {
         FunctionValueType::try_with_logical_type(
             data_type,
             false,
-            novarocks_type_contract::ValueLogicalType::Physical
+            novarocks_scalar_types::ValueLogicalType::Physical
         )
         .is_err()
     );
@@ -409,8 +409,8 @@ fn complete_map64_type_validation_uses_canonical_depth_and_original_control_owne
             assert_eq!(control.trace(), expected[..=at]);
         }
     }
-    novarocks_type_contract::validate_value_type_structure_observed::<
-        novarocks_type_contract::ValueTypeError,
+    novarocks_scalar_types::validate_value_type_structure_observed::<
+        novarocks_scalar_types::ValueTypeError,
     >(ty.data_type(), |_| Ok(()))
     .unwrap();
 }

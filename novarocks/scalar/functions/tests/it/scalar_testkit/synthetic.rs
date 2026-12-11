@@ -33,7 +33,7 @@ use novarocks_functions::testkit::{
 use novarocks_functions::{
     DataFailureReason, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK, PurePreparationSource,
 };
-use novarocks_type_contract::{FunctionInstanceState, FunctionVolatility};
+use novarocks_scalar_types::{FunctionInstanceState, FunctionVolatility};
 
 use fixture::{BODY_WORK, Effects, Fixture, Kernel, ROW_ERROR, WAIT};
 

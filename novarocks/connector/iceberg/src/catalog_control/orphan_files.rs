@@ -26,14 +26,14 @@ use bytes::Bytes;
 use futures::StreamExt;
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_fs::FsScheme;
+use novarocks_scalar_types::owned_resources::{
+    hashmap::fresh_table_layout, vec::original_resize_growth,
+};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorListingPageSize,
     ConnectorMaintenanceRetention, ConnectorOperationControl, ConnectorOriginalResultScope,
     ConnectorOrphanCleanupMetrics, ConnectorRequestContext, ConnectorTableObjectId,
     LakePublicationDisposition, ProviderBindingEpoch, ProviderMetadataCpuPort,
-};
-use novarocks_type_contract::owned_resources::{
-    hashmap::fresh_table_layout, vec::original_resize_growth,
 };
 
 use super::maintenance_admission::{RetentionProcedure, validate_retention_procedure};

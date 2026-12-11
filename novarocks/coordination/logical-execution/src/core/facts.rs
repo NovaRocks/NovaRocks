@@ -23,7 +23,7 @@ impl<'a> LogicalFacts<'a> {
     pub(crate) fn new(core: &'a LogicalExecutionCore) -> Self {
         Self { core }
     }
-    pub fn identity(&self) -> novarocks_types::QueryId {
+    pub fn identity(&self) -> novarocks_execution_types::QueryId {
         self.core.start.identity
     }
     pub fn actor(&self) -> novarocks_coordination_types::LogicalExecutionActorId {

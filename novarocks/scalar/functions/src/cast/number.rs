@@ -28,7 +28,7 @@ use crate::{
 use arrow_array::{Array, LargeBinaryArray};
 use arrow_schema::DataType;
 use novarocks_failure_types::kernel_reason;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, FunctionValueType, Number, NumberError, NumberRef, ValueKind, ValueLogicalType,
 };
 use std::fmt::Write as _;

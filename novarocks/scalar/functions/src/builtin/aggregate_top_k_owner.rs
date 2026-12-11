@@ -25,7 +25,7 @@ use super::{
 use crate::kernel_control::{compile_failure, invalid};
 use crate::*;
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -179,7 +179,7 @@ impl AggregateSignatureResolver for TopKOwner {
     fn state_argument_contract(
         &self,
         selected_overload: &crate::AggregateOverloadIdentity,
-    ) -> Result<novarocks_type_contract::AggregateStateArgumentContract, FunctionResolutionError>
+    ) -> Result<novarocks_scalar_types::AggregateStateArgumentContract, FunctionResolutionError>
     {
         self.resolver.state_argument_contract(selected_overload)
     }
@@ -222,13 +222,13 @@ impl PureFunctionMetadataOwner for TopKOwner {
                 |cause| match cause {
                     KernelFailure::CompileControl(cause) => FunctionBindingError::Control(cause),
                     KernelFailure::Cancelled => FunctionBindingError::Control(
-                        novarocks_type_contract::CompileControlError::Cancelled,
+                        novarocks_scalar_types::CompileControlError::Cancelled,
                     ),
                     KernelFailure::DeadlineExceeded => FunctionBindingError::Control(
-                        novarocks_type_contract::CompileControlError::DeadlineExceeded,
+                        novarocks_scalar_types::CompileControlError::DeadlineExceeded,
                     ),
                     KernelFailure::ResourceExhausted => FunctionBindingError::Control(
-                        novarocks_type_contract::CompileControlError::ResourceExhausted,
+                        novarocks_scalar_types::CompileControlError::ResourceExhausted,
                     ),
                     _ => FunctionBindingError::UnavailableImplementation(selected.overload.clone()),
                 },

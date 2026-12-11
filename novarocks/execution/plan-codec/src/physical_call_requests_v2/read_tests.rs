@@ -22,7 +22,7 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_physical_plan::ConstantPool;
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 use std::sync::{Arc, Mutex};
 
 const SOURCE: usize = 1024 * 1024;
@@ -68,7 +68,7 @@ fn limits() -> Limits {
         max_work: 512 * 1024 * 1024,
     }
 }
-use novarocks_constant_contract::ConstantPolicy;
+use novarocks_constant_types::ConstantPolicy;
 
 fn pool_policy() -> ConstantPolicy {
     ConstantPolicy {
@@ -570,7 +570,7 @@ fn original_request_decode_independent_layout_and_all_six_exact_under_limits() {
             .size()
         + 2 * Layout::array::<StaticFunctionArgument>(3).unwrap().size()
         + 2 * Layout::array::<FunctionValueType>(4).unwrap().size()
-        + novarocks_type_contract::FunctionParameterTypes::storage_allocation_layout()
+        + novarocks_scalar_types::FunctionParameterTypes::storage_allocation_layout()
             .unwrap()
             .size();
     assert_eq!(facts.request_bytes_upper_bound, golden);

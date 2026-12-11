@@ -28,8 +28,8 @@ use arrow::{
     array::{ArrayRef, Int32Array},
     datatypes::DataType,
 };
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_spi::connector::ScanOutputPolicy;
-use novarocks_type_contract::FunctionValueType;
 use novarocks_value_arrays::decode::ValueConversionContext;
 use std::{
     collections::BTreeSet,

@@ -71,15 +71,15 @@ impl From<ConstructionFailure> for ExchangeFailure {
         Self::Execution(source.into())
     }
 }
-impl From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for ExchangeFailure
 {
-    fn from(source: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(source: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::from(ConstructionFailure::from(source))
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for ExchangeFailure {
-    fn from(source: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for ExchangeFailure {
+    fn from(source: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Source(SharedDomainFailure::new(source))
     }
 }

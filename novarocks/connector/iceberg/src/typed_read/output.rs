@@ -73,7 +73,7 @@ pub(super) fn table_changes_projection(
     split: &TableChangesSplit,
 ) -> Result<(Vec<IcebergColumnHandle>, OutputProjection), ConnectorError> {
     use arrow::array::{ArrayRef, FixedSizeBinaryArray, Int32Array, Int64Array, StringViewArray};
-    use novarocks_type_contract::{TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey};
+    use novarocks_scalar_types::{TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey};
 
     let mut physical = Vec::new();
     let slots = columns

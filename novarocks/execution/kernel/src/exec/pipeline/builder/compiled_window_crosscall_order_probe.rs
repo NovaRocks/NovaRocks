@@ -25,7 +25,7 @@ use crate::runtime::mem_tracker::MemTracker;
 use arrow::datatypes::DataType;
 use novarocks_functions::FunctionKind;
 
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 #[test]
 fn by_window_compiled_nan_keys_are_disfavored_across_partitions() {
     use WindowBound::{CurrentRow, UnboundedPreceding};

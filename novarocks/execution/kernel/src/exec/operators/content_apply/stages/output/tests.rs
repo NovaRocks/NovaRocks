@@ -35,7 +35,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
 };
 use novarocks_failure_types::FailureProjection;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 use novarocks_value_arrays::{ValueError, ValueViolation};
 
 struct Control;

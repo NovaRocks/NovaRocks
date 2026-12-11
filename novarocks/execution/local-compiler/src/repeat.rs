@@ -19,14 +19,14 @@
 //! This is a pure compiler author, not an operator implementation or MEM grant.
 
 use arrow_schema::DataType;
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{LayoutCompileError, ProgramNodeId, ProgramNodeKind, StaticLayout};
 use novarocks_physical_plan::{
     Fragment, FragmentPackage, GroupingOutput, NodeKind, PhysicalNode, ValueId, ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueTypeError,
 };
-use novarocks_types::SlotId;
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
@@ -241,7 +241,7 @@ fn shape<'a>(
         if definition.ty.nullable()
             || !matches!(
                 definition.ty.value_type().kind(),
-                novarocks_type_contract::ValueKind::Scalar(DataType::Int64)
+                novarocks_scalar_types::ValueKind::Scalar(DataType::Int64)
             )
             || definition.ty.data_type() != &DataType::Int64
         {
@@ -338,7 +338,7 @@ pub(crate) fn lower_repeat_with_creation<H>(
     input: (ProgramNodeId, &StaticLayout),
     planned_slots: &[SlotId],
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = lower_core_with_creation(
@@ -360,7 +360,7 @@ fn lower_core_with_creation<H>(
     input: (ProgramNodeId, &StaticLayout),
     planned_slots: &[SlotId],
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let fragment = package.fragment();
     let shape = shape(fragment, node, work)?;

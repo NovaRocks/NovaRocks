@@ -18,7 +18,7 @@
 use super::*;
 use crate::physical_type_v2::{TypeProjectionLimits, decode_type_table, encode_type_table_sources};
 use arrow::datatypes::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionArgumentType, FunctionId, FunctionKind, FunctionOverloadId, FunctionValueType,
 };
 use std::{
@@ -123,7 +123,7 @@ fn scalar(
         FunctionId::try_new("owner/exact").unwrap(),
         FunctionOverloadId::try_new("owner/selected").unwrap(),
         kind,
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
             arguments.into_boxed_slice(),
         ),
         result,
@@ -164,7 +164,7 @@ fn workflow_with_limits(
     let aggregate = scalar(
         FunctionKind::Aggregate,
         vec![FunctionArgumentType::Lambda {
-            parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+            parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                 Box::from([v[0].1.clone(), v[2].1.clone()]),
             ),
             result_type: v[1].1.clone(),
@@ -175,10 +175,10 @@ fn workflow_with_limits(
     let table = BoundTableFunction::from_exact_signature(
         FunctionId::try_new("owner/table").unwrap(),
         FunctionOverloadId::try_new("owner/table-selected").unwrap(),
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::from([
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::from([
             FunctionArgumentType::Value(v[0].1.clone()),
         ])),
-        novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(Box::from([
+        novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(Box::from([
             v[0].1.clone(),
             v[1].1.clone(),
         ])),
@@ -456,7 +456,7 @@ fn known_header_index_and_clone_requests_win_before_pending_control() {
         + f.function_id.as_str().len()
         + f.overload.as_str().len();
     let expected_bytes = base_bytes
-        + novarocks_type_contract::FunctionArgumentTypes::storage_allocation_layout()
+        + novarocks_scalar_types::FunctionArgumentTypes::storage_allocation_layout()
             .unwrap()
             .size()
         + FunctionId::storage_allocation_layout().unwrap().size()

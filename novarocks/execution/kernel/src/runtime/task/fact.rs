@@ -17,8 +17,8 @@
 
 use crate::runtime::profile::RuntimeProfileTree;
 use crate::runtime::task::error::LocalTaskExecutionError;
-use novarocks_types::QueryId;
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::QueryId;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskCancelDetail {

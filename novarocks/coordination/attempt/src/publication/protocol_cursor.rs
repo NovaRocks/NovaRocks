@@ -30,8 +30,8 @@ use crate::{
     failure::AttemptFailure, graph::TaskGraph,
 };
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::TaskIdentity;
-use novarocks_types::TaskId;
+use novarocks_execution_types::TaskId;
+use novarocks_execution_types::TaskIdentity;
 use std::{collections::BTreeSet, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

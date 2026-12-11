@@ -481,7 +481,7 @@ mod tests {
     #[cfg(novarocks_dev_controls)]
     #[test]
     fn successor_b_actual_origins_wait_for_original_positive_binding_and_exclude_eligible_c() {
-        use novarocks_types::{AttemptId, QueryExecutionId, QueryId, WorkerProcessId};
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
         let (control, mut driver, capacity) = fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -492,9 +492,9 @@ mod tests {
             .unwrap();
         let window = original_grant.retain_alias();
         let processes = [
-            WorkerProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ];
         let first =
             QueryExecutionId::new(QueryId::new(0x77, 0x11), AttemptId::new(1).unwrap()).unwrap();

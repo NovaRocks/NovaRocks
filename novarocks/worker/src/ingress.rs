@@ -17,8 +17,8 @@
 
 use std::fmt;
 
-use novarocks_execution_contract::{ExchangeSource, FragmentNodeId, TaskDescriptor};
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::{ExchangeSource, FragmentNodeId, TaskDescriptor};
 
 /// Why this worker rejects an inbound exchange frame.
 ///

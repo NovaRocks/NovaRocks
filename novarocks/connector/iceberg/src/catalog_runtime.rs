@@ -176,7 +176,7 @@ async fn assemble_rest_generation(
         ),
         RestGenerationAccess::Deployed(access) => (
             RestAuthOwner::for_deployment(
-                novarocks_types::ClusterRole::Coordinator,
+                novarocks_cluster_types::ClusterRole::Coordinator,
                 access.oauth2(),
                 persistent,
                 http,

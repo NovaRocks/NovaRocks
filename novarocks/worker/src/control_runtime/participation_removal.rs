@@ -40,7 +40,7 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use novarocks_worker_decisions::control::ControlEffect;
 use std::sync::Arc;
 

@@ -15,15 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_sql::column_value_type::ColumnValueType;
 use std::collections::HashMap;
 
 use arrow::datatypes::{DataType, TimeUnit};
+use novarocks_catalog_types::naming::normalize_identifier;
+use novarocks_catalog_types::schema::{ColumnDef, ColumnDefault, SqlType, validate_column_default};
 use novarocks_sql_parser::{Span, ast, build, printer};
-use novarocks_types::naming::normalize_identifier;
-use novarocks_types::schema::{ColumnDef, ColumnDefault, SqlType, validate_column_default};
 
 use super::command::{literal_query, plain_function};
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 /// Type direct row sources before their VALUES/UNION common-type analysis.
 /// General query sources keep the original output projection boundary.
@@ -287,12 +288,12 @@ fn constrain_literal(mut expr: ast::Expr, target: &FunctionValueType) -> Result<
         ast::Expr::Literal(value) => {
             if matches!(
                 target.value_type().kind(),
-                novarocks_type_contract::ValueKind::Binary
-                    | novarocks_type_contract::ValueKind::Nominal(
-                        novarocks_type_contract::ValueLogicalType::Bitmap
-                            | novarocks_type_contract::ValueLogicalType::Hll
-                            | novarocks_type_contract::ValueLogicalType::Object
-                            | novarocks_type_contract::ValueLogicalType::Percentile
+                novarocks_scalar_types::ValueKind::Binary
+                    | novarocks_scalar_types::ValueKind::Nominal(
+                        novarocks_scalar_types::ValueLogicalType::Bitmap
+                            | novarocks_scalar_types::ValueLogicalType::Hll
+                            | novarocks_scalar_types::ValueLogicalType::Object
+                            | novarocks_scalar_types::ValueLogicalType::Percentile
                     ),
             ) && matches!(target.data_type(), DataType::Binary | DataType::LargeBinary)
                 && let ast::LiteralKind::String(text) = &value.kind
@@ -380,10 +381,10 @@ fn target_child(target: &FunctionValueType, index: usize) -> Result<FunctionValu
 }
 
 fn map_input_array_type(item: &FunctionValueType) -> Result<FunctionValueType, String> {
-    novarocks_type_contract::list_value_type_with_construction::<std::convert::Infallible>(
+    novarocks_scalar_types::list_value_type_with_construction::<std::convert::Infallible>(
         item,
         false,
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         None,
     )
     .map_err(|cause| format!("Invalid MAP argument array declaration: {cause:?}"))
@@ -425,11 +426,11 @@ fn map_default_field_type(
     let Some(declaration) = declaration else {
         return FunctionValueType::try_from_field(field).map_err(|cause| cause.to_string());
     };
-    let binding = novarocks_types::execution_value_type_from_declaration(
+    let binding = novarocks_sql::execution_value_type::execution_value_type_from_declaration(
         declaration,
         field.data_type(),
         field.is_nullable(),
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
     )
     .map_err(|cause| cause.to_string())?;
     FunctionValueType::try_from_typed_binding(binding).map_err(|cause| cause.to_string())
@@ -581,10 +582,10 @@ fn default_to_expr(
 
 fn temporal_default_to_expr(
     default: &ColumnDefault,
-    ty: novarocks_type_contract::TemporalType,
+    ty: novarocks_scalar_types::TemporalType,
 ) -> Result<ast::Expr, String> {
     use novarocks_functions::temporal_value::{TemporalTextFormat, format};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         PICOS_PER_MICROSECOND, TemporalMicros, TemporalType, TemporalValue, TimeZoneKey,
     };
     let picos_per_nano = i128::from(PICOS_PER_MICROSECOND / 1_000);

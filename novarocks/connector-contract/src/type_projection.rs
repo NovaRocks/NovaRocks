@@ -77,13 +77,13 @@ pub fn connector_type_for_arrow(data_type: &arrow_schema::DataType) -> Option<Co
 /// Project the connector comparison type from a complete authored engine
 /// value. UUID identity comes from its explicit domain, never fixed width.
 pub fn connector_type_for_value_type(
-    value_type: &novarocks_type_contract::FunctionValueType,
+    value_type: &novarocks_scalar_types::FunctionValueType,
 ) -> Option<ConnectorValueType> {
     value_type.validate().ok()?;
     if let Some(temporal) = value_type.value_type().temporal() {
         return Some(ConnectorValueType::Temporal(temporal));
     }
-    if value_type.logical_type() == novarocks_type_contract::ValueLogicalType::Uuid {
+    if value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Uuid {
         Some(ConnectorValueType::Uuid)
     } else {
         connector_type_for_arrow(value_type.data_type())
@@ -93,7 +93,7 @@ pub fn connector_type_for_value_type(
 /// Check both the exact carrier and the declared UUID correspondence.
 pub fn connector_type_accepts_value_type(
     connector_type: ConnectorValueType,
-    value_type: &novarocks_type_contract::FunctionValueType,
+    value_type: &novarocks_scalar_types::FunctionValueType,
 ) -> bool {
     connector_type_for_value_type(value_type) == Some(connector_type)
 }
@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn complete_assignment_type_preserves_explicit_uuid_identity() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         let physical = FunctionValueType::new(DataType::FixedSizeBinary(16), true);
         let uuid = FunctionValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),

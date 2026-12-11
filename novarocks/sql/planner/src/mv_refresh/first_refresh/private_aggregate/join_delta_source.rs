@@ -29,7 +29,7 @@ use crate::{
         payload::PlanScanNode,
     },
 };
-use novarocks_type_contract::CompilePhase;
+use novarocks_scalar_types::CompilePhase;
 
 /// One admitted query occurrence. The original provider binding owns both
 /// endpoint identities and any proved equivalent context read at To.

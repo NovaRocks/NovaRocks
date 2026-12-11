@@ -17,6 +17,7 @@
 
 use super::*;
 use crate::rpc_ingress::RpcIngressOwnership;
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::exchange::{
     ExchangeFailure, ExchangeReceiverPin, ExchangeReceiverSnapshot,
 };
@@ -24,11 +25,10 @@ use novarocks_execution::runtime::mem_tracker::MemTracker;
 use novarocks_execution::runtime::task::io::{
     ExchangeReceiverKey, ExchangeReceiverRegistration, UnavailableExchangeReceiverPort,
 };
-use novarocks_execution_contract::ordered_retained_stream::exchange::{
+use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeBacklog, ExchangeBatchRange, ExchangeEnd, ExchangeUnitRange, ExchangeUnitSequence,
 };
-use novarocks_execution_contract::{ExchangeSource, FragmentNodeId};
-use novarocks_types::UniqueId;
+use novarocks_execution_types::{ExchangeSource, FragmentNodeId};
 use tokio_stream::StreamExt;
 
 #[derive(Default)]
@@ -109,8 +109,8 @@ impl ExchangeReceiverPort for TestPort {
         entry: novarocks_execution::runtime::task::io::exchange_unit::ExchangeDemandEntry,
     ) -> Result<ExchangeStreamObservation, FailureFact> {
         use novarocks_execution::runtime::task::io::exchange_unit::ExchangeDemandOperation;
-        use novarocks_execution_contract::failure::FailureProjection;
-        use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeReceiptError;
+        use novarocks_execution_types::failure::FailureProjection;
+        use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeReceiptError;
         let limit = self.grantable.load(Ordering::Relaxed);
         if let ExchangeDemandOperation::Register(demand) = &entry.operation
             && limit > 0
@@ -193,7 +193,7 @@ impl ExchangeReceiverPort for TestPort {
         };
         Ok(novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceipt {
             request_range,
-            verdict: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeAdmissionVerdict::Applied, facts,
+            verdict: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict::Applied, facts,
         })
     }
     fn unit_sender_states(
@@ -244,7 +244,7 @@ impl ExchangeReceiverPort for TestPort {
         &self,
         key: ExchangeReceiverKey,
         streams: &[ExchangeStreamIdentity],
-    ) -> Result<Vec<novarocks_execution_contract::ExchangeStreamClose>, ExchangeFailure> {
+    ) -> Result<Vec<novarocks_execution_types::ExchangeStreamClose>, ExchangeFailure> {
         // This subscription script has no actual consuming input and therefore
         // cannot author a close disposition from its observation-only states.
         UnavailableExchangeReceiverPort.stream_close_facts(key, streams)
@@ -575,7 +575,7 @@ fn observation_peer_metadata_uses_lifecycles_without_a_second_peer_quota() {
     let feeds = (0..33)
         .map(|_| {
             let mut request = subscription(base, 1);
-            request.pair.sender = WorkerProcessId::new_v7();
+            request.pair.sender = novarocks_cluster_types::testkit::worker_process_id();
             publisher.subscribe(request).unwrap()
         })
         .collect::<Vec<_>>();
@@ -740,7 +740,7 @@ fn installed_plane(
     crate::exchange_data_plane::RpcExchangeDataPlane,
     Arc<novarocks_worker::TaskInboundCapabilities>,
 ) {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         ExchangeDeliveryRequirement, ExchangeInbound, ExchangeTopology, TaskDescriptor,
     };
     let topology = ExchangeTopology::try_new(
@@ -875,7 +875,10 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
     let request = codec::encode_grant_subscription(subscription(base, 1));
     assert_eq!(
         plane
-            .subscribe_unit_grants(request.clone(), WorkerProcessId::new_v7())
+            .subscribe_unit_grants(
+                request.clone(),
+                novarocks_cluster_types::testkit::worker_process_id()
+            )
             .err()
             .unwrap()
             .code(),
@@ -912,7 +915,7 @@ fn caller_projection_requires_verified_backend_extension() {
         DeploymentId, RpcCallerSubject, RpcProcessIdentity, RpcServerAdmission, RpcTransportMode,
         RpcTrust, ValidatedSharedSecret,
     };
-    let process = WorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     let trust = RpcTrust::new(
         DeploymentId::parse("unit-test").unwrap(),
         ValidatedSharedSecret::new(novarocks_secret::SecretValue::new(
@@ -1023,8 +1026,8 @@ impl crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelopeIngress for UnusedIng
     }
 }
 impl novarocks_worker::WorkerAdmissionEpochAuthority for UnusedIngress {
-    fn admission_epoch_capability(&self) -> novarocks_execution_contract::AdmissionEpochCapability {
-        novarocks_execution_contract::AdmissionEpochCapability::try_from_bytes([1; 16]).unwrap()
+    fn admission_epoch_capability(&self) -> novarocks_execution_types::AdmissionEpochCapability {
+        novarocks_execution_types::AdmissionEpochCapability::try_from_bytes([1; 16]).unwrap()
     }
 }
 
@@ -1059,15 +1062,15 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
             stream.destination().worker_process_id(),
         ))
         .unwrap();
-    let descriptor = novarocks_execution_contract::WorkerProcessDescriptor::try_new(
+    let descriptor = novarocks_execution_types::WorkerProcessDescriptor::try_new(
         stream.destination().worker_process_id(),
         RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
         RuntimeEndpoint::new("127.0.0.1", 9091).unwrap(),
         "test",
         "test",
-        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         1,
-        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
+        Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
     let service = crate::worker_rpc_service::WorkerRpcService::new(
@@ -1228,7 +1231,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
 
         // Retained Worker close facts answer late data, End and demand on the
         // real authenticated RPC service without reentering the live port.
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             ExchangeCloseDisposition, ExchangeDeliveryRequirement, ExchangeInbound,
             ExchangeStreamClose, ExchangeTopology, TaskDescriptor, TaskIdentity,
         };
@@ -1240,7 +1243,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         ] {
             let destination = TaskIdentity::new(
                 stream.destination().query_execution_id(), stream.destination().stage_id(),
-                novarocks_types::TaskId::new(ordinal).unwrap(), stream.destination().worker_process_id(),
+                novarocks_execution_types::TaskId::new(ordinal).unwrap(), stream.destination().worker_process_id(),
             );
             let closed = ExchangeStreamIdentity::try_new(
                 stream.source(), destination, UniqueId::new(91844, i64::from(ordinal)), stream.destination_node(),
@@ -1276,7 +1279,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
             let reply = client.deliver_exchange_unit_async(codec::encode_delivery_request(frame.clone()),
                 Duration::from_secs(2), CancellationToken::new()).await.unwrap();
             assert!(matches!(codec::decode_delivery_response(&reply, closed, single_batch(first), FieldPath::root("test")).unwrap(),
-                codec::DecodedExchangeDeliveryOutcome::Observed { verdict: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeAdmissionVerdict::Idempotent, facts } if facts == expected));
+                codec::DecodedExchangeDeliveryOutcome::Observed { verdict: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict::Idempotent, facts } if facts == expected));
             for operation in [
                 codec::ExchangeDemandOperation::Backlog(backlog(first)),
                 codec::ExchangeDemandOperation::TerminalEnd(terminal_end(first)),
@@ -1312,7 +1315,7 @@ fn all_three_unit_methods_share_one_frozen_exchange_connection_quota() {
     use crate::rpc_channel_identity::InlineRpcChannelIdentity;
     use crate::rpc_connection_key_capacity::RpcConnectionKeyCapacity;
     use novarocks_proto_codec::rpc::RpcMethod;
-    let peer = WorkerProcessId::new_v7();
+    let peer = novarocks_cluster_types::testkit::worker_process_id();
     let endpoint = RuntimeEndpoint::new("127.0.0.1", 9090).unwrap();
     let identity = |method| {
         InlineRpcChannelIdentity::from_parts(Some(peer), endpoint.rpc_endpoint(), method).unwrap()
@@ -1389,12 +1392,12 @@ impl novarocks_execution::runtime::exchange::TestEventObserver for RealUnitDecod
 #[cfg(novarocks_dev_controls)]
 struct RealUnitCompileControl;
 #[cfg(novarocks_dev_controls)]
-impl novarocks_type_contract::PureCompileControl for RealUnitCompileControl {
+impl novarocks_scalar_types::PureCompileControl for RealUnitCompileControl {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }
@@ -1403,14 +1406,14 @@ fn real_unit_schema(
     factory: &dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory,
     ty: arrow::datatypes::DataType,
 ) -> novarocks_execution::exec::chunk::ChunkSchemaRef {
-    let binding = novarocks_type_contract::FunctionValueType::new(ty.clone(), false);
+    let binding = novarocks_scalar_types::FunctionValueType::new(ty.clone(), false);
     let declaration = novarocks_local_program::StaticLayout::try_new_typed_for_compile(
         Arc::new(arrow::datatypes::Schema::new(vec![
             arrow::datatypes::Field::new("v", ty, false),
         ])),
-        Arc::from([novarocks_types::SlotId::new(1)]),
+        Arc::from([novarocks_local_program::SlotId::new(1)]),
         vec![(binding.typed_binding().clone(), None)],
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         |_| Ok(()),
         &RealUnitCompileControl,
     )
@@ -1428,13 +1431,13 @@ struct RealUnitReceiverFixture {
     port: Arc<novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort>,
     key: ExchangeReceiverKey,
     registry_key: novarocks_execution::runtime::exchange::ExchangeKey,
-    descriptor: Arc<novarocks_execution_contract::TaskDescriptor>,
+    descriptor: Arc<novarocks_execution_types::TaskDescriptor>,
     _preparation: crate::worker_task_execution::node_test_support::RpcNodePreparation,
 }
 
 #[cfg(novarocks_dev_controls)]
 fn real_unit_receiver_fixture(
-    delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+    delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
 ) -> RealUnitReceiverFixture {
     use novarocks_execution::runtime::exchange::{ExchangeColumnBinding, ExchangeKey};
     use novarocks_execution::runtime::execution_runtime::{
@@ -1442,7 +1445,7 @@ fn real_unit_receiver_fixture(
     };
     use novarocks_execution::runtime::runtime_state::RuntimeErrorState;
     use novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         ExchangeInbound, ExchangeTopology, TaskDescriptor, TaskFailurePhase,
     };
     let base = base_stream();
@@ -1553,7 +1556,7 @@ fn real_unit_receiver_fixture(
 fn start_real_unit_receiver_service(
     stream: ExchangeStreamIdentity,
     port: Arc<novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort>,
-    descriptor: Arc<novarocks_execution_contract::TaskDescriptor>,
+    descriptor: Arc<novarocks_execution_types::TaskDescriptor>,
 ) -> (
     crate::RpcListener,
     Arc<RpcClient>,
@@ -1576,15 +1579,15 @@ fn start_real_unit_receiver_service(
             stream.destination().worker_process_id(),
         ))
         .unwrap();
-    let backend = novarocks_execution_contract::WorkerProcessDescriptor::try_new(
+    let backend = novarocks_execution_types::WorkerProcessDescriptor::try_new(
         stream.destination().worker_process_id(),
         RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
         RuntimeEndpoint::new("127.0.0.1", 9091).unwrap(),
         "test",
         "test",
-        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         1,
-        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
+        Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
     let service = crate::worker_rpc_service::WorkerRpcService::new(
@@ -1642,8 +1645,8 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
         declared_exchange_recipe, encode_declared_exchange_unit,
     };
     use novarocks_execution::exec::chunk::Chunk;
-    use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeAdmissionVerdict;
-    use novarocks_execution_contract::{ExchangeCloseDisposition, ExchangeDeliveryRequirement};
+    use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict;
+    use novarocks_execution_types::{ExchangeCloseDisposition, ExchangeDeliveryRequirement};
 
     // If an assertion unwinds, release the actual blocking handler before the
     // RPC server's own Drop joins it. This does not author receiver closure.
@@ -1754,8 +1757,8 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
 async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_receiver() {
     use novarocks_execution::exec::chunk::Chunk;
     use novarocks_execution::runtime::exchange::encode_chunks;
-    use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeAdmissionVerdict;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict;
+    use novarocks_execution_types::{
         ExchangeCloseDisposition, ExchangeDeliveryRequirement, TaskIdentity,
     };
 
@@ -1818,7 +1821,7 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
         let original = stream.source().task();
         let foreign_task = TaskIdentity::new(
             original.query_execution_id(), original.stage_id(),
-            novarocks_types::TaskId::new(original.task_id().get().checked_add(1).unwrap()).unwrap(),
+            novarocks_execution_types::TaskId::new(original.task_id().get().checked_add(1).unwrap()).unwrap(),
             original.worker_process_id(),
         );
         let foreign = ExchangeStreamIdentity::try_new(
@@ -1878,8 +1881,8 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
 #[tokio::test]
 async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiver_at_demand() {
     use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
-    use novarocks_execution_contract::failure::FailureProjection;
-    use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeReceiptError;
+    use novarocks_execution_types::failure::FailureProjection;
+    use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeReceiptError;
     use novarocks_proto_codec::rpc::RpcEndpointDomain;
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
     let wide = 96 * 1024 * 1024;
@@ -1907,15 +1910,15 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
             stream.destination().worker_process_id(),
         ))
         .unwrap();
-    let descriptor = novarocks_execution_contract::WorkerProcessDescriptor::try_new(
+    let descriptor = novarocks_execution_types::WorkerProcessDescriptor::try_new(
         stream.destination().worker_process_id(),
         RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
         RuntimeEndpoint::new("127.0.0.1", 9091).unwrap(),
         "test",
         "test",
-        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         1,
-        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
+        Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
     let service = crate::worker_rpc_service::WorkerRpcService::new(

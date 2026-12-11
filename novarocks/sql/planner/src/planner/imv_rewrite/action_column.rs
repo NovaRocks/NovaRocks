@@ -47,7 +47,7 @@ use crate::planner::imv_rewrite::row_id_column::ImvRowIdColumn;
 use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
 use crate::planner::payload::PlanScanNode;
 use crate::planner::table::{ScanSource, SqlScanKind, SqlScanSource};
-use novarocks_types::schema::ColumnDef;
+use novarocks_catalog_types::schema::ColumnDef;
 
 pub(crate) struct ImvActionColumn;
 
@@ -72,7 +72,7 @@ impl ImvActionColumn {
         OutputColumn {
             column_id,
             name: Self::NAME.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
 
             is_internal: true,
         }
@@ -354,11 +354,11 @@ fn validate_signed_delta_input(plan: &LogicalPlanNode) -> Result<(), String> {
 pub(crate) fn validate_delta_producer_scans(
     plan: &LogicalPlanNode,
     require_row_id: bool,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(), SqlCompileError> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )
     .map_err(SqlCompileError::from)?;
     // Keep a cursor per ancestor rather than eagerly copying a wide node's
@@ -502,20 +502,20 @@ mod tests {
         SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
     };
     use crate::planner::vocabulary::HIDDEN_APPLY_KEY_COLUMN_NAME;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::num::{NonZeroU32, NonZeroU64};
 
     #[test]
     fn mandatory_delta_validation_observes_child_edges_without_expanding_wide_fanout() {
         struct Stop;
-        impl novarocks_type_contract::PureCompileControl for Stop {
+        impl novarocks_scalar_types::PureCompileControl for Stop {
             fn checkpoint(
                 &self,
-                _: novarocks_type_contract::CompilePhase,
+                _: novarocks_scalar_types::CompilePhase,
                 units: u32,
-            ) -> Result<(), novarocks_type_contract::CompileControlError> {
-                if units == novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK {
-                    Err(novarocks_type_contract::CompileControlError::Cancelled)
+            ) -> Result<(), novarocks_scalar_types::CompileControlError> {
+                if units == novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK {
+                    Err(novarocks_scalar_types::CompileControlError::Cancelled)
                 } else {
                     Ok(())
                 }
@@ -571,7 +571,7 @@ mod tests {
         let col = OutputColumn {
             column_id: ColumnId(1),
             name: "other".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
 
             is_internal: true,
         };
@@ -624,7 +624,7 @@ mod tests {
             columns: vec![OutputColumn {
                 column_id: ColumnId(1),
                 name: "k".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: false,
             }],
@@ -659,7 +659,7 @@ mod tests {
                                 qualifier: None,
                                 column: "k".to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int64,
                                 false,
                             ),
@@ -674,7 +674,7 @@ mod tests {
                                 qualifier: None,
                                 column: ImvActionColumn::NAME.to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int8,
                                 false,
                             ),
@@ -689,7 +689,7 @@ mod tests {
                                 qualifier: None,
                                 column: ImvRowIdColumn::NAME.to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int64,
                                 false,
                             ),
@@ -704,7 +704,7 @@ mod tests {
                                 qualifier: None,
                                 column: ImvRowIdColumn::NAME.to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int64,
                                 false,
                             ),
@@ -732,7 +732,7 @@ mod tests {
     #[test]
     fn validation_rejects_non_int8_action_column() {
         let mut bad = ImvActionColumn::output_column(ColumnId(100));
-        bad.value_type = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+        bad.value_type = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
             DataType::Int64,
             bad.value_type.nullable(),
             bad.value_type.logical_type(),
@@ -777,7 +777,7 @@ mod tests {
                             qualifier: None,
                             column: "k".to_string(),
                         },
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -894,7 +894,7 @@ mod tests {
                     qualifier: None,
                     column: column.to_string(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+                value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
             },
             output_name: output_name.to_string(),
             output_column_id,
@@ -972,7 +972,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId(1),
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1058,7 +1058,7 @@ mod tests {
                                 qualifier: None,
                                 column: "k".to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int64,
                                 false,
                             ),
@@ -1073,7 +1073,7 @@ mod tests {
                                 qualifier: None,
                                 column: ImvActionColumn::NAME.to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int8,
                                 false,
                             ),
@@ -1088,7 +1088,7 @@ mod tests {
                                 qualifier: None,
                                 column: ImvRowIdColumn::NAME.to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int64,
                                 false,
                             ),

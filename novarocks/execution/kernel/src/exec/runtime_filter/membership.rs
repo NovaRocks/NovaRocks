@@ -31,7 +31,7 @@ use arrow::array::{ArrayRef, BooleanArray};
 use arrow::compute::{filter, filter_record_batch};
 
 use crate::exec::chunk::Chunk;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 use super::RuntimeFilterType;
 use super::bitset::RuntimeBitsetFilter;

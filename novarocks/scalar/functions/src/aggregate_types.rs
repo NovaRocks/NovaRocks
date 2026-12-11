@@ -20,9 +20,9 @@
 use std::sync::Arc;
 
 use arrow_schema::DataType;
-use novarocks_type_contract::canonical_agg_decimal_type;
+use novarocks_scalar_types::canonical_agg_decimal_type;
 
-use novarocks_type_contract as largeint;
+use novarocks_scalar_types as largeint;
 
 /// Borrow the actual argument declarations without a carrier-copy vector.
 #[derive(Clone, Copy)]
@@ -83,23 +83,23 @@ impl<'a> AggregateTypeRecipe<'a> {
     /// Borrowed proof children avoid Field/type holders and repeat raw grammar.
     pub(crate) fn matches_value_observed(
         &self,
-        actual: novarocks_type_contract::BorrowedTypedValueBinding<'_>,
+        actual: novarocks_scalar_types::BorrowedTypedValueBinding<'_>,
         nullable: bool,
-        domain: novarocks_type_contract::ValueLogicalType,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        domain: novarocks_scalar_types::ValueLogicalType,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<bool, crate::FunctionBindingError> {
         self.matches_value_from_sources_observed(actual, nullable, domain, None, work)
     }
 
     fn matches_value_from_sources_observed(
         &self,
-        actual: novarocks_type_contract::BorrowedTypedValueBinding<'_>,
+        actual: novarocks_scalar_types::BorrowedTypedValueBinding<'_>,
         nullable: bool,
-        domain: novarocks_type_contract::ValueLogicalType,
+        domain: novarocks_scalar_types::ValueLogicalType,
         selected: Option<&[crate::FunctionArgumentType]>,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<bool, crate::FunctionBindingError> {
-        use novarocks_type_contract::{ValueKind, ValueLogicalType as L};
+        use novarocks_scalar_types::{ValueKind, ValueLogicalType as L};
         work.step()?;
         if actual.value_type().nullable() != nullable {
             return Ok(false);
@@ -107,8 +107,8 @@ impl<'a> AggregateTypeRecipe<'a> {
         let same_source =
             |source: AggregateTypeArguments<'a>,
              index,
-             actual: novarocks_type_contract::BorrowedTypedValueBinding<'_>,
-             work: &mut novarocks_type_contract::CompileCheckpoints<'_>| {
+             actual: novarocks_scalar_types::BorrowedTypedValueBinding<'_>,
+             work: &mut novarocks_scalar_types::CompileCheckpoints<'_>| {
                 let source = match selected {
                     Some(arguments) => match arguments.get(index) {
                         Some(crate::FunctionArgumentType::Value(value)) => Some(value),
@@ -126,7 +126,7 @@ impl<'a> AggregateTypeRecipe<'a> {
             };
         let name = |actual: &str,
                     expected: &str,
-                    work: &mut novarocks_type_contract::CompileCheckpoints<'_>|
+                    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>|
          -> Result<bool, crate::FunctionBindingError> {
             work.step()?;
             if actual.len() != expected.len() {
@@ -140,10 +140,10 @@ impl<'a> AggregateTypeRecipe<'a> {
             }
             Ok(true)
         };
-        let scalar = |actual: novarocks_type_contract::BorrowedTypedValueBinding<'_>,
+        let scalar = |actual: novarocks_scalar_types::BorrowedTypedValueBinding<'_>,
                       expected: &DataType,
                       domain: L,
-                      work: &mut novarocks_type_contract::CompileCheckpoints<'_>|
+                      work: &mut novarocks_scalar_types::CompileCheckpoints<'_>|
          -> Result<bool, crate::FunctionBindingError> {
             work.step()?;
             if actual.data_type() != expected {
@@ -306,10 +306,10 @@ impl<'a> AggregateTypeRecipe<'a> {
     pub(crate) fn materialize_value_pure(
         &self,
         nullable: bool,
-        domain: novarocks_type_contract::ValueLogicalType,
+        domain: novarocks_scalar_types::ValueLogicalType,
     ) -> Result<crate::FunctionValueType, crate::FunctionBindingError> {
         use arrow_schema::Field;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ValueField, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
         };
         let value = |source: AggregateTypeArguments<'a>, index| {
@@ -322,8 +322,8 @@ impl<'a> AggregateTypeRecipe<'a> {
             |source: &crate::FunctionValueType| -> Result<(), crate::FunctionBindingError> {
                 storage = storage.retaining_observed(
                 &source.typed_binding().layout().storage_lifetime(),
-                |_| Ok::<_, novarocks_type_contract::owned_resources::layout::LayoutResourceError>(()),
-            ).map_err(|_| crate::FunctionBindingError::Control(novarocks_type_contract::CompileControlError::ResourceExhausted))?;
+                |_| Ok::<_, novarocks_scalar_types::owned_resources::layout::LayoutResourceError>(()),
+            ).map_err(|_| crate::FunctionBindingError::Control(novarocks_scalar_types::CompileControlError::ResourceExhausted))?;
                 Ok(())
             };
         let (kind, layout) = match self {
@@ -341,7 +341,7 @@ impl<'a> AggregateTypeRecipe<'a> {
                     layout.clone(),
                     ValueTypeStorageLifetime::pure(),
                 )
-                .map_err(novarocks_type_contract::ValueTypeError::from)?;
+                .map_err(novarocks_scalar_types::ValueTypeError::from)?;
                 return crate::FunctionValueType::try_from_value(
                     source.value_type().clone(),
                     layout,
@@ -456,7 +456,7 @@ impl<'a> AggregateTypeRecipe<'a> {
                     true,
                     ValueTypeStorageLifetime::pure(),
                 )
-                .map_err(novarocks_type_contract::ValueTypeError::from)?;
+                .map_err(novarocks_scalar_types::ValueTypeError::from)?;
                 (
                     ValueKind::List(item),
                     DataType::List(Arc::new(Field::new(
@@ -474,11 +474,11 @@ impl<'a> AggregateTypeRecipe<'a> {
             }
         };
         let semantic = ValueTypeRef::try_new(kind, nullable, ValueTypeStorageLifetime::pure())
-            .map_err(novarocks_type_contract::ValueTypeError::from)?;
+            .map_err(novarocks_scalar_types::ValueTypeError::from)?;
         crate::FunctionValueType::try_from_value(
             semantic,
             ValueLayout::try_from_normalized_arrow(layout, storage)
-                .map_err(novarocks_type_contract::ValueTypeError::from)?,
+                .map_err(novarocks_scalar_types::ValueTypeError::from)?,
         )
         .map_err(Into::into)
     }
@@ -545,7 +545,7 @@ pub(crate) fn matches_selected_top_k_types_observed(
     arguments: &[crate::FunctionArgumentType],
     output: &crate::FunctionValueType,
     state: &crate::FunctionValueType,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<bool, crate::FunctionBindingError> {
     let Some(crate::FunctionArgumentType::Value(first)) = arguments.first() else {
         return Err(crate::FunctionBindingError::NoMatchingOverload);
@@ -558,13 +558,13 @@ pub(crate) fn matches_selected_top_k_types_observed(
     Ok(output_recipe.matches_value_from_sources_observed(
         output.typed_binding().borrowed(),
         true,
-        novarocks_type_contract::ValueLogicalType::Physical,
+        novarocks_scalar_types::ValueLogicalType::Physical,
         Some(arguments),
         work,
     )? && state_recipe.matches_value_from_sources_observed(
         state.typed_binding().borrowed(),
         true,
-        novarocks_type_contract::ValueLogicalType::Physical,
+        novarocks_scalar_types::ValueLogicalType::Physical,
         Some(arguments),
         work,
     )?)
@@ -577,7 +577,7 @@ pub(crate) fn matches_selected_array_types_observed(
     arguments: &[crate::FunctionArgumentType],
     output: &crate::FunctionValueType,
     state: Option<&crate::FunctionValueType>,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<bool, crate::FunctionBindingError> {
     if !matches!(name, "array_agg" | "array_agg_distinct") {
         return Err(crate::FunctionBindingError::NoMatchingOverload);
@@ -597,7 +597,7 @@ pub(crate) fn matches_selected_array_types_observed(
     if !output_recipe.matches_value_from_sources_observed(
         output.typed_binding().borrowed(),
         true,
-        novarocks_type_contract::ValueLogicalType::Physical,
+        novarocks_scalar_types::ValueLogicalType::Physical,
         Some(arguments),
         work,
     )? {
@@ -607,7 +607,7 @@ pub(crate) fn matches_selected_array_types_observed(
         Some(state) => state_recipe.matches_value_from_sources_observed(
             state.typed_binding().borrowed(),
             true,
-            novarocks_type_contract::ValueLogicalType::Physical,
+            novarocks_scalar_types::ValueLogicalType::Physical,
             Some(arguments),
             work,
         ),
@@ -703,7 +703,7 @@ fn aggregate_type_recipes_core<'a>(
                 _ => existing(),
             },
         ),
-        "any_value" | novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME => {
+        "any_value" | novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_NAME => {
             (existing(), existing())
         }
         "group_concat" | "string_agg" | "listagg" => (
@@ -828,7 +828,7 @@ impl crate::EngineFunctionCatalog {
         &self,
         aggregate: DistinctAggregate,
         request: crate::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<crate::ResolvedFunctionBinding, crate::FunctionBindingError> {
         let (function, overload) = match aggregate {
             DistinctAggregate::Count => {
@@ -861,10 +861,10 @@ impl crate::EngineFunctionCatalog {
 }
 
 fn recipe_list_child<'a>(
-    actual: novarocks_type_contract::BorrowedTypedValueBinding<'a>,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    actual: novarocks_scalar_types::BorrowedTypedValueBinding<'a>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<
-    Option<novarocks_type_contract::BorrowedTypedValueBinding<'a>>,
+    Option<novarocks_scalar_types::BorrowedTypedValueBinding<'a>>,
     crate::FunctionBindingError,
 > {
     work.step()?;
@@ -873,7 +873,7 @@ fn recipe_list_child<'a>(
     };
     if !matches!(
         actual.value_type().kind(),
-        novarocks_type_contract::ValueKind::List(_)
+        novarocks_scalar_types::ValueKind::List(_)
     ) || !field.is_nullable()
         || field.name() != "item"
     {
@@ -886,7 +886,7 @@ fn recipe_list_child<'a>(
 fn ordinal_field_name_matches(
     actual: &str,
     index: usize,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<bool, crate::FunctionBindingError> {
     let mut digits = [0u8; std::mem::size_of::<usize>() * 3];
     let mut at = digits.len();
@@ -921,7 +921,7 @@ mod tests {
     use std::sync::Arc;
 
     use arrow_schema::{DataType, Field, Fields};
-    use novarocks_type_contract::canonical_agg_decimal_type;
+    use novarocks_scalar_types::canonical_agg_decimal_type;
 
     use super::infer_agg_function_types;
 

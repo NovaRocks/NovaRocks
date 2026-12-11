@@ -329,14 +329,14 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         }
     }
 
     fn int_lit(value: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(value)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -345,7 +345,7 @@ mod tests {
             BinOp::Eq,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -356,7 +356,7 @@ mod tests {
                 op: crate::common::BooleanOp::And,
                 right: novarocks_sql_parser::ast::AstBox::new(right),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         }
     }
 
@@ -365,7 +365,7 @@ mod tests {
         let nullable = expr.value_type.nullable();
         TypedExpr {
             kind: ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(expr)),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
         }
     }
 
@@ -492,7 +492,7 @@ mod tests {
                 op,
                 col("range_key", 1),
                 int_lit(7),
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             );
             assert_eq!(estimate_typed(&predicate, &stats), expected, "{op:?}");
         }
@@ -508,7 +508,7 @@ mod tests {
             },
         );
         let predicate = crate::common::binary_operator::test_predicate(
-            novarocks_type_contract::OperatorFunction::InList,
+            novarocks_scalar_types::OperatorFunction::InList,
             std::iter::once(col("c", 1))
                 .chain(vec![int_lit(1), int_lit(2), int_lit(3)])
                 .collect(),

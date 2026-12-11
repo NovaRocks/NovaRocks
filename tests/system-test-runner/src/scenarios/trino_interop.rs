@@ -22,8 +22,8 @@ use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use std::collections::BTreeMap;
 
 use super::declarations::DOCKER_ENVIRONMENT;
+use novarocks_cluster_types::ClusterRole;
 use novarocks_test_support::ManagedCommand;
-use novarocks_types::ClusterRole;
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};

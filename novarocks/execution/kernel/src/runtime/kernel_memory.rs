@@ -82,7 +82,7 @@ pub struct ReadyKernelMemory {
 /// Retains the original funding until the last actual backing exits.
 pub(crate) struct KernelBackingSettlement(PooledFundingDomain);
 
-impl novarocks_type_contract::ValueTypeStorageHold for KernelBackingSettlement {}
+impl novarocks_scalar_types::ValueTypeStorageHold for KernelBackingSettlement {}
 
 impl Drop for KernelBackingSettlement {
     fn drop(&mut self) {
@@ -98,8 +98,8 @@ impl ReadyKernelMemory {
         KernelBackingSettlement(self.domain.clone())
     }
 
-    pub(crate) fn backing_storage(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
-        novarocks_type_contract::ValueTypeStorageLifetime::held(Arc::new(self.backing_settlement()))
+    pub(crate) fn backing_storage(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
+        novarocks_scalar_types::ValueTypeStorageLifetime::held(Arc::new(self.backing_settlement()))
     }
 
     /// Bind and redeem the original prepayment for one synchronous writer.

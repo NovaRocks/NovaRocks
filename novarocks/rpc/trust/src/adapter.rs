@@ -13,7 +13,7 @@ use std::{
 };
 
 use hyper_util::rt::TokioIo;
-use novarocks_types::{ReferenceHost, RpcEndpoint};
+use novarocks_cluster_types::{ReferenceHost, RpcEndpoint};
 use rustls::{ClientConfig, ServerConfig, pki_types::ServerName};
 use tokio::{net::TcpStream, sync::Semaphore};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -392,7 +392,7 @@ mod dns_tests {
         time::Duration,
     };
 
-    use novarocks_types::RpcEndpoint;
+    use novarocks_cluster_types::RpcEndpoint;
 
     use super::RpcDnsResolver;
 
@@ -561,8 +561,8 @@ mod selected_origin_tests {
         AutomaticTlsMaterial, DeploymentId, PemTransportMaterial, RpcCallerSubject,
         RpcTransportMode, RpcTrust, ValidatedSharedSecret,
     };
+    use novarocks_cluster_types::RpcEndpoint;
     use novarocks_secret::SecretValue;
-    use novarocks_types::RpcEndpoint;
 
     #[test]
     fn original_rpc_endpoint_projection_matches_url_origin_without_io() {

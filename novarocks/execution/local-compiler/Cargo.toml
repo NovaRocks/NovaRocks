@@ -11,7 +11,7 @@ workspace = true
 doctest = false
 
 [dependencies]
-novarocks-constant-contract.workspace = true
+novarocks-constant-types.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-expression.workspace = true
 novarocks-failure-types.workspace = true
@@ -19,11 +19,10 @@ novarocks-connector-contract.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-local-program.workspace = true
 novarocks-functions.workspace = true
-novarocks-types.workspace = true
 arrow-array.workspace = true
 arrow-select.workspace = true
 arrow-schema.workspace = true
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true

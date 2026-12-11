@@ -171,10 +171,10 @@ impl AttemptPortEndpoints {
     }
     pub(crate) fn progress_abort_occurrence_after(
         &self,
-        after: Option<novarocks_execution_contract::ParticipationRef>,
+        after: Option<novarocks_execution_types::ParticipationRef>,
         failed: bool,
     ) -> Result<
-        Option<(novarocks_execution_contract::ParticipationRef, bool)>,
+        Option<(novarocks_execution_types::ParticipationRef, bool)>,
         novarocks_control_runtime::actor_turn::ActorTurnError,
     > {
         self.abort.progress_occurrence_after(after, failed)

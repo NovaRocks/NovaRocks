@@ -30,8 +30,8 @@
 //! [`SqlMetadataTableKind::parse`](crate::planner::table::SqlMetadataTableKind).
 
 use arrow::datatypes::{DataType, Field, Fields};
-use novarocks_type_contract::{TemporalPrecision, TemporalType};
-use novarocks_types::schema::SqlType;
+use novarocks_catalog_types::schema::SqlType;
+use novarocks_scalar_types::{TemporalPrecision, TemporalType};
 use std::sync::Arc;
 
 use crate::planner::table::SqlMetadataTableKind;

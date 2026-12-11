@@ -27,14 +27,14 @@ use crate::{
 };
 use arrow_array::{Array, ListArray, UInt64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::{alloc::Layout, cell::RefCell};
 
 /// Admit the observed carrier profiles and the explicit NULL-to-JSON list
 /// conversion. The complete target Field authors the output layout. Lifting
 /// to LargeBinary requires a nullable nominal JSON child in the target.
 pub(crate) fn profile(source: &FunctionValueType, result: &FunctionValueType) -> bool {
-    if novarocks_type_contract::is_null_list_to_json_cast(source, result) {
+    if novarocks_scalar_types::is_null_list_to_json_cast(source, result) {
         return true;
     }
     let (DataType::List(source_item), DataType::List(target_item)) =
@@ -118,7 +118,7 @@ pub(crate) fn evaluate<'a>(
             }
             work.borrow_mut().step()?;
         }
-        if !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+        if !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
             argument.array().data_type(),
             source.data_type(),
             || work.borrow_mut().step(),

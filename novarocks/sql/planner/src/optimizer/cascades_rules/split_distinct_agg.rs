@@ -57,7 +57,7 @@ impl Rule for SplitDistinctAgg {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let Operator::LogicalAggregate(agg) = &expr.op else {
             return Ok(vec![]);
@@ -71,7 +71,7 @@ impl Rule for SplitDistinctAgg {
                 // A representative state is aligned with the original
                 // ordered group tuple. It is never staged in a finer group.
                 || call.source.binding().function_id.as_str()
-                    == novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_ID
+                    == novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_ID
         }) {
             return Ok(vec![]);
         }
@@ -111,7 +111,7 @@ impl Rule for SplitDistinctAgg {
             let [child] = expr.children.as_slice() else {
                 return Ok(Vec::new());
             };
-            if json_key.logical_type() != novarocks_type_contract::ValueLogicalType::Json
+            if json_key.logical_type() != novarocks_scalar_types::ValueLogicalType::Json
                 || agg.stage != crate::optimizer::operator::AggStage::Single
                 || agg
                     .aggregates
@@ -363,7 +363,7 @@ fn apply_three_phase(
     distinct_col: ScalarId,
     non_distinct: &[ScalarAggregateSpec],
     non_distinct_indices: &[usize],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
     // Group-by for LOCAL and DISTINCT_GLOBAL: original group_by plus the
     // DISTINCT column when it is not already a group key.
@@ -559,7 +559,7 @@ fn apply_four_phase(
     distinct_col: ScalarId,
     non_distinct: &[ScalarAggregateSpec],
     non_distinct_indices: &[usize],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
     let distinct_group_outputs = phase_group_output_columns(&memo.scalars, &[distinct_col]);
     let distinct_group_by = aggregate_group_key_output_ref(
@@ -745,7 +745,7 @@ mod tests {
                 qualifier: None,
                 column: name.into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -854,7 +854,7 @@ mod tests {
         AggregateCall {
             name: "count".into(),
             distinct: true,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             output_column_id: test_col_id(&format!("count_distinct_{arg_name}")),
             source: crate::binding::AggregateArgumentSource::uncertified(
                 vec![col(arg_name)],
@@ -868,7 +868,7 @@ mod tests {
         AggregateCall {
             name: "array_agg".into(),
             distinct: true,
-            result_type: novarocks_type_contract::FunctionValueType::new(
+            result_type: novarocks_scalar_types::FunctionValueType::new(
                 DataType::List(Arc::new(arrow::datatypes::Field::new(
                     "item",
                     DataType::Int64,
@@ -889,7 +889,7 @@ mod tests {
         AggregateCall {
             name: "sum".into(),
             distinct: false,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             output_column_id: test_col_id(&format!("sum_{arg_name}")),
             source: crate::binding::AggregateArgumentSource::uncertified(
                 vec![col(arg_name)],
@@ -943,7 +943,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }
@@ -1045,7 +1045,7 @@ mod tests {
     #[test]
     fn scalar_json_count_distinct_reuses_the_projected_key_through_four_phases() {
         use novarocks_functions::{FunctionArgument, FunctionArgumentType};
-        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, ValueLogicalType};
 
         let control = crate::compiler::SqlCompileControl::unbounded();
         let mut memo = Memo::new();
@@ -1248,7 +1248,7 @@ mod tests {
         let aggregate = AggregateCall {
             name: "count".to_string(),
             distinct: true,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             output_column_id: test_col_id("multi_distinct_count_a_b"),
             source: crate::binding::AggregateArgumentSource::uncertified(
                 vec![col("a"), col("b")],
@@ -1320,7 +1320,7 @@ mod tests {
                     AggregateCall {
                         name: "array_agg".into(),
                         distinct: false,
-                        result_type: novarocks_type_contract::FunctionValueType::new(
+                        result_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::List(Arc::new(arrow::datatypes::Field::new(
                                 "item",
                                 DataType::Int64,
@@ -1374,7 +1374,7 @@ mod tests {
                 vec![AggregateCall {
                     name: "array_agg".into(),
                     distinct: true,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::List(Arc::new(arrow::datatypes::Field::new(
                             "item",
                             DataType::Int64,
@@ -1419,7 +1419,7 @@ mod tests {
         let sum_distinct_x = AggregateCall {
             name: "sum".into(),
             distinct: true,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             output_column_id: fallback_output_id(1),
             source: crate::binding::AggregateArgumentSource::uncertified(
                 vec![col("x")],
@@ -1461,7 +1461,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::UNSET,
                         name: "g".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1471,7 +1471,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::UNSET,
                         name: "count(distinct x)".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1481,7 +1481,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::UNSET,
                         name: "sum(a)".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -1521,11 +1521,11 @@ mod tests {
         // remains required even when its input is empty; SUM remains nullable.
         assert_eq!(
             top.output_layout.aggregate_columns[0].value_type,
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         assert_eq!(
             top.output_layout.aggregate_columns[1].value_type,
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         for (actual, declared) in top
             .output_layout
@@ -1675,7 +1675,7 @@ mod tests {
                     AggregateCall {
                         name: "count".into(),
                         distinct: true,
-                        result_type: novarocks_type_contract::FunctionValueType::new(
+                        result_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1693,7 +1693,7 @@ mod tests {
                     AggregateCall {
                         name: "sum".into(),
                         distinct: false,
-                        result_type: novarocks_type_contract::FunctionValueType::new(
+                        result_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -1768,7 +1768,7 @@ mod tests {
                     AggregateCall {
                         name: "count".into(),
                         distinct: true,
-                        result_type: novarocks_type_contract::FunctionValueType::new(
+                        result_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1786,7 +1786,7 @@ mod tests {
                     AggregateCall {
                         name: "sum".into(),
                         distinct: false,
-                        result_type: novarocks_type_contract::FunctionValueType::new(
+                        result_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -1806,7 +1806,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(9),
                         name: "g_alias".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1816,7 +1816,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(7),
                         name: "count(distinct x)".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -1826,7 +1826,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(8),
                         name: "sum(a)".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -1935,7 +1935,7 @@ mod tests {
     #[test]
     fn four_phase_preserves_actual_selected_opaque_and_largeint_states() {
         use novarocks_functions::FunctionArgument;
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
         for (name, source) in [
             ("count", FunctionValueType::new(DataType::Int64, false)),
@@ -1976,7 +1976,7 @@ mod tests {
                     crate::optimizer::BindingAuthority(()),
                 ),
                 resolved,
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             );
             let result = crate::functions::aggregate_result_type(&resolved).clone();
             let state = crate::functions::aggregate_selection(&resolved)
@@ -2109,7 +2109,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::UNSET,
                         name: "count(distinct x)".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -2119,7 +2119,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::UNSET,
                         name: "sum(a)".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -2156,11 +2156,11 @@ mod tests {
         // remains required even when its input is empty; SUM remains nullable.
         assert_eq!(
             top.output_layout.aggregate_columns[0].value_type,
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         assert_eq!(
             top.output_layout.aggregate_columns[1].value_type,
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         for (actual, declared) in top
             .output_layout
@@ -2220,7 +2220,7 @@ mod tests {
                     AggregateCall {
                         name: "count".into(),
                         distinct: true,
-                        result_type: novarocks_type_contract::FunctionValueType::new(
+                        result_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -2238,7 +2238,7 @@ mod tests {
                     AggregateCall {
                         name: "sum".into(),
                         distinct: false,
-                        result_type: novarocks_type_contract::FunctionValueType::new(
+                        result_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -2305,7 +2305,7 @@ mod tests {
                     AggregateCall {
                         name: "sum".into(),
                         distinct: false,
-                        result_type: novarocks_type_contract::FunctionValueType::new(
+                        result_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -2323,7 +2323,7 @@ mod tests {
                     AggregateCall {
                         name: "count".into(),
                         distinct: false,
-                        result_type: novarocks_type_contract::FunctionValueType::new(
+                        result_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -2341,7 +2341,7 @@ mod tests {
                     AggregateCall {
                         name: "count".into(),
                         distinct: true,
-                        result_type: novarocks_type_contract::FunctionValueType::new(
+                        result_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -2361,7 +2361,7 @@ mod tests {
                     OutputColumn {
                         column_id: sum_output,
                         name: "sum(a)".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -2371,7 +2371,7 @@ mod tests {
                     OutputColumn {
                         column_id: count_output,
                         name: "count(b)".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -2381,7 +2381,7 @@ mod tests {
                     OutputColumn {
                         column_id: distinct_output,
                         name: "count(distinct x)".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -2473,7 +2473,7 @@ mod tests {
                 vec![AggregateCall {
                     name: "count".into(),
                     distinct: true,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -2491,7 +2491,7 @@ mod tests {
                 vec![OutputColumn {
                     column_id: ColumnId::new_for_test(8),
                     name: "count(distinct x)".into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -2556,7 +2556,7 @@ mod tests {
                     AggregateCall {
                         name: "count".into(),
                         distinct: true,
-                        result_type: novarocks_type_contract::FunctionValueType::new(
+                        result_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -2574,7 +2574,7 @@ mod tests {
                     AggregateCall {
                         name: "sum".into(),
                         distinct: false,
-                        result_type: novarocks_type_contract::FunctionValueType::new(
+                        result_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -2592,7 +2592,7 @@ mod tests {
                     AggregateCall {
                         name: "count".into(),
                         distinct: true,
-                        result_type: novarocks_type_contract::FunctionValueType::new(
+                        result_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -2612,7 +2612,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(8),
                         name: "count(distinct x)".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -2622,7 +2622,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(9),
                         name: "sum(a)".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -2632,7 +2632,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(10),
                         name: "count(distinct x)".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),

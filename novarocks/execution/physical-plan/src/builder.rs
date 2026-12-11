@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use arrow_schema::DataType;
-use novarocks_type_contract::SemanticParameters;
+use novarocks_scalar_types::SemanticParameters;
 
 use crate::{
     BoundExprSet, BoundExprSetBuilder, Edge, EdgeId, ExprKind, ExprNode, ExprPort, Fragment,
@@ -1375,7 +1375,7 @@ impl PlanBuilder {
     // Design: ADR-0153 (docs/adr/ADR-0153-completed-physical-plan-is-the-static-execution-authority.md)
     pub fn finish_observed(
         self,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<PhysicalPlan, PlanConstructionError> {
         let plan = PhysicalPlan::from(PhysicalPlanParts {
             constants: self.constants,
@@ -1812,7 +1812,7 @@ impl std::error::Error for PlanConstructionError {}
 /// The unobserved structural validator alone does not admit checked sources.
 pub fn validate_plan_observed(
     plan: &PhysicalPlan,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(), PlanConstructionError> {
     for fragment in plan.fragments().values() {
         fragment.calls().validate_fragment(fragment, control)?;
@@ -1825,9 +1825,9 @@ pub fn validate_plan_observed(
     // The shared wait graph observes bounded work using this original scope.
     // Other structural passes retain their opaque legacy boundary; neither
     // observation nor the plan's shape grants scratch allocation capacity.
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )
     .map_err(crate::ConstantReferenceError::from)?;
     let result =
@@ -1840,8 +1840,8 @@ pub fn validate_plan_observed(
     })
 }
 
-impl From<novarocks_constant_contract::ConstantTableError> for PlanConstructionError {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+impl From<novarocks_constant_types::ConstantTableError> for PlanConstructionError {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(crate::ConstantReferenceError::from(error))
     }
 }

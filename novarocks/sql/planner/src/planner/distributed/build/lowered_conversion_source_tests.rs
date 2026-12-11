@@ -26,9 +26,9 @@ use crate::planner::distributed::build::lowered_draft::{
 };
 use crate::planner::payload::PlanProjectNode;
 use arrow::array::{Array, FixedSizeBinaryArray};
-use novarocks_constant_contract::ConstantPool;
+use novarocks_constant_types::ConstantPool;
 use novarocks_functions::{FunctionArgument, FunctionResultType};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, CharacterType, DecimalOverflowPolicy, TrinoCastMode, ValueKind, ValueLayout,
     ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
 };

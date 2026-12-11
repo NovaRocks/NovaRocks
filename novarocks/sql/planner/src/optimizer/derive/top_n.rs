@@ -139,7 +139,7 @@ mod tests {
                 &[SortItem {
                     expr: TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Int(1)),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             arrow::datatypes::DataType::Int64,
                             false,
                         ),

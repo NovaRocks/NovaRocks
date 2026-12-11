@@ -40,7 +40,7 @@ use crate::runtime::{
     },
 };
 use arrow::datatypes::DataType;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 

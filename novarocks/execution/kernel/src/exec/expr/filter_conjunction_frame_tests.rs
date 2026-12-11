@@ -23,7 +23,7 @@ use super::ndv_filter_actual_sql_source_tests::ndv_sql_source;
 use super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue;
 use novarocks_local_compiler::{FragmentCompileError, compile_fragment};
 use novarocks_physical_plan::NodeKind;
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::{Arc, Mutex};
 
 const NOVA_QUERY: &str = "SELECT k FROM fixture.ndv_null_contract GROUP BY k\nHAVING approx_distinct(v) = 0 AND approx_distinct(CAST(v AS BIGINT)) = 0 ORDER BY k;";

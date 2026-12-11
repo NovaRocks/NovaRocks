@@ -17,7 +17,7 @@
 
 use super::*;
 use novarocks_coordination_types::{AttemptFailureClass, QueryExecutionErrorKind};
-use novarocks_execution_contract::failure::FailureClass;
+use novarocks_execution_types::failure::FailureClass;
 
 #[test]
 fn logical_invariant_failure_has_the_existing_nonrecoverable_contract_identity() {

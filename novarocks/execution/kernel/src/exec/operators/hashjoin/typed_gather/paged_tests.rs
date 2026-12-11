@@ -32,8 +32,8 @@ use arrow::{
     },
     datatypes::{DataType, Field, Int32Type, Schema, TimeUnit},
 };
-use novarocks_type_contract::FunctionValueType;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
+use novarocks_scalar_types::FunctionValueType;
 
 fn schema(
     types: &[FunctionValueType],
@@ -851,7 +851,7 @@ fn join_source_projection_preserves_original_cancellation_and_owner_refusal() {
         }
         fn request(&self, _: std::alloc::Layout) -> Result<(), ConstructionFailure> {
             Err(ConstructionFailure::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             ))
         }
         fn observe_opaque_upper_bound(&self, bytes: usize) -> Result<(), ConstructionFailure> {
@@ -898,7 +898,7 @@ fn join_source_projection_preserves_original_cancellation_and_owner_refusal() {
     assert_eq!(
         refused,
         ExecutionFailure::from(ConstructionFailure::Control(
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
         ))
     );
 }

@@ -441,11 +441,11 @@ fn bytes_to_i64(bytes: usize) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_failure_types::{FailureProjection, ResourceScope, domain, memory_reason};
     use novarocks_memory::{
         AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, QueryContext,
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 
     const POOL: u64 = 1 << 20;
 

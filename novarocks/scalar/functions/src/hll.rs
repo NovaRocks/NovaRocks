@@ -101,3 +101,25 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod wire_value_tests {
+    use super::*;
+
+    #[test]
+    fn sqlx2_value_codec_hll_empty_and_single_are_stable() {
+        assert_eq!(encode_hll_empty(), vec![0]);
+        assert_eq!(
+            encode_hll_single(0x0102_0304_0506_0708),
+            vec![1, 1, 8, 7, 6, 5, 4, 3, 2, 1]
+        );
+    }
+
+    #[test]
+    fn sqlx2_value_codec_hll_murmur_is_stable() {
+        assert_eq!(
+            murmur_hash64a(b"novarocks", MURMUR_SEED),
+            7_139_930_336_803_328_733
+        );
+    }
+}

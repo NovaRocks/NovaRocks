@@ -1,17 +1,17 @@
 //! Deterministic identities for original protocol assertions.
 #[cfg(test)]
-pub(crate) fn backend(value: u64) -> novarocks_types::WorkerProcessId {
+pub(crate) fn backend(value: u64) -> novarocks_cluster_types::WorkerProcessId {
     let raw = (7u128 << 76) | (2u128 << 62) | u128::from(value);
-    novarocks_types::WorkerProcessId::try_from_bytes(raw.to_be_bytes()).expect("test UUIDv7")
+    novarocks_cluster_types::WorkerProcessId::try_from_bytes(raw.to_be_bytes())
+        .expect("test UUIDv7")
 }
 
 #[cfg(test)]
 pub(crate) fn remote(value: u32) -> crate::remote_task::RemoteTask {
     use crate::start::{FrozenCreation, FrozenTask, FrozenTaskGraph, PayloadRef};
-    use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId,
-    };
+    use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{ParticipationRef, TaskIdentity};
     use std::{collections::BTreeMap, num::NonZeroU64};
     let execution =
         QueryExecutionId::new(QueryId::new(71, 72), AttemptId::new(1).unwrap()).unwrap();
@@ -56,13 +56,12 @@ pub(crate) fn remote(value: u32) -> crate::remote_task::RemoteTask {
 
 use crate::graph::TaskGraph;
 use crate::start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef};
+use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
 use novarocks_coordination_types::AttemptActivationIdentity;
-use novarocks_execution_contract::descriptor::FragmentNodeId;
-use novarocks_execution_contract::{
+use novarocks_execution_types::descriptor::FragmentNodeId;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{
     ExchangeDeliveryRequirement, ExchangeEdgeId, ParticipationRef, TaskIdentity,
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId,
 };
 use std::{collections::BTreeMap, num::NonZeroU64};
 pub(crate) fn graph_with_strict_input(
@@ -155,7 +154,7 @@ pub(crate) fn execution_with_graph(graph: TaskGraph) -> crate::execution::QueryT
         .map(|p| {
             (
                 p.worker_process_id(),
-                novarocks_execution_contract::AdmissionEpochCapability::try_from_bytes([0x61; 16])
+                novarocks_execution_types::AdmissionEpochCapability::try_from_bytes([0x61; 16])
                     .unwrap(),
             )
         })
@@ -213,7 +212,7 @@ pub(crate) fn establish_budget_failure() -> novarocks_coordination_types::Execut
     use novarocks_coordination_types::{
         ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail,
         failure::{FailureClass, FailureFact, FailureReason, domain},
     };

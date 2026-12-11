@@ -35,7 +35,7 @@ use super::statistics::CostEstimate;
 use super::statistics::MAX_FINITE_COST;
 use crate::compiler::SqlCompileError;
 use crate::optimizer::stats_input::OptimizerStatsInput;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 pub(crate) use super::derive::EnforcerKind;
 
@@ -769,7 +769,7 @@ mod tests {
                 qualifier: None,
                 column: name.into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -779,9 +779,9 @@ mod tests {
             expr,
             TypedExpr {
                 kind: ExprKind::Literal(LiteralValue::Int(value)),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             },
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -800,7 +800,7 @@ mod tests {
             )
             .unwrap(),
             null_safe: false,
-            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
         }
     }
 
@@ -1910,7 +1910,7 @@ mod cascaded_derivation_tests {
                 qualifier: None,
                 column: format!("c{id}"),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -1929,7 +1929,7 @@ mod cascaded_derivation_tests {
             )
             .unwrap(),
             null_safe: false,
-            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
         }
     }
 
@@ -2056,7 +2056,7 @@ mod cascaded_derivation_tests {
             output_columns: vec![crate::analysis::OutputColumn {
                 column_id: ColumnId(1000),
                 name: "win".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: false,
             }],
@@ -2138,7 +2138,7 @@ mod cascaded_derivation_tests {
 #[cfg(test)]
 mod control_tests {
     use super::*;
-    use novarocks_type_contract::{CompileControlError, MAX_UNOBSERVED_COMPILE_WORK};
+    use novarocks_scalar_types::{CompileControlError, MAX_UNOBSERVED_COMPILE_WORK};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -2411,7 +2411,7 @@ mod statistics_control_tests {
     use super::*;
     use crate::optimizer::memo::{LogicalProperties, MExpr};
     use crate::optimizer::operator::ValuesOp;
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct Once {

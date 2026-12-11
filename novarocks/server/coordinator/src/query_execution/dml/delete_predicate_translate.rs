@@ -22,10 +22,10 @@
 //! AND-only, no OR/functions/subqueries/joins; non-DUP tables require
 //! key columns; floating-point columns reject `=`.
 
+use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_sql_parser::ast::{
     ComparisonOperator, Expr, LiteralKind, LogicalOperator, Predicate, UnaryOperator,
 };
-use novarocks_types::schema::ColumnDef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CmpOp {

@@ -21,7 +21,7 @@ use crate::{
     FunctionResultType,
 };
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueKind,
     ValueLayout, ValueLogicalType, ValueSchemaCreationScope, ValueTypeRef, ValueTypeStorageHold,
     ValueTypeStorageLifetime,
@@ -180,8 +180,8 @@ fn unnest_created_validation_retains_original_json_child_and_temporary_exit() {
     assert!(
         matches!(events.get(1),Some(Event::Exact(bytes,_)) if *bytes==std::mem::size_of::<FunctionValueType>())
     );
-    assert!(events.iter().any(|event| matches!(event,Event::Exact(bytes,_) if *bytes==novarocks_type_contract::FunctionArgumentTypes::storage_allocation_layout().unwrap().size())));
-    assert!(events.iter().any(|event| matches!(event,Event::Exact(bytes,_) if *bytes==novarocks_type_contract::FunctionParameterTypes::storage_allocation_layout().unwrap().size())));
+    assert!(events.iter().any(|event| matches!(event,Event::Exact(bytes,_) if *bytes==novarocks_scalar_types::FunctionArgumentTypes::storage_allocation_layout().unwrap().size())));
+    assert!(events.iter().any(|event| matches!(event,Event::Exact(bytes,_) if *bytes==novarocks_scalar_types::FunctionParameterTypes::storage_allocation_layout().unwrap().size())));
     assert!(facts.held.load(Ordering::SeqCst) > 0);
     drop(scope);
     assert_eq!(facts.held.load(Ordering::SeqCst), 0);
@@ -311,7 +311,7 @@ fn unnest_created_validation_rejects_foreign_identity_arity_and_same_carrier_dom
     assert!(facts.events.lock().unwrap().is_empty());
     let mut wrong = bound.selected.clone();
     wrong.result_type = FunctionResultType::Relation(
-        novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(Box::from([
+        novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(Box::from([
             FunctionValueType::new(DataType::LargeBinary, true),
         ])),
     );

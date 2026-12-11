@@ -18,7 +18,7 @@
 //! Typed access to an already owned representative. This lends the original
 //! state value to the same relations used by Arrow-backed batch readers.
 use super::*;
-use novarocks_type_contract::TemporalValue;
+use novarocks_scalar_types::TemporalValue;
 
 #[derive(Clone, Copy)]
 pub enum RetainedKeyChild {

@@ -19,7 +19,7 @@ use std::{fmt::Write, sync::Arc};
 
 use arrow_array::{ArrayRef, builder::StringBuilder};
 use arrow_schema::DataType;
-use novarocks_type_contract::{CharacterKind, TemporalType, ValueKind, ValueTypeRef};
+use novarocks_scalar_types::{CharacterKind, TemporalType, ValueKind, ValueTypeRef};
 
 use super::string_case::{observe_view_work, view_write_failure};
 use crate::selected_copy::ByteViewOutputCharge;
@@ -175,7 +175,7 @@ fn temporal_typeof_name(temporal: TemporalType) -> String {
             format!("timestamp({precision}) with time zone")
         }
         TemporalType::Interval(qualifier) => {
-            use novarocks_type_contract::IntervalField;
+            use novarocks_scalar_types::IntervalField;
             let field = |kind| match kind {
                 IntervalField::Year => "year",
                 IntervalField::Month => "month",

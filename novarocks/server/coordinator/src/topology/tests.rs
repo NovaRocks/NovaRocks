@@ -16,8 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_execution_contract::InstallationNodeId;
-use novarocks_types::CoordinatorProcessId;
+use novarocks_cluster_types::InstallationNodeId;
 
 const VERSION: &str = "novarocks-00000071";
 
@@ -61,7 +60,7 @@ fn descriptor_with_node_id(
 
 fn descriptor(data: u16, control: u16) -> WorkerProcessDescriptor {
     descriptor_at(
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
         data,
         control,
         VERSION,
@@ -333,7 +332,13 @@ fn invalid_endpoint_deployment_and_changed_descriptor_cannot_become_a_successor(
     let binding = service
         .bind_process_at_endpoint(p.process_id(), p.endpoint())
         .unwrap();
-    let foreign_deployment = descriptor_at(WorkerProcessId::new_v7(), 9020, 9011, VERSION, "other");
+    let foreign_deployment = descriptor_at(
+        novarocks_cluster_types::testkit::worker_process_id(),
+        9020,
+        9011,
+        VERSION,
+        "other",
+    );
     complete(&service, &p, test_heartbeat(&foreign_deployment), now);
     assert!(service.snapshot().unwrap().targets().is_empty());
     assert_eq!(
@@ -457,7 +462,7 @@ fn same_process_changing_installation_id_is_a_descriptor_conflict() {
 fn version_mismatch_is_visible_without_changing_the_placement_revision() {
     let service = ClusterWorkerService::new_transient_for_test(1);
     let p = descriptor_at(
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
         9010,
         9011,
         "another-release",
@@ -506,10 +511,12 @@ fn placement_ordinals_follow_the_owned_data_endpoints() {
 #[test]
 fn installation_conflicts_track_current_processes_and_known_endpoints() {
     let service = ClusterWorkerService::new_transient_for_test(1);
-    let coordinator =
-        CoordinatorNodeIdentity::new("coordinator".into(), CoordinatorProcessId::new_v7());
+    let coordinator = CoordinatorNodeIdentity::new(
+        "coordinator".into(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+    );
     let p = descriptor_with_node_id(
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
         9010,
         9011,
         VERSION,
@@ -525,7 +532,7 @@ fn installation_conflicts_track_current_processes_and_known_endpoints() {
         Some("shared-node"),
     );
     let q = descriptor_with_node_id(
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
         9020,
         9021,
         VERSION,
@@ -534,7 +541,7 @@ fn installation_conflicts_track_current_processes_and_known_endpoints() {
     );
     let replacement = descriptor(9030, 9021);
     let unknown = descriptor_with_node_id(
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
         9040,
         9041,
         "foreign",
@@ -617,8 +624,10 @@ fn installation_conflicts_track_current_processes_and_known_endpoints() {
 #[test]
 fn coordinator_conflict_uses_only_published_http_and_expires_with_registration() {
     let service = ClusterWorkerService::new_transient_for_test(1);
-    let coordinator =
-        CoordinatorNodeIdentity::new("worker-9011".into(), CoordinatorProcessId::new_v7());
+    let coordinator = CoordinatorNodeIdentity::new(
+        "worker-9011".into(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+    );
     let p = descriptor(9010, 9011);
     let now = Instant::now();
     register(&service, &p, now);
@@ -662,8 +671,10 @@ fn management_snapshot_switches_from_starting_to_live_topology() {
         reader.backend_cluster_snapshot().eligible_backend_count(),
         0
     );
-    let coordinator =
-        CoordinatorNodeIdentity::new("coordinator".into(), CoordinatorProcessId::new_v7());
+    let coordinator = CoordinatorNodeIdentity::new(
+        "coordinator".into(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+    );
     assert!(reader.workers_snapshot(&coordinator).is_err());
     let p = descriptor(9010, 9011);
     service.observe_backend_for_test(&p);

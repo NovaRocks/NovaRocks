@@ -31,8 +31,8 @@ use novarocks_attempt::publication::{
 use novarocks_attempt::{input::FinalTaskInfoRef, start::PayloadRef};
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_coordination_types::{AttemptComputationCut, MonotonicClock};
-use novarocks_execution_contract::ParticipationRef;
-use novarocks_execution_contract::root_result::RootResultEnd;
+use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::root_result::RootResultEnd;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use std::num::NonZeroU64;
 
@@ -330,10 +330,10 @@ fn core_publication_rejects_foreign_wrong_kind_and_changed_selection_refs() {
             .is_err(),
         "resolved old profile cannot be relabeled SourceGone"
     );
-    cut.sources
-        .runtime_filters
-        .contributions
-        .push((novarocks_types::WorkerProcessId::new_v7(), reference(1).0));
+    cut.sources.runtime_filters.contributions.push((
+        novarocks_cluster_types::testkit::worker_process_id(),
+        reference(1).0,
+    ));
     assert!(DiagnosticSourceSnapshot::resolve(&cut, &records).is_err());
     let telemetry = crate::fixtures::facts::fixture_runtime_filter_contribution();
     records.rows.insert(
@@ -350,7 +350,8 @@ fn core_publication_rejects_foreign_wrong_kind_and_changed_selection_refs() {
         reference(2),
         OwnedPayload::RuntimeFilter(records.activation, records.parts[0], telemetry),
     );
-    cut.sources.runtime_filters.contributions[0].0 = novarocks_types::WorkerProcessId::new_v7();
+    cut.sources.runtime_filters.contributions[0].0 =
+        novarocks_cluster_types::testkit::worker_process_id();
     assert!(
         DiagnosticSourceSnapshot::resolve(&cut, &records).is_err(),
         "a frozen RF row cannot be attributed to a different backend"
@@ -390,7 +391,7 @@ fn sources_for_graph(
 
 #[test]
 fn core_publication_expands_the_exact_original_three_task_rows_without_ready() {
-    use novarocks_execution_contract::{TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion};
+    use novarocks_execution_types::{TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion};
     let (graph, mut cut, mut records) = source_fixture();
     assert_eq!(
         graph.tasks().count(),
@@ -417,9 +418,9 @@ fn core_publication_expands_the_exact_original_three_task_rows_without_ready() {
     let mut bad_tasks = cut.clone();
     let mut root_info = Some(Arc::new(
         FinalTaskInfo::try_new(
-            novarocks_execution_contract::FinalTaskInfoKey::new(
+            novarocks_execution_types::FinalTaskInfoKey::new(
                 status.identity(),
-                novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                novarocks_execution_types::TaskConvergenceVersion::FIRST,
             ),
             Vec::new(),
             false,
@@ -493,9 +494,9 @@ fn core_publication_expands_the_exact_original_three_task_rows_without_ready() {
         .1 = DiagnosticTaskObservation::Available(root_reference);
     let mut original_info = Some(Arc::new(
         FinalTaskInfo::try_new(
-            novarocks_execution_contract::FinalTaskInfoKey::new(
+            novarocks_execution_types::FinalTaskInfoKey::new(
                 status.identity(),
-                novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                novarocks_execution_types::TaskConvergenceVersion::FIRST,
             ),
             Vec::new(),
             false,
@@ -577,7 +578,8 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     use std::sync::atomic::Ordering;
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
-    let descriptor = peer.bounded_root_descriptor(novarocks_types::WorkerProcessId::new_v7());
+    let descriptor =
+        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let PreparedOriginalRecipeProcess {
         mut fixture,

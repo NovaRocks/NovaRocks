@@ -39,10 +39,10 @@ pub const MAX_DEPTH: usize = 1024;
 
 /// Convert a checked SQL NUMBER to the JSON value NUMBER item.
 pub(crate) fn encode_sql_number(
-    value: novarocks_type_contract::NumberRef<'_>,
+    value: novarocks_scalar_types::NumberRef<'_>,
     work: &mut impl JsonWork,
 ) -> Result<Vec<u8>, JsonError> {
-    use novarocks_type_contract::NumberClass;
+    use novarocks_scalar_types::NumberClass;
 
     let coefficient;
     let number = match value.class() {

@@ -283,7 +283,7 @@ mod tests {
         datatypes::{DataType, Field, Schema},
         record_batch::RecordBatch,
     };
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     fn with_test_step<T>(rt: &RuntimeState, action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
         let control = rt.error_state();

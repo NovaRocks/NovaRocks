@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use crate::task_execution::operation::{OperationDispatchResult, WorkerReceiptOutcome};
 use novarocks_attempt::config::{DispatchBudget, DispatchLane};
+use novarocks_cluster_types::WorkerProcessId;
 #[cfg(test)]
 use novarocks_execution::task_execution::FetchTaskDynamicFilters;
 use novarocks_execution::task_execution::{
@@ -40,7 +41,6 @@ use novarocks_execution::task_execution::{
     UpdateTaskReceipt, status::SafeDetail,
 };
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
-use novarocks_types::identity::WorkerProcessId;
 
 /// What one queued operation costs in queue bytes on top of its payload.
 ///
@@ -576,7 +576,7 @@ pub struct OperationAcknowledgement {
     reason = "Canonical replies use the original boxed cell array and intake messages box the whole acknowledgement; keeping the complete result inline preserves by-value construction and clone paths without an additional result allocation."
 )]
 enum OperationAcknowledgementResult {
-    Worker(novarocks_execution_contract::operation::OperationResult<AckPayload>),
+    Worker(novarocks_execution_types::operation::OperationResult<AckPayload>),
     NonWorker {
         dispatch: OperationDispatchResult,
         payload: AckPayload,
@@ -663,7 +663,7 @@ impl OperationAcknowledgement {
         );
         let payload = match &mut self.result {
             OperationAcknowledgementResult::Worker(
-                novarocks_execution_contract::operation::OperationResult::Verdict {
+                novarocks_execution_types::operation::OperationResult::Verdict {
                     acknowledgement: Some(payload),
                     ..
                 },
@@ -776,15 +776,15 @@ impl OperationAcknowledgement {
     pub fn worker_domain_failure(
         operation_id: TaskOperationId,
         kind: OperationKind,
-        outcome: novarocks_execution_contract::operation::DomainFailureOutcome,
-        failure: novarocks_execution_contract::operation::OperationDomainFailure,
+        outcome: novarocks_execution_types::operation::DomainFailureOutcome,
+        failure: novarocks_execution_types::operation::OperationDomainFailure,
     ) -> Self {
         Self {
             operation_id,
             kind,
             canonical: None,
             result: OperationAcknowledgementResult::Worker(
-                novarocks_execution_contract::operation::OperationResult::DomainFailure {
+                novarocks_execution_types::operation::OperationResult::DomainFailure {
                     outcome,
                     failure,
                 },
@@ -810,7 +810,7 @@ impl OperationAcknowledgement {
         let result = match dispatch_result {
             OperationDispatchResult::WorkerReceipt(receipt) => {
                 OperationAcknowledgementResult::Worker(
-                    novarocks_execution_contract::operation::OperationResult::Verdict {
+                    novarocks_execution_types::operation::OperationResult::Verdict {
                         outcome: receipt.outcome(),
                         detail: None,
                         acknowledgement: Some(payload),
@@ -844,14 +844,13 @@ impl OperationAcknowledgement {
         );
         match &mut self.result {
             OperationAcknowledgementResult::Worker(
-                novarocks_execution_contract::operation::OperationResult::Verdict {
-                    detail: held,
-                    ..
+                novarocks_execution_types::operation::OperationResult::Verdict {
+                    detail: held, ..
                 },
             )
             | OperationAcknowledgementResult::NonWorker { detail: held, .. } => *held = detail,
             OperationAcknowledgementResult::Worker(
-                novarocks_execution_contract::operation::OperationResult::DomainFailure { .. },
+                novarocks_execution_types::operation::OperationResult::DomainFailure { .. },
             ) => panic!("a domain failure cannot be rewritten as a protocol diagnostic"),
         }
         self
@@ -881,7 +880,7 @@ impl OperationAcknowledgement {
     pub fn payload(&self) -> &AckPayload {
         match self.original_result() {
             OperationAcknowledgementResult::Worker(
-                novarocks_execution_contract::operation::OperationResult::Verdict {
+                novarocks_execution_types::operation::OperationResult::Verdict {
                     acknowledgement: Some(payload),
                     ..
                 },
@@ -899,9 +898,9 @@ impl OperationAcknowledgement {
     /// Exact result branch with the acknowledgement body left with its original owner.
     pub fn worker_header(
         &self,
-    ) -> Option<novarocks_execution_contract::operation::OperationResult<std::convert::Infallible>>
+    ) -> Option<novarocks_execution_types::operation::OperationResult<std::convert::Infallible>>
     {
-        use novarocks_execution_contract::operation::OperationResult;
+        use novarocks_execution_types::operation::OperationResult;
         match self.original_result() {
             OperationAcknowledgementResult::Worker(OperationResult::Verdict {
                 outcome,

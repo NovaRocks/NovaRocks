@@ -29,8 +29,8 @@ use crate::exec::pipeline::shape::StepOperator;
 use crate::runtime::task::ExecutionResult;
 use futures::{Stream, future::BoxFuture};
 use novarocks_expression_types::{RootOrdinal, RootScope};
+use novarocks_scalar_types::EvaluationDemand;
 use novarocks_spi::connector::read_stack::{ConnectorSourceOperations, ConnectorTurn, Cooperate};
-use novarocks_type_contract::EvaluationDemand;
 use std::future::Future;
 use std::{
     pin::Pin,
@@ -690,7 +690,7 @@ fn compiled_ordered_source_actual_residual_finishes_before_live_key_evaluation()
         );
         let definition = builder.operator(
             scan,
-            novarocks_type_contract::OperatorFunction::GreaterThan,
+            novarocks_scalar_types::OperatorFunction::GreaterThan,
             [input, seven],
         );
         Box::from([builder
@@ -808,7 +808,7 @@ fn compiled_ordered_source_empty_actual_residual_never_polls_an_invalid_live_sna
 
 #[test]
 fn compiled_ordered_source_required_residual_row_error_precedes_invalid_live_snapshot() {
-    use novarocks_type_contract::SemanticParameters;
+    use novarocks_scalar_types::SemanticParameters;
     fn residual(
         builder: &mut crate::exec::operators::family_fixture::constant_sources::FragmentBuilder,
         scan: NodeId,
@@ -830,12 +830,12 @@ fn compiled_ordered_source_required_residual_row_error_precedes_invalid_live_sna
         );
         let modulo = builder.operator(
             scan,
-            novarocks_type_contract::OperatorFunction::Modulo,
+            novarocks_scalar_types::OperatorFunction::Modulo,
             [input, zero],
         );
         let definition = builder.operator(
             scan,
-            novarocks_type_contract::OperatorFunction::GreaterThan,
+            novarocks_scalar_types::OperatorFunction::GreaterThan,
             [modulo, zero],
         );
         Box::from([builder

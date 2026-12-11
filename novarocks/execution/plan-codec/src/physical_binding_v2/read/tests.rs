@@ -18,7 +18,7 @@
 use super::*;
 use crate::physical_type_v2::{TypeProjectionLimits, decode_type_table, encode_type_table};
 use arrow::datatypes::{DataType, Field};
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 use std::sync::{Arc, Mutex};
 
 const SOURCE: usize = 256 * 1024;

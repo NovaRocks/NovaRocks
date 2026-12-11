@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_spi::connector::DiscoveryAllocation;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, ValueTypeStorageHold, ValueTypeStorageLifetime,
     owned_resources::layout::arc_layout,
 };
+use novarocks_spi::connector::DiscoveryAllocation;
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias, WorkError};
 use std::{
     alloc::Layout,

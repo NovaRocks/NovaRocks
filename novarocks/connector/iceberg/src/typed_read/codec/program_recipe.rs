@@ -21,11 +21,11 @@ use novarocks_connector_contract::{
     ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadProgramCompiler,
     ConnectorReadRelationRecipeDraft, FrozenConnectorRead, PureProviderCompileError,
 };
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use novarocks_spi::connector::{
     ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext,
     ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorFieldPath,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use super::{IcebergReadRecipeCompiler, MAX_PRIVATE_READ_BYTES, MAX_PRIVATE_RETAINED_BYTES};
 use crate::provider_types::IcebergReadTypes;

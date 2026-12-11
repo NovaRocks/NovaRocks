@@ -21,7 +21,7 @@
 use super::*;
 use arrow_array::{Array, ArrayRef, BooleanArray, Float64Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionUseId,
     PureCompileControl, SemanticParameters, WindowFrame,
 };
@@ -83,9 +83,9 @@ fn causes() -> [KernelFailure; 7] {
     ]
 }
 
-fn context() -> novarocks_type_contract::RelationEffectContext {
-    novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(41),
+fn context() -> novarocks_scalar_types::RelationEffectContext {
+    novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(41),
     )
 }
 
@@ -1080,7 +1080,7 @@ fn basic_installed_compile_semantic_error_keeps_first_cause_and_drops_temporary_
     let trace = baseline.trace.lock().unwrap().clone();
     assert!(!trace.is_empty());
     let source = CompileControlError::from_domain(
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
     );
     let original_owners = Arc::strong_count(&fixture.selected);
     let control = CompileControl {

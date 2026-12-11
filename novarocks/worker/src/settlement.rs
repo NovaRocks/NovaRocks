@@ -42,7 +42,7 @@ use novarocks_execution::{
     runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth},
     runtime::task::ExecutionFailure,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcceptedTaskConclusion, SettledContinuation, SettlementCapability, SettlementPermit,
     TaskFailurePhase, TaskIdentity,
     failure::{FailureClass, FailureFact},
@@ -596,14 +596,14 @@ mod tests {
         let health = Arc::new(ExecutionHealth::default());
         let notifications = Arc::new(AtomicUsize::new(0));
         let identity = TaskIdentity::new(
-            novarocks_types::identity::QueryExecutionId::new(
-                novarocks_types::QueryId::new(91, 92),
-                novarocks_types::identity::AttemptId::new(1).unwrap(),
+            novarocks_execution_types::QueryExecutionId::new(
+                novarocks_execution_types::QueryId::new(91, 92),
+                novarocks_execution_types::AttemptId::new(1).unwrap(),
             )
             .unwrap(),
-            novarocks_types::identity::StageId::new(1).unwrap(),
-            novarocks_types::identity::TaskId::new(1).unwrap(),
-            novarocks_types::identity::WorkerProcessId::new_v7(),
+            novarocks_execution_types::StageId::new(1).unwrap(),
+            novarocks_execution_types::TaskId::new(1).unwrap(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let (settlement_custody, permit) = SettlementCustody::from_admitted(
             identity,

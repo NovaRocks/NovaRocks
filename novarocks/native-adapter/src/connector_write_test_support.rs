@@ -26,6 +26,8 @@ use std::sync::{Arc, Mutex};
 
 use arrow::array::RecordBatch;
 use bytes::Bytes;
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_proto::catalog as catalog_dto;
 use novarocks_proto::connector_write as write_dto;
 use novarocks_proto_codec::connector_common::encode_connector_payload_message;
@@ -39,7 +41,6 @@ use novarocks_spi::connector::{
     ConnectorFieldPath, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
     ConnectorWriteFragmentWireEncoder, ConnectorWriteHandleWireDecoder,
 };
-use novarocks_types::{QueryExecutionId, UniqueId};
 
 pub const TEST_WRITE_CATALOG: &str = "write_catalog";
 const TEST_WRITE_PROVIDER: &str = "test";

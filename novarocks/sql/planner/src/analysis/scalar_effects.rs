@@ -23,7 +23,7 @@ use novarocks_functions::{
     CastPrepareError, FunctionBindingError, FunctionSpecializationFailure, PreparedCastRecipe,
     ResolvedFunctionBinding, StaticScalarCallEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompileControlError, CompilePhase, ExpressionEffects,
     FunctionValueType, FunctionVolatility, ObservableEffects, PureCompileControl, TrinoCastMode,
 };
@@ -230,7 +230,7 @@ pub(crate) const fn call_demands_values(control: ArgumentControl) -> bool {
 
 pub(crate) fn call_effects(
     call: StaticScalarCallEffects,
-    function: &novarocks_type_contract::FunctionId,
+    function: &novarocks_scalar_types::FunctionId,
 ) -> ScalarEffects {
     let has_internal_assertion = function.as_str() == crate::functions::ASSERT_TRUE_ID;
     ScalarEffects {

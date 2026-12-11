@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::{StatementStartUtc, TimeZoneKey};
+use novarocks_scalar_types::{StatementStartUtc, TimeZoneKey};
 
 fn statement_parameters() -> SemanticParameters {
     SemanticParameters::try_new([

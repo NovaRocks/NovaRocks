@@ -23,7 +23,7 @@
 use crate::control_runtime::participation_ready::ParticipationReadyNotice;
 use novarocks_control_runtime_core::identity::{ScopeId, WorkId};
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
-use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+use novarocks_execution_types::failure::{FailureClass, FailureFact};
 use std::{
     any::Any,
     mem::ManuallyDrop,

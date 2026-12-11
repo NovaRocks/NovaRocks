@@ -18,7 +18,7 @@
 use super::super::*;
 use crate::testkit::CountingAllocator;
 use arrow::array::{Array, Int32Array};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, ValueLayout, ValueTypeStorageHold, ValueTypeStorageLifetime,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -128,12 +128,12 @@ fn fresh_selected_creator_pin_does_not_own_output_array_and_preserves_previous_s
     assert_eq!(canonical_drops.load(Ordering::SeqCst), 1);
     assert_eq!(tracker.outstanding(), 0);
 }
-impl novarocks_type_contract::PureCompileControl for Active {
+impl novarocks_scalar_types::PureCompileControl for Active {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }
@@ -189,8 +189,8 @@ fn canonical_constant_creator_cases() {
         } else {
             pure
         };
-        let policy = novarocks_constant_contract::ConstantValidation::bounded(
-            novarocks_constant_contract::ConstantPolicy {
+        let policy = novarocks_constant_types::ConstantValidation::bounded(
+            novarocks_constant_types::ConstantPolicy {
                 max_rows: 16,
                 max_array_nodes: 128,
                 max_logical_elements: 1024,
@@ -208,7 +208,7 @@ fn canonical_constant_creator_cases() {
             ty.clone(),
             raw.to_data(),
             policy,
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             &Active,
         )
         .unwrap();
@@ -403,8 +403,8 @@ fn canonical_root_source_annotations_need_no_wrapper_host() {
             )]),
         ),
     );
-    let policy = novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    let policy = novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 16,
             max_array_nodes: 128,
             max_logical_elements: 1024,
@@ -422,7 +422,7 @@ fn canonical_root_source_annotations_need_no_wrapper_host() {
         ty.clone(),
         array.to_data(),
         policy,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
         &Active,
     )
     .unwrap();

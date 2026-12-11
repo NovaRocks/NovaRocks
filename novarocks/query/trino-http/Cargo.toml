@@ -14,12 +14,11 @@ base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 futures.workspace = true
-novarocks-execution-contract.workspace = true
+novarocks-execution-types.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-query.workspace = true
 novarocks-result-types.workspace = true
 novarocks-user-error.workspace = true
-novarocks-types.workspace = true
 novarocks-result-render.workspace = true
 hyper = { workspace = true, features = ["http1"] }
 hyper-util = { workspace = true, features = ["tokio", "server", "service", "http1"] }
@@ -34,6 +33,7 @@ prometheus.workspace = true
 zstd-safe = "8.2"
 
 [dev-dependencies]
+novarocks-cluster-types.workspace = true
 async-trait.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-spi.workspace = true

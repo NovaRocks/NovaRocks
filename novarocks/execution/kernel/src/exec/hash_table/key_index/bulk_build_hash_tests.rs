@@ -671,7 +671,7 @@ fn full_frontier_stops_route_data_without_stopping_eager_merge_progress() {
 #[test]
 fn refused_merge_delivery_never_reopens_the_committed_frontier_slot() {
     use crate::runtime::query_memory::test_task_memory_scope;
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     use novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES;
     use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
     use std::alloc::{GlobalAlloc, Layout, System};

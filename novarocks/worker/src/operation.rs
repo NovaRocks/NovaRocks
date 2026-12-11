@@ -17,7 +17,7 @@
 
 use std::time::Duration;
 
-use novarocks_execution_contract::{MaxWait, OperationKind};
+use novarocks_execution_types::{MaxWait, OperationKind};
 
 /// The process-local upper bounds a worker applies to requested waits.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -54,7 +54,7 @@ impl OperationWaitCaps {
 #[cfg(test)]
 mod tests {
     use super::OperationWaitCaps;
-    use novarocks_execution_contract::{MaxWait, OperationKind};
+    use novarocks_execution_types::{MaxWait, OperationKind};
     use std::time::Duration;
 
     #[test]

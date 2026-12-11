@@ -49,6 +49,7 @@
 use std::sync::Arc;
 
 use crate::mv::domain::readiness::MvReadinessPort;
+use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_query::admitted_query_context::RequestContext;
 use novarocks_query::api::{LocalResultProducer, OwnedLocalResult};
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
@@ -59,7 +60,6 @@ use novarocks_spi::connector::{
     ConnectorInstanceId, ConnectorRequestContext, ConnectorViewIdentity,
 };
 use novarocks_sql_parser::ast::LiteralKind;
-use novarocks_types::naming::normalize_identifier;
 
 pub const PROCEDURE_NAME: &str = "novarocks_imv_stateless_rebuild";
 

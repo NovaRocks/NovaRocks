@@ -46,6 +46,7 @@ use novarocks_functions::{
     PureEngineFunctionCatalog, PureKernelAbi, ResolvedAggregateSignature, ScopedRelationalEffects,
     WindowCallOptions,
 };
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     AnalyticOutputColumn, ProgramCallSite, ProgramNodeId, ProgramNodeKind, StaticAggregateOrder,
     StaticLayout, StaticWindowFunction, WindowBoundary, WindowFrame as ProgramWindowFrame,
@@ -55,12 +56,11 @@ use novarocks_physical_plan::{
     AggregatePhase, FragmentPackage, FunctionArgumentType, NodeId, NodeKind, NullOrdering,
     PhysicalCallSite, PhysicalNode, SortDirection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, ExpressionEffects,
     FunctionKind, PureCompileControl, WindowBound, WindowFrame, WindowFrameExclusion,
     WindowFrameUnits,
 };
-use novarocks_types::SlotId;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Admit one physical Window occurrence before any lowering work. Each call's
@@ -317,7 +317,7 @@ pub(crate) fn lower_window_with_creation<H, P: crate::project_metadata::ProjectM
     expressions: &crate::expressions::RootMap,
     slots: &[SlotId],
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     metadata: &mut crate::project_metadata::ProjectMetadataMode<'_, P>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
@@ -343,7 +343,7 @@ fn lower_core_with_creation<H, P: crate::project_metadata::ProjectMetadataScope>
     expressions: &crate::expressions::RootMap,
     slots: &[SlotId],
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     metadata: &mut crate::project_metadata::ProjectMetadataMode<'_, P>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let NodeKind::Window(spec) = &node.kind else {
@@ -622,7 +622,7 @@ fn aggregate_signature(
 }
 
 /// The occurrences a compiled Window retires and the argument roots it owns.
-pub(crate) fn prepare_window_calls<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+pub(crate) fn prepare_window_calls<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
     functions: &PureEngineFunctionCatalog,
     effects: &crate::expressions::LoweredExpressions,
@@ -698,7 +698,7 @@ fn window_selection(
     }
 }
 
-fn prepare_call<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn prepare_call<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
     functions: &PureEngineFunctionCatalog,
     effects: &crate::expressions::LoweredExpressions,

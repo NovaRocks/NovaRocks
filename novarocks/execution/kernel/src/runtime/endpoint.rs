@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub use novarocks_execution_contract::RuntimeEndpoint;
-use novarocks_execution_contract::TaskIdentity;
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
+pub use novarocks_execution_types::RuntimeEndpoint;
+use novarocks_execution_types::TaskIdentity;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskDestination {

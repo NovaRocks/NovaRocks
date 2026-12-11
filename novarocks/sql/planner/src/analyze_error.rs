@@ -454,7 +454,7 @@ pub struct AnalyzeError {
     message: String,
     span: Option<Span>,
     source_sql: Option<std::sync::Arc<str>>,
-    control: Option<novarocks_type_contract::CompileControlError>,
+    control: Option<novarocks_scalar_types::CompileControlError>,
     source: Option<novarocks_failure_types::SharedFailureCause>,
     view_cause: Option<Box<StoredDefinitionCause>>,
 }
@@ -847,7 +847,7 @@ impl AnalyzeError {
     }
 
     pub(crate) fn unsupported_type_depth() -> Self {
-        let mut error = Self::domain_source(novarocks_type_contract::ValueTypeError::TooDeep);
+        let mut error = Self::domain_source(novarocks_scalar_types::ValueTypeError::TooDeep);
         error.kind = AnalyzeErrorKind::UnsupportedExpression;
         error
     }
@@ -872,7 +872,7 @@ impl AnalyzeError {
 
     /// Preserve outer compilation control across the analyzer boundary.
     /// Compiler callers extract this category before user-error projection.
-    pub fn control(error: novarocks_type_contract::CompileControlError) -> Self {
+    pub fn control(error: novarocks_scalar_types::CompileControlError) -> Self {
         Self {
             kind: AnalyzeErrorKind::Internal,
             message: error.to_string(),
@@ -914,10 +914,10 @@ impl AnalyzeError {
                 }
             }
             novarocks_functions::FunctionBindingError::ValueType(
-                novarocks_type_contract::ValueTypeError::TooDeep,
+                novarocks_scalar_types::ValueTypeError::TooDeep,
             ) => Self::unsupported_type_depth(),
             novarocks_functions::FunctionBindingError::ValueType(
-                source @ novarocks_type_contract::ValueTypeError::InvalidCharacterWidth { .. },
+                source @ novarocks_scalar_types::ValueTypeError::InvalidCharacterWidth { .. },
             ) => {
                 let mut error = Self::domain_source(source);
                 error.kind = AnalyzeErrorKind::UnknownType;
@@ -1030,7 +1030,7 @@ impl AnalyzeError {
         }
     }
 
-    pub fn control_error(&self) -> Option<novarocks_type_contract::CompileControlError> {
+    pub fn control_error(&self) -> Option<novarocks_scalar_types::CompileControlError> {
         self.control.clone()
     }
 
@@ -1106,7 +1106,7 @@ mod tests {
     #[test]
     fn original_coercion_fact_survives_analyze_context_and_clone() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
-        let cause = novarocks_type_contract::decimal_compare_type(
+        let cause = novarocks_scalar_types::decimal_compare_type(
             &arrow::datatypes::DataType::Decimal256(76, 0),
             &arrow::datatypes::DataType::Decimal256(76, 38),
         )
@@ -1123,7 +1123,7 @@ mod tests {
             cloned
                 .source_failure()
                 .unwrap()
-                .downcast_ref::<novarocks_type_contract::ComparisonCoercionFailure>()
+                .downcast_ref::<novarocks_scalar_types::ComparisonCoercionFailure>()
                 .is_some()
         );
     }

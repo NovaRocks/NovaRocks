@@ -47,7 +47,7 @@ use crate::{
     },
 };
 use arrow::datatypes::DataType;
-use novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK;
+use novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK;
 use novarocks_value_arrays::{
     ByteLayout, ValueFailure, decode::ValueConversionContext, reachability::ReachableRows,
 };
@@ -256,7 +256,11 @@ impl OperatorLifecycle for InputSink {
 }
 
 impl InputEncodingPolicy for InputSink {
-    fn retains_encoded_column(&self, _: novarocks_types::SlotId, carrier: &DataType) -> bool {
+    fn retains_encoded_column(
+        &self,
+        _: novarocks_local_program::SlotId,
+        carrier: &DataType,
+    ) -> bool {
         matches!(carrier, DataType::Dictionary(_, values)
             if ByteLayout::from_data_type(values).is_some())
     }

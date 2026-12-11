@@ -30,7 +30,7 @@ use crate::{
 use arrow_array::{Array, MapArray};
 use arrow_buffer::NullBufferBuilder;
 use arrow_schema::DataType;
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::{alloc::Layout, cell::RefCell};
 pub(super) fn validate_profile(
     part: MapPart,
@@ -94,7 +94,7 @@ pub(super) fn validate_profile(
         selected_semantic,
         item_semantic,
         &mut observe,
-    )? || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+    )? || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
         selected.data_type(),
         item.data_type(),
         &mut observe,

@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arrow_schema::DataType;
-use novarocks_type_contract::JoinKeyMatch;
+use novarocks_scalar_types::JoinKeyMatch;
 
 use crate::{
     EdgeId, EdgeKind, Fragment, FragmentId, FragmentOutputPort, FragmentSink, HashJoinCondition,

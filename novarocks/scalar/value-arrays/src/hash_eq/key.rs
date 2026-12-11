@@ -28,7 +28,7 @@ use arrow_array::{
     TimestampSecondArray,
 };
 use arrow_schema::{DataType, TimeUnit};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CarrierNullabilityPolicy, FunctionValueType, KeyComparison, KeyLeaf, KeyRelation,
     UnsupportedKeyType, ValueKind, ValueTypeRef, canonical_f32_bits, canonical_f64_bits,
     key_character_bytes_observed, key_domains_match_observed, key_leaf_with_json,
@@ -614,8 +614,8 @@ enum BindFailure<E> {
     Invalid,
 }
 
-impl<E> From<novarocks_type_contract::ValueTypeError> for BindFailure<E> {
-    fn from(_: novarocks_type_contract::ValueTypeError) -> Self {
+impl<E> From<novarocks_scalar_types::ValueTypeError> for BindFailure<E> {
+    fn from(_: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Invalid
     }
 }
@@ -883,8 +883,8 @@ fn list_values(array: &ArrayRef, row: usize) -> Result<(&ArrayRef, Range<usize>)
     })
 }
 
-fn number_key(bytes: &[u8]) -> Result<novarocks_type_contract::NumberRef<'_>, ValueError> {
-    novarocks_type_contract::NumberRef::decode(bytes).map_err(|_| invalid(ValueViolation::Layout))
+fn number_key(bytes: &[u8]) -> Result<novarocks_scalar_types::NumberRef<'_>, ValueError> {
+    novarocks_scalar_types::NumberRef::decode(bytes).map_err(|_| invalid(ValueViolation::Layout))
 }
 
 enum Value<'a> {
@@ -893,7 +893,7 @@ enum Value<'a> {
     Float64(f64),
     Inline([u8; 32], usize),
     Bytes(&'a [u8]),
-    Number(novarocks_type_contract::NumberRef<'a>),
+    Number(novarocks_scalar_types::NumberRef<'a>),
     Json(JsonKeyInput<'a>),
     Variant(VariantRef<'a>),
     Sequence(Sequence<'a>),
@@ -1385,7 +1385,7 @@ impl<A: Allocator + Clone> MatchIndex<A> {
 
     fn slot(&self, hash: u64) -> usize {
         // Mix high bits down before the power-of-two reduction.
-        novarocks_type_contract::avalanche_hash_u64(hash) as usize & (self.slots.len() - 1)
+        novarocks_scalar_types::avalanche_hash_u64(hash) as usize & (self.slots.len() - 1)
     }
 
     fn next(&self, slot: usize) -> usize {

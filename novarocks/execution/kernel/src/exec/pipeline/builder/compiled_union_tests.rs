@@ -27,8 +27,8 @@ use novarocks_physical_plan::{
     ConstantPools, Distribution, FragmentId, NodeId, NodeKind, NullOrdering, RequiredInputs,
     SetOperationKind, SortDirection, SortExpr, SortMode, ValueId, ValueOrigin,
 };
-use novarocks_type_contract::EvaluationDemand;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::EvaluationDemand;
+use novarocks_scalar_types::FunctionValueType;
 
 use super::family_fixture::{cell, compile, int64, int64_rows, package, run, values};
 

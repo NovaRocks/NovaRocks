@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use arrow_schema::DataType;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -557,7 +557,7 @@ impl ScalarRowsOwner {
                 || input.kind != FunctionKind::Scalar
                 || contract.function_id() != input.function_id
                 || !std::ptr::eq(contract.selected(), input.selected)
-                || novarocks_type_contract::CallEffectContext::from(contract.context())
+                || novarocks_scalar_types::CallEffectContext::from(contract.context())
                     != input.context
                 || contract.decimal_overflow_policy() != input.decimal_overflow_policy
                 || contract.effects() != &self.call_effects(input.proof_scope)
@@ -589,12 +589,12 @@ impl ScalarRowsOwner {
                 Operation::Bucket | Operation::FromBase => DataType::Int64,
                 Operation::NumericText(NumericTextOp::ParseDataSize) => DataType::Decimal128(38, 0),
                 Operation::ToBase => {
-                    let novarocks_type_contract::ValueKind::BoundedCharacter(character) =
+                    let novarocks_scalar_types::ValueKind::BoundedCharacter(character) =
                         contract.result_type().value_type().kind()
                     else {
                         return Err(invalid("to_base requires a bounded VARCHAR result"));
                     };
-                    if character.kind() != novarocks_type_contract::CharacterKind::Varchar
+                    if character.kind() != novarocks_scalar_types::CharacterKind::Varchar
                         || character.length() != 64
                     {
                         return Err(invalid("to_base requires VARCHAR(64)"));
@@ -609,11 +609,11 @@ impl ScalarRowsOwner {
                 Operation::VariantAccess(operation) => operation.result_carrier(),
             };
             let result_domain = match self.operation {
-                Operation::Uuid => novarocks_type_contract::ValueLogicalType::Uuid,
+                Operation::Uuid => novarocks_scalar_types::ValueLogicalType::Uuid,
                 Operation::VariantAccess(access::Operation::Subscript) => {
-                    novarocks_type_contract::ValueLogicalType::Variant
+                    novarocks_scalar_types::ValueLogicalType::Variant
                 }
-                _ => novarocks_type_contract::ValueLogicalType::Physical,
+                _ => novarocks_scalar_types::ValueLogicalType::Physical,
             };
             if contract.result_type().logical_type() != result_domain
                 || contract.result_type().data_type() != &result_type
@@ -641,7 +641,7 @@ fn prepare_test_row_owner(
     arguments: &[crate::FunctionArgument],
 ) -> Arc<dyn PreparedScalarKernel> {
     use crate::{ScopedExpressionEffects, specialize_scalar};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
         ExpressionUseId, SemanticParameters,
     };
@@ -819,7 +819,7 @@ mod text_view_tests {
     };
     use arrow_buffer::{NullBuffer, OffsetBuffer};
     use arrow_schema::Field;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
         ExpressionUseId, SemanticParameters,
     };

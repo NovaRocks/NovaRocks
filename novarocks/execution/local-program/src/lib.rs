@@ -71,8 +71,8 @@ pub use novarocks_connector_contract::{
     StaticScanDynamicFilter,
 };
 // The partition vocabulary of `StaticStreamBranch`, re-exported so a compiler
-// can author a stream sink without a second execution-contract dependency.
-pub use novarocks_execution_contract::{
+// can author a stream sink without a second execution-types dependency.
+pub use novarocks_execution_types::{
     DataStreamPartitionType, ExchangeDeliveryRequirement, ExchangeEdgeId, ExchangeInputOrder,
 };
 mod frozen_aggregate;
@@ -128,7 +128,7 @@ pub use writer_preparation::{
 };
 
 // Shared semantic nodes retain their original creation responsibility.
-pub use novarocks_type_contract::ValueTypeRef;
+pub use novarocks_scalar_types::ValueTypeRef;
 
 pub use novarocks_result_types::{
     DeleteVerificationCounts, FinishCountMode, FinishInputs, LogicalChangeCounts, PerKind,
@@ -140,3 +140,7 @@ mod test_support;
 
 #[cfg(test)]
 mod unit_properties;
+
+pub mod arrow_metadata_owner;
+mod slot_id;
+pub use slot_id::SlotId;

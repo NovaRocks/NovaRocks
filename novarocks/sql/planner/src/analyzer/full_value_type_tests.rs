@@ -21,11 +21,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Fields};
-use novarocks_type_contract::{
+use novarocks_catalog_types::schema::{ColumnDef, SqlType};
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, TrinoCastMode,
     ValueLogicalType,
 };
-use novarocks_types::schema::{ColumnDef, SqlType};
 
 use super::{helpers, scope::AnalyzerScope};
 use crate::analysis::{ExprKind, QueryBody};
@@ -112,7 +112,7 @@ fn analyze(sql: &str) -> crate::analysis::ResolvedQuery {
 
 #[test]
 fn values_retain_temporal_assignment_domains() {
-    use novarocks_type_contract::{TemporalPrecision, TemporalType};
+    use novarocks_scalar_types::{TemporalPrecision, TemporalType};
 
     let nested = analyze(
         "VALUES ARRAY[TIMESTAMP '2024-01-01 00:00:00.123456789012 UTC'], \
@@ -280,7 +280,7 @@ fn typed_empty_array_uses_the_original_unknown_constructor_and_complete_json_cas
         };
         assert_eq!(
             *cast_mode,
-            Some(novarocks_type_contract::TrinoCastMode::Explicit)
+            Some(novarocks_scalar_types::TrinoCastMode::Explicit)
         );
         let expected = crate::test_value_types::string_list(true, true, false);
         assert_eq!(expression.value_type, expected);
@@ -596,7 +596,7 @@ impl ScalePreservingRoundResolver {
             FunctionArgument, FunctionArgumentType, FunctionBindingError, FunctionBindingSelection,
             FunctionOverloadId, FunctionResultType,
         };
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             control,
             CompilePhase::FunctionSpecialization,
         )?;
@@ -628,7 +628,7 @@ impl ScalePreservingRoundResolver {
             work.step()?;
             Ok(FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new(Self::OVERLOAD).unwrap(),
-                argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     vec![
                         FunctionArgumentType::Value(source.clone()),
                         FunctionArgumentType::Value(digits.clone()),
@@ -703,7 +703,7 @@ fn same_spelling_custom_round_result_is_not_reauthored_by_analyzer() {
         FunctionFailureBehavior, FunctionId, FunctionKind, FunctionOverloadDeclaration,
         FunctionOverloadId, FunctionResultType, FunctionVisibility, FunctionVolatility,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState,
         FunctionIntrinsicRowError, FunctionNullBehavior, ObservableEffects,
     };
@@ -856,7 +856,7 @@ fn mixed_case_requires_explicit_conversion_and_arrays_keep_the_original_json_sou
         };
         assert_eq!(
             *cast_mode,
-            Some(novarocks_type_contract::TrinoCastMode::Explicit)
+            Some(novarocks_scalar_types::TrinoCastMode::Explicit)
         );
         let ExprKind::FunctionCall { args, binding, .. } = &expr.kind else {
             panic!("original independent ARRAY source");
@@ -917,7 +917,7 @@ impl crate::compiler::SqlFunctionCatalog for MissingConversionPort {
         &self,
         name: &str,
         args: &[DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionSignature,
         novarocks_functions::FunctionResolutionError,
@@ -932,7 +932,7 @@ impl crate::compiler::SqlFunctionCatalog for MissingConversionPort {
         &self,
         name: &str,
         args: &[DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedAggregateSignature,
         novarocks_functions::FunctionResolutionError,
@@ -944,7 +944,7 @@ impl crate::compiler::SqlFunctionCatalog for MissingConversionPort {
         &self,
         name: &str,
         args: &[DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedAggregateSignature,
         novarocks_functions::FunctionResolutionError,
@@ -965,7 +965,7 @@ fn internal_value_conversion_preserves_the_supplied_catalog_boundary() {
             catalog,
             projection(source),
             FunctionValueType::new(DataType::Utf8, false),
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -1048,8 +1048,8 @@ fn nested_json_conversion_preserves_source_facts_before_same_domain_cast() {
         Some("retained-source")
     );
     for (cast, mode) in [
-        ("CAST", novarocks_type_contract::TrinoCastMode::Explicit),
-        ("TRY_CAST", novarocks_type_contract::TrinoCastMode::Try),
+        ("CAST", novarocks_scalar_types::TrinoCastMode::Explicit),
+        ("TRY_CAST", novarocks_scalar_types::TrinoCastMode::Try),
     ] {
         let expression = projection(&format!(
             "WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' SELECT {cast}(ja_meta AS ARRAY<VARCHAR>) FROM source"
@@ -1066,7 +1066,7 @@ fn nested_json_conversion_preserves_source_facts_before_same_domain_cast() {
         assert_eq!(*cast_mode, Some(mode));
         assert_eq!(
             *decimal_overflow_policy,
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError
         );
         // The array owner borrows the original JSON source, without a scalar
         // byte conversion or a same-carrier domain retag in front of it.
@@ -1140,7 +1140,7 @@ fn function_binding_adapters_preserve_control_at_entry_and_inside_actual_argumen
                 catalog,
                 "coalesce",
                 arguments.clone(),
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 crate::constant::test_constant_policy(),
                 &control,
             ) {
@@ -1242,7 +1242,7 @@ fn aggregate_and_value_conversion_adapters_preserve_binding_control() {
             "sum",
             &control_binding_arguments(1),
             novarocks_sql_parser::Span::new(2, 8),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -1252,7 +1252,7 @@ fn aggregate_and_value_conversion_adapters_preserve_binding_control() {
             catalog,
             source.clone(),
             FunctionValueType::new(DataType::Utf8, true),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -1321,7 +1321,7 @@ fn variant_subscript_preserves_json_union_operand_and_exact_cast_result() {
         };
         assert_eq!(
             binding.function_id,
-            novarocks_type_contract::OperatorFunction::VariantSubscript.function_id()
+            novarocks_scalar_types::OperatorFunction::VariantSubscript.function_id()
         );
         assert_eq!(
             binding.selected.argument_types[0],

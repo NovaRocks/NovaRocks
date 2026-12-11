@@ -18,11 +18,13 @@
 //! Entrypoint for the IMV rewrite pipeline. See
 //! docs/design/specs/2026-05-26-incremental-mv-optimizer-foundation-design.md.
 
+#[cfg(test)]
+use crate::column_value_type::ColumnValueType;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use crate::analysis::{ExprKind, OutputColumn, SortItem, TypedExpr};
 use crate::column_id::{ColumnId, ColumnRefFactory};
@@ -44,7 +46,7 @@ pub(crate) struct ImvRewriteInput<'a> {
     pub snapshot: Arc<SqlImvRewriteSnapshot>,
     pub target_read: crate::planner::imv_rewrite::annotation::TargetReadRequirement,
     pub disabled_rules: Vec<String>,
-    pub decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    pub decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     pub constant_policy: novarocks_functions::ConstantValidation,
     pub control: &'a dyn PureCompileControl,
     pub column_ref_factory: Rc<RefCell<ColumnRefFactory>>,
@@ -630,7 +632,7 @@ pub(crate) mod tests {
     )]
     use crate::planner::vocabulary::{BRANCH_ID_COLUMN_NAME, HIDDEN_APPLY_KEY_COLUMN_NAME};
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     /// Set up a fresh ScalarArena on `ctx`, convert `plan` to `OptExpr`, and
     /// return the `OptExpr`. Use this when calling `pipeline.rewrite()` directly
@@ -741,7 +743,7 @@ pub(crate) mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
 
             is_internal: false,
         }
@@ -783,7 +785,7 @@ pub(crate) mod tests {
                 aggregates: vec![AggregateCall {
                     name: "count".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -829,7 +831,7 @@ pub(crate) mod tests {
                 aggregates: vec![AggregateCall {
                     name: "count".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -981,7 +983,7 @@ pub(crate) mod tests {
                 columns: vec![OutputColumn {
                     column_id: ColumnId(column_id),
                     name: "k".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -1008,7 +1010,7 @@ pub(crate) mod tests {
                 output_columns: vec![OutputColumn {
                     column_id: ColumnId(1),
                     name: "k".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -1042,12 +1044,12 @@ pub(crate) mod tests {
                         column_ref(first_id, "k", DataType::Int64, false),
                         TypedExpr {
                             kind: ExprKind::Literal(LiteralValue::Int(0)),
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int32,
                                 false,
                             ),
                         },
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                     ),
                 }),
                 vec![iceberg_scan_plan_with_column_id(first_id)],
@@ -1068,7 +1070,7 @@ pub(crate) mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
         }
     }
 
@@ -1263,13 +1265,13 @@ pub(crate) mod tests {
             snapshot.target_file_metadata = Some(Arc::new([
                 ColumnDef::from_value_type(
                     "_spec_id".into(),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
                     None,
                 )
                 .unwrap(),
                 ColumnDef::from_value_type(
                     "_partition".into(),
-                    novarocks_type_contract::FunctionValueType::new(
+                    novarocks_scalar_types::FunctionValueType::new(
                         DataType::Struct(Default::default()),
                         true,
                     ),
@@ -1282,7 +1284,7 @@ pub(crate) mod tests {
                 snapshot: Arc::new(snapshot),
                 target_read: TargetReadRequirement::ContentRows,
                 disabled_rules: Vec::new(),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 constant_policy: crate::constant::test_constant_policy(),
                 control: settings,
                 column_ref_factory: test_column_ref_factory(),
@@ -1342,7 +1344,7 @@ pub(crate) mod tests {
             snapshot: dummy_mv_ctx(),
             target_read: TargetReadRequirement::NewOutputRowsOnly,
             disabled_rules: Vec::new(),
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             constant_policy: crate::constant::test_constant_policy(),
             control: crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
             column_ref_factory: test_column_ref_factory(),
@@ -1385,7 +1387,7 @@ pub(crate) mod tests {
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::NewOutputRowsOnly,
             disabled_rules: Vec::new(),
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             constant_policy: crate::constant::test_constant_policy(),
             control: crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
             column_ref_factory: test_column_ref_factory(),
@@ -1430,7 +1432,7 @@ pub(crate) mod tests {
             snapshot: aggregate_mv_ctx(),
             target_read: requirement,
             disabled_rules: Vec::new(),
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             constant_policy: crate::constant::test_constant_policy(),
             control: crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
             column_ref_factory: test_column_ref_factory_reserved_until(30),
@@ -1461,7 +1463,7 @@ pub(crate) mod tests {
             snapshot: repeated_source_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -1531,7 +1533,7 @@ pub(crate) mod tests {
             snapshot: Arc::new(snapshot),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -1692,7 +1694,7 @@ pub(crate) mod tests {
                     OutputColumn {
                         column_id: ColumnId(1),
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1702,7 +1704,7 @@ pub(crate) mod tests {
                     OutputColumn {
                         column_id: ColumnId(2),
                         name: "v".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -1723,7 +1725,7 @@ pub(crate) mod tests {
                 aggregates: vec![AggregateCall {
                     name: "sum".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -1738,7 +1740,7 @@ pub(crate) mod tests {
                     OutputColumn {
                         column_id: ColumnId(1),
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1748,7 +1750,7 @@ pub(crate) mod tests {
                     OutputColumn {
                         column_id: ColumnId(3),
                         name: "s".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -1804,7 +1806,7 @@ pub(crate) mod tests {
                     OutputColumn {
                         column_id: ColumnId(first_id),
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1814,7 +1816,7 @@ pub(crate) mod tests {
                     OutputColumn {
                         column_id: ColumnId(first_id + 1),
                         name: "v".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -1860,7 +1862,7 @@ pub(crate) mod tests {
                 qualifier: None,
                 column: column.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, nullable),
         }
     }
 
@@ -1877,7 +1879,7 @@ pub(crate) mod tests {
                 aggregates: vec![AggregateCall {
                     name: "sum".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -1892,7 +1894,7 @@ pub(crate) mod tests {
                     OutputColumn {
                         column_id: ColumnId(1),
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1902,7 +1904,7 @@ pub(crate) mod tests {
                     OutputColumn {
                         column_id: ColumnId(12),
                         name: "s".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -1920,7 +1922,7 @@ pub(crate) mod tests {
                         BinOp::Eq,
                         column_expr(1, "k", false),
                         column_expr(10, "k", false),
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                     )),
                 }),
                 vec![left, right],
@@ -1941,7 +1943,7 @@ pub(crate) mod tests {
                     BinOp::Eq,
                     column_expr(1, "k", false),
                     column_expr(10, "k", false),
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 )),
             }),
             vec![left, right],
@@ -1986,7 +1988,7 @@ pub(crate) mod tests {
                     BinOp::Eq,
                     column_expr(1, "k", false),
                     column_expr(10, "k", false),
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 )),
             }),
             vec![left, right],
@@ -1999,12 +2001,12 @@ pub(crate) mod tests {
                     column_expr(1, "k", false),
                     TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Int(0)),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
                     },
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 ),
             }),
             vec![join],
@@ -2029,12 +2031,12 @@ pub(crate) mod tests {
                     column_expr(1, "k", false),
                     TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Int(0)),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
                     },
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 ),
             }),
             vec![left_scan],
@@ -2050,7 +2052,7 @@ pub(crate) mod tests {
                     BinOp::Eq,
                     column_expr(1, "k", false),
                     column_expr(10, "k", false),
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 )),
             }),
             vec![left, right],
@@ -2120,7 +2122,7 @@ pub(crate) mod tests {
             snapshot: dummy_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: vec!["WrapRootInImvDelta".to_string()],
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2138,9 +2140,9 @@ pub(crate) mod tests {
         use crate::planner::imv_rewrite::action_column::ImvActionColumn;
         let action = ImvActionColumn::output_column(ColumnId(100));
         let mut wrong = action.clone();
-        wrong.value_type = novarocks_type_contract::FunctionValueType::new(DataType::Int64, false);
+        wrong.value_type = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false);
         let mut nullable = action.clone();
-        nullable.value_type = novarocks_type_contract::FunctionValueType::new(DataType::Int8, true);
+        nullable.value_type = novarocks_scalar_types::FunctionValueType::new(DataType::Int8, true);
         for (actions, expected) in [
             (vec![], "missing action column"),
             (vec![wrong], "non-Int8 action column"),
@@ -2173,7 +2175,7 @@ pub(crate) mod tests {
                 target_read:
                     crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
                 disabled_rules,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 constant_policy: crate::constant::test_constant_policy(),
                 control: crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
                 column_ref_factory: test_column_ref_factory(),
@@ -2219,7 +2221,7 @@ pub(crate) mod tests {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             constant_policy: crate::constant::test_constant_policy(),
             control: crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
             column_ref_factory: test_column_ref_factory(),
@@ -2251,7 +2253,7 @@ pub(crate) mod tests {
             snapshot: empty_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: vec!["WrapRootInImvDelta".to_string()],
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2280,7 +2282,7 @@ pub(crate) mod tests {
             snapshot: dummy_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: vec!["WrapRootInImvDelta".to_string()],
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2406,7 +2408,7 @@ pub(crate) mod tests {
             snapshot: empty_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: vec!["NoSuchRule".to_string(), "WrapRootInImvDelta".to_string()],
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2521,7 +2523,7 @@ pub(crate) mod tests {
             snapshot: empty_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2548,7 +2550,7 @@ pub(crate) mod tests {
             snapshot: empty_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2573,7 +2575,7 @@ pub(crate) mod tests {
             snapshot: empty_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: vec!["WrapRootInImvDelta".to_string()],
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2593,7 +2595,7 @@ pub(crate) mod tests {
             snapshot: empty_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: vec!["WrapRootInImvDelta".to_string()],
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2635,7 +2637,7 @@ pub(crate) mod tests {
             snapshot: dummy_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: vec![
                 "InjectApplyKeyProject".to_string(),
                 "ActionColumnValidation".to_string(),
@@ -2683,7 +2685,7 @@ pub(crate) mod tests {
             snapshot: dummy_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: vec!["WrapRootInImvDelta".to_string()],
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2724,7 +2726,7 @@ pub(crate) mod tests {
             snapshot: dummy_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: vec!["WrapRootInImvDelta".to_string()],
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2757,7 +2759,7 @@ pub(crate) mod tests {
             snapshot: dummy_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: vec![
                 "InjectApplyKeyProject".to_string(),
                 "ActionColumnValidation".to_string(),
@@ -2799,7 +2801,7 @@ pub(crate) mod tests {
                             qualifier: None,
                             column: "k".to_string(),
                         },
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -2818,7 +2820,7 @@ pub(crate) mod tests {
             snapshot: dummy_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2864,7 +2866,7 @@ pub(crate) mod tests {
             snapshot: repeated_source_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2922,7 +2924,7 @@ pub(crate) mod tests {
             snapshot: partitioned_aggregate_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2960,7 +2962,7 @@ pub(crate) mod tests {
             snapshot: aggregate_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -2997,7 +2999,7 @@ pub(crate) mod tests {
             snapshot: ctx,
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -3037,7 +3039,7 @@ pub(crate) mod tests {
             snapshot: dummy_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -3055,7 +3057,7 @@ pub(crate) mod tests {
             snapshot: aggregate_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -3116,7 +3118,7 @@ pub(crate) mod tests {
             snapshot: join_aggregate_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -3167,7 +3169,7 @@ pub(crate) mod tests {
             snapshot: ctx,
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -3195,7 +3197,7 @@ pub(crate) mod tests {
             snapshot: ctx,
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -3269,7 +3271,7 @@ pub(crate) mod tests {
             snapshot: join_aggregate_mv_ctx(),
             target_read:
                 crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             disabled_rules: Vec::new(),
 
             constant_policy: crate::constant::test_constant_policy(),
@@ -3764,7 +3766,7 @@ pub(crate) mod tests {
 
     #[test]
     fn wide_imv_delta_producer_keeps_mid_scan_control_and_original_source() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         struct StopValidateBatch {
             cause: CompileControlError,
             batches: std::sync::atomic::AtomicUsize,
@@ -3776,7 +3778,7 @@ pub(crate) mod tests {
                 units: u32,
             ) -> Result<(), CompileControlError> {
                 if phase == CompilePhase::Validate
-                    && units == novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK
+                    && units == novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK
                 {
                     self.batches
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -3787,7 +3789,7 @@ pub(crate) mod tests {
             }
         }
         let source = CompileControlError::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
         );
         for cause in [
             CompileControlError::Cancelled,
@@ -3819,7 +3821,7 @@ pub(crate) mod tests {
                 scan.columns.push(OutputColumn {
                     column_id: ColumnId(ordinal),
                     name,
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -3840,7 +3842,7 @@ pub(crate) mod tests {
                     .into_iter()
                     .map(str::to_owned)
                     .collect(),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 constant_policy: crate::constant::test_constant_policy(),
                 control: &control,
                 column_ref_factory: test_column_ref_factory(),
@@ -3856,18 +3858,18 @@ pub(crate) mod tests {
 
     #[test]
     fn imv_rewrite_observes_all_request_stops_before_plain_plan_validation() {
-        struct Stop(novarocks_type_contract::CompileControlError);
-        impl novarocks_type_contract::PureCompileControl for Stop {
+        struct Stop(novarocks_scalar_types::CompileControlError);
+        impl novarocks_scalar_types::PureCompileControl for Stop {
             fn checkpoint(
                 &self,
-                _: novarocks_type_contract::CompilePhase,
+                _: novarocks_scalar_types::CompilePhase,
                 units: u32,
-            ) -> Result<(), novarocks_type_contract::CompileControlError> {
+            ) -> Result<(), novarocks_scalar_types::CompileControlError> {
                 assert_eq!(units, 0);
                 Err(self.0.clone())
             }
         }
-        use novarocks_type_contract::CompileControlError as Error;
+        use novarocks_scalar_types::CompileControlError as Error;
         for error in [
             Error::Cancelled,
             Error::DeadlineExceeded,
@@ -3879,7 +3881,7 @@ pub(crate) mod tests {
                 snapshot: empty_mv_ctx(),
                 target_read:
                     crate::planner::imv_rewrite::annotation::TargetReadRequirement::ExistingRows,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 disabled_rules: vec![],
 
                 constant_policy: crate::constant::test_constant_policy(),

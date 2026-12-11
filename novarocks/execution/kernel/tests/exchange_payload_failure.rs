@@ -36,7 +36,7 @@ use novarocks_execution::{
 };
 use novarocks_failure_types::{FailureClass, FailureProjection, RepresentationBoundary, domain};
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::sync::Arc;
 use std::time::Duration;
 struct Control;

@@ -19,7 +19,7 @@ pub use novarocks_functions::sketch_hash::prehash_array_value;
 
 #[cfg(test)]
 mod tests {
-    use novarocks_types::value::hll::{MURMUR_SEED, murmur_hash64a};
+    use novarocks_functions::hll::{MURMUR_SEED, murmur_hash64a};
 
     #[test]
     fn murmur_hash64a_matches_known_value() {

@@ -18,15 +18,15 @@
 use super::*;
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_execution::exec::chunk::ChunkSchema;
-use novarocks_type_contract::{
+use novarocks_local_program::SlotId;
+use novarocks_local_program::arrow_metadata_owner::FieldMetadataOrigins;
+use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, ValueTypeStorageLifetime,
     owned_resources::metadata_materialization::{
         MaterializedFieldNamespace, OriginalFieldMaterialization, TypedSchemaMaterializations,
         materialize_value_field,
     },
 };
-use novarocks_types::SlotId;
-use novarocks_types::arrow_metadata_owner::FieldMetadataOrigins;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Control {

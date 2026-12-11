@@ -29,8 +29,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use futures::FutureExt;
+use novarocks_cluster_types::ClusterRole;
 use novarocks_fs::SecretValue;
-use novarocks_types::ClusterRole;
 use reqwest::Method;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 

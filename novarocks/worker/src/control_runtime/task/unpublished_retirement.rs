@@ -29,7 +29,7 @@ use novarocks_control_runtime::{
     transaction::{RuntimeLedger, ScopeHandle},
 };
 use novarocks_control_runtime_core::identity::ActorId;
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
 
 pub(super) struct BoundUnpublished {

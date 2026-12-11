@@ -1,8 +1,10 @@
 //! Actual SQL completion and actual public DML lowering publication probes.
 //! Test receipt storage is explicit; this is not FE host admission or MEM proof.
 use arrow::datatypes::DataType;
+use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog;
 use novarocks_physical_plan::{NodeKind, PipelineDopDomain, PlanVersionId};
+use novarocks_scalar_types::{CompileControlError, DecimalOverflowPolicy, PureCompileControl};
 use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
 use novarocks_spi::connector::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
@@ -24,8 +26,6 @@ use novarocks_sql::planning::dml::{
     DmlStatisticsSnapshot, DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget,
     DmlWriteTargetField, compile_final_connector_write_plan,
 };
-use novarocks_type_contract::{CompileControlError, DecimalOverflowPolicy, PureCompileControl};
-use novarocks_types::schema::ColumnDef;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},

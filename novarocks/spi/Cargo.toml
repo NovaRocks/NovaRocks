@@ -21,7 +21,7 @@ futures.workspace = true
 novarocks-config-value.workspace = true
 novarocks-connector-contract.workspace = true
 novarocks-secret.workspace = true
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 sha2.workspace = true
 serde = { workspace = true, features = ["derive"] }
 url.workspace = true

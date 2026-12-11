@@ -18,10 +18,11 @@
 //! Pure protocol sequences supply explicit model facts. They do not prove
 //! physical host/capture exit, backend transfer, or real failure-owner cleanup.
 
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, AdmissionTicketId, CancelReason, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, FinalTaskInfo, LeaseValidFor, OperatorStatistics,
     ParticipationConvergenceReceipt, ParticipationConvergenceState,
@@ -29,9 +30,7 @@ use novarocks_execution_contract::{
     TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState, TerminationDetail,
     failure::{FailureClass, FailureEvidence, FailureFact, FailureReason, domain},
 };
-use novarocks_types::identity::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_worker_decisions::{
     control::EstablishSemanticFacts,
     creation::{
@@ -101,7 +100,7 @@ struct Model {
     port: Port,
     now: MonotonicInstant,
     next_request: u64,
-    stop_version: Option<novarocks_execution_contract::TaskConvergenceVersion>,
+    stop_version: Option<novarocks_execution_types::TaskConvergenceVersion>,
 }
 impl Model {
     fn new() -> Self {
@@ -217,7 +216,7 @@ impl Model {
                 assert!(
                     self.stop_version
                         .replace(
-                            novarocks_execution_contract::TaskConvergenceVersion::new(*version)
+                            novarocks_execution_types::TaskConvergenceVersion::new(*version)
                                 .unwrap()
                         )
                         .is_none()
@@ -239,7 +238,7 @@ impl Model {
         self.apply(ParticipationInput::CompletionExited {
             task: task(),
             operators,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         })
     }
     fn final_info(&mut self, request: u8) -> Arc<FinalTaskInfo> {
@@ -359,7 +358,7 @@ fn a_grouped_success_waits_for_independent_exit_output_and_original_physical_gat
     let exited = model.apply(ParticipationInput::CompletionExited {
         task: task(),
         operators: None,
-        counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        counters: novarocks_execution_types::TaskExecutionCounters::default(),
     });
     let record = model.core.task(task()).unwrap();
     assert_eq!(record.state, TaskState::Finished);
@@ -747,7 +746,7 @@ fn oversized_final_statistics_are_rejected_before_observation_or_output_release(
     observation.final_statistics = Some(TerminalStatistics {
         statistics: vec![
             OperatorStatistics::new(1, SafeDetail::truncating("scan"));
-            novarocks_execution_contract::FINAL_TASK_INFO_MAX_OPERATORS + 1
+            novarocks_execution_types::FINAL_TASK_INFO_MAX_OPERATORS + 1
         ],
         truncated: true,
     });

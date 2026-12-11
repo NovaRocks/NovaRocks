@@ -29,7 +29,7 @@ use crate::{
     split_delivery::{self, SplitDeliverySettlement},
     start::PayloadRef,
 };
-use novarocks_execution_contract::{TaskIdentity, TaskOperationId};
+use novarocks_execution_types::{TaskIdentity, TaskOperationId};
 use std::{
     collections::{BTreeMap, VecDeque},
     ops::Bound::{Excluded, Unbounded},
@@ -359,9 +359,9 @@ impl QueryTaskExecution {
                     && task.normally_stood_down()
                     && task
                         .status()
-                        .and_then(novarocks_execution_contract::TaskStatus::termination)
+                        .and_then(novarocks_execution_types::TaskStatus::termination)
                         .is_none_or(
-                            novarocks_execution_contract::TerminationDetail::is_success_compatible,
+                            novarocks_execution_types::TerminationDetail::is_success_compatible,
                         )
             })
         {

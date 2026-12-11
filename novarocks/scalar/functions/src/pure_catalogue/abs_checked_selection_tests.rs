@@ -18,7 +18,7 @@
 use super::*;
 use arrow_array::{Array, ArrayRef, Int32Array};
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, SemanticParameterId,
     SemanticParameterKey, SemanticParameterRef, SemanticParameters, ValueSchemaCreationScope,
@@ -512,14 +512,14 @@ fn abs_checked_loan_keeps_exact_original_input_catalogue_registered_owner_and_po
         let mut input = fixture.input();
         match fault {
             0 => {
-                input.context = novarocks_type_contract::ExpressionEffectContext {
+                input.context = novarocks_scalar_types::ExpressionEffectContext {
                     use_id: ExpressionUseId::new(43),
                     ..input.context.expression().unwrap()
                 }
                 .into()
             }
             1 => {
-                input.context = novarocks_type_contract::ExpressionEffectContext {
+                input.context = novarocks_scalar_types::ExpressionEffectContext {
                     region: EvaluationRegionId::new(8),
                     ..input.context.expression().unwrap()
                 }

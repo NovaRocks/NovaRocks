@@ -36,18 +36,19 @@ use novarocks_attempt::{
     split_delivery::{self, SplitDeliverySettlement},
     start::{FrozenCreation, FrozenTask, FrozenTaskGraph},
 };
+use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
 use novarocks_control_runtime::transaction::RuntimeLedger;
 use novarocks_control_runtime_core::{
     capacity::{ReservationResources, ResourceVector},
     identity::{ConsumerId, Generation},
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     DomainProgression, PlanNodeId, PlanNodeSplitReceipt, SplitSequence, SplitWatermark,
     TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
 };
+use novarocks_execution_types::{StageId, TaskId};
 use novarocks_spi::connector::{self as spi, read_stack as read};
-use novarocks_types::{StageId, TaskId, UniqueId};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct Column;
@@ -152,9 +153,14 @@ fn original_request(target: &AssignmentTarget, node: PlanNodeId) -> TaskUpdateRe
 fn original_graph(node: PlanNodeId) -> TaskGraph {
     let execution =
         QueryExecutionId::new(QueryId::new(711, 592), AttemptId::new(1).unwrap()).unwrap();
-    let backends = [WorkerProcessId::new_v7(), WorkerProcessId::new_v7()];
-    let coordinator =
-        CoordinatorProcessId::try_from_bytes(WorkerProcessId::new_v7().to_bytes()).unwrap();
+    let backends = [
+        novarocks_cluster_types::testkit::worker_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    ];
+    let coordinator = CoordinatorProcessId::try_from_bytes(
+        novarocks_cluster_types::testkit::worker_process_id().to_bytes(),
+    )
+    .unwrap();
     let mut tasks = BTreeMap::new();
     let mut stages = BTreeMap::new();
     let mut root = None;
@@ -314,7 +320,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             );
             assert!(offer.no_more_splits());
             records.input_published(delivery).unwrap();
-            let operation = TaskOperationId::new_v7();
+            let operation = novarocks_execution_types::testkit::task_operation_id();
             let envelope =
                 OperationEnvelope::with_default_wait(operation, OperationKind::UpdateTask);
             let passive = ProtocolIntent::UpdateTask {
@@ -417,7 +423,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             assert_eq!(same.envelope().operation_id(), operation);
             let accepted = split_delivery::settle(&reply(OperationReplyResult::Worker(
                 OperationResult::Verdict {
-                    outcome: novarocks_execution_contract::OperationOutcome::Accepted,
+                    outcome: novarocks_execution_types::OperationOutcome::Accepted,
                     detail: None,
                     acknowledgement: Some(novarocks_attempt::input::AckPayload::Update(
                         UpdateTaskReceipt::new(

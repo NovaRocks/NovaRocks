@@ -21,12 +21,13 @@ use super::execution_detail::{
     StatementDetailAttempt, StatementDetailMissingReason, StatementDetailOperators,
     StatementDetailPlan, StatementDetailStage, StatementDetailTask,
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{AttemptConvergenceClosure, AttemptParticipationConvergence};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     FinalTaskInfo, TaskConvergenceReceipt, TaskExecutionCounters, TaskIdentity, TaskState,
     TaskStatus,
 };
-use novarocks_types::{QueryExecutionId, StageId, WorkerProcessId};
+use novarocks_execution_types::{QueryExecutionId, StageId};
 use novarocks_workload_control::ResultPayloadBytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -256,7 +257,7 @@ impl StatementExecutionWriter {
         stages: usize,
         membership: impl IntoIterator<Item = (usize, usize)>,
     ) -> Result<u64, StatementExecutionError> {
-        use novarocks_type_contract::owned_resources::{btree, layout::arc_layout};
+        use novarocks_scalar_types::owned_resources::{btree, layout::arc_layout};
         use std::alloc::Layout;
         let quote = || -> Option<usize> {
             let mut bytes = btree::node_layout::<QueryExecutionId, AttemptObservation>()
@@ -277,7 +278,7 @@ impl StatementExecutionWriter {
                 let status = arc_layout(Layout::new::<TaskStatus>())
                     .ok()?
                     .size()
-                    .checked_add(novarocks_execution_contract::SAFE_DETAIL_MAX_BYTES)?;
+                    .checked_add(novarocks_execution_types::SAFE_DETAIL_MAX_BYTES)?;
                 let status = status.checked_mul(tasks)?;
                 let upstream = arc_layout(Layout::array::<usize>(upstream).ok()?)
                     .ok()?
@@ -1742,7 +1743,7 @@ fn detail_plan_retention_bytes(plan: &StatementDetailPlan) -> Option<u64> {
         StatementDetailEdge, StatementDetailPlanInput, StatementDetailPlanNode,
         StatementDetailStagePlan,
     };
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     use std::alloc::Layout;
 
     let mut bytes = arc_layout(Layout::new::<StatementDetailPlan>())
@@ -1779,10 +1780,8 @@ fn detail_plan_retention_bytes(plan: &StatementDetailPlan) -> Option<u64> {
 }
 
 fn info_retention_bytes(info: &FinalTaskInfo) -> Option<u64> {
-    use novarocks_execution_contract::{
-        OperatorCounter, OperatorStatistics, SAFE_DETAIL_MAX_BYTES,
-    };
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_execution_types::{OperatorCounter, OperatorStatistics, SAFE_DETAIL_MAX_BYTES};
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     use std::alloc::Layout;
 
     let mut bytes = arc_layout(Layout::new::<FinalTaskInfo>()).ok()?.size();

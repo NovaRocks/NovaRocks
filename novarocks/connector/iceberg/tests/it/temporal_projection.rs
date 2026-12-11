@@ -24,10 +24,10 @@ use novarocks_iceberg::metadata_batch_reader::{
     MetadataTableType, metadata_output_execution_schema, metadata_output_schema,
     metadata_table_output_columns,
 };
-use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     TemporalPrecision, TemporalType, ValueKind, ValueTypeStorageLifetime,
 };
+use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
 use std::{collections::HashMap, sync::Arc};
 
 #[test]

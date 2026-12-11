@@ -25,7 +25,7 @@ use crate::{
         TransportRole, incoming_lane_stream_limit, root_result_ingress_owner_limit,
     },
 };
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
+use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_task_codec::TransportBudget;
 use novarocks_worker::{
     LeaseBounds, METRIC_PUBLISH_MIN_INTERVAL, NODE_CONTROL_STEP_BUDGET,

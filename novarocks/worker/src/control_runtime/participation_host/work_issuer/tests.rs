@@ -28,12 +28,10 @@ use novarocks_control_runtime::{
     history::HistoryCapture,
 };
 use novarocks_control_runtime_core::identity::Generation;
-use novarocks_execution_contract::task_execution::operation::ParticipationDomainUpdate;
+use novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 #[cfg(test)]
 use novarocks_memory::ExternalRef;
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
 use std::{
     future::Future,
     pin::Pin,
@@ -65,8 +63,8 @@ impl ParticipationWorkTestOwner {
     pub fn new() -> Self {
         Self::new_for(ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(8761, 8762), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ))
     }
 
@@ -794,8 +792,8 @@ async fn replacement_participation_accounts_for_output_ownership_and_bare_residu
     const MIB: u64 = 1024 * 1024;
     let query = QueryId::new(18, 19);
     let memory_id = ExternalRef::new(query.high() as u64, query.low() as u64);
-    let coordinator = CoordinatorProcessId::new_v7();
-    let backend = WorkerProcessId::new_v7();
+    let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let owner = |attempt| {
         ParticipationWorkTestOwner::new_for(ParticipationRef::new(
             QueryExecutionId::new(query, AttemptId::new(attempt).unwrap()).unwrap(),

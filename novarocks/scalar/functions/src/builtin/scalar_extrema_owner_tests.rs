@@ -21,7 +21,7 @@ use crate::{
     specialize_scalar,
 };
 use arrow_schema::{DataType, Field, TimeUnit};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
     ExpressionUseId, SemanticParameters, ValueLogicalType,
 };

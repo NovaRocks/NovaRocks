@@ -23,7 +23,7 @@
 
 use std::sync::Arc;
 
-use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_worker::{
     RuntimeFilterReleaseObservation, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolEvent,
     TaskProtocolObserver, TaskResultLifecycle,
@@ -141,7 +141,7 @@ fn emit_task(
 pub(crate) fn emit_prepared_task_dop(
     controls: Option<&crate::test_observation_controls::WorkerObservationControls>,
     identity: TaskIdentity,
-    task_key: novarocks_types::UniqueId,
+    task_key: novarocks_cluster_types::UniqueId,
     dop: usize,
 ) {
     let Some(controls) = controls else { return };
@@ -308,7 +308,7 @@ fn emit(
 #[cfg(novarocks_dev_controls)]
 fn resolve_observer(
     controls: &crate::test_observation_controls::WorkerObservationControls,
-    execution: novarocks_types::QueryExecutionId,
+    execution: novarocks_execution_types::QueryExecutionId,
 ) -> Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>> {
     match controls.observation_for(
         novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),

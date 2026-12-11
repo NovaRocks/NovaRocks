@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -465,7 +465,7 @@ impl ArrayProjectionDiagnosticProbeOwner {
                 && input.kind == FunctionKind::Scalar
                 && contract.function_id() == input.function_id
                 && std::ptr::eq(contract.selected(), input.selected)
-                && novarocks_type_contract::CallEffectContext::from(contract.context())
+                && novarocks_scalar_types::CallEffectContext::from(contract.context())
                     == input.context
                 && contract.decimal_overflow_policy() == input.decimal_overflow_policy
                 && contract.effects()

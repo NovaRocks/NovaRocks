@@ -643,8 +643,7 @@ impl MemTracker {
     /// ancestors. Do not build tracker_path or clone labels here.
     pub(crate) fn limit_failure_request_facts(
         &self,
-    ) -> Result<TrackerLimitFailureRequestFacts, novarocks_type_contract::ControlResourceError>
-    {
+    ) -> Result<TrackerLimitFailureRequestFacts, novarocks_scalar_types::ControlResourceError> {
         let mut maximum_label = 0;
         let mut tracker = Some(self);
         while let Some(current) = tracker {
@@ -653,11 +652,11 @@ impl MemTracker {
         }
         let output_bytes = maximum_label
             .checked_add(121)
-            .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+            .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
         // The original template has 83 literal bytes and a leading literal;
         // its pinned estimated_capacity is 166. Both actual i64 operands are
         // positive at this call site and have at most 19 decimal digits.
-        let original = novarocks_type_contract::owned_resources::formatting::original_format_string_request_bound(
+        let original = novarocks_scalar_types::owned_resources::formatting::original_format_string_request_bound(
             166,
             output_bytes,
         )?;
@@ -673,7 +672,7 @@ impl MemTracker {
         } else {
             retained_bytes
                 .checked_add(retained_bytes / 2)
-                .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?
+                .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?
         };
         Ok(TrackerLimitFailureRequestFacts {
             requested_bytes: original.request_bytes_upper_bound,

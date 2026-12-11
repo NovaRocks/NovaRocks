@@ -20,7 +20,7 @@
 
 use super::{DomainRefusal, RequestResult, RequestSettlement, RootDrainVerdict};
 use crate::creation::{PayloadId, RequestReplyTag};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, CreateTaskReceipt, DomainVersion, FinalTaskInfo, OperationOutcome,
     ParticipationDomainReceipt, ParticipationReceipt, ParticipationRef, ParticipationState,
     QuiesceParticipationReceipt, ReleaseOutcome, TaskDomainReceipt, TaskIdentity, TaskStatus,
@@ -155,7 +155,7 @@ mod tests {
     use super::*;
     use crate::lease::MonotonicInstant;
     use novarocks_control_runtime_core::identity::{InputId, ScopeId, ScopedWorkRef, WorkId};
-    use novarocks_execution_contract::{DomainProgression, TaskOperationId, TaskState};
+    use novarocks_execution_types::{DomainProgression, TaskOperationId, TaskState};
     use std::time::Duration;
 
     // One explicit model process owns these requests. The fixture's non-reused

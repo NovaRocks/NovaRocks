@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ptr;
 
-use novarocks_types::{AdvertiseEndpoint, ReferenceHost, RpcEndpoint};
+use novarocks_cluster_types::{AdvertiseEndpoint, ReferenceHost, RpcEndpoint};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Cidr {

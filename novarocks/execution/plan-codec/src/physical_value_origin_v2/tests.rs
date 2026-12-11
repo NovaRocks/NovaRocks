@@ -23,7 +23,7 @@ use novarocks_connector_contract::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
 };
-use novarocks_type_contract::PureCompileControl;
+use novarocks_scalar_types::PureCompileControl;
 use std::sync::Mutex;
 const NAMESPACE_SOURCE: usize = 1024 * 1024;
 const SOURCE: usize = 2 * 1024 * 1024;

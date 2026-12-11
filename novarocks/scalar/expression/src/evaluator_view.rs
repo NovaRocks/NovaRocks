@@ -21,7 +21,7 @@ pub use crate::{
     ComparisonSite, CompiledExprId, CompiledRoot, InputBinding, StaticExprKind, StaticExprNode,
 };
 use novarocks_functions::{PreparedPureKernel, PureCallSpecialization};
-use novarocks_type_contract::ExpressionUseId;
+use novarocks_scalar_types::ExpressionUseId;
 pub(crate) fn call(unit: &CompiledExprSet, id: ExpressionUseId) -> Option<&PureCallSpecialization> {
     unit.calls().get(&id)
 }
@@ -130,8 +130,8 @@ impl CompiledExprSet {
 impl UnitRecipes {
     pub fn requires_guarded_comparison_allocator(
         &self,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
-    ) -> Result<bool, novarocks_type_contract::CompileControlError> {
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+    ) -> Result<bool, novarocks_scalar_types::CompileControlError> {
         for recipe in self.comparisons.values() {
             work.step()?;
             if let crate::primitives::PreparedNodeComparison::Composite(recipe) = recipe

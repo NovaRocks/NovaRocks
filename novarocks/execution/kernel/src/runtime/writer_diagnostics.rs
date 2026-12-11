@@ -21,7 +21,7 @@
 
 use std::sync::Arc;
 
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 
 use super::{exchange::TestEventObserver, runtime_state::RuntimeState};
 

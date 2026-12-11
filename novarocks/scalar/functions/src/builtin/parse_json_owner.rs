@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -213,7 +213,7 @@ impl PureFunctionMetadataOwner for ParseJsonOwner {
             super::json_sql::is_json(result)
         } else {
             use arrow_schema::DataType::{Binary, BinaryView, Utf8, Utf8View};
-            result.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+            result.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
                 && match self.operation {
                     JsonFunction::Format => matches!(result.data_type(), Utf8 | Utf8View),
                     _ => matches!(result.data_type(), Binary | BinaryView),
@@ -425,7 +425,7 @@ impl ParseJsonOwner {
             || input.kind != FunctionKind::Scalar
             || contract.function_id() != input.function_id
             || !std::ptr::eq(contract.selected(), input.selected)
-            || novarocks_type_contract::CallEffectContext::from(contract.context()) != input.context
+            || novarocks_scalar_types::CallEffectContext::from(contract.context()) != input.context
             || contract.decimal_overflow_policy() != input.decimal_overflow_policy
             || contract.effects() != &self.call_effects(input.proof_scope)
             || !input.environment.is_empty()

@@ -18,7 +18,7 @@
 use super::*;
 use crate::physical_binding_v2::owner_admission::{Admit, Policy};
 use crate::{binding_index_v2::BindingIndex, physical_binding_v2::PreparedFunctionBindingHeaders};
-use novarocks_type_contract::{AggregateStateFormatId, CompileControlError, FunctionIdentityError};
+use novarocks_scalar_types::{AggregateStateFormatId, CompileControlError, FunctionIdentityError};
 
 /// Borrowed receiving facts, not a decoded aggregate or an effect declaration.
 /// The same function/type owner and original control remain mandatory. The

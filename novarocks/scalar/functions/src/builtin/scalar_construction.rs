@@ -17,8 +17,8 @@
 //! None is a pure author, not a scope or successful admission implementation.
 use crate::FunctionValueType;
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::owned_resources::{layout, vec};
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::{layout, vec};
+use novarocks_scalar_types::{
     CharacterType, ValueConstructionFailure, ValueConstructionRequest, ValueKind, ValueLayout,
     ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
 };
@@ -129,17 +129,17 @@ impl<'a, E> ScalarConstruction<'a, E> {
         self.exact(|| layout::arc_layout(Layout::new::<Field>()))?;
         Ok(Arc::new(Field::new(name, ty, nullable)))
     }
-    pub(super) fn publish_facts<T: novarocks_type_contract::TypedFact>(
+    pub(super) fn publish_facts<T: novarocks_scalar_types::TypedFact>(
         &mut self,
         facts: Vec<T>,
-    ) -> Result<novarocks_type_contract::TypedFactSlice<T>, Failure<E>> {
+    ) -> Result<novarocks_scalar_types::TypedFactSlice<T>, Failure<E>> {
         if facts.capacity() != facts.len() {
             self.array::<T>(facts.len())?;
         }
         if !facts.is_empty() {
-            self.exact(novarocks_type_contract::TypedFactSlice::<T>::storage_allocation_layout)?;
+            self.exact(novarocks_scalar_types::TypedFactSlice::<T>::storage_allocation_layout)?;
         }
-        Ok(novarocks_type_contract::TypedFactSlice::from_boxed_in(
+        Ok(novarocks_scalar_types::TypedFactSlice::from_boxed_in(
             facts.into_boxed_slice(),
             self.storage(),
         ))
@@ -147,7 +147,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
     pub(super) fn publish_arguments(
         &mut self,
         arguments: Vec<crate::FunctionArgumentType>,
-    ) -> Result<novarocks_type_contract::FunctionArgumentTypes, Failure<E>> {
+    ) -> Result<novarocks_scalar_types::FunctionArgumentTypes, Failure<E>> {
         self.publish_facts(arguments)
     }
     /// Exact existing `format!("col{}", ordinal+1)` role-label operation only.
@@ -179,7 +179,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         Ok(format!("col{}", index + 1))
     }
     pub(super) fn cloned_data_type(&mut self, ty: &DataType) -> Result<DataType, Failure<E>> {
-        novarocks_type_contract::clone_data_type_with_construction(ty, self.observer())
+        novarocks_scalar_types::clone_data_type_with_construction(ty, self.observer())
     }
     pub(super) fn value(
         &mut self,
@@ -233,7 +233,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         left: &DataType,
         right: &DataType,
     ) -> Result<DataType, Failure<E>> {
-        novarocks_type_contract::wider_type_with_construction(left, right, self.observer())
+        novarocks_scalar_types::wider_type_with_construction(left, right, self.observer())
     }
     pub(super) fn trino_common(
         &mut self,
@@ -241,7 +241,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         right: &FunctionValueType,
     ) -> Result<Option<FunctionValueType>, Failure<E>> {
         let storage = self.storage();
-        novarocks_type_contract::trino_common_type_with_construction(
+        novarocks_scalar_types::trino_common_type_with_construction(
             left,
             right,
             storage,
@@ -255,7 +255,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         right: &FunctionValueType,
     ) -> Result<FunctionValueType, Failure<E>> {
         let storage = self.storage();
-        novarocks_type_contract::value_type_for_common_layout_with_construction(
+        novarocks_scalar_types::value_type_for_common_layout_with_construction(
             carrier,
             left,
             right,
@@ -277,7 +277,7 @@ pub(super) fn pure_string(error: Failure<std::convert::Infallible>) -> String {
     match error {
         Failure::Rule(error) => error,
         Failure::ValueType(error) => {
-            novarocks_type_contract::ValueTypeError::from(error).to_string()
+            novarocks_scalar_types::ValueTypeError::from(error).to_string()
         }
         Failure::Observer(never) => match never {},
         Failure::Layout(_) | Failure::Vec(_) | Failure::HashMap(_) | Failure::BTree(_) => {
@@ -288,7 +288,7 @@ pub(super) fn pure_string(error: Failure<std::convert::Infallible>) -> String {
 
 pub(super) fn pure_value(
     error: Failure<std::convert::Infallible>,
-) -> novarocks_type_contract::ValueTypeError {
+) -> novarocks_scalar_types::ValueTypeError {
     match error {
         Failure::ValueType(error) => error.into(),
         Failure::Observer(never) => match never {},
@@ -326,8 +326,8 @@ impl OwnerFailure<std::convert::Infallible> {
     }
 }
 
-impl<E> From<novarocks_type_contract::ValueTypeError> for OwnerFailure<E> {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl<E> From<novarocks_scalar_types::ValueTypeError> for OwnerFailure<E> {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Binding(error.into())
     }
 }
@@ -344,8 +344,8 @@ impl<H> From<crate::FunctionResolutionError> for ResolutionFailure<H> {
         Self::Resolution(error)
     }
 }
-impl<H> From<novarocks_type_contract::CompileControlError> for ResolutionFailure<H> {
-    fn from(error: novarocks_type_contract::CompileControlError) -> Self {
+impl<H> From<novarocks_scalar_types::CompileControlError> for ResolutionFailure<H> {
+    fn from(error: novarocks_scalar_types::CompileControlError) -> Self {
         Self::Resolution(crate::FunctionResolutionError::Control(error))
     }
 }
@@ -359,16 +359,16 @@ impl ResolutionFailure<std::convert::Infallible> {
     }
 }
 pub(super) fn borrow_creator<'borrow, H>(
-    port: &'borrow mut Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
-) -> Option<&'borrow mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>> {
+    port: &'borrow mut Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
+) -> Option<&'borrow mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>> {
     match port {
         Some(scope) => Some(&mut **scope),
         None => None,
     }
 }
-trait ScopedFailure<H>: From<novarocks_type_contract::CompileControlError> {
+trait ScopedFailure<H>: From<novarocks_scalar_types::CompileControlError> {
     fn creator(error: H) -> Self;
-    fn source(error: novarocks_type_contract::ExecutionValueTypeError) -> Self;
+    fn source(error: novarocks_scalar_types::ExecutionValueTypeError) -> Self;
     fn rule(error: String) -> Self;
     fn resource(error: ConstructionResource) -> Self;
 }
@@ -376,8 +376,8 @@ impl<H> ScopedFailure<H> for ResolutionFailure<H> {
     fn creator(error: H) -> Self {
         Self::Creator(error)
     }
-    fn source(error: novarocks_type_contract::ExecutionValueTypeError) -> Self {
-        use novarocks_type_contract::ValueTypeError;
+    fn source(error: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
+        use novarocks_scalar_types::ValueTypeError;
 
         let error = ValueTypeError::from(error);
         Self::Resolution(match error {
@@ -398,8 +398,8 @@ impl<H> ScopedFailure<H> for crate::FunctionBindingCreationFailure<H> {
     fn creator(error: H) -> Self {
         Self::Creator(error)
     }
-    fn source(error: novarocks_type_contract::ExecutionValueTypeError) -> Self {
-        Self::Binding(novarocks_type_contract::ValueTypeError::from(error).into())
+    fn source(error: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
+        Self::Binding(novarocks_scalar_types::ValueTypeError::from(error).into())
     }
     fn rule(error: String) -> Self {
         Self::Binding(crate::FunctionBindingError::InvalidBinding(error.into()))
@@ -409,8 +409,8 @@ impl<H> ScopedFailure<H> for crate::FunctionBindingCreationFailure<H> {
     }
 }
 fn with_scope_creation<T, H, F: ScopedFailure<H>>(
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     body: impl FnOnce(&mut ScalarConstruction<'_, F>) -> Result<T, Failure<F>>,
 ) -> Result<T, F> {
     let result = match creation {
@@ -454,8 +454,8 @@ fn with_scope_creation<T, H, F: ScopedFailure<H>>(
     })
 }
 pub(super) fn with_resolution_creation<T, H>(
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     body: impl FnOnce(
         &mut ScalarConstruction<'_, ResolutionFailure<H>>,
     ) -> Result<T, Failure<ResolutionFailure<H>>>,
@@ -463,8 +463,8 @@ pub(super) fn with_resolution_creation<T, H>(
     with_scope_creation(creation, work, body)
 }
 pub(super) fn with_binding_creation<T, H>(
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     body: impl FnOnce(
         &mut ScalarConstruction<'_, crate::FunctionBindingCreationFailure<H>>,
     ) -> Result<T, Failure<crate::FunctionBindingCreationFailure<H>>>,

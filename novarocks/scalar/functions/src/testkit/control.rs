@@ -20,7 +20,7 @@
 use std::{fmt, sync::Mutex, time::Duration};
 
 use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, MAX_UNOBSERVED_COMPILE_WORK, PureCompileControl,
 };
 

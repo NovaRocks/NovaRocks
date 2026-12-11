@@ -31,7 +31,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
 };
 use novarocks_functions::FunctionValueType;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,

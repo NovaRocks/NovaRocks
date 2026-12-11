@@ -21,12 +21,12 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 
 use novarocks_coordination_types::AttemptActivationIdentity;
-use novarocks_execution_contract::{SafeDetail, TaskIdentity, failure::FailureProjection};
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::{SafeDetail, TaskIdentity, failure::FailureProjection};
 use novarocks_query::api::{ComputationReadySource, PlanSeal, QueryExecutionError};
 use novarocks_query::execution_error::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
-use novarocks_types::QueryExecutionId;
 use tokio::sync::Notify;
 
 use crate::query_execution::lifecycle_plan::AttemptCredentialStorage;
@@ -488,8 +488,8 @@ fn handoff_error(message: &'static str) -> QueryExecutionError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_execution_types::{AttemptId, QueryId, StageId, TaskId};
     use novarocks_physical_plan::PlanVersionId;
-    use novarocks_types::{AttemptId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::pin::Pin;
     use std::task::Poll;
 
@@ -508,7 +508,7 @@ mod tests {
                 execution,
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             plan: PlanSeal::Version(PlanVersionId::try_new([3; 16]).unwrap()),
         }

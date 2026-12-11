@@ -140,7 +140,7 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
         );
     }
     use super::signature::CharacterWidth;
-    use novarocks_type_contract::CharacterKind;
+    use novarocks_scalar_types::CharacterKind;
     let varchar_width = |width| TypeSpec::Character(CharacterKind::Varchar, width);
     let varchar = varchar_width(CharacterWidth::Argument("x"));
     let varchar_y = varchar_width(CharacterWidth::Argument("y"));
@@ -482,7 +482,7 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
 
 fn register_numeric_fns(m: &mut HashMap<String, Vec<Signature>>) {
     use super::signature::CharacterWidth;
-    use novarocks_type_contract::CharacterKind;
+    use novarocks_scalar_types::CharacterKind;
 
     let varchar = |width| TypeSpec::Character(CharacterKind::Varchar, width);
     add(

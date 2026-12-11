@@ -206,7 +206,7 @@ fn remap_scalar(
     arena: &mut ScalarArena,
     expr: ScalarId,
     bindings: &HashMap<ColumnId, Option<ScalarId>>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, SqlCompileError> {
     let node = arena.node(expr).clone();
     let value_type = arena.value_type(expr).clone();
@@ -393,7 +393,7 @@ fn remap_scalar_vec(
     arena: &mut ScalarArena,
     exprs: Vec<ScalarId>,
     bindings: &HashMap<ColumnId, Option<ScalarId>>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<Vec<ScalarId>>, SqlCompileError> {
     let mut out = Vec::with_capacity(exprs.len());
     for expr in exprs {
@@ -409,7 +409,7 @@ fn remap_optional_scalar(
     arena: &mut ScalarArena,
     expr: Option<ScalarId>,
     bindings: &HashMap<ColumnId, Option<ScalarId>>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<Option<ScalarId>>, SqlCompileError> {
     Ok(match expr {
         Some(expr) => Some(Some(candidate_or_none!(remap_scalar(
@@ -423,7 +423,7 @@ fn remap_sort_keys(
     arena: &mut ScalarArena,
     keys: Vec<SortKey>,
     bindings: &HashMap<ColumnId, Option<ScalarId>>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<Vec<SortKey>>, SqlCompileError> {
     let mut out = Vec::with_capacity(keys.len());
     for key in keys {
@@ -455,7 +455,7 @@ mod tests {
     use crate::optimizer::scalar::ScalarArena;
     use crate::planner::table::TableDef;
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     // Helper: intern a TypedExpr that uses ColumnId::UNSET (used for
     // passthrough project tests where column ids are not resolved).
@@ -469,7 +469,7 @@ mod tests {
 
     fn col_ref(name: &str, id: ColumnId) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             kind: ExprKind::ColumnRef {
                 column_id: id,
@@ -481,7 +481,7 @@ mod tests {
 
     fn qualified_col_ref(qualifier: &str, name: &str, id: ColumnId) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             kind: ExprKind::ColumnRef {
                 column_id: id,
@@ -493,7 +493,7 @@ mod tests {
 
     fn int_lit(v: i64) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             kind: ExprKind::Literal(LiteralValue::Int(v)),
         }
@@ -501,7 +501,7 @@ mod tests {
 
     fn is_not_null(expr: TypedExpr) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             kind: ExprKind::IsNull {
                 expr: novarocks_sql_parser::ast::AstBox::new(expr),
@@ -515,13 +515,13 @@ mod tests {
             BinOp::Eq,
             a,
             b,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
     fn and(a: TypedExpr, b: TypedExpr) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             kind: ExprKind::BooleanConnective {
                 left: novarocks_sql_parser::ast::AstBox::new(a),
@@ -562,7 +562,7 @@ mod tests {
                 .map(|(n, id)| OutputColumn {
                     column_id: *id,
                     name: (*n).into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -737,7 +737,7 @@ mod tests {
             BinOp::Add,
             col_ref("a", a_id),
             int_lit(1),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let computed_id = crate::planner::optimizer_bridge::scalar::intern_typed(
             &mut arena,
@@ -811,7 +811,7 @@ mod tests {
             BinOp::Add,
             col_ref("a", a_id),
             int_lit(1),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let passthrough_id = crate::planner::optimizer_bridge::scalar::intern_typed(
             &mut arena,
@@ -887,7 +887,7 @@ mod tests {
                 BinOp::Div,
                 int_lit(12),
                 b,
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             ),
             int_lit(4),
         );
@@ -947,7 +947,7 @@ mod tests {
             };
             let input = arena.intern(
                 ScalarNode::Literal(crate::optimizer::scalar::HashableLiteral(literal)),
-                novarocks_type_contract::FunctionValueType::new(input_type.clone(), false),
+                novarocks_scalar_types::FunctionValueType::new(input_type.clone(), false),
             );
             let args = [FunctionArgument::Value {
                 value_type: FunctionValueType::new(input_type, false),
@@ -991,7 +991,7 @@ mod tests {
                             crate::optimizer::BindingAuthority(()),
                         ),
                         bound,
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                     ),
                     volatility,
                 },
@@ -1027,7 +1027,7 @@ mod tests {
     }
     #[test]
     fn filter_can_eliminate_rows_before_strict_or_catching_cast_without_omitting_projection() {
-        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
 
         for (cast_mode, raises) in [(TrinoCastMode::Explicit, true), (TrinoCastMode::Try, false)] {
             let mut arena = ScalarArena::new();

@@ -192,7 +192,7 @@ impl ConditionalTextExtent {
     pub(crate) fn append(&mut self, bytes: usize) -> Result<(), KernelFailure> {
         self.total = self.total.checked_add(bytes as u128).ok_or_else(|| {
             KernelFailure::from_domain(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?;
         self.largest = self.largest.max(bytes as u128);
@@ -435,7 +435,7 @@ pub(crate) fn normalize_indexed_value_in(
     };
     use crate::arrow_result_custody::{SourceBackingOwner, retain_source_backing};
     use crate::opaque_memory::OpaqueRetainedCharge;
-    use novarocks_type_contract::{ArrowTypeProfile, CarrierNullabilityPolicy};
+    use novarocks_scalar_types::{ArrowTypeProfile, CarrierNullabilityPolicy};
     use std::cell::RefCell;
 
     struct ProjectionError(KernelFailure);
@@ -450,7 +450,7 @@ pub(crate) fn normalize_indexed_value_in(
         }
     }
 
-    if !novarocks_type_contract::arrow_data_types_exact_with_profile_and_nullability_observed::<
+    if !novarocks_scalar_types::arrow_data_types_exact_with_profile_and_nullability_observed::<
         KernelFailure,
     >(
         target,

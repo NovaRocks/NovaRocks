@@ -45,7 +45,7 @@ use novarocks_local_program::{
     FilterReduction, LocalProgram, ProgramNodeId, ProgramNodeKind, StaticFilterContract,
 };
 use novarocks_physical_plan::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, DecimalOverflowPolicy, EvaluationDemand, ExpressionEffects, RelationCallId,
     RelationEffectContext, SemanticParameters, ValueLogicalType,
 };
@@ -510,7 +510,7 @@ fn add_join(
     let left_type = key_type(builder, probe.1[0]);
     let right_type = key_type(builder, build.1);
     let key = JoinKey {
-        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
         left: builder
             .fixture_value_root(JOIN, left_type, ExprKind::input(probe.1[0]))
             .unwrap(),
@@ -694,7 +694,7 @@ fn join_filter(
                     null_ordering: NullOrdering::Last,
                 },
                 inclusive: true,
-                comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
+                comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
             },
             RuntimeFilterReduction::UnionOrderedHull,
             [
@@ -1484,7 +1484,7 @@ fn ordered_filter(
                 null_ordering,
             },
             inclusive: true,
-            comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
+            comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
         lifecycle: RuntimeFilterLifecycle::MonotonicUpdates,
         reduction: RuntimeFilterReduction::TightenOrderedBound,
@@ -2176,7 +2176,7 @@ fn a_runtime_filter_key_root_never_reuses_a_relational_call_use() {
         .expect("the probe fragment freezes its actual COUNT relation");
     assert_eq!(
         relational.identity.role,
-        novarocks_type_contract::RelationEffectRole::Call
+        novarocks_scalar_types::RelationEffectRole::Call
     );
     let validated =
         validate_fragment_providers(Arc::clone(&package), &providers(), &FixtureControl).unwrap();
@@ -2317,7 +2317,7 @@ fn raw_site_refusal(
         })
         .unwrap();
     let mut planned = super::runtime_filter::PlannedRuntimeFilters::default();
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &FixtureControl,
         CompilePhase::LowerProgram,
     )

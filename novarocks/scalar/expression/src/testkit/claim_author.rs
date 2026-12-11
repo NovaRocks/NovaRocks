@@ -17,7 +17,7 @@
 
 //! Checked call declarations built from actual Functions preparation.
 use super::register_constant;
-use novarocks_constant_contract::{ConstantPools, ConstantValidation};
+use novarocks_constant_types::{ConstantPools, ConstantValidation};
 use novarocks_expression_types::{
     BoundExprSet, BoundExprSetBuilder, BoundFunction, ExprId, ExprKind, LegacyBindingMetadata,
     PhysicalCallRequest, SealedUnit,
@@ -27,7 +27,7 @@ use novarocks_functions::{
     FunctionArgument, FunctionBindingRequest, FunctionBindingSelection, FunctionKind,
     FunctionResultType, PureEngineFunctionCatalog, ResolvedFunctionBinding,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, ControlShape, DecimalOverflowPolicy, FunctionValueType,
     OperatorFunction, PureCompileControl, SemanticParameters,
 };
@@ -231,7 +231,7 @@ pub fn add_call(
 pub fn add_catalogue_predicate(
     draft: &mut BoundExprSetBuilder,
     pools: &mut ConstantPools,
-    operator: novarocks_type_contract::OperatorFunction,
+    operator: novarocks_scalar_types::OperatorFunction,
     sources: Vec<ExprId>,
 ) -> Result<ExprId, novarocks_functions::FunctionBindingError> {
     let (binding, arguments) = resolve_catalogue_operator(draft, pools, operator, &sources)?;
@@ -282,7 +282,7 @@ fn resolve_catalogue_operator(
     let control = &crate::testkit::HarnessControl;
     let mut work = CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::FunctionSpecialization,
+        novarocks_scalar_types::CompilePhase::FunctionSpecialization,
     )?;
     let mut arguments = Vec::new();
     let mut children = Vec::new();
@@ -308,7 +308,7 @@ fn resolve_catalogue_operator(
             form: crate::typing::ChildForm::Other,
         });
     }
-    if operator == novarocks_type_contract::OperatorFunction::InList {
+    if operator == novarocks_scalar_types::OperatorFunction::InList {
         arguments = crate::typing::in_list_arguments(&children, &mut work)
             .expect("fixture has one nonempty ordered candidate group")
             .into();
@@ -449,7 +449,7 @@ pub fn seal_catalogue_fixture(
 ) -> BoundExprSet {
     let catalogue = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
     let mut work =
-        CompileCheckpoints::try_new(control, novarocks_type_contract::CompilePhase::Validate)
+        CompileCheckpoints::try_new(control, novarocks_scalar_types::CompilePhase::Validate)
             .unwrap();
     declare_call_controls(&mut draft, &catalogue, constants, parameters, &mut work);
     let sealed = draft.seal(ports, &mut work).unwrap();

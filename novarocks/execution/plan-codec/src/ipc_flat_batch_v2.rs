@@ -30,8 +30,8 @@ use crate::{
 };
 use arrow::datatypes::{DataType, Field};
 use novarocks_arrow_ipc_frame::{VerifierOptions, nonnegative_length};
-use novarocks_type_contract::CompileControlError;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::CompileControlError;
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 pub(crate) use neutral::Layout;
 pub use neutral::{FlatBatchGeometry, FlatBatchProjectionLimits};
@@ -57,10 +57,10 @@ impl<E: From<CompileControlError>> From<CompileControlError> for CallerGeometryF
         Self(E::from(cause))
     }
 }
-impl<E: From<TypeCodecError>> From<novarocks_type_contract::ValueTypeError>
+impl<E: From<TypeCodecError>> From<novarocks_scalar_types::ValueTypeError>
     for CallerGeometryFailure<E>
 {
-    fn from(cause: novarocks_type_contract::ValueTypeError) -> Self {
+    fn from(cause: novarocks_scalar_types::ValueTypeError) -> Self {
         Self(E::from(TypeCodecError::from(cause)))
     }
 }
@@ -113,7 +113,7 @@ impl<E: ReaderGeometryFailure> GeometryWork for GeometryAdapter<'_, '_, '_, '_, 
     fn validate_root(&mut self, expected: &Field) -> Result<(), Self::Error> {
         validate_field(expected, self.work)
             .map_err(|cause| CallerGeometryFailure(E::from(cause)))?;
-        novarocks_type_contract::validate_arrow_layout_structure_observed(
+        novarocks_scalar_types::validate_arrow_layout_structure_observed(
             expected.data_type(),
             |visit| {
                 if let Some(admission) = self.admission.as_deref_mut() {

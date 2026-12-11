@@ -31,7 +31,7 @@ use arrow::datatypes::Field;
 use novarocks_arrow_ipc_frame::{
     ContinuationPrefix, VerifierOptions, checked_range, continuation_prefix, nonnegative_length,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 pub(crate) mod progress;
 pub(crate) mod resource_work;
@@ -137,7 +137,7 @@ pub(crate) fn framing_limit<E: ReaderGeometryFailure>(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), E> {
     if admission.is_some() && !condition {
-        return Err(novarocks_type_contract::CompileControlError::ResourceExhausted.into());
+        return Err(novarocks_scalar_types::CompileControlError::ResourceExhausted.into());
     }
     framing_require(condition, message, admission, work)
 }
@@ -182,7 +182,7 @@ pub(crate) fn metadata_core<'a, E: ReaderGeometryFailure>(
     {
         let upper = apparent
             .checked_add(*len)
-            .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+            .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
         a.batch_work_add(upper)?;
     }
     framing_step(&mut admission, work)?;
@@ -347,7 +347,7 @@ pub(crate) fn input_derived_batch_verifier(
         max_apparent_size: metadata_bytes
             .checked_mul(2 + 3)
             .ok_or(TypeCodecError::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             ))?,
         ignore_missing_null_terminator: false,
     })
@@ -410,7 +410,7 @@ pub(crate) fn record_frame<'a, E: ReaderGeometryFailure>(
                 derived
                     .max_apparent_size
                     .checked_add(metadata.len())
-                    .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?,
+                    .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?,
             )?;
         }
         &derived
@@ -483,7 +483,7 @@ fn preflight_profile_core<'a, 'f, E: ReaderGeometryFailure>(
 ) -> Result<FlatConstantStream<'a, 'f>, E> {
     if admission.is_some() {
         if limits.is_some_and(|limits| input.len() > limits.max_input_bytes) {
-            return Err(novarocks_type_contract::CompileControlError::ResourceExhausted.into());
+            return Err(novarocks_scalar_types::CompileControlError::ResourceExhausted.into());
         }
     } else {
         require(

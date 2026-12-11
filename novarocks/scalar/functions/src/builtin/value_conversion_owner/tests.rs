@@ -23,7 +23,7 @@ use crate::{
 };
 use arrow_array::{ArrayRef, NullArray};
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
     ExpressionEffectContext, ExpressionUseId, NR_LOGICAL_TYPE_KEY, SemanticParameterId,
     SemanticParameterKey, SemanticParameterRef, SemanticParameters, ValueLogicalType,
@@ -502,7 +502,7 @@ fn frozen_facts_and_prepare_cannot_replace_overload_owner_pointer_scope_context_
         let mut wrong = exact;
         match field {
             0 => {
-                wrong.context = novarocks_type_contract::ExpressionEffectContext {
+                wrong.context = novarocks_scalar_types::ExpressionEffectContext {
                     use_id: ExpressionUseId::new(99),
                     ..wrong.context.expression().unwrap()
                 }
@@ -688,7 +688,7 @@ fn null_lift_prepares_complete_target_but_only_an_empty_strict_active_mask_is_va
                 &EvaluationControl,
             )
             .unwrap();
-        assert!(novarocks_type_contract::arrow_data_types_exact(
+        assert!(novarocks_scalar_types::arrow_data_types_exact(
             output.values().data_type(),
             target.data_type()
         ));
@@ -870,7 +870,7 @@ fn compile_causes() -> [CompileControlError; 4] {
         CompileControlError::DeadlineExceeded,
         CompileControlError::ResourceExhausted,
         CompileControlError::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
         ),
     ]
 }
@@ -1172,7 +1172,7 @@ fn conversion_recipe_refuses_a_real_foreign_canonical_kernel_without_a_later_cal
 #[test]
 fn temporal_cast_reads_and_renders_views_under_the_original_overload_and_try_policy() {
     use arrow_array::{StringViewArray, TimestampMicrosecondArray};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TemporalPrecision, TemporalType, ValueKind, ValueLayout, ValueTypeRef,
         ValueTypeStorageLifetime,
     };

@@ -27,7 +27,7 @@ use novarocks_physical_plan::{
     ConstantPools, FragmentId, NodeId, NullOrdering, SortDirection, SortExpr, SortMode,
     SystemRelationData, ValueOrigin,
 };
-use novarocks_type_contract::{EvaluationDemand, FunctionValueType, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{EvaluationDemand, FunctionValueType, ValueTypeStorageLifetime};
 use std::{error::Error, sync::Arc};
 
 fn cause_chain(error: &(dyn Error + 'static)) -> String {
@@ -527,7 +527,7 @@ fn sort_carrier_merge_preserves_original_creation_and_cancel_failures() {
     let wide = DataType::List(Arc::new(Field::new("item", DataType::Utf8, true)));
     for original in [
         ConstructionFailure::MissingOwner,
-        ConstructionFailure::Control(novarocks_type_contract::CompileControlError::Cancelled),
+        ConstructionFailure::Control(novarocks_scalar_types::CompileControlError::Cancelled),
     ] {
         let mut rejected = false;
         let error = merge_execution_carriers_observed::<ConstructionFailure, _>(

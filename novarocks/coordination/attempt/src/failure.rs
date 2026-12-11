@@ -18,8 +18,8 @@
 //! Passive failure facts. Original application errors stay in host custody.
 
 use novarocks_coordination_types::AttemptFailureClass;
-use novarocks_execution_contract::failure::FailureFact;
-use novarocks_execution_contract::{
+use novarocks_execution_types::failure::FailureFact;
+use novarocks_execution_types::{
     OperationKind, ParticipationRef, SafeDetail, TaskIdentity, TaskOperationId,
 };
 use std::num::NonZeroU64;
@@ -45,7 +45,7 @@ pub enum AttemptFailureSite {
     Participation(ParticipationRef),
     Task {
         identity: TaskIdentity,
-        phase: novarocks_execution_contract::TaskFailurePhase,
+        phase: novarocks_execution_types::TaskFailurePhase,
     },
     TaskControl {
         identity: TaskIdentity,
@@ -54,7 +54,7 @@ pub enum AttemptFailureSite {
         root: TaskIdentity,
     },
     Backend {
-        process: novarocks_types::WorkerProcessId,
+        process: novarocks_cluster_types::WorkerProcessId,
     },
     Operation {
         participation: ParticipationRef,
@@ -112,8 +112,8 @@ pub enum AttemptFailure {
     /// Positive replacement at the original frozen endpoint. The bridge uses
     /// the existing BackendLost author; this is not heartbeat/admission loss.
     BackendReplaced {
-        original: novarocks_types::WorkerProcessId,
-        replacement: novarocks_types::WorkerProcessId,
+        original: novarocks_cluster_types::WorkerProcessId,
+        replacement: novarocks_cluster_types::WorkerProcessId,
     },
     /// Independent accepted replacement evidence beside the SAME definitive
     /// refusal. The bridge still invokes QA's existing witness validation and
@@ -123,7 +123,7 @@ pub enum AttemptFailure {
         participation: ParticipationRef,
         operation_id: TaskOperationId,
         kind: OperationKind,
-        replacement: novarocks_types::WorkerProcessId,
+        replacement: novarocks_cluster_types::WorkerProcessId,
     },
 }
 

@@ -25,7 +25,7 @@ use crate::{
 };
 use arrow_array::{ArrayRef, Int32Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, DecimalOverflowPolicy, ExpressionUseId,
     FunctionEffectDeclaration, FunctionFailureBehavior, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionValueType, FunctionVolatility,
@@ -83,7 +83,7 @@ impl Owner {
             id: FunctionId::try_new("fixture/aggregate-window/sum-v1").unwrap(),
             selected: Arc::new(FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new("fixture/aggregate-window/int64-v1").unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     arguments
                         .iter()
                         .map(FunctionArgument::argument_type)
@@ -114,8 +114,8 @@ impl Owner {
     }
     fn input(&self) -> CallEffectInput<'_> {
         CallEffectInput {
-            context: (novarocks_type_contract::RelationEffectContext::call(
-                novarocks_type_contract::RelationCallId::new(0),
+            context: (novarocks_scalar_types::RelationEffectContext::call(
+                novarocks_scalar_types::RelationCallId::new(0),
             ))
             .into(),
             argument_uses: crate::CallArgumentUses::SelectedChannels(&self.uses),
@@ -211,7 +211,7 @@ impl FunctionBindingResolver for Owner {
     fn resolve(
         &self,
         _: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         panic!("aggregate OVER must not reselect or resolve by name")
     }
@@ -219,7 +219,7 @@ impl FunctionBindingResolver for Owner {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         if !std::ptr::eq(selected, self.selected.as_ref())
             || !crate::binding::arguments_equal_for_test(

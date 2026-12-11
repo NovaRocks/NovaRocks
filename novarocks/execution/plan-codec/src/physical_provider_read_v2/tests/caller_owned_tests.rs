@@ -524,7 +524,7 @@ fn original_arc_numeric_author_keeps_plain_diagnostics_and_parent_first_cause() 
     use crate::physical_connector_payload_v2::{
         arc_u8_slice_bytes_for_mode, layout_resource_error_for_mode,
     };
-    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
     // These are genuine pure Layout/Arc request-author inputs, not forged
     // slices or a claim that an enormous Connector source was allocated.
     for (n, message) in [

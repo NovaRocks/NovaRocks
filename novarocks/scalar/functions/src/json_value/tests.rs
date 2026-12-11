@@ -74,7 +74,7 @@ impl JsonWork for TestWork {
 
 #[test]
 fn encodes_sql_number_with_exact_finite_coefficients_and_special_values() {
-    use novarocks_type_contract::Number as SqlNumber;
+    use novarocks_scalar_types::Number as SqlNumber;
 
     let large = "9".repeat(200);
     for (input, expected) in [
@@ -448,7 +448,7 @@ fn work_and_allocation_failures_follow_actual_scratch_and_retained_output() {
 
 #[test]
 fn typed_scalars_preserve_bits_temporal_coordinates_and_standard_text() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         PICOS_PER_MINUTE, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
         TimeZoneKey,
     };

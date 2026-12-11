@@ -37,10 +37,10 @@ use arrow::{
     array::{Array, Int64Array},
     datatypes::{DataType, Field},
 };
-use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
+use novarocks_constant_types::{ConstantPolicy, ConstantPool};
 use novarocks_expression_types::{ExprId, RootOrdinal};
 use novarocks_proto::physical_control_v2::Empty;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, PureCompileControl, SemanticParameters,
 };
 use std::sync::{Arc, Mutex};
@@ -201,7 +201,7 @@ fn unit_from_sources(
     control: &dyn PureCompileControl,
 ) -> novarocks_expression_types::BoundExprSet {
     use novarocks_expression_types::{BoundExprSetBuilder, ExprPort, RootScope, UnitLimits};
-    use novarocks_type_contract::{CompileCheckpoints, EvaluationDemand};
+    use novarocks_scalar_types::{CompileCheckpoints, EvaluationDemand};
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
     });
@@ -1095,7 +1095,7 @@ fn content_apply_payload_preserves_roles_and_checks_value_references() {
 
 #[test]
 fn persistent_grouping_hash_preserves_order_and_the_empty_tuple() {
-    use novarocks_type_contract::PartitionHashAlgorithm;
+    use novarocks_scalar_types::PartitionHashAlgorithm;
 
     let fixture = Fixture::new();
     let control = Control::default();

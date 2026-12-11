@@ -78,7 +78,7 @@ impl Factors {
         &self,
         value: f64,
         precision: u8,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
     ) -> ExprValue {
         let relaxed = self.value(value);
         let declared = crate::decimal128_rescale::DeclaredPrecision::try_new(precision)
@@ -87,8 +87,7 @@ impl Factors {
         if let Some(value) = checked {
             return ExprValue::Value(value);
         }
-        if value.is_finite()
-            && policy == novarocks_type_contract::DecimalOverflowPolicy::ReportError
+        if value.is_finite() && policy == novarocks_scalar_types::DecimalOverflowPolicy::ReportError
         {
             ExprValue::Overflow
         } else {

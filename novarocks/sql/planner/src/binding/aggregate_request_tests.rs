@@ -47,7 +47,7 @@ fn source(certified: bool, arguments: usize) -> AggregateArgumentSource<TypedExp
             qualifier: None,
             column: "input".into(),
         },
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
     };
     let binding = crate::functions::test_resolved_aggregate("count", &[DataType::Int64], false);
     if certified {

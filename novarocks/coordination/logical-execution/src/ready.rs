@@ -28,7 +28,7 @@ use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptComputationCut, MonotonicInstant, QueryExecutionError,
     QueryFailureReason,
 };
-use novarocks_execution_contract::{TaskIdentity, root_result::RootResultEnd};
+use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ReadyRefusal {

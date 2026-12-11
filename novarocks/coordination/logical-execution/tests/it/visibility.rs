@@ -190,7 +190,7 @@ fn stop_observation_never_replaces_original_authoritative_failure() {
         ExecutionFailureInput, ExecutionFailureSite, QueryExecutionError, QueryFailureReason,
         SelectedTaskTermination,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail, TaskFailure, TerminationDetail,
         failure::{FailureFact, FailureProjection, FailureReason, domain},
     };
@@ -230,8 +230,8 @@ fn stop_observation_never_replaces_original_authoritative_failure() {
     );
     let producer = TaskIdentity::new(
         activation(1).execution(),
-        novarocks_types::StageId::new(2).unwrap(),
-        novarocks_types::TaskId::new(1).unwrap(),
+        novarocks_execution_types::StageId::new(2).unwrap(),
+        novarocks_execution_types::TaskId::new(1).unwrap(),
         root(1).worker_process_id(),
     );
     let selected = SelectedTaskTermination::new(
@@ -270,7 +270,7 @@ fn stop_observation_never_replaces_original_authoritative_failure() {
 
 fn selected_original_failure() -> novarocks_coordination_types::SelectedTaskTermination {
     use novarocks_coordination_types::{QueryFailureReason, SelectedTaskTermination};
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail, TaskFailure, TerminationDetail, failure::FailureProjection,
     };
     SelectedTaskTermination::new(
@@ -291,8 +291,8 @@ fn finish_with_original_failure(
     let selected = novarocks_coordination_types::SelectedTaskTermination::new(
         TaskIdentity::new(
             activation(1).execution(),
-            novarocks_types::StageId::new(2).unwrap(),
-            novarocks_types::TaskId::new(1).unwrap(),
+            novarocks_execution_types::StageId::new(2).unwrap(),
+            novarocks_execution_types::TaskId::new(1).unwrap(),
             root(1).worker_process_id(),
         ),
         selected_original_failure().detail().clone(),
@@ -667,7 +667,7 @@ fn coalesced_root_versions_may_skip_live_states_but_old_observations_do_not_regr
 #[test]
 fn final_ack_frontier_mismatches_fail_before_end_position_or_visibility() {
     use novarocks_coordination_types::ExecutionFailureSite;
-    use novarocks_execution_contract::failure::{FailureClass, FailureReason, domain};
+    use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
     for (packets, accepted_packets, delivered_through) in
         [(1, 0, None), (1, 1, None), (2, 2, Some(0)), (2, 1, Some(0))]
     {

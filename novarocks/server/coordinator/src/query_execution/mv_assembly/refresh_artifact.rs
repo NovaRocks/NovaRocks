@@ -54,7 +54,7 @@ pub(crate) struct MvFirstRefreshLogicalContext {
         Option<Arc<crate::mv::domain::rewrite::context::MvRewriteRebuildLayout>>,
     pub(crate) recovery_publication:
         Option<Arc<novarocks_mv::persistence::keyed_documents::MvStrictRecoveryPublication>>,
-    pub(crate) base_refs: Vec<novarocks_types::naming::TableIdentity>,
+    pub(crate) base_refs: Vec<novarocks_catalog_types::naming::TableIdentity>,
     pub(crate) pin: Vec<MvRewriteSourceSnapshot>,
     pub(crate) previous: Vec<MvRewriteSourceSnapshot>,
     /// Exact NetZero predecessors whose context scans can use their retained To.

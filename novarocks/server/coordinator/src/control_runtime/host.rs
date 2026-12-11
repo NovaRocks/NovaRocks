@@ -2087,7 +2087,6 @@ mod tests {
             effect::{AttemptEffect, DispatchBatch, EffectBody, EffectClass},
         };
         use novarocks_coordination_types::AttemptActionId;
-        use novarocks_types::WorkerProcessId;
         use std::num::NonZeroU64;
 
         let policy = CoordinatorLanePolicy::attempt(3);
@@ -2115,8 +2114,8 @@ mod tests {
                 reservation: ReservationToken(id),
             })
         };
-        let first = WorkerProcessId::new_v7();
-        let other = WorkerProcessId::new_v7();
+        let first = novarocks_cluster_types::testkit::worker_process_id();
+        let other = novarocks_cluster_types::testkit::worker_process_id();
         let classify = |target, lane, control| policy.classify(&send(target, lane, control));
         let create = classify(first, DispatchLane::Create, false);
         assert!(matches!(create, Some((_, EffectRelease::Completed))));
@@ -2709,13 +2708,11 @@ mod tests {
             ExecutionFailureInput, ExecutionFailureSite, LogicalToAttempt, LogicalToAttemptBody,
             QueryFailureReason,
         };
-        use novarocks_execution_contract::{SafeDetail, TaskIdentity, failure::FailureProjection};
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+        use novarocks_execution_types::{SafeDetail, TaskIdentity, failure::FailureProjection};
         use novarocks_logical_execution::{
             LogicalActionId,
             effect::{LogicalEffect, LogicalEffectBody},
-        };
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
         };
         use std::{mem::ManuallyDrop, num::NonZeroU64};
 
@@ -3125,7 +3122,7 @@ mod tests {
             activation.execution(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let roots = RootControlRequests::new(
             RootControlBinding::for_registered_source(registration.clone(), activation, root)
@@ -3460,13 +3457,12 @@ mod tests {
             task_execution::host::startup::{AttemptStartupSource, StartupInput},
         };
         use novarocks_attempt::input::{MembershipObservation, MembershipView};
+        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_control_runtime::coalescing_input::CoalescingInput;
-        use novarocks_execution_contract::{ParticipationRef, RuntimeEndpoint};
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+        use novarocks_execution_types::{ParticipationRef, RuntimeEndpoint};
         use novarocks_query::api::{
             WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
-        };
-        use novarocks_types::{
-            AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
         };
 
         struct Probe(Arc<Mutex<Vec<MembershipView>>>);
@@ -3544,8 +3540,8 @@ mod tests {
             AttemptStartupSource::new(registration.clone(), standing(actor, InputClass::Lifecycle));
         let participant = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(1, 1), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let membership = MembershipTarget::register(
             registration.clone(),
@@ -4431,8 +4427,8 @@ mod tests {
         }
         fn observe_process_at_endpoint(
             &self,
-            _: novarocks_types::WorkerProcessId,
-            _: &novarocks_execution_contract::RuntimeEndpoint,
+            _: novarocks_cluster_types::WorkerProcessId,
+            _: &novarocks_execution_types::RuntimeEndpoint,
         ) -> Result<
             novarocks_query::api::WorkerProcessObservation,
             novarocks_query::api::WorkerTopologyError,
@@ -4518,7 +4514,7 @@ mod tests {
         let mut resources = attempts
             .transport_capacity()
             .queue_resources(
-                novarocks_types::WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
                 crate::rpc::transport_capacity::TransportCapacityLane::Ordinary,
                 1,
                 256,

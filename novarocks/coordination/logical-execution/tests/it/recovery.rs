@@ -17,11 +17,11 @@
 
 use super::support::*;
 use novarocks_coordination_types::{ExecutionFailure, QueryFailureReason};
-use novarocks_execution_contract::failure::FailureProjection;
+use novarocks_execution_types::failure::FailureProjection;
 fn failure() -> ExecutionFailure {
     ExecutionFailure::from_input(novarocks_coordination_types::ExecutionFailureInput::new(
         QueryFailureReason::BackendLost.failure_fact(),
-        novarocks_execution_contract::SafeDetail::truncating("original failed backend"),
+        novarocks_execution_types::SafeDetail::truncating("original failed backend"),
         novarocks_coordination_types::ExecutionFailureSite::Backend {
             process: root(1).worker_process_id(),
         },
@@ -42,7 +42,7 @@ fn prepared(
     f: &mut Fixture,
 ) -> (
     QualificationIdentity,
-    novarocks_execution_contract::TaskOperationId,
+    novarocks_execution_types::TaskOperationId,
 ) {
     let prepare = f.take(|b| {
         matches!(

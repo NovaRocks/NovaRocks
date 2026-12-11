@@ -163,7 +163,7 @@ impl ValueBuilder<Global> {
         &self,
         work: &mut Work<'_, E>,
     ) -> Result<usize, ValueFailure<E>> {
-        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+        use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
         let add = |left: usize, right: usize| {
             left.checked_add(right)
                 .ok_or(ValueError::Layout(LayoutResourceError::Arithmetic))

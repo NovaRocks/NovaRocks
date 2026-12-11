@@ -29,7 +29,7 @@ use novarocks_connector_contract::{
     ConnectorIdentityError, ConnectorInstanceId, ConnectorProviderId,
 };
 use novarocks_proto::{catalog, connector_common as dto, physical_package_v2 as wire};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{alloc::Layout, fmt, mem::size_of};
@@ -201,11 +201,11 @@ pub(crate) fn arc_u8_slice_bytes(n: usize) -> Result<usize, Error> {
     arc_u8_slice_bytes_for_mode(n, false)
 }
 pub(crate) fn layout_resource_error_for_mode(
-    error: novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+    error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     observed: bool,
     original_message: &'static str,
 ) -> Error {
-    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
     match error {
         LayoutResourceError::SourceModel => invalid(original_message),
         LayoutResourceError::ArcHeader
@@ -231,7 +231,7 @@ pub(crate) fn arc_u8_slice_bytes_for_mode(n: usize, observed: bool) -> Result<us
         observed,
         "connector identity layout overflow",
     )?;
-    novarocks_type_contract::owned_resources::layout::arc_layout(data)
+    novarocks_scalar_types::owned_resources::layout::arc_layout(data)
         .map(|layout| layout.size())
         .map_err(|error| {
             layout_resource_error_for_mode(
@@ -245,7 +245,7 @@ pub(crate) fn bytes_shared_upper() -> Result<usize, Error> {
     bytes_shared_upper_for_mode(false)
 }
 pub(crate) fn bytes_shared_upper_for_mode(observed: bool) -> Result<usize, Error> {
-    novarocks_type_contract::owned_resources::layout::bytes_shared_upper().map_err(|error| {
+    novarocks_scalar_types::owned_resources::layout::bytes_shared_upper().map_err(|error| {
         layout_resource_error_for_mode(error, observed, "connector Bytes shared layout overflow")
     })
 }

@@ -32,7 +32,7 @@ use novarocks_expression_types::{RootOrdinal, ValueId};
 use novarocks_functions::{
     AggregateStateAllocator, ScalarInvocationActivation, ScalarInvocationScope, Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionValueType, SemanticParameters,
     ValueLogicalType,
 };

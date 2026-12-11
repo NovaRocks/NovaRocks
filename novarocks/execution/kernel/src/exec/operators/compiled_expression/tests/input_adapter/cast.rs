@@ -38,7 +38,7 @@ use novarocks_physical_plan::{
     ConstantPools, FragmentBuilder, FragmentId, NodeId, ResultField, ResultPort, ValueDef, ValueId,
     ValueOrigin,
 };
-use novarocks_type_contract::{EvaluationDemand, FunctionValueType, SemanticParameters};
+use novarocks_scalar_types::{EvaluationDemand, FunctionValueType, SemanticParameters};
 use std::{collections::BTreeMap, sync::Arc};
 
 // This is the original Column/Bare branch: an empty Values node, the
@@ -105,7 +105,7 @@ fn identity_cast_program(ty: FunctionValueType) -> Arc<LocalProgram> {
             None,
             ty.clone(),
             ExprKind::Cast {
-                cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                 expr: child,
                 target: ty.data_type().clone(),
             },
@@ -158,7 +158,7 @@ fn identity_cast_keeps_a_required_child_binding_and_permissive_source_carrier() 
     use arrow::array::{ArrayRef, FixedSizeBinaryArray, StructArray};
     use arrow::buffer::NullBuffer;
     use arrow::datatypes::Field;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
 
     let expected =
         DataType::Struct(vec![Field::new("f", DataType::FixedSizeBinary(4), false)].into());
@@ -186,7 +186,7 @@ fn identity_cast_keeps_a_required_child_binding_and_permissive_source_carrier() 
                 assert_eq!(recipe.operation(), CastOperation::Carrier);
                 assert_eq!(
                     recipe.cast_mode(),
-                    Some(novarocks_type_contract::TrinoCastMode::Implicit)
+                    Some(novarocks_scalar_types::TrinoCastMode::Implicit)
                 );
                 count += usize::from(recipe.source_type() == &ty && recipe.result_type() == &ty);
             }

@@ -18,7 +18,7 @@
 //! Private evaluator completion preserves the originating failure.
 use super::super::*;
 use novarocks_failure_types::FailureProjection;
-use novarocks_type_contract::{CompileControlError, owned_resources::layout::LayoutResourceError};
+use novarocks_scalar_types::{CompileControlError, owned_resources::layout::LayoutResourceError};
 use std::sync::atomic::AtomicUsize;
 struct Footer(AtomicUsize);
 impl KernelEvaluationControl for Footer {

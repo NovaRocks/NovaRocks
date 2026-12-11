@@ -22,11 +22,11 @@ use std::sync::Arc;
 
 use arrow::array::{Array, NullArray};
 use arrow::datatypes::{DataType, Field, TimeUnit};
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_functions::{ConstantPool, ConstantValidation};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, FunctionValueType, TemporalType, ValueKind, ValueLogicalType,
 };
-use novarocks_types::naming::TableIdentity;
 
 use super::{SqlCompileControl, SqlCompileError};
 use crate::analysis::{ExprKind, TypedExpr};
@@ -173,7 +173,7 @@ impl DescriptionAnalysis {
     pub(crate) fn parameter_backings(
         &self,
         control: &SqlCompileControl,
-    ) -> Result<Arc<[novarocks_constant_contract::ConstantBackingIdentity]>, SqlCompileError> {
+    ) -> Result<Arc<[novarocks_constant_types::ConstantBackingIdentity]>, SqlCompileError> {
         let mut backings = Vec::new();
         backings
             .try_reserve_exact(self.parameter_pools.len())

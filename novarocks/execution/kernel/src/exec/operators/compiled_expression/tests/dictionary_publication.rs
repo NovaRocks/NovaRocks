@@ -34,6 +34,7 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use futures::StreamExt;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_expression::{
     CompiledExprSet, ScopeLayouts,
     testkit::{
@@ -42,15 +43,12 @@ use novarocks_expression::{
     },
 };
 use novarocks_expression_types::{RootOrdinal, ValueId};
+use novarocks_local_program::SlotId;
 use novarocks_local_program::*;
 use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionArgumentType,
     FunctionValueType, SemanticParameters, ValueTypeStorageLifetime,
-};
-use novarocks_types::{
-    QueryId, SlotId,
-    identity::{AttemptId, QueryExecutionId},
 };
 use std::{collections::BTreeSet, num::NonZeroUsize, sync::Arc};
 
@@ -292,7 +290,7 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
     );
     let ty = FunctionValueType::new(DataType::Utf8View, true);
     struct BatchStorage;
-    impl novarocks_type_contract::ValueTypeStorageHold for BatchStorage {}
+    impl novarocks_scalar_types::ValueTypeStorageHold for BatchStorage {}
     let mut previous_bottom: Option<ArrayRef> = None;
     let mut previous_group_bottom: Option<ArrayRef> = None;
     for (round, expected) in [FIRST_VALUE; 4]

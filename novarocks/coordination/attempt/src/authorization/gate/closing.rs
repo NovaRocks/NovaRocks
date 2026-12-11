@@ -30,7 +30,7 @@ use crate::{
 use novarocks_coordination_types::{
     AttemptActionId, AttemptAuthorizationRef, AttemptRequestToken, LogicalToAttemptBody,
 };
-use novarocks_execution_contract::TaskOperationId;
+use novarocks_execution_types::TaskOperationId;
 use std::{
     collections::BTreeMap,
     ops::Bound::{Excluded, Unbounded},

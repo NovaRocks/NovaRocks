@@ -34,7 +34,7 @@ use crate::{
 use novarocks_coordination_types::{
     AttemptAuthorizationDecision, AttemptAuthorizationRef, AttemptStopReason,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortParticipation, AcquireParticipationAdmissionTicket, LeaseReceipt, OperationOutcome,
     ParticipationReceipt, ParticipationState, QuiesceParticipationReceipt, ReleaseOutcome,
     operation::OperationResult,
@@ -954,7 +954,7 @@ fn send_fixture_admission(fixture: &mut Fixture) -> SentAdmission {
 #[test]
 fn ticket_after_logical_failure_stand_down_scan_settles_without_reissuing_abort() {
     use crate::port_output::AttemptAuthorization;
-    use novarocks_execution_contract::{AdmissionTicketId, ParticipationAdmissionTicketReceipt};
+    use novarocks_execution_types::{AdmissionTicketId, ParticipationAdmissionTicketReceipt};
 
     for units in [4, 128] {
         let mut fixture = Fixture::new(BeforeStop::Pristine, 128);
@@ -1168,7 +1168,7 @@ fn ticket_after_logical_failure_stand_down_scan_settles_without_reissuing_abort(
 
 fn admission_ticket_waits_for_worker_expiry(receipt_delay: Duration, settlement_delay: Duration) {
     use crate::port_output::AttemptAuthorization;
-    use novarocks_execution_contract::{AdmissionTicketId, ParticipationAdmissionTicketReceipt};
+    use novarocks_execution_types::{AdmissionTicketId, ParticipationAdmissionTicketReceipt};
 
     let mut fixture = Fixture::new(BeforeStop::Pristine, 128);
     let sent_at = fixture.now;
@@ -1317,7 +1317,7 @@ fn call_source_step(
 #[test]
 fn computation_ready_starts_normal_drain_without_a_root_seal() {
     use novarocks_coordination_types::{AttemptComputationCut, AttemptConvergenceMode};
-    use novarocks_execution_contract::root_result::RootResultEnd;
+    use novarocks_execution_types::root_result::RootResultEnd;
 
     let mut fixture = Fixture::new(BeforeStop::Active, 64);
     fixture

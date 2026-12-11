@@ -21,7 +21,7 @@ use super::*;
 use crate::unicode_decimal::bmp_decimal_digit;
 use arrow_schema::DataType;
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, kernel_reason};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArrayCastFailureMode, CharacterKind, ValueKind, trino_can_coerce_scalar,
     trino_common_scalar_kind, trino_decimal_widening_is_total,
 };
@@ -371,7 +371,7 @@ pub(super) fn prepare_value(
         // Empty MAP(unknown, unknown) has no keys to compare. For all
         // nonempty target domains the prepared key relation must be total.
         if !matches!(target_key.value_type().kind(), Kind(Null)) {
-            novarocks_type_contract::KeyRelation::Identical
+            novarocks_scalar_types::KeyRelation::Identical
                 .validate_type_observed(target_key.value_type(), &mut |_| work.step())?
                 .map_err(|_| CastPrepareError::Unsupported)?;
         }
@@ -618,7 +618,7 @@ fn context_allows(from: &ValueKind, to: &ValueKind, mode: TrinoCastMode) -> bool
 }
 
 fn is_timestamp_text_cast(from: &ValueKind, to: &ValueKind, mode: TrinoCastMode) -> bool {
-    use novarocks_type_contract::{TemporalPrecision, TemporalType};
+    use novarocks_scalar_types::{TemporalPrecision, TemporalType};
 
     matches!(mode, TrinoCastMode::Explicit | TrinoCastMode::Try)
         && matches!(

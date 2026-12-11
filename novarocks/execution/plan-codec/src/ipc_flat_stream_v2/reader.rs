@@ -31,8 +31,8 @@ use arrow::{
     ipc::reader::read_record_batch,
 };
 use arrow_buffer::Buffer;
-use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
-use novarocks_type_contract::{
+use novarocks_constant_types::{ConstantPolicy, ConstantPool};
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
@@ -74,8 +74,8 @@ impl From<FlatPoolResourceError> for FlatReaderError {
         Self::Projection(error)
     }
 }
-impl From<novarocks_type_contract::CompileControlError> for FlatReaderError {
-    fn from(error: novarocks_type_contract::CompileControlError) -> Self {
+impl From<novarocks_scalar_types::CompileControlError> for FlatReaderError {
+    fn from(error: novarocks_scalar_types::CompileControlError) -> Self {
         Self::Projection(FlatPoolResourceError::Control(error))
     }
 }
@@ -100,26 +100,26 @@ impl From<TypeCodecError> for FlatReaderError {
         Self::Projection(error.into())
     }
 }
-impl From<novarocks_constant_contract::ConstantError> for FlatReaderError {
-    fn from(error: novarocks_constant_contract::ConstantError) -> Self {
+impl From<novarocks_constant_types::ConstantError> for FlatReaderError {
+    fn from(error: novarocks_constant_types::ConstantError) -> Self {
         Self::Projection(error.into())
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for FlatReaderError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for FlatReaderError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Projection(error.into())
     }
 }
-impl From<novarocks_type_contract::CarrierParameterError> for FlatReaderError {
-    fn from(error: novarocks_type_contract::CarrierParameterError) -> Self {
+impl From<novarocks_scalar_types::CarrierParameterError> for FlatReaderError {
+    fn from(error: novarocks_scalar_types::CarrierParameterError) -> Self {
         Self::Projection(error.into())
     }
 }
 
-impl<H> From<novarocks_type_contract::CompileControlError>
+impl<H> From<novarocks_scalar_types::CompileControlError>
     for crate::host_projection_v2::ProjectionFailure<FlatReaderError, H>
 {
-    fn from(error: novarocks_type_contract::CompileControlError) -> Self {
+    fn from(error: novarocks_scalar_types::CompileControlError) -> Self {
         Self::Codec(FlatReaderError::from(error))
     }
 }
@@ -135,39 +135,39 @@ impl<H> From<FlatPoolResourceError>
         Self::Codec(FlatReaderError::from(error))
     }
 }
-impl<H> From<novarocks_constant_contract::ConstantError>
+impl<H> From<novarocks_constant_types::ConstantError>
     for crate::host_projection_v2::ProjectionFailure<FlatReaderError, H>
 {
-    fn from(error: novarocks_constant_contract::ConstantError) -> Self {
+    fn from(error: novarocks_constant_types::ConstantError) -> Self {
         Self::Codec(FlatReaderError::from(error))
     }
 }
-impl<H> From<novarocks_type_contract::ValueTypeError>
+impl<H> From<novarocks_scalar_types::ValueTypeError>
     for crate::host_projection_v2::ProjectionFailure<FlatReaderError, H>
 {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Codec(FlatReaderError::from(error))
     }
 }
-impl<H> From<novarocks_type_contract::CarrierParameterError>
+impl<H> From<novarocks_scalar_types::CarrierParameterError>
     for crate::host_projection_v2::ProjectionFailure<FlatReaderError, H>
 {
-    fn from(error: novarocks_type_contract::CarrierParameterError) -> Self {
+    fn from(error: novarocks_scalar_types::CarrierParameterError) -> Self {
         Self::Codec(FlatReaderError::from(error))
     }
 }
 pub(crate) trait ReaderResourceFailure:
     super::progress::ReaderGeometryFailure
     + From<FlatPoolResourceError>
-    + From<novarocks_constant_contract::ConstantError>
-    + From<novarocks_type_contract::CarrierParameterError>
+    + From<novarocks_constant_types::ConstantError>
+    + From<novarocks_scalar_types::CarrierParameterError>
 {
 }
 impl<E> ReaderResourceFailure for E where
     E: super::progress::ReaderGeometryFailure
         + From<FlatPoolResourceError>
-        + From<novarocks_constant_contract::ConstantError>
-        + From<novarocks_type_contract::CarrierParameterError>
+        + From<novarocks_constant_types::ConstantError>
+        + From<novarocks_scalar_types::CarrierParameterError>
 {
 }
 pub(crate) trait ReaderFailure: ReaderResourceFailure + From<FlatReaderError> {}
@@ -270,8 +270,8 @@ impl PreparedFlatReader<'_, '_, '_, '_> {
 
     pub(crate) fn materialize_with_creator_observed<H>(
         self,
-        source: novarocks_constant_contract::ConstantSourceOwner,
-        creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+        source: novarocks_constant_types::ConstantSourceOwner,
+        creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
         admit: &mut crate::ipc_flat_stream_v2::progress::ReaderAdmit<
             '_,
             crate::host_projection_v2::ProjectionFailure<FlatReaderError, H>,
@@ -286,8 +286,8 @@ impl PreparedFlatReader<'_, '_, '_, '_> {
     }
     pub(crate) fn materialize_with_scope_observed<E: ReaderFailure>(
         self,
-        source: novarocks_constant_contract::ConstantSourceOwner,
-        creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<E>,
+        source: novarocks_constant_types::ConstantSourceOwner,
+        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<E>,
         admit: &mut crate::ipc_flat_stream_v2::progress::ReaderAdmit<'_, E>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<ConstantPool, E> {
@@ -319,10 +319,10 @@ impl PreparedFlatReader<'_, '_, '_, '_> {
     }
     pub(crate) fn materialize_with_paired_creator_observed<H>(
         self,
-        source: novarocks_constant_contract::ConstantSourceOwner,
-        temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        retained: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        pool: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        source: novarocks_constant_types::ConstantSourceOwner,
+        temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        retained: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        pool: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         admit: &mut crate::ipc_flat_stream_v2::progress::ReaderAdmit<
             '_,
             crate::host_projection_v2::ProjectionFailure<
@@ -906,13 +906,13 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
             facts.allocation_request_count_upper_bound = p.allocation_request_count_upper_bound;
             facts.coexisting_source_and_request_bytes_upper_bound = source_retained_bytes
                 .checked_add(p.new_allocation_request_bytes_upper_bound)
-                .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+                .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
             facts.cumulative_library_work_upper_bound = p.cumulative_library_work_upper_bound;
             facts.structural_request_bytes_upper_bound = p
                 .new_allocation_request_bytes_upper_bound
                 .checked_sub(facts.payload_request_bytes_upper_bound)
                 .and_then(|n| n.checked_sub(facts.diagnostic_request_bytes_upper_bound))
-                .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+                .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
         }
         Ok(PreparedParts {
             field,
@@ -934,7 +934,7 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
         &self,
         parts: PreparedParts<'_>,
         admission: Option<&mut Admission<'_, '_, E>>,
-        source: Option<novarocks_constant_contract::ConstantSourceOwner>,
+        source: Option<novarocks_constant_types::ConstantSourceOwner>,
         mut creation: Option<crate::ipc_flat_stream_v2::reader_creation::ReaderCreation<'_, E>>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<ConstantPool, E> {
@@ -952,7 +952,7 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
                 .and_then(|bytes| {
                     bytes.checked_sub(progress.map_or(0, |p| p.geometry_scratch_request_bytes))
                 })
-                .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+                .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
             creation.operation(
                 operation,
                 facts.retained_payload_request_bytes_upper_bound,
@@ -1001,7 +1001,7 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
             value_type.into_owned()
         };
         let pool = if let Some(a) = admission {
-            let mut capture = |f: &novarocks_constant_contract::ConstantOwnerResourceFacts| {
+            let mut capture = |f: &novarocks_constant_types::ConstantOwnerResourceFacts| {
                 a.constant(
                     f.allocation_request_bytes_upper_bound,
                     f.allocation_requests_upper_bound,
@@ -1020,9 +1020,8 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
                         policy,
                         source,
                         &mut |facts| {
-                            capture(facts).map_err(
-                                novarocks_constant_contract::ConstantCreationFailure::Creator,
-                            )
+                            capture(facts)
+                                .map_err(novarocks_constant_types::ConstantCreationFailure::Creator)
                         },
                         work,
                     )

@@ -92,7 +92,7 @@ fn fixture(sql: &str) -> Fixture {
                     assert_eq!(invocation.definition, root.definition);
                     assert_eq!(
                         invocation.context.demand,
-                        novarocks_type_contract::EvaluationDemand::TruthOnly
+                        novarocks_scalar_types::EvaluationDemand::TruthOnly
                     );
                 }
                 assert!(found.replace((fragment, program, node)).is_none());

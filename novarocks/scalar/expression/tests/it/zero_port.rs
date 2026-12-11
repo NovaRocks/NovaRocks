@@ -20,7 +20,7 @@ use arrow::{
     array::ArrayRef,
     record_batch::{RecordBatch, RecordBatchOptions},
 };
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression::{
     CompiledExprSet, CompiledExpressionInstance, EvaluationEnvironment, EvaluationInput,
     ExprCompileError, ScopeLayouts, compile_expr_set_pure,
@@ -32,7 +32,7 @@ use novarocks_expression_types::{
 use novarocks_functions::{
     ConstantValue, ScalarInvocationActivation, ScalarInvocationScope, SelectedValues, Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType, SemanticParameters,
 };
 use std::{collections::BTreeMap, sync::Arc};

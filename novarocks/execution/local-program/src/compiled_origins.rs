@@ -24,7 +24,7 @@ use crate::{
     DiagnosticSourceNodeId, LocalOperatorProvenance, LocalProgramGraph, MAX_PROFILE_REFERENCES,
     ProgramNodeId, ProgramProvenance, ProvenanceError,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{collections::BTreeSet, fmt};
@@ -171,6 +171,7 @@ fn compile_origins_core(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SlotId;
     use crate::{
         BindingRequirements, CompileProfile, KernelAbiVersion, LocalOperatorId,
         LocalOperatorOrigin, MetricAggregation, OperatorMetricAggregation, ProgramNode,
@@ -178,7 +179,6 @@ mod tests {
     };
     use arrow_array::{Int64Array, RecordBatch};
     use arrow_schema::{DataType, Field, Schema};
-    use novarocks_types::SlotId;
     use std::{
         num::NonZeroUsize,
         sync::{Arc, Mutex},

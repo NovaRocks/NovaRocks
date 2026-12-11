@@ -46,7 +46,7 @@ impl Rule for SortLimitToTopN {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -98,7 +98,7 @@ impl Rule for SortLimitToTopN {
         &self,
         binding: &Binding,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -311,7 +311,7 @@ mod tests {
                 qualifier: None,
                 column: "p".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 true,
             ),

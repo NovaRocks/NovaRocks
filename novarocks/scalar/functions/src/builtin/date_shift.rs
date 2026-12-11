@@ -22,7 +22,7 @@ use novarocks_function_types::kernel_failure::{
     DATE_RESULT_OUT_OF_RANGE, INVALID_CAST_ARGUMENT, INVALID_FUNCTION_ARGUMENT,
     NUMERIC_OUT_OF_RANGE,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     PICOS_PER_DAY, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
 };
 
@@ -375,7 +375,7 @@ pub(super) fn difference(unit: Unit, first: Value, second: Value) -> Result<i64,
                 offset_minutes: second_offset,
             }),
         ) => {
-            use novarocks_type_contract::PICOS_PER_MINUTE;
+            use novarocks_scalar_types::PICOS_PER_MINUTE;
             let normalize = |picos: i64, offset: i16| {
                 (picos - i64::from(offset) * PICOS_PER_MINUTE).rem_euclid(PICOS_PER_DAY)
             };

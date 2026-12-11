@@ -47,8 +47,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use novarocks_execution::runtime_filter::RuntimeFilterChannelId;
-use novarocks_execution_contract::task_execution::domain::DomainVersion;
-use novarocks_execution_contract::task_execution::identity::TaskIdentity;
+use novarocks_execution_types::task_execution::domain::DomainVersion;
+use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_proto::filter;
 use novarocks_task_codec::domain::wire_task_dynamic_filter;
 
@@ -297,11 +297,9 @@ mod tests {
     use std::sync::Arc;
 
     use novarocks_execution::runtime_filter::RuntimeFilterChannelId;
-    use novarocks_execution_contract::task_execution::identity::TaskIdentity;
+    use novarocks_execution_types::task_execution::identity::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_proto::filter;
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-    };
 
     use crate::worker_task_execution::tests::node_fixture::{PreparationStop, RpcNodePreparation};
     use novarocks_worker::runtime_filter::domain::{
@@ -314,7 +312,7 @@ mod tests {
                 .expect("legal execution"),
             StageId::new(1).expect("nonzero stage"),
             TaskId::new(4).expect("nonzero task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 
@@ -441,7 +439,7 @@ mod tests {
         // Node. The old publisher's weak writer cannot reopen its terminal
         // carrier after the original Context release.
         status.stop(PreparationStop::Cancel(
-            novarocks_execution_contract::CancelReason::UpstreamNoLongerNeeded,
+            novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
         ));
         RpcNodePreparation::release_participation(std::slice::from_ref(&status));
         assert!(

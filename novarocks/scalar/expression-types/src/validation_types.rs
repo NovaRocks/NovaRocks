@@ -18,8 +18,8 @@
 use crate::unit_creation::{UnitValidationCreation, ValidationFailure};
 use crate::{ExprId, ExprKind, ValueType};
 use arrow_schema::DataType;
-use novarocks_type_contract::CompileCheckpoints;
-use novarocks_type_contract::{FunctionArgumentType, FunctionKind, OperatorFunction};
+use novarocks_scalar_types::CompileCheckpoints;
+use novarocks_scalar_types::{FunctionArgumentType, FunctionKind, OperatorFunction};
 use std::collections::BTreeSet;
 
 /// Borrow the first original diagnosis until the enclosing validator returns.
@@ -45,7 +45,7 @@ pub(crate) enum TypeIssueMessage<'a> {
         actual: usize,
     },
     FunctionArgument {
-        function: &'a novarocks_type_contract::FunctionId,
+        function: &'a novarocks_scalar_types::FunctionId,
         ordinal: usize,
         expected: &'a FunctionArgumentType,
         actual: Option<&'a ValueType>,
@@ -385,9 +385,9 @@ pub(crate) fn validate_expression_types<'a, H>(
             cast_mode,
         } => {
             if let Some(input) = definitions.get((*expr).get() as usize)
-                && *cast_mode == novarocks_type_contract::TrinoCastMode::Implicit
-                && !novarocks_type_contract::is_null_list_to_json_cast(&input.ty, &expression.ty)
-                && !novarocks_type_contract::implicit_cast_value_domains_valid_observed(
+                && *cast_mode == novarocks_scalar_types::TrinoCastMode::Implicit
+                && !novarocks_scalar_types::is_null_list_to_json_cast(&input.ty, &expression.ty)
+                && !novarocks_scalar_types::implicit_cast_value_domains_valid_observed(
                     input.ty.value_type(),
                     expression.ty.value_type(),
                     |units| {
@@ -408,7 +408,7 @@ pub(crate) fn validate_expression_types<'a, H>(
             // statement may stand this value where null is admitted. It may
             // not claim the reverse: a null-admitting input does not stop
             // admitting null by being converted.
-            if !original_type_predicate(novarocks_type_contract::arrow_data_types_exact_observed(
+            if !original_type_predicate(novarocks_scalar_types::arrow_data_types_exact_observed(
                 expression.ty.data_type(),
                 target,
                 || work.step().map_err(ValidationFailure::from),
@@ -522,7 +522,7 @@ pub(crate) fn validate_boolean_connective_types<'a, H>(
             continue;
         };
         if *arg.ty.data_type() != DataType::Boolean
-            || arg.ty.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
+            || arg.ty.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
         {
             errors.push(TypeIssue::new(
                 path,
@@ -537,7 +537,7 @@ pub(crate) fn validate_boolean_connective_types<'a, H>(
     // SQL and BE must check that exact value through the shared source author
     // before accepting a narrower result; this is not a NULL coercion.
     if *output.ty.data_type() != DataType::Boolean
-        || output.ty.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
+        || output.ty.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
         || (nullable && !output.ty.nullable() && !has_immediate_constant_source)
     {
         errors.push(TypeIssue::new(
@@ -565,7 +565,7 @@ pub(crate) fn validate_case_types<'a, H>(
     let operand_type =
         operand.and_then(|id| definitions.get((id).get() as usize).map(|node| &node.ty));
     let floating_comparison = operand_type.is_some_and(|ty| {
-        ty.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+        ty.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
             && matches!(ty.data_type(), DataType::Float32 | DataType::Float64)
     });
     if ieee_float_equality != floating_comparison {
@@ -680,7 +680,7 @@ pub(crate) fn validate_function_call<'a, H>(
 
 pub(crate) fn validate_function_arguments<'a, H>(
     definitions: &'a [crate::ExprNode],
-    function: &'a novarocks_type_contract::FunctionId,
+    function: &'a novarocks_scalar_types::FunctionId,
     expected: &'a [FunctionArgumentType],
     args: &[ExprId],
     path: ExprId,

@@ -19,7 +19,7 @@
 //! Diagnostic sources never replace an exact runtime binding identity.
 
 use crate::{MAX_PROGRAM_NODES, ProgramNodeId};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{

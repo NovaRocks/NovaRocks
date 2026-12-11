@@ -28,9 +28,9 @@ use novarocks_physical_plan::ConstantPools;
 pub(crate) use novarocks_physical_plan::MaterializedCallRequest;
 #[cfg(test)]
 use novarocks_physical_plan::StaticFunctionArgument;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 #[cfg(test)]
-use novarocks_type_contract::{CompileControlError, FunctionValueType};
+use novarocks_scalar_types::{CompileControlError, FunctionValueType};
 
 pub(crate) fn materialize_call_request_observed<'a>(
     source: &'a PhysicalCallRequest,
@@ -57,7 +57,7 @@ pub(crate) fn materialize_call_request_observed<'a>(
 pub(crate) fn materialize_call_request_created<
     'a,
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     source: &'a PhysicalCallRequest,
     pools: &ConstantPools,

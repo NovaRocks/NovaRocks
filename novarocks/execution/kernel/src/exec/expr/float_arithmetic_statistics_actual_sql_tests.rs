@@ -21,8 +21,8 @@ use super::ndv_filter_actual_sql_source_tests::sql_source_with_columns;
 use super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue;
 use arrow::datatypes::DataType;
 use novarocks_expression_types::ExprKind;
+use novarocks_scalar_types::{OperatorFunction, ValueLogicalType};
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_type_contract::{OperatorFunction, ValueLogicalType};
 fn statement(text: &str, query: u32) -> String {
     let marker = format!("-- query {query}\n");
     let start = text.find(&marker).unwrap() + marker.len();

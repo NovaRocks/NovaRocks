@@ -26,17 +26,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_physical_plan::{
     NullOrdering, PlanVersionId, PredicateGuaranteeKind, ProviderColumnReference,
     ProviderReadOccurrenceId, ProviderReadReference, SortDirection, ValueType,
 };
+use novarocks_scalar_types::{BucketLayoutAlgorithm, PartitionHashAlgorithm};
 use novarocks_spi::connector::read_stack::{
     ConnectorExpression, ConnectorFunctionName, ConnectorReadBinding, ConnectorReadRelationKind,
     ConnectorValueType, Constraint, TupleDomain,
 };
 use novarocks_spi::connector::{ConnectorCodecCategory, ConnectorEncodedPayload, StatisticsMetric};
-use novarocks_type_contract::{BucketLayoutAlgorithm, PartitionHashAlgorithm};
-use novarocks_types::naming::TableIdentity;
 
 #[cfg(test)]
 use novarocks_physical_plan::PlanBuilder;
@@ -1120,14 +1120,14 @@ impl SystemTableSnapshotNeed {
 pub struct SystemTableSnapshotFact {
     request: SystemTableSnapshotNeed,
     batches: std::sync::Arc<[arrow::record_batch::RecordBatch]>,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl SystemTableSnapshotFact {
     /// The original storage follows every alias through lowering and execution.
     pub fn try_new(
         need: &SystemTableSnapshotNeed,
         batches: std::sync::Arc<[arrow::record_batch::RecordBatch]>,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     ) -> Result<Self, CompletionProtocolError> {
         if !batches.is_empty() && storage.is_pure() {
             return Err(CompletionProtocolError::InvalidFact {
@@ -1193,7 +1193,7 @@ impl SystemTableSnapshotFact {
         &self,
     ) -> Result<
         novarocks_physical_plan::SystemRelationResourceFacts,
-        novarocks_type_contract::CompileControlError,
+        novarocks_scalar_types::CompileControlError,
     > {
         novarocks_physical_plan::SystemRelationData::Batches {
             batches: self.batches.clone(),
@@ -1206,7 +1206,7 @@ impl SystemTableSnapshotFact {
     ) -> (
         SystemTableSnapshotNeed,
         std::sync::Arc<[arrow::record_batch::RecordBatch]>,
-        novarocks_type_contract::ValueTypeStorageLifetime,
+        novarocks_scalar_types::ValueTypeStorageLifetime,
     ) {
         (self.request, self.batches, self.storage)
     }
@@ -1575,7 +1575,7 @@ impl CatalogRelationFact {
                 reason: "stored view definition is structurally invalid",
             })?;
         let shadow = need.local_view_shadow
-            && definition.identity.catalog == novarocks_types::naming::DEFAULT_CATALOG
+            && definition.identity.catalog == novarocks_catalog_types::naming::DEFAULT_CATALOG
             && definition.identity.namespace == need.relation.namespace
             && definition.identity.table == need.relation.table;
         if definition.identity != need.relation && !shadow {
@@ -4036,12 +4036,12 @@ fn catalog_fact_bytes(fact: &CatalogRelationFact) -> Result<u64, CompletionProto
             let catalog_columns = checked_sum([
                 checked_mul(
                     table.catalog.columns.capacity(),
-                    std::mem::size_of::<novarocks_types::schema::ColumnDef>(),
+                    std::mem::size_of::<novarocks_catalog_types::schema::ColumnDef>(),
                 ),
                 checked_sum(table.catalog.columns.iter().map(column_def_bytes)),
                 checked_mul(
                     table.catalog.hidden_columns.capacity(),
-                    std::mem::size_of::<novarocks_types::schema::ColumnDef>(),
+                    std::mem::size_of::<novarocks_catalog_types::schema::ColumnDef>(),
                 ),
                 checked_sum(table.catalog.hidden_columns.iter().map(column_def_bytes)),
             ])?;
@@ -4178,9 +4178,7 @@ fn view_columns_bytes(
 fn arc_slice_bytes<T>(len: usize) -> Result<u64, CompletionProtocolError> {
     std::alloc::Layout::array::<T>(len)
         .ok()
-        .and_then(|layout| {
-            novarocks_type_contract::owned_resources::layout::arc_layout(layout).ok()
-        })
+        .and_then(|layout| novarocks_scalar_types::owned_resources::layout::arc_layout(layout).ok())
         .ok_or(CompletionProtocolError::ResourceCountOverflow(
             CompletionResource::ExchangeBytes,
         ))
@@ -4188,10 +4186,10 @@ fn arc_slice_bytes<T>(len: usize) -> Result<u64, CompletionProtocolError> {
 }
 
 fn function_value_type_bytes(
-    value: &novarocks_type_contract::FunctionValueType,
+    value: &novarocks_scalar_types::FunctionValueType,
 ) -> Result<u64, CompletionProtocolError> {
     representation_bytes(
-        novarocks_type_contract::owned_resources::type_representation::function_value_type_retained_bytes(value),
+        novarocks_scalar_types::owned_resources::type_representation::function_value_type_retained_bytes(value),
     )
 }
 fn representation_bytes(bytes: Option<usize>) -> Result<u64, CompletionProtocolError> {
@@ -4234,7 +4232,7 @@ fn statistics_fact_bytes(fact: &StatisticsFact) -> Result<u64, CompletionProtoco
             let column_bytes = checked_sum([
                 checked_mul(
                     columns.capacity(),
-                    std::mem::size_of::<novarocks_types::schema::ColumnDef>(),
+                    std::mem::size_of::<novarocks_catalog_types::schema::ColumnDef>(),
                 ),
                 checked_sum(columns.iter().map(column_def_bytes)),
             ])?;
@@ -4398,7 +4396,7 @@ fn data_type_dynamic_bytes(
     data_type: &arrow::datatypes::DataType,
 ) -> Result<u64, CompletionProtocolError> {
     representation_bytes(
-        novarocks_type_contract::owned_resources::type_representation::arrow_type_dynamic_bytes(
+        novarocks_scalar_types::owned_resources::type_representation::arrow_type_dynamic_bytes(
             data_type,
         ),
     )
@@ -4406,14 +4404,14 @@ fn data_type_dynamic_bytes(
 #[cfg(test)]
 fn field_ref_bytes(field: &arrow::datatypes::FieldRef) -> Result<u64, CompletionProtocolError> {
     representation_bytes(
-        novarocks_type_contract::owned_resources::type_representation::arrow_field_retained_bytes(
+        novarocks_scalar_types::owned_resources::type_representation::arrow_field_retained_bytes(
             field,
         ),
     )
 }
 
 fn column_def_bytes(
-    column: &novarocks_types::schema::ColumnDef,
+    column: &novarocks_catalog_types::schema::ColumnDef,
 ) -> Result<u64, CompletionProtocolError> {
     checked_sum([
         checked_size(column.name.capacity()),
@@ -4427,9 +4425,9 @@ fn column_def_bytes(
 }
 
 fn column_default_bytes(
-    value: &novarocks_types::schema::ColumnDefault,
+    value: &novarocks_catalog_types::schema::ColumnDefault,
 ) -> Result<u64, CompletionProtocolError> {
-    use novarocks_types::schema::ColumnDefault;
+    use novarocks_catalog_types::schema::ColumnDefault;
     match value {
         ColumnDefault::String(value) => checked_size(value.capacity()),
         ColumnDefault::Binary(value) | ColumnDefault::Fixed { bytes: value, .. } => {
@@ -4462,9 +4460,9 @@ fn column_default_bytes(
 }
 
 fn sql_type_bytes(
-    value: &novarocks_types::schema::SqlType,
+    value: &novarocks_catalog_types::schema::SqlType,
 ) -> Result<u64, CompletionProtocolError> {
-    use novarocks_types::schema::SqlType;
+    use novarocks_catalog_types::schema::SqlType;
     match value {
         SqlType::Array(element) => checked_sum([
             Ok(std::mem::size_of::<SqlType>() as u64),
@@ -4714,7 +4712,7 @@ mod tests {
             .unwrap()
             .root(
                 expression,
-                novarocks_type_contract::EvaluationDemand::Value,
+                novarocks_scalar_types::EvaluationDemand::Value,
                 novarocks_expression_types::RootScope::AllPorts,
             )
             .unwrap();
@@ -4748,9 +4746,9 @@ mod tests {
             })
             .unwrap();
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             &control,
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
         )
         .unwrap();
         let unit = fragment
@@ -4854,7 +4852,7 @@ mod tests {
             raw.clone(),
             Arc::from([crate::catalog::SqlViewColumn {
                 name: "file_count".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),

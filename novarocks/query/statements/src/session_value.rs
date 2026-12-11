@@ -19,8 +19,8 @@
 use std::{fmt, sync::Arc};
 
 use crate::session_error::QueryServiceError;
+use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_result_types::ClientPresentationFamily;
-use novarocks_types::naming::normalize_identifier;
 
 /// One validated definition, shared with the statement that uses its text.
 #[derive(Clone, PartialEq, Eq)]
@@ -98,7 +98,7 @@ impl PreparedStatementSnapshot {
     }
 }
 
-pub type SessionTimeZone = novarocks_type_contract::TimeZoneKey;
+pub type SessionTimeZone = novarocks_scalar_types::TimeZoneKey;
 
 fn parse_session_header_zone(zone: &str) -> Result<SessionTimeZone, StatementSessionError> {
     SessionTimeZone::parse(zone)
@@ -188,7 +188,7 @@ impl From<QueryServiceError> for StatementSessionError {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_types::naming::DEFAULT_CATALOG;
+    use novarocks_catalog_types::naming::DEFAULT_CATALOG;
 
     struct NoCatalogAccess;
     impl crate::sql::session::registry::SessionCatalogPropertyPort for NoCatalogAccess {
@@ -232,7 +232,7 @@ mod tests {
     fn effective_zone_prefers_the_typed_override_then_the_header_then_the_config() {
         use crate::session_effects::SessionEffects;
         use crate::sql::session::{SessionSqlState, registry::SessionPropertyRegistry};
-        use novarocks_type_contract::{StatementStartUtc, StatementTimeEnvironment};
+        use novarocks_scalar_types::{StatementStartUtc, StatementTimeEnvironment};
 
         let registry = SessionPropertyRegistry::new().unwrap();
         let admitted = StatementTimeEnvironment {
@@ -327,7 +327,7 @@ mod tests {
     fn statement_session_bindings_preserve_absence_before_lookup_defaults() {
         use crate::session_effects::SessionEffects;
         use crate::sql::session::{SessionSqlState, registry::SessionPropertyRegistry};
-        use novarocks_types::naming::DEFAULT_DATABASE;
+        use novarocks_catalog_types::naming::DEFAULT_DATABASE;
         use std::sync::Arc;
 
         let registry = SessionPropertyRegistry::new().unwrap();
@@ -477,7 +477,7 @@ mod tests {
     #[test]
     fn absent_names_and_zone_preserve_the_explicit_client_presentation() {
         use crate::sql::session::SessionSqlState;
-        use novarocks_types::naming::DEFAULT_DATABASE;
+        use novarocks_catalog_types::naming::DEFAULT_DATABASE;
 
         let value = SessionValue::try_new(
             None,

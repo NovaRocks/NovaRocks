@@ -21,7 +21,7 @@ use super::wire_size as size;
 use super::*;
 use crate::domain::MANAGED_CATALOG_DOMAIN_TAG;
 use crate::domain::{WireContent, WireCredential, stored_credential, stored_message};
-use novarocks_execution_contract::task_execution::{
+use novarocks_execution_types::task_execution::{
     domain::{
         ContentFingerprint, CredentialDomainId, CredentialEpoch, DomainVersion, EdgeOpenVersion,
         ExchangeEdgeId, PlanNodeId, SplitOffer,
@@ -32,8 +32,8 @@ use novarocks_execution_contract::task_execution::{
     },
     status::{AbortCause, CancelReason},
 };
+use novarocks_execution_types::{StageId, TaskId};
 use novarocks_proto::{catalog, filter};
-use novarocks_types::identity::{StageId, TaskId};
 use std::time::Duration;
 
 fn pair(bound: u32) -> (ParticipationRef, TaskIdentity) {
@@ -136,7 +136,7 @@ fn establish_request(
     wait: u64,
 ) -> EstablishParticipation {
     EstablishParticipation::new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         participation,
         AdmissionTicketId::try_from_bytes([0x61; 16]).unwrap(),
         catalog,
@@ -210,16 +210,16 @@ fn establish_preserves_a_root_deadline_with_synthetic_query_options() {
 fn acquire_establish_and_renew_match_original_wire_at_scalar_and_nested_length_boundaries() {
     for value in [1u32, 127, 128, 16383, 16384] {
         let (participation, _) = pair(value);
-        let acquire=AcquireParticipationAdmissionTicket::new(TaskOperationId::new_v7(),participation,
+        let acquire=AcquireParticipationAdmissionTicket::new(novarocks_execution_types::testkit::task_operation_id(),participation,
             LeaseValidFor::new(Duration::from_millis(value as u64)).unwrap(),
-            novarocks_execution_contract::task_execution::identity::AdmissionEpochCapability::try_from_bytes([0x62;16]).unwrap());
+            novarocks_execution_types::task_execution::identity::AdmissionEpochCapability::try_from_bytes([0x62;16]).unwrap());
         ordinary(
             size::acquire(acquire),
             encode_acquire_participation_admission_ticket(acquire),
         );
         for sequence in [0, value as u64] {
             let renew = RenewParticipationLease::new(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 participation,
                 LeaseSequence::new(sequence),
                 LeaseValidFor::new(Duration::from_millis(value as u64)).unwrap(),
@@ -259,7 +259,7 @@ fn acquire_establish_and_renew_match_original_wire_at_scalar_and_nested_length_b
 #[test]
 fn managed_catalog_assignments_have_exact_establish_and_advance_wire_sizes() {
     use catalog::participation_catalog_assignment::Mode;
-    use novarocks_execution_contract::CatalogManagementMode;
+    use novarocks_execution_types::CatalogManagementMode;
 
     let handles = catalog::CatalogHandles {
         handles: vec![catalog::CatalogHandle {
@@ -345,8 +345,11 @@ fn managed_catalog_assignments_have_exact_establish_and_advance_wire_sizes() {
             wire.encoded_len(),
             size::participation_domain(&domain).unwrap()
         );
-        let advance =
-            AdvanceParticipationDomain::new(TaskOperationId::new_v7(), participation, domain);
+        let advance = AdvanceParticipationDomain::new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            participation,
+            domain,
+        );
         ordinary(
             size::advance(&advance),
             encode_advance_participation_domain(&advance, wire),
@@ -435,8 +438,11 @@ fn all_three_participation_domain_advances_match_their_original_codec() {
                 size::participation_domain(&domain).unwrap(),
                 wire.encoded_len()
             );
-            let request =
-                AdvanceParticipationDomain::new(TaskOperationId::new_v7(), participation, domain);
+            let request = AdvanceParticipationDomain::new(
+                novarocks_execution_types::testkit::task_operation_id(),
+                participation,
+                domain,
+            );
             ordinary(
                 size::advance(&request),
                 encode_advance_participation_domain(&request, wire),
@@ -492,8 +498,12 @@ fn update_all_four_domains_and_control_close_match_original_projection() {
                     .unwrap()
             })
             .collect();
-        let request =
-            UpdateTask::try_new(TaskOperationId::new_v7(), identity, all.clone()).unwrap();
+        let request = UpdateTask::try_new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            identity,
+            all.clone(),
+        )
+        .unwrap();
         ordinary(
             size::update(&request, false),
             encode_update_task(&request, original),
@@ -505,8 +515,12 @@ fn update_all_four_domains_and_control_close_match_original_projection() {
             assert_eq!(size::task_domain(&domain).unwrap(), wire.encoded_len());
             let control_close =
                 matches!(&domain, TaskDomainUpdate::CloseExchangeDestination { .. });
-            let request =
-                UpdateTask::try_new(TaskOperationId::new_v7(), identity, vec![domain]).unwrap();
+            let request = UpdateTask::try_new(
+                novarocks_execution_types::testkit::task_operation_id(),
+                identity,
+                vec![domain],
+            )
+            .unwrap();
             ordinary(
                 size::update(&request, false),
                 encode_update_task(&request, vec![wire.clone()]),
@@ -557,13 +571,25 @@ fn update_all_four_domains_and_control_close_match_original_projection() {
                 crate::domain::encode_neutral_task_domain(domain, FieldPath::root("close")).unwrap()
             })
             .collect();
-        let request = UpdateTask::try_new(TaskOperationId::new_v7(), identity, domains).unwrap();
+        let request = UpdateTask::try_new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            identity,
+            domains,
+        )
+        .unwrap();
         control(
             size::update(&request, true),
             encode_update_task(&request, original),
         );
     }
-    assert!(UpdateTask::try_new(TaskOperationId::new_v7(), identity, vec![]).is_err());
+    assert!(
+        UpdateTask::try_new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            identity,
+            vec![]
+        )
+        .is_err()
+    );
     let empty = TaskDomainUpdate::OpenExchangeEdges {
         version: EdgeOpenVersion::FIRST,
         edges: vec![],
@@ -572,7 +598,14 @@ fn update_all_four_domains_and_control_close_match_original_projection() {
         crate::domain::encode_neutral_task_domain(&empty, FieldPath::root("domain")).unwrap();
     assert_eq!(size::task_domain(&empty).unwrap(), wire.encoded_len());
     // Size observation does not bypass the original nonempty edge-set gate.
-    assert!(UpdateTask::try_new(TaskOperationId::new_v7(), identity, vec![empty]).is_err());
+    assert!(
+        UpdateTask::try_new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            identity,
+            vec![empty]
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -580,7 +613,7 @@ fn cancel_abort_release_and_quiesce_match_both_real_method_codecs() {
     for bound in [1u32, 127, 128, 16383, 16384] {
         let (participation, identity) = pair(bound);
         let cancel = CancelTask::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             identity,
             CancelReason::UpstreamNoLongerNeeded,
         );
@@ -591,11 +624,18 @@ fn cancel_abort_release_and_quiesce_match_both_real_method_codecs() {
             AbortCause::LeaseExpired,
             AbortCause::PeerTaskFailed,
         ] {
-            let abort = AbortParticipation::new(TaskOperationId::new_v7(), participation, cause);
+            let abort = AbortParticipation::new(
+                novarocks_execution_types::testkit::task_operation_id(),
+                participation,
+                cause,
+            );
             ordinary(size::abort(abort, false), encode_abort_participation(abort));
             control(size::abort(abort, true), encode_abort_participation(abort));
         }
-        let release = ReleaseParticipation::new(TaskOperationId::new_v7(), participation);
+        let release = ReleaseParticipation::new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            participation,
+        );
         ordinary(
             size::release(release, false),
             encode_release_participation(release),
@@ -604,7 +644,10 @@ fn cancel_abort_release_and_quiesce_match_both_real_method_codecs() {
             size::release(release, true),
             encode_release_participation(release),
         );
-        let quiesce = QuiesceParticipation::new(TaskOperationId::new_v7(), participation);
+        let quiesce = QuiesceParticipation::new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            participation,
+        );
         ordinary(
             size::quiesce(quiesce, false),
             encode_quiesce_participation(quiesce),
@@ -620,7 +663,7 @@ fn cancel_abort_release_and_quiesce_match_both_real_method_codecs() {
 fn create_prices_empty_fields_and_every_original_length_prefix_boundary() {
     for wait in [1u64, 127, 128, 16383, 16384] {
         let envelope = OperationEnvelope::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationKind::CreateTask,
             MaxWait::new(Duration::from_millis(wait)).unwrap(),
         );
@@ -638,9 +681,7 @@ fn create_prices_empty_fields_and_every_original_length_prefix_boundary() {
 #[derive(Debug)]
 struct ForeignContent;
 impl CodecOwnedContent for ForeignContent {
-    fn fingerprint(
-        &self,
-    ) -> novarocks_execution_contract::task_execution::domain::ContentFingerprint {
+    fn fingerprint(&self) -> novarocks_execution_types::task_execution::domain::ContentFingerprint {
         ContentFingerprint::from_bytes([0; 16])
     }
     fn encoded_len(&self) -> usize {
@@ -648,15 +689,13 @@ impl CodecOwnedContent for ForeignContent {
     }
 }
 struct ForeignCredential;
-impl novarocks_execution_contract::task_execution::domain::ConfidentialContent
-    for ForeignCredential
-{
+impl novarocks_execution_types::task_execution::domain::ConfidentialContent for ForeignCredential {
     fn encoded_len(&self) -> usize {
         0
     }
     fn matches(
         &self,
-        _: &dyn novarocks_execution_contract::task_execution::domain::ConfidentialContent,
+        _: &dyn novarocks_execution_types::task_execution::domain::ConfidentialContent,
     ) -> bool {
         false
     }
@@ -689,8 +728,11 @@ fn a_numeric_length_or_foreign_type_is_not_a_codec_produced_source() {
             crate::domain::encode_neutral_participation_domain(&domain, FieldPath::root("domain"))
                 .is_err()
         );
-        let advance =
-            AdvanceParticipationDomain::new(TaskOperationId::new_v7(), participation, domain);
+        let advance = AdvanceParticipationDomain::new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            participation,
+            domain,
+        );
         assert_eq!(
             size::advance(&advance),
             Err(size::WireSizeError::NotCodecProduced)

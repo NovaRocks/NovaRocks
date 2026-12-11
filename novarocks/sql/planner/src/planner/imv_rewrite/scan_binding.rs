@@ -257,7 +257,7 @@ mod tests {
     use crate::planner::logical::*;
     use crate::planner::payload::*;
     use crate::planner::table::{SqlScanKind, SqlScanSource, SqlTableIdentity, TableDef};
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -313,7 +313,7 @@ mod tests {
             columns: vec![OutputColumn {
                 column_id: ColumnId(1),
                 name: "k".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: false,
             }],
@@ -442,7 +442,7 @@ mod tests {
         scan.columns.push(OutputColumn {
             column_id: ColumnId::new_for_test(9),
             name: ImvActionColumn::NAME.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
 
             is_internal: false,
         });

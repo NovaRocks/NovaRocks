@@ -24,7 +24,7 @@ use arrow_array::{
     builder::BooleanBuilder,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::OperatorFunction;
+use novarocks_scalar_types::OperatorFunction;
 use novarocks_value_arrays::variant::{
     Primitive, ValueKind, VariantError, VariantRef, envelope_size,
 };

@@ -25,7 +25,7 @@ use novarocks_expression::{
 use novarocks_functions::{
     FunctionBindingError, FunctionResultType, testkit::installed_builtin_owner_catalogue,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     FunctionIntrinsicRowError, FunctionValueType, OperatorFunction, PureCompileControl,
     ValueLogicalType,
@@ -284,7 +284,7 @@ fn literal_typing_preserves_date_json_and_exact_temporal_values() {
     .unwrap() else {
         panic!("expected exact temporal constant");
     };
-    use novarocks_type_contract::{TemporalPrecision, TemporalType};
+    use novarocks_scalar_types::{TemporalPrecision, TemporalType};
     assert_eq!(
         value_type.value_type().temporal(),
         Some(TemporalType::Time(TemporalPrecision::PICOSECONDS))
@@ -352,7 +352,7 @@ fn string_calls_use_exact_catalogue_selection_and_retired_aliases_stay_unknown()
 
 #[test]
 fn literal_typing_authors_exact_ordinary_execution_views() {
-    use novarocks_type_contract::{CharacterKind, CharacterType, ValueKind};
+    use novarocks_scalar_types::{CharacterKind, CharacterType, ValueKind};
 
     let catalogue = installed_builtin_owner_catalogue();
     let context = context(catalogue.metadata());

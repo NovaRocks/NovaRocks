@@ -26,7 +26,7 @@ use crate::{
 };
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
-use novarocks_type_contract::{CompileCheckpoints, FunctionValueType};
+use novarocks_scalar_types::{CompileCheckpoints, FunctionValueType};
 
 #[cfg(test)]
 mod constant_tests;
@@ -144,20 +144,20 @@ pub fn validate_argument_observed(
         }
         let carrier_matches = if argument.constant_value().is_some() {
             // The existing ConstantPool source/representation policy is retained.
-            novarocks_type_contract::arrow_data_types_exact_with_profile_observed::<KernelFailure>(
+            novarocks_scalar_types::arrow_data_types_exact_with_profile_observed::<KernelFailure>(
                 argument.array().data_type(),
                 value_type.data_type(),
-                novarocks_type_contract::ArrowTypeProfile::Physical,
+                novarocks_scalar_types::ArrowTypeProfile::Physical,
                 || work.step(),
             )?
         } else {
-            novarocks_type_contract::arrow_data_types_exact_with_profile_and_nullability_observed::<
+            novarocks_scalar_types::arrow_data_types_exact_with_profile_and_nullability_observed::<
                 KernelFailure,
             >(
                 value_type.data_type(),
                 argument.array().data_type(),
-                novarocks_type_contract::ArrowTypeProfile::Value,
-                novarocks_type_contract::CarrierNullabilityPolicy::Permissive,
+                novarocks_scalar_types::ArrowTypeProfile::Value,
+                novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
                 || work.step(),
             )?
         };
@@ -200,7 +200,7 @@ pub fn validate_argument_observed(
             novarocks_value_arrays::hydrate::validate_required_rows_observed(
                 argument.array(),
                 value_type.typed_binding(),
-                novarocks_type_contract::CarrierNullabilityPolicy::Permissive,
+                novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
                 rows,
                 &mut |units| {
                     for _ in 0..units {
@@ -346,7 +346,7 @@ pub fn validate_type_observed(
         .logical_type()
         .validate_carrier(value.data_type())
         .map_err(type_failure)?;
-    use novarocks_type_contract::*;
+    use novarocks_scalar_types::*;
     validate_value_type_structure_with_profile_observed(
         value.data_type(),
         ArrowTypeProfile::CanonicalValue,
@@ -403,7 +403,7 @@ mod source_finish_tests {
                 arrow_schema::ArrowError::MemoryError("invalid numeric data".into()),
             )),
             KernelFailure::from_domain(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
             ),
             invalid("original invariant"),
             internal("original internal failure"),

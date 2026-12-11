@@ -26,7 +26,7 @@ use novarocks_coordination_types::{
     OperationIds,
     logical_port::{AbortIssueSettlement, AbortWorkerClosure},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, AbortParticipation, OperationOutcome, ParticipationRef, TaskOperationId,
 };
 use std::{
@@ -166,9 +166,9 @@ impl fmt::Display for ParticipationStandDownError {
 
 impl std::error::Error for ParticipationStandDownError {}
 
-impl novarocks_execution_contract::failure::FailureProjection for ParticipationStandDownError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{
+impl novarocks_execution_types::failure::FailureProjection for ParticipationStandDownError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, domain,
         };
         let (class, code) = match self {

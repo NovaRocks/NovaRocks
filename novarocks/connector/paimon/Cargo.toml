@@ -37,7 +37,7 @@ futures.workspace = true
 prost.workspace = true
 novarocks-connector-contract.workspace = true
 novarocks-spi.workspace = true
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "time"] }

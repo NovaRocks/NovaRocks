@@ -1067,8 +1067,8 @@ mod tests {
 mod create_contract_tests {
     use super::*;
     use novarocks_functions::{FunctionBindingError, FunctionOverloadId};
+    use novarocks_scalar_types::CompileControlError;
     use novarocks_sql::compiler::SqlCompileError;
-    use novarocks_type_contract::CompileControlError;
 
     #[test]
     fn create_preanalysis_control_survives_provider_product_and_coordinator_bridges() {
@@ -1484,7 +1484,7 @@ mod create_contract_tests {
         ));
         let input = ExecutionFailureInput::new(
             cause.failure_fact(),
-            novarocks_execution_contract::SafeDetail::truncating("selected original CPU detail"),
+            novarocks_execution_types::SafeDetail::truncating("selected original CPU detail"),
             ExecutionFailureSite::Coordinator,
         );
         let raw = QueryServiceError::from_execution_failure(input.clone());

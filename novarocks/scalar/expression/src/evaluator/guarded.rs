@@ -27,7 +27,7 @@ use novarocks_functions::{
     AggregateStateAllocator, ComparisonAllocator, CompositeComparisonResult,
     PreparedCompositeComparisonRecipe, PreparedNullIfEquality, opaque_memory::OpaqueReservation,
 };
-use novarocks_type_contract::EvaluationDemand;
+use novarocks_scalar_types::EvaluationDemand;
 use std::{cell::RefCell, rc::Rc};
 
 mod candidate_group;
@@ -577,7 +577,7 @@ impl<K> Frame<K> {
                 return regexp::pattern_ordinals(self, work);
             }
             ControlShape::TemporalSource(source_shape) => {
-                if source_shape == novarocks_type_contract::TemporalSourceShape::SecondsCastOther
+                if source_shape == novarocks_scalar_types::TemporalSourceShape::SecondsCastOther
                     && self.next == 2
                 {
                     let state = self
@@ -649,7 +649,7 @@ impl<K> Frame<K> {
     fn attach_temporal(
         &mut self,
         child: Child,
-        source_shape: novarocks_type_contract::TemporalSourceShape,
+        source_shape: novarocks_scalar_types::TemporalSourceShape,
         batch_rows: usize,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<(), KernelFailure> {
@@ -3186,7 +3186,7 @@ impl TemporalValues {
     }
     fn consume(
         &mut self,
-        shape: novarocks_type_contract::TemporalSourceShape,
+        shape: novarocks_scalar_types::TemporalSourceShape,
         stage: usize,
         domain: Selection<'_>,
         ordinals: &[usize],
@@ -3197,7 +3197,7 @@ impl TemporalValues {
         KernelFailure,
     > {
         use novarocks_functions::builtin::calendar_time_text_shared as math;
-        use novarocks_type_contract::{TemporalSourceRole as R, TemporalSourceShape as S};
+        use novarocks_scalar_types::{TemporalSourceRole as R, TemporalSourceShape as S};
         if array.len() != domain.len() || domain.len() != ordinals.len() {
             return Err(invalid(
                 "temporal source is not compact for its exact invocation",
@@ -3224,7 +3224,7 @@ impl TemporalValues {
                 let values = temporal_math(work, |scope| math::sec_to_time_source(&array, scope))?;
                 self.set_seconds(ordinals, &values, false, work)?;
             }
-            R::Normal if shape.kind() == novarocks_type_contract::TemporalSourceKind::TimeToSec => {
+            R::Normal if shape.kind() == novarocks_scalar_types::TemporalSourceKind::TimeToSec => {
                 let values = temporal_math(work, |scope| {
                     if let Some(strings) =
                         array.as_any().downcast_ref::<arrow::array::StringArray>()
@@ -3345,7 +3345,7 @@ impl TemporalValues {
             return Err(invalid("temporal continuation has an ordinary shape"));
         };
         let output =
-            if shape.kind() == novarocks_type_contract::TemporalSourceKind::TimeToSec {
+            if shape.kind() == novarocks_scalar_types::TemporalSourceKind::TimeToSec {
                 for &ordinal in errors.keys() {
                     self.seconds[ordinal] = None;
                     work.step()?;
@@ -3457,7 +3457,7 @@ fn complete_constant_leaf(
     work: &mut Work<'_, '_, impl Sized>,
 ) -> Result<OwnedValue, KernelFailure> {
     work.flush()?;
-    let exact = novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+    let exact = novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
         constant.pool().array().data_type(),
         result.data_type(),
         || work.step(),

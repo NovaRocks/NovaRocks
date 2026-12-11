@@ -18,7 +18,7 @@
 //! Functions-owned, source-audited builtin implementation admission facts.
 //! Legacy type inspection does not establish selected implementation availability.
 
-use novarocks_type_contract::FunctionIntrinsicRowError;
+use novarocks_scalar_types::FunctionIntrinsicRowError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BuiltinDisposition {

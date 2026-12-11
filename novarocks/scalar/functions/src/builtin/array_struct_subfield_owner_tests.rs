@@ -22,7 +22,7 @@ use crate::*;
 use arrow_array::{Array, ArrayRef, Int32Array, Int64Array, ListArray, StringArray, StructArray};
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompilePhase, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
     ExpressionEffectContext, ExpressionUseId, SemanticParameters,
 };
@@ -75,7 +75,7 @@ fn prepared_arguments(arguments: &[FunctionArgument]) -> Arc<dyn PreparedInvocat
 }
 fn prepared_arguments_with_result_storage(
     arguments: &[FunctionArgument],
-    result_storage: Option<novarocks_type_contract::ValueTypeStorageLifetime>,
+    result_storage: Option<novarocks_scalar_types::ValueTypeStorageLifetime>,
 ) -> Arc<dyn PreparedInvocationScalarKernel> {
     let catalogue = super::catalogue::build_builtin_engine_function_catalog().unwrap();
     let request = FunctionBindingRequest {
@@ -99,7 +99,7 @@ fn prepared_arguments_with_result_storage(
         // Semantic equality is still checked by the public selected owner.
         *result = FunctionValueType::try_from_value(
             result.value_type().clone(),
-            novarocks_type_contract::ValueLayout::try_new(result.data_type(), storage).unwrap(),
+            novarocks_scalar_types::ValueLayout::try_new(result.data_type(), storage).unwrap(),
         )
         .unwrap();
     }
@@ -735,7 +735,7 @@ fn public_array_projection_without_actual_host_has_named_refusal_and_no_fallback
 }
 #[test]
 fn public_array_projection_nested_nominal_child_identity_is_preserved() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueField, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
     let child: ArrayRef = Arc::new(arrow_array::BinaryArray::from(vec![
@@ -1184,7 +1184,7 @@ fn public_array_projection_extra_arity_has_no_arguments_and_original_full_count_
     let prepared = prepared_arguments(&arguments);
     assert_eq!(
         prepared.contract().effects().argument_control,
-        novarocks_type_contract::ArgumentControl::NoArguments
+        novarocks_scalar_types::ArgumentControl::NoArguments
     );
     let mut owner = InvocationScalarEvaluationInstance::instantiate_with_allocator(
         prepared,
@@ -1210,7 +1210,7 @@ fn public_array_projection_extra_arity_has_no_arguments_and_original_full_count_
 }
 
 struct CanonicalProjectionResultCreator(Arc<AtomicUsize>);
-impl novarocks_type_contract::ValueTypeStorageHold for CanonicalProjectionResultCreator {}
+impl novarocks_scalar_types::ValueTypeStorageHold for CanonicalProjectionResultCreator {}
 impl Drop for CanonicalProjectionResultCreator {
     fn drop(&mut self) {
         self.0.fetch_add(1, Ordering::SeqCst);
@@ -1233,7 +1233,7 @@ fn public_array_projection_canonical_result_creator_survives_the_last_output_ali
     let exits = Arc::new(AtomicUsize::new(0));
     let prepared = prepared_arguments_with_result_storage(
         &arguments,
-        Some(novarocks_type_contract::ValueTypeStorageLifetime::held(
+        Some(novarocks_scalar_types::ValueTypeStorageLifetime::held(
             Arc::new(CanonicalProjectionResultCreator(exits.clone())),
         )),
     );
@@ -1410,7 +1410,7 @@ fn observed_empty_public_instance(
     ];
     let real = prepared_arguments_with_result_storage(
         &arguments,
-        Some(novarocks_type_contract::ValueTypeStorageLifetime::held(
+        Some(novarocks_scalar_types::ValueTypeStorageLifetime::held(
             Arc::new(CanonicalProjectionResultCreator(exits.clone())),
         )),
     );

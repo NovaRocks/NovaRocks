@@ -191,7 +191,7 @@ fn expanded_conjunction(expression: &TypedExpr, includes_not: bool) -> Option<[&
 }
 
 pub(super) struct ScalarEmission<'emission, 'control> {
-    pub(super) constant_policy: novarocks_constant_contract::ConstantValidation,
+    pub(super) constant_policy: novarocks_constant_types::ConstantValidation,
     pub(super) parameters: &'emission mut BTreeMap<SemanticParameterId, SemanticParameterValue>,
     pub(super) functions: &'emission Arc<dyn crate::compiler::SqlFunctionCatalog>,
     pub(super) control: &'control dyn PureCompileControl,
@@ -239,7 +239,7 @@ impl ScalarEmission<'_, '_> {
             &result,
             Err(ContractLoweringError::Control(_)
                 | ContractLoweringError::ConstantSource(
-                    novarocks_constant_contract::ConstantError::Limit(_)
+                    novarocks_constant_types::ConstantError::Limit(_)
                 ))
         ) {
             return result;
@@ -1110,7 +1110,7 @@ impl ScalarEmission<'_, '_> {
     pub(super) fn root_definition(
         &mut self,
         definition: ExprId,
-        demand: novarocks_type_contract::EvaluationDemand,
+        demand: novarocks_scalar_types::EvaluationDemand,
         scope: novarocks_expression_types::RootScope,
     ) -> Result<novarocks_expression_types::RootOrdinal, ContractLoweringError> {
         Ok(self.storage.unit_mut()?.root(definition, demand, scope)?)
@@ -1151,8 +1151,8 @@ impl ScalarEmission<'_, '_> {
         expression: &TypedExpr,
         visible: &BTreeMap<ColumnId, ValueId>,
         target: &ValueType,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
-        cast_mode: Option<novarocks_type_contract::TrinoCastMode>,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
+        cast_mode: Option<novarocks_scalar_types::TrinoCastMode>,
     ) -> Result<ExprId, ContractLoweringError> {
         if cast_mode.is_none()
             && let Some(source) = self.null_constant_type(expression)?
@@ -1193,8 +1193,8 @@ impl ScalarEmission<'_, '_> {
         &mut self,
         expression: ExprId,
         target: &ValueType,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
-        cast_mode: Option<novarocks_type_contract::TrinoCastMode>,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
+        cast_mode: Option<novarocks_scalar_types::TrinoCastMode>,
     ) -> Result<ExprId, ContractLoweringError> {
         let result = self.convert_expression_to_inner(expression, target, policy, cast_mode);
         if matches!(&result, Err(ContractLoweringError::Control(_))) {
@@ -1208,8 +1208,8 @@ impl ScalarEmission<'_, '_> {
         &mut self,
         expression: ExprId,
         target: &ValueType,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
-        cast_mode: Option<novarocks_type_contract::TrinoCastMode>,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
+        cast_mode: Option<novarocks_scalar_types::TrinoCastMode>,
     ) -> Result<ExprId, ContractLoweringError> {
         let site = self.storage.source_site();
         let source = self.expression_value_type(expression)?;
@@ -1372,14 +1372,14 @@ impl ScalarEmission<'_, '_> {
         self.convert_expression_to(
             expr,
             &target,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             None,
         )
     }
 
     pub(super) fn lower_constant_expression(
         &mut self,
-        value: &novarocks_constant_contract::ConstantValue,
+        value: &novarocks_constant_types::ConstantValue,
         ty: ValueType,
     ) -> Result<ExprId, ContractLoweringError> {
         let reference = self.register_constant_source(value, &ty)?;
@@ -1388,7 +1388,7 @@ impl ScalarEmission<'_, '_> {
 
     pub(super) fn register_constant_source(
         &mut self,
-        value: &novarocks_constant_contract::ConstantValue,
+        value: &novarocks_constant_types::ConstantValue,
         ty: &ValueType,
     ) -> Result<novarocks_physical_plan::ConstantReference, ContractLoweringError> {
         self.constant_emission.register(value, ty, self.work)
@@ -1401,7 +1401,7 @@ impl ScalarEmission<'_, '_> {
         let ty = ValueType::new(DataType::Utf8, false);
         self.work.flush()?;
         let field = std::sync::Arc::new(ty.try_to_field("literal")?);
-        let value = novarocks_constant_contract::ConstantValue::from_utf8(
+        let value = novarocks_constant_types::ConstantValue::from_utf8(
             field,
             ty.clone(),
             text,
@@ -1426,7 +1426,7 @@ impl ScalarEmission<'_, '_> {
         &mut self,
         literal: &LiteralValue,
         ty: ValueType,
-    ) -> Result<(ExprId, novarocks_constant_contract::ConstantValue), ContractLoweringError> {
+    ) -> Result<(ExprId, novarocks_constant_types::ConstantValue), ContractLoweringError> {
         self.work.flush()?;
         let value = crate::constant::admit_syntax_constant(
             literal,

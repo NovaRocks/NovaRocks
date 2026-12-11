@@ -25,7 +25,7 @@ use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::{ConstantPool, ConstantValidation};
 use novarocks_physical_plan::*;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
     SemanticParameters,
 };

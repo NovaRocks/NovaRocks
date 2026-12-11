@@ -25,7 +25,7 @@
 //! fragment that would invite reparsing at the application boundary.
 
 use super::ObjectName;
-use novarocks_types::schema::SqlType;
+use novarocks_catalog_types::schema::SqlType;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CatalogSqlCommand {

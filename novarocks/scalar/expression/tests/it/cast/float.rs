@@ -21,7 +21,7 @@ use novarocks_expression::testkit::numeric_fixtures::{compiled_cast, float_batch
 use novarocks_expression::{EvaluationInput, ExprEvaluationFailure};
 use novarocks_failure_types::kernel_reason::{INVALID_CAST_ARGUMENT, NUMERIC_OUT_OF_RANGE};
 use novarocks_functions::{DataFailureReason, ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 #[test]
 fn nonnullable_double_cast_preserves_failure_and_try_returns_null() {

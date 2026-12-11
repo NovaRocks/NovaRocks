@@ -112,7 +112,7 @@ where
 impl ElasticExecutor {
     pub fn preserving_geometry_for_composition<T, F>() -> Result<
         ElasticJobGeometry,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     >
     where
         T: Send + 'static,
@@ -122,10 +122,10 @@ impl ElasticExecutor {
             std::alloc::Layout::new::<O>()
         }
         Ok(ElasticJobGeometry {
-            header: novarocks_type_contract::owned_resources::layout::arc_layout(
+            header: novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<CpuWork>(),
             )?,
-            actual_exit_header: novarocks_type_contract::owned_resources::layout::arc_layout(
+            actual_exit_header: novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<bounded_worker::BoundedWorkerActualExit>(),
             )?,
             call: layout(make_cpu_call::<T, F>),

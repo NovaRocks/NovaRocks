@@ -372,7 +372,7 @@ fn build_query_result(
 fn column(name: &str, data_type: DataType, nullable: bool) -> QueryResultColumn {
     QueryResultColumn::new(
         name,
-        novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+        novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
     )
 }
 

@@ -21,7 +21,7 @@ use std::sync::{
 };
 
 use arrow::datatypes::{DataType, IntervalUnit, TimeUnit};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, PureCompileControl, ValueField, ValueKind, ValueLogicalType,
     ValueTypeStorageHold, ValueUnionField,
 };
@@ -189,7 +189,7 @@ fn scalar(kind: wire::ScalarKind) -> Kind {
 
 #[test]
 fn bounded_character_logical_types_keep_width_under_recursive_declarations() {
-    use novarocks_type_contract::{CharacterKind, CharacterType};
+    use novarocks_scalar_types::{CharacterKind, CharacterType};
 
     for (kind, length) in [(CharacterKind::Char, 0), (CharacterKind::Varchar, 65_537)] {
         let item = value(

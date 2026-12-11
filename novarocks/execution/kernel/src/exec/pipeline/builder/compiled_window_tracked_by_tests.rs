@@ -263,7 +263,7 @@ fn by_window_compiled_original_output_validator_keeps_full_text_and_check_order(
     use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
     use crate::exec::operators::analytic_shared::validate_analytic_output_columns_typed;
     use arrow::datatypes::{DataType, Field};
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
     let schema = Arc::new(
         ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
             SlotId::new(7),

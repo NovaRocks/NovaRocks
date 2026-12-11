@@ -395,7 +395,7 @@ impl LogicalRewriteRule for InjectActionColumnRule {
             let column_id = crate::planner::imv_rewrite::column_alloc::allocate_imv_column(
                 ctx,
                 ImvActionColumn::NAME,
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int8,
                     false,
                 ),
@@ -527,7 +527,7 @@ impl LogicalRewriteRule for PropagateActionColumnRule {
                 let row_id_column = crate::planner::imv_rewrite::column_alloc::allocate_imv_column(
                     ctx,
                     crate::planner::imv_rewrite::row_id_column::ImvRowIdColumn::NAME,
-                    novarocks_type_contract::FunctionValueType::new(
+                    novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
                         true,
                     ),
@@ -628,7 +628,7 @@ fn promote_project_union_row_id_output(
     let row_id_column = crate::planner::imv_rewrite::column_alloc::allocate_imv_column(
         ctx,
         crate::planner::imv_rewrite::row_id_column::ImvRowIdColumn::NAME,
-        novarocks_type_contract::FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
+        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
     )?;
     let Some(union_plan) = plan.children.get_mut(0) else {
         return Ok(false);
@@ -658,10 +658,8 @@ fn promote_project_union_row_id_output(
             *column_id = row_id_column;
             *column = ImvRowIdColumn::NAME.to_string();
         }
-        item.expr.value_type = novarocks_type_contract::FunctionValueType::new(
-            arrow::datatypes::DataType::Int64,
-            true,
-        );
+        item.expr.value_type =
+            novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, true);
         item.output_column_id = row_id_column;
         item.output_name = ImvRowIdColumn::NAME.to_string();
     }
@@ -802,7 +800,7 @@ mod tests {
     use crate::planner::table::{
         ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
     };
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::cell::RefCell;
     use std::num::{NonZeroU32, NonZeroU64};
     use std::rc::Rc;
@@ -869,7 +867,7 @@ mod tests {
             columns: vec![OutputColumn {
                 column_id: ColumnId(1),
                 name: "k".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: false,
             }],
@@ -1018,7 +1016,7 @@ mod tests {
                             qualifier: None,
                             column: "k".to_string(),
                         },
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1052,7 +1050,7 @@ mod tests {
                                 qualifier: None,
                                 column: "k".to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int64,
                                 false,
                             ),
@@ -1067,7 +1065,7 @@ mod tests {
                                 qualifier: None,
                                 column: ImvActionColumn::NAME.to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int8,
                                 false,
                             ),
@@ -1105,7 +1103,7 @@ mod tests {
                         qualifier: None,
                         column: ImvRowIdColumn::NAME.to_string(),
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -1129,7 +1127,7 @@ mod tests {
                             qualifier: None,
                             column: "k".to_string(),
                         },
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1164,7 +1162,7 @@ mod tests {
                             qualifier: None,
                             column: "k".to_string(),
                         },
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1207,7 +1205,7 @@ mod tests {
                                 qualifier: None,
                                 column: "k".to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int64,
                                 false,
                             ),
@@ -1222,7 +1220,7 @@ mod tests {
                                 qualifier: None,
                                 column: ImvActionColumn::NAME.to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int8,
                                 false,
                             ),
@@ -1246,7 +1244,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId(1),
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1290,7 +1288,7 @@ mod tests {
                                 qualifier: None,
                                 column: "k".to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int64,
                                 false,
                             ),
@@ -1305,7 +1303,7 @@ mod tests {
                                 qualifier: None,
                                 column: "k".to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int64,
                                 false,
                             ),
@@ -1339,7 +1337,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(column_id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
 
             is_internal,
         }
@@ -1387,7 +1385,7 @@ mod tests {
                         qualifier: None,
                         column: "__change_op".to_string(),
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int8,
                         false,
                     ),
@@ -1502,7 +1500,7 @@ mod tests {
             LogicalPlanKind::Filter(PlanFilterNode {
                 predicate: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Bool(true)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -1544,7 +1542,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId(1),
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1648,7 +1646,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId(1),
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1712,7 +1710,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId(1),
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1738,7 +1736,7 @@ mod tests {
                                 qualifier: None,
                                 column: "k".to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int64,
                                 false,
                             ),
@@ -1753,7 +1751,7 @@ mod tests {
                                 qualifier: None,
                                 column: ImvRowIdColumn::NAME.to_string(),
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int64,
                                 true,
                             ),
@@ -1882,7 +1880,7 @@ mod tests {
             LogicalPlanKind::Filter(PlanFilterNode {
                 predicate: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Bool(true)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),

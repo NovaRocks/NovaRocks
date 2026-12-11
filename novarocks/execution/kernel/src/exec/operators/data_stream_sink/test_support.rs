@@ -21,7 +21,7 @@
 use super::*;
 use crate::runtime::execution_runtime::ExecutionRuntime;
 use crate::runtime::task::io::exchange_unit::*;
-use novarocks_execution_contract::{ExchangeStreamIdentity, TaskFailurePhase, TaskIdentity};
+use novarocks_execution_types::{ExchangeStreamIdentity, TaskFailurePhase, TaskIdentity};
 use novarocks_failure_types::FailureFact;
 use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
@@ -89,8 +89,8 @@ impl Fixture {
         let source = self.error.task_identity().unwrap();
         TaskIdentity::new(
             source.query_execution_id(),
-            novarocks_types::identity::StageId::new(2).unwrap(),
-            novarocks_types::identity::TaskId::new(ordinal).unwrap(),
+            novarocks_execution_types::StageId::new(2).unwrap(),
+            novarocks_execution_types::TaskId::new(ordinal).unwrap(),
             source.worker_process_id(),
         )
     }

@@ -23,16 +23,16 @@ use crate::typing::{
     syntax_arithmetic, syntax_comparison, syntax_distinct_from, type_node,
 };
 use arrow::datatypes::DataType;
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{BoundExprSetBuilder, ExprId, ExprKind, ValueId};
 use novarocks_functions::{
     FunctionArgument, FunctionKind, FunctionResultType, ResolvedFunctionBinding,
 };
-use novarocks_sql_parser::{Span, ast, canonical_call};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, FunctionParameterTypes, FunctionValueType,
     OperatorFunction,
 };
+use novarocks_sql_parser::{Span, ast, canonical_call};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct TextTyping<'a> {
@@ -219,7 +219,7 @@ impl<'a> TextTyping<'a> {
             ast::Expr::Unary(unary) if unary.operator == ast::UnaryOperator::Not => {
                 let child = self.lower(&unary.expression, work, next)?;
                 self.type_call(
-                    NodeShape::Operator(novarocks_type_contract::OperatorFunction::BooleanNot),
+                    NodeShape::Operator(novarocks_scalar_types::OperatorFunction::BooleanNot),
                     vec![child],
                     span,
                     work,
@@ -234,7 +234,7 @@ impl<'a> TextTyping<'a> {
             ast::Expr::Binary(binary) => {
                 let left = self.lower(&binary.left, work, next)?;
                 let right = self.lower(&binary.right, work, next)?;
-                use novarocks_type_contract::ArithmeticOperator as A;
+                use novarocks_scalar_types::ArithmeticOperator as A;
                 let operation = match binary.operator {
                     ast::BinaryOperator::Add => A::Add,
                     ast::BinaryOperator::Subtract => A::Subtract,
@@ -281,7 +281,7 @@ impl<'a> TextTyping<'a> {
             }
             ast::Expr::Cast(cast) => {
                 use crate::typing::declaration::resolve_trino_type;
-                use novarocks_type_contract::TrinoCastMode;
+                use novarocks_scalar_types::TrinoCastMode;
 
                 let input = self.lower(&cast.expression, work, next)?;
                 let target =
@@ -1053,7 +1053,7 @@ impl TextNode {
                     target: ty.data_type().clone(),
                     cast_mode: conversion
                         .mode
-                        .unwrap_or(novarocks_type_contract::TrinoCastMode::Implicit),
+                        .unwrap_or(novarocks_scalar_types::TrinoCastMode::Implicit),
                 }
             }
             TextKind::IsNull(input, negated) => ExprKind::IsNull {
@@ -1236,7 +1236,7 @@ impl TextNode {
                         }
                     }
                     let id = matching.ok_or(TextError::Layout("missing temporal parameter"))?;
-                    references.push(novarocks_type_contract::SemanticParameterRef {
+                    references.push(novarocks_scalar_types::SemanticParameterRef {
                         id,
                         expected_key: key,
                     });
@@ -1342,7 +1342,7 @@ fn construct_name(expr: &ast::Expr) -> &'static str {
 mod tests {
     use super::*;
     use crate::testkit::{HarnessControl, constant_policy};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompilePhase, DecimalOverflowPolicy, SemanticParameters, TemporalPrecision, TemporalType,
     };
 

@@ -21,7 +21,7 @@ use novarocks_functions::{
     CastOperation, CastRowResult, ConstantPool, EvaluatedArgument, KernelEvaluationControl,
     KernelFailure, PreparedCastRecipe, SelectedValues, Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionValueType, PureCompileControl,
 };
 use std::{sync::Arc, time::Duration};

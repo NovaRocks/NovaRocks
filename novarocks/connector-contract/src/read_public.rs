@@ -24,8 +24,8 @@ use crate::{
 };
 use crate::{PureProviderCompileError, WriterOwnedResourceFacts};
 use arrow_schema::{DataType, Field, Schema};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -36,7 +36,7 @@ pub struct ConnectorReadPublicFacts {
     logical_types: Arc<[ValueLogicalType]>,
     charged_bytes: usize,
     typed: Option<typed::TypedReadSchemas>,
-    metadata_materializations: Option<novarocks_type_contract::owned_resources::metadata_materialization::SchemaMetadataMaterializations>,
+    metadata_materializations: Option<novarocks_scalar_types::owned_resources::metadata_materialization::SchemaMetadataMaterializations>,
 }
 impl PartialEq for ConnectorReadPublicFacts {
     fn eq(&self, other: &Self) -> bool {
@@ -44,7 +44,7 @@ impl PartialEq for ConnectorReadPublicFacts {
             && self.metadata_kind == other.metadata_kind
             && self.typed == other.typed
             && self.logical_types == other.logical_types
-            && novarocks_type_contract::arrow_schemas_exact(&self.schema, &other.schema)
+            && novarocks_scalar_types::arrow_schemas_exact(&self.schema, &other.schema)
     }
 }
 impl Eq for ConnectorReadPublicFacts {}
@@ -100,7 +100,7 @@ impl ConnectorReadPublicFacts {
         value.metadata_materializations = Some(context.finish()?);
         Ok(value)
     }
-    pub fn metadata_materializations(&self) -> Option<&novarocks_type_contract::owned_resources::metadata_materialization::SchemaMetadataMaterializations>{
+    pub fn metadata_materializations(&self) -> Option<&novarocks_scalar_types::owned_resources::metadata_materialization::SchemaMetadataMaterializations>{
         self.metadata_materializations.as_ref()
     }
 
@@ -162,8 +162,8 @@ impl ConnectorReadPublicFacts {
             let root_label = (|| -> Result<(), ConnectorError> {
                 if field
                     .metadata()
-                    .contains_key(novarocks_type_contract::NR_LOGICAL_TYPE_KEY)
-                    && novarocks_type_contract::field_logical_type(field)
+                    .contains_key(novarocks_scalar_types::NR_LOGICAL_TYPE_KEY)
+                    && novarocks_scalar_types::field_logical_type(field)
                         .map_err(|error| invalid(error.to_string()))?
                         != *logical
                 {
@@ -272,10 +272,7 @@ impl ConnectorReadPublicFacts {
         self.schema.fields().get(ordinal).is_some_and(|field| {
             self.logical_types[ordinal] == ty.logical_type()
                 && field.is_nullable() == ty.nullable()
-                && novarocks_type_contract::arrow_data_types_exact(
-                    field.data_type(),
-                    ty.data_type(),
-                )
+                && novarocks_scalar_types::arrow_data_types_exact(field.data_type(), ty.data_type())
         })
     }
 }
@@ -316,11 +313,11 @@ fn preflight_metadata_validation<O: OwnedCopy>(
 }
 
 enum LogicalWalkError<E> {
-    Law(novarocks_type_contract::ValueTypeError),
+    Law(novarocks_scalar_types::ValueTypeError),
     Observer(E),
 }
-impl<E> From<novarocks_type_contract::ValueTypeError> for LogicalWalkError<E> {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl<E> From<novarocks_scalar_types::ValueTypeError> for LogicalWalkError<E> {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Law(error)
     }
 }
@@ -347,7 +344,7 @@ impl SchemaBudget {
         // A conservative collection charge, separate from E02's generated
         // decode/compile resource model. Owned backing cannot retain source capacity.
         let backing =
-            novarocks_type_contract::owned_resources::arrow_metadata::retained_backing_upper_bound(
+            novarocks_scalar_types::owned_resources::arrow_metadata::retained_backing_upper_bound(
                 metadata.len(),
             )
             .map_err(|_| exhausted())?;
@@ -415,7 +412,7 @@ impl SchemaBudget {
         root: &DataType,
         context: &mut O,
     ) -> Result<(), O::Error> {
-        use novarocks_type_contract::{ValueTypeVisit, validate_value_type_structure_observed};
+        use novarocks_scalar_types::{ValueTypeVisit, validate_value_type_structure_observed};
         let result = validate_value_type_structure_observed(root, |visit| {
             let mut account = || -> Result<(), O::Error> {
                 match visit {
@@ -445,8 +442,8 @@ impl SchemaBudget {
 fn invalid(message: impl Into<String>) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::InvalidRequest, message)
 }
-fn value_type_error(error: novarocks_type_contract::ValueTypeError) -> ConnectorError {
-    use novarocks_type_contract::ValueTypeError;
+fn value_type_error(error: novarocks_scalar_types::ValueTypeError) -> ConnectorError {
+    use novarocks_scalar_types::ValueTypeError;
     let kind = match error {
         ValueTypeError::TooManyNodes => ConnectorErrorKind::ResourceExhausted,
         ValueTypeError::TooDeep
@@ -520,7 +517,7 @@ pub(crate) mod tests {
 
     #[test]
     fn read_schema_admits_full_logical_depth_and_wide_fields() {
-        use novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
+        use novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
         let mut nested = DataType::Int64;
         for _ in 1..MAX_VALUE_TYPE_DEPTH {
             nested = DataType::List(Arc::new(Field::new("item", nested, true)));
@@ -564,7 +561,7 @@ pub(crate) mod tests {
                 String,
                 String,
             >::from([(
-                novarocks_type_contract::NR_LOGICAL_TYPE_KEY.into(),
+                novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.into(),
                 "unknown".into(),
             )]));
         assert_eq!(
@@ -658,7 +655,7 @@ pub(crate) mod tests {
         assert!(!facts.matches_value_type(0, &FunctionValueType::new(DataType::LargeBinary, true)));
         let field = Field::new("v", DataType::LargeBinary, true).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                novarocks_type_contract::NR_LOGICAL_TYPE_KEY.into(),
+                novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.into(),
                 "json".into(),
             )]),
         );

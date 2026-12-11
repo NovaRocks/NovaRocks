@@ -29,7 +29,7 @@ use crate::planner::physical::{
 };
 use arrow::datatypes::DataType;
 use novarocks_functions::FunctionResultType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateInterpretation, AggregateStateOrderKey, AggregateStateOrderKeys,
     DecimalOverflowPolicy, PureCompileControl,
 };
@@ -37,14 +37,14 @@ use std::collections::HashMap;
 fn integer(value: i64) -> TypedExpr {
     TypedExpr {
         kind: ExprKind::Literal(LiteralValue::Int(value)),
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
     }
 }
 fn column(id: u32, name: &str, data_type: DataType, nullable: bool) -> OutputColumn {
     OutputColumn {
         column_id: ColumnId(id),
         name: name.to_string(),
-        value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+        value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
 
         is_internal: false,
     }
@@ -295,12 +295,12 @@ pub fn ordinary_extrema_constant_state_source_for_test(
     let narrow_minus = nullable_narrow_negation(control)?;
     let minus = TypedExpr {
         kind: ExprKind::Cast {
-            cast_mode: Some(novarocks_type_contract::TrinoCastMode::Implicit),
+            cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
             expr: novarocks_sql_parser::ast::AstBox::new(narrow_minus),
             target: DataType::Int64,
             decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
         },
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
     };
     let contributions = union(local(name, vec![minus]), local(name, vec![integer(2)]));
     let source = merge(
@@ -335,12 +335,12 @@ fn nullable_narrow_negation(
 ) -> Result<TypedExpr, SqlCompileError> {
     let narrow_input = TypedExpr {
         kind: ExprKind::Cast {
-            cast_mode: Some(novarocks_type_contract::TrinoCastMode::Try),
+            cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Try),
             expr: novarocks_sql_parser::ast::AstBox::new(integer(i64::from(i8::MAX) + 1)),
             target: DataType::Int8,
             decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
         },
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, true),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, true),
     };
     Ok(crate::analyzer::negation_for_test(narrow_input, control)?)
 }

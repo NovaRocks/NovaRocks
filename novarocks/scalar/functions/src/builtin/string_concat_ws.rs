@@ -31,7 +31,7 @@ use crate::{
 use arrow_array::{Array, ArrayRef, ListArray, StringArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
-use novarocks_type_contract::{FunctionIntrinsicRowError, ValueLogicalType};
+use novarocks_scalar_types::{FunctionIntrinsicRowError, ValueLogicalType};
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::{alloc::Layout, sync::Arc};
 

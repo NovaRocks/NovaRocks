@@ -272,7 +272,7 @@ fn client_seal_with_zero_activity_requires_actual_producer_exit_and_cannot_reope
 #[test]
 fn client_custody_uses_the_original_invoiced_activity_layout() {
     let actual =
-        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
             ResultCapacityActivity,
         >())
         .unwrap();

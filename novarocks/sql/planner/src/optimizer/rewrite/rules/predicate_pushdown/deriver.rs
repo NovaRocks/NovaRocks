@@ -35,7 +35,7 @@ pub(crate) fn derive_inner_join_predicates(
     right_ids: &HashSet<ColumnId>,
     join_groups: &[PredicateGroup],
     filter_groups: &[PredicateGroup],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<PredicateGroup>, crate::compiler::SqlCompileError> {
     if join_groups
         .iter()
@@ -185,7 +185,7 @@ fn substitute_constraint_column(
     constraint: &ColumnConstraint,
     target_column: ScalarId,
     derived: PredicateDerivedKind,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<PredicateGroup>, crate::compiler::SqlCompileError> {
     if !is_constraint_operand(arena, target_column) {
         return Ok(None);
@@ -270,7 +270,7 @@ fn derive_or_branch_side_filters(
     left_ids: &HashSet<ColumnId>,
     right_ids: &HashSet<ColumnId>,
     group: &PredicateGroup,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<PredicateGroup>, crate::compiler::SqlCompileError> {
     if !group.effects.can_share() {
         return Ok(Vec::new());
@@ -452,7 +452,7 @@ fn derive_or_in_list(
     arena: &mut ScalarArena,
     comparison: ScalarId,
     per_branch: &[BranchCandidates],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<PredicateGroup>, crate::compiler::SqlCompileError> {
     let Some(constraint) = (|| {
         let first = per_branch[0]
@@ -494,7 +494,7 @@ fn derive_or_range_envelope(
     arena: &mut ScalarArena,
     comparison: ScalarId,
     per_branch: &[BranchCandidates],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<PredicateGroup>, crate::compiler::SqlCompileError> {
     for branch in per_branch {
         if let Some(constraints) = branch.by_comparison.get(&comparison) {
@@ -750,7 +750,7 @@ fn derive_or_side_fallback(
     arena: &mut ScalarArena,
     side: Side,
     per_branch: &[BranchCandidates],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<PredicateGroup>, crate::compiler::SqlCompileError> {
     let mut branch_exprs = Vec::new();
     for branch in per_branch {
@@ -864,11 +864,11 @@ fn same_complete_type(
     arena: &ScalarArena,
     left: ScalarId,
     right: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<bool, crate::compiler::SqlCompileError> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )?;
     let equal = arena
         .value_type(left)
@@ -882,7 +882,7 @@ fn transfer_comparison_operand(
     operand: ScalarId,
     source: ScalarId,
     target: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
     let Some(base) = widening_source(arena, operand) else {
         return Ok((is_column_ref(arena, operand)
@@ -930,11 +930,11 @@ fn constraint_has_checked_bound(arena: &ScalarArena, constraint: &ColumnConstrai
 fn bounds_match_operand(
     arena: &ScalarArena,
     constraint: &ColumnConstraint,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<bool, crate::compiler::SqlCompileError> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )?;
     let mut same = |id| {
         arena
@@ -965,7 +965,7 @@ fn bounds_match_operand(
 
 fn checked_signed_bound(arena: &ScalarArena, id: ScalarId) -> Option<i64> {
     let value_type = arena.value_type(id);
-    if value_type.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
+    if value_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
         || !matches!(
             value_type.data_type(),
             DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
@@ -994,9 +994,9 @@ fn binary_bool(
     left: ScalarId,
     op: BinOp,
     right: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
-    use novarocks_type_contract::OperatorFunction as Operator;
+    use novarocks_scalar_types::OperatorFunction as Operator;
 
     let (operator, args) = match op {
         BinOp::Eq => (Operator::Equal, [left, right]),
@@ -1011,7 +1011,7 @@ fn binary_bool(
         arena,
         operator,
         args,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         control,
     )
 }
@@ -1020,7 +1020,7 @@ fn constraint_to_expr(
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     constraint: &ColumnConstraint,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
     Ok(substitute_constraint_column(
         function_catalog,
@@ -1071,31 +1071,31 @@ mod tests {
                 qualifier: Some(alias.to_string()),
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
         }
     }
 
     fn int_lit(v: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
     fn int32_lit(v: i32) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(i64::from(v))),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         }
     }
 
     fn large_int_lit(v: i128) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::LargeInt(v)),
-            value_type: novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            value_type: novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 DataType::FixedSizeBinary(16),
                 false,
-                novarocks_type_contract::ValueLogicalType::LargeInt,
+                novarocks_scalar_types::ValueLogicalType::LargeInt,
             )
             .unwrap(),
         }
@@ -1104,7 +1104,7 @@ mod tests {
     fn decimal_lit(v: &str) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Decimal(v.to_string())),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 DataType::Decimal128(38, 2),
                 false,
             ),
@@ -1114,7 +1114,7 @@ mod tests {
     fn string_lit(v: &str) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::String(v.to_string())),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         }
     }
 
@@ -1127,7 +1127,7 @@ mod tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -1163,7 +1163,7 @@ mod tests {
                     args: (vec![]).into(),
                     distinct: false,
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Float64,
                     false,
                 ),
@@ -1484,10 +1484,10 @@ mod tests {
         let mut arena = ScalarArena::new();
         let probe = || {
             let mut column = col("s", "price", 3);
-            column.value_type = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            column.value_type = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 DataType::FixedSizeBinary(16),
                 false,
-                novarocks_type_contract::ValueLogicalType::LargeInt,
+                novarocks_scalar_types::ValueLogicalType::LargeInt,
             )
             .unwrap();
             column
@@ -1563,7 +1563,7 @@ mod tests {
         let probe = || {
             let mut column = col("s", "price", 3);
             column.value_type =
-                novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false);
+                novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false);
             column
         };
         let or_pred = bool_expr(

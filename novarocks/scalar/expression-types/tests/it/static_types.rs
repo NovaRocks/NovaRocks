@@ -20,7 +20,7 @@ use super::support::*;
 use arrow_schema::{DataType, Field};
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_type_contract::*;
+use novarocks_scalar_types::*;
 use std::{collections::HashMap, sync::Arc};
 
 fn type_only_root(b: &mut BoundExprSetBuilder, child: ExprId, output: ValueType) -> ExprId {
@@ -647,7 +647,7 @@ fn checked_nonempty_list_constant_cannot_gain_json_identity_in_live_or_unused_ca
         Array, ArrayRef,
         builder::{LargeBinaryBuilder, ListBuilder, StringBuilder},
     };
-    use novarocks_constant_contract::{
+    use novarocks_constant_types::{
         ConstantPool, ConstantPoolId, ConstantPools, ConstantReference,
     };
     let mut utf8 = ListBuilder::new(StringBuilder::new()).with_field(Arc::new(Field::new(

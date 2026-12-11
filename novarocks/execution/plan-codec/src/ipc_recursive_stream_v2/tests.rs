@@ -30,7 +30,7 @@ use arrow::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use novarocks_arrow_ipc_frame::VerifierOptions;
-use novarocks_type_contract::{CompileControlError, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, PureCompileControl};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},

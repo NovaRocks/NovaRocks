@@ -24,7 +24,7 @@ use arrow_array::{ArrayRef, DictionaryArray, StringArray, StringViewArray, types
 use arrow_buffer::{Buffer, NullBuffer};
 use arrow_data::{ArrayData, BufferSpec};
 use arrow_schema::{DataType, UnionMode};
-use novarocks_type_contract::owned_resources::layout::arc_layout;
+use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use std::alloc::Layout;
 
 /// A conservative cumulative sum of new nonzero allocation requests.

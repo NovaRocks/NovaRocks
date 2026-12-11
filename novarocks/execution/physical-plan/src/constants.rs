@@ -17,12 +17,12 @@
 
 //! Fragment-level constant consumers and checked backing projection.
 #[cfg(test)]
-use novarocks_constant_contract::ConstantPool;
-use novarocks_constant_contract::{
+use novarocks_constant_types::ConstantPool;
+use novarocks_constant_types::{
     ConstantError, ConstantPoolId, ConstantPools, ConstantReference, ConstantTableError,
 };
 use novarocks_function_types::{FunctionArgument, json_path::JsonPathSourceFact};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, FunctionValueType};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, FunctionValueType};
 #[cfg(test)]
 use std::collections::BTreeMap;
 use std::fmt;
@@ -157,8 +157,8 @@ pub enum ConstantReferenceError {
     UnusedPools,
     InvalidConsumer(&'static str),
 }
-impl From<novarocks_type_contract::ValueTypeError> for ConstantReferenceError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for ConstantReferenceError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Constant(ConstantError::Type(error))
     }
 }
@@ -374,7 +374,7 @@ fn unpivot_collection_usage_core(
     ))?;
     if !ty
         .same_value_domain_observed(output, || work.step().map_err(ConstantReferenceError::from))?
-        || !novarocks_type_contract::arrow_data_types_exact_observed(
+        || !novarocks_scalar_types::arrow_data_types_exact_observed(
             ty.data_type(),
             output.data_type(),
             || work.step().map_err(ConstantReferenceError::from),
@@ -392,7 +392,7 @@ fn unpivot_collection_usage_core(
                         work.flush()?;
                         let view = source
                             .int32_list_observed(
-                                novarocks_type_contract::CompilePhase::Validate,
+                                novarocks_scalar_types::CompilePhase::Validate,
                                 work.control(),
                             )?
                             .ok_or(ConstantReferenceError::InvalidConsumer(
@@ -433,7 +433,7 @@ fn unpivot_collection_usage_core(
                     work.flush()?;
                     let view = source
                         .utf8_map_observed(
-                            novarocks_type_contract::CompilePhase::Validate,
+                            novarocks_scalar_types::CompilePhase::Validate,
                             work.control(),
                         )?
                         .ok_or(ConstantReferenceError::InvalidConsumer(
@@ -507,9 +507,9 @@ pub(crate) fn validate_fragment_constants_observed(
     pools: &ConstantPools,
     require_closed: bool,
     limits: crate::PlanLimits,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(), ConstantReferenceError> {
-    use novarocks_type_contract::CompilePhase;
+    use novarocks_scalar_types::CompilePhase;
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     let result = validate_fragment_constants_core(
         fragment,
@@ -628,7 +628,7 @@ pub fn window_offset_observed(
     work.step()?;
     let value = pools.resolve_source_observed(reference, work)?;
     let ty = value.value_type();
-    if ty.nullable() || ty.logical_type() != novarocks_type_contract::ValueLogicalType::Physical {
+    if ty.nullable() || ty.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
         return Err(ConstantReferenceError::InvalidConsumer(
             "window constant offset must be an exact non-null physical integer",
         ));
@@ -707,7 +707,7 @@ fn validate_unpivot_constants(
                         ConstantValidationMode::Plain => {
                             work.flush()?;
                             let selected = value.selected_payload_bytes_observed(
-                                novarocks_type_contract::CompilePhase::Validate,
+                                novarocks_scalar_types::CompilePhase::Validate,
                                 work.control(),
                             )?;
                             work.flush()?;
@@ -753,9 +753,9 @@ fn validate_unpivot_constants(
 
 pub(crate) fn validate_plan_constants_observed(
     plan: &crate::PhysicalPlan,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(), ConstantReferenceError> {
-    use novarocks_type_contract::CompilePhase;
+    use novarocks_scalar_types::CompilePhase;
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     let result = validate_plan_constants_core(plan, ConstantValidationMode::Plain, &mut work);
     if matches!(result, Err(ConstantReferenceError::Control(_))) {

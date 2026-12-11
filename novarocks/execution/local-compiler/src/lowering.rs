@@ -46,7 +46,7 @@ use novarocks_local_program::*;
 use novarocks_physical_plan::{
     Distribution, EdgeKind, FragmentSink, JoinSide, LimitPhase, NodeId, NodeKind, RowMultiplicity,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType,
     PartitionHashAlgorithm, PureCompileControl,
 };
@@ -71,7 +71,7 @@ pub struct LocalCompileOptions {
 #[derive(Debug)]
 pub enum FragmentCompileError {
     ArrayProjection(novarocks_functions::array_projection::ArrayProjectionFailure),
-    ProjectMetadataRequest(novarocks_type_contract::MetadataRequestError),
+    ProjectMetadataRequest(novarocks_scalar_types::MetadataRequestError),
     ProjectMetadataHost {
         error: novarocks_failure_types::SharedFailureCause,
     },
@@ -141,8 +141,8 @@ impl From<CompileControlError> for FragmentCompileError {
         Self::Control(error)
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for FragmentCompileError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for FragmentCompileError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Owner {
             phase: "value type",
             error: novarocks_failure_types::SharedFailureCause::new(error),
@@ -237,13 +237,13 @@ owner_error!(LocalProgramCompileError, "local program");
 /// explicit while the compiler is integrated; they cannot enter legacy decode.
 pub fn compile_fragment_with_creation<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     input: ProviderValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     options: LocalCompileOptions,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
     factory: &F,
     control: &dyn PureCompileControl,
 ) -> Result<LocalProgram, crate::FragmentCreationError<H>> {
@@ -264,14 +264,14 @@ pub fn compile_fragment_with_creation<
 
 pub fn compile_fragment_with_creation_and_project_metadata_host<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
     P: ProjectMetadataScope,
 >(
     input: ProviderValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     options: LocalCompileOptions,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
     factory: &F,
     control: &dyn PureCompileControl,
     host: &mut P,
@@ -294,15 +294,15 @@ pub fn compile_fragment_with_creation_and_project_metadata_host<
 
 fn lower_with_creation<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
     P: ProjectMetadataScope,
 >(
     input: ProviderValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     options: LocalCompileOptions,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    mut temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
     path_allocator: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     metadata: &mut ProjectMetadataMode<'_, P>,
@@ -597,14 +597,14 @@ fn lower_with_creation<
         || expanded_nodes > MAX_PROGRAM_EXPANDED_OCCURRENCES
         || definition_count
             .checked_add(derived_definitions)
-            .is_none_or(|n| n > novarocks_type_contract::MAX_CONTROL_DEFINITIONS)
+            .is_none_or(|n| n > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS)
         || region_count
             .checked_add(derived_roots)
-            .is_none_or(|n| n > novarocks_type_contract::MAX_CONTROL_DEFINITIONS)
+            .is_none_or(|n| n > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS)
         || use_count
             .checked_add(derived_roots)
-            .is_none_or(|n| n > novarocks_type_contract::MAX_CONTROL_DEFINITIONS)
-        || references > novarocks_type_contract::MAX_CONTROL_USE_REFERENCES
+            .is_none_or(|n| n > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS)
+        || references > novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES
     {
         return Err(CompileControlError::ResourceExhausted.into());
     }
@@ -1482,7 +1482,7 @@ fn lower_with_creation<
                         work.step()?;
                         reads.push((
                             ordinal as usize,
-                            novarocks_type_contract::EvaluationDemand::Value,
+                            novarocks_scalar_types::EvaluationDemand::Value,
                         ));
                     }
                     let roots = crate::union_flow::compile_reads(
@@ -2487,10 +2487,10 @@ fn lower_write_layout_key<H>(
     ),
     input: ProgramNodeId,
     input_layout: &novarocks_local_program::StaticLayout,
-    slots: &[novarocks_types::SlotId],
+    slots: &[novarocks_local_program::SlotId],
     recipe: novarocks_connector_contract::ConnectorWriteLayoutRecipe,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(ProgramNodeKind, novarocks_local_program::StaticLayout), crate::FragmentCreationError<H>>
 {
     use novarocks_physical_plan::ValueId;
@@ -2579,10 +2579,10 @@ fn lower_position_shard<H>(
     planned: &crate::channels::NodeChannels,
     channels: &BTreeMap<NodeId, crate::channels::NodeChannels>,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let invalid = |message| FragmentCompileError::Invalid(message);
-    let output_slots: [novarocks_types::SlotId; 9] = planned
+    let output_slots: [novarocks_local_program::SlotId; 9] = planned
         .slots
         .as_ref()
         .try_into()
@@ -2660,7 +2660,7 @@ fn lower_content_apply<H>(
     channels: &crate::channels::PlannedChannels,
     demand_filters: Box<[(usize, novarocks_local_program::StaticFilterProducer)]>,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     use novarocks_local_program::{ProgramContentApply, ProgramContentApplyTarget, SummaryKind};
 
@@ -2819,8 +2819,8 @@ pub fn compile_fragment_with_project_metadata_host<P: ProjectMetadataScope>(
     })
 }
 
-impl From<novarocks_constant_contract::ConstantTableError> for FragmentCompileError {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+impl From<novarocks_constant_types::ConstantTableError> for FragmentCompileError {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(novarocks_physical_plan::ConstantReferenceError::from(error))
     }
 }

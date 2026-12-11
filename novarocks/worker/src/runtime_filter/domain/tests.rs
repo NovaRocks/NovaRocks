@@ -55,7 +55,7 @@ fn reduction_state_accepts_execution_nrfc_and_publishes_backend_snapshot() {
     .unwrap();
     let stream = BackendProducerStreamIdentity::new(
         policy.channel(),
-        novarocks_types::UniqueId::new(31, 37),
+        novarocks_cluster_types::UniqueId::new(31, 37),
         PartitionId::new(0),
     );
     let mut state = BackendReductionState::new(policy).unwrap();
@@ -91,12 +91,12 @@ fn reduction_state_retains_latest_aggregate_snapshot_for_terminal_publication() 
     .unwrap();
     let first_stream = BackendProducerStreamIdentity::new(
         policy.channel(),
-        novarocks_types::UniqueId::new(31, 37),
+        novarocks_cluster_types::UniqueId::new(31, 37),
         PartitionId::new(0),
     );
     let second_stream = BackendProducerStreamIdentity::new(
         policy.channel(),
-        novarocks_types::UniqueId::new(41, 43),
+        novarocks_cluster_types::UniqueId::new(41, 43),
         PartitionId::new(0),
     );
     let schema = fixture.producer_contract().contract().clone();
@@ -153,7 +153,7 @@ fn reduction_state_applies_newer_sequence_payload_on_the_same_stream() {
     .unwrap();
     let stream = BackendProducerStreamIdentity::new(
         policy.channel(),
-        novarocks_types::UniqueId::new(31, 37),
+        novarocks_cluster_types::UniqueId::new(31, 37),
         PartitionId::new(0),
     );
     let mut state = BackendReductionState::new(policy).unwrap();

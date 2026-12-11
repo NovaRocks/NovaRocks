@@ -22,7 +22,7 @@ use crate::{
     PureCallPreparation, PureEngineFunctionCatalog, PurePreparationSource, ScopedExpressionEffects,
 };
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
     ExpressionEffectContext, ExpressionEffects, ExpressionUseId, SemanticParameterId,
     SemanticParameterKey, SemanticParameterRef, SemanticParameters, ValueLogicalType,
@@ -174,14 +174,14 @@ fn actual_catalogue_attaches_exact_control_records_without_scalar_instances() {
             PureKernelAbi::ControlIntrinsicV1
         );
     }
-    let in_list = novarocks_type_contract::OperatorFunction::InList;
+    let in_list = novarocks_scalar_types::OperatorFunction::InList;
     let sealed = crate::testkit::shared_installed_builtin_owner_catalogue();
     let in_group = sealed
         .installed_overload_observed(
             &in_list.function_id(),
             FunctionKind::Scalar,
             &FunctionOverloadId::try_new(
-                novarocks_type_contract::OperatorFunction::IN_LIST_OVERLOAD,
+                novarocks_scalar_types::OperatorFunction::IN_LIST_OVERLOAD,
             )
             .unwrap(),
             crate::binding_test_control(),
@@ -436,9 +436,9 @@ fn actual_arity_lambda_and_full_domain_forgery_are_rejected() {
     );
     let mut lambda = arguments.clone();
     lambda[1] = FunctionArgument::Lambda {
-        parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
-            Box::new([]),
-        ),
+        parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(Box::new(
+            [],
+        )),
         result_type: FunctionValueType::new(DataType::Utf8, true),
     };
     assert!(
@@ -457,7 +457,7 @@ fn actual_arity_lambda_and_full_domain_forgery_are_rejected() {
         .unwrap(),
     );
     wrong.argument_types =
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(revised.into_boxed_slice());
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(revised.into_boxed_slice());
     assert!(
         owner
             .validate_selected(&wrong, request(&arguments), crate::binding_test_control())

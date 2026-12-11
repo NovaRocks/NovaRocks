@@ -26,9 +26,9 @@ use super::lowered_draft::SqlSourceJournalError;
 use super::physical_fragment_effects::PhysicalFragmentEffectsError;
 use novarocks_functions::FunctionSpecializationFailure;
 use novarocks_physical_plan::FrozenPruningError;
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 #[cfg(test)]
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 
 #[derive(Debug)]
 pub enum PackageSemanticsError {
@@ -268,7 +268,7 @@ mod capability_projection_tests {
             CastOperation, PreparedArithmeticRecipe, PreparedCastRecipe, PreparedComparisonRecipe,
             PreparedNullSafeComparisonRecipe,
         };
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ArithmeticOperator, ComparisonOperator, DecimalOverflowPolicy, FunctionValueType,
         };
         let control = crate::compiler::SqlCompileControl::unbounded();
@@ -340,7 +340,7 @@ mod capability_projection_tests {
                 8,
                 16,
             )),
-            KernelFailure::from(novarocks_type_contract::ValueTypeError::TooDeep),
+            KernelFailure::from(novarocks_scalar_types::ValueTypeError::TooDeep),
             KernelFailure::Cancelled,
             KernelFailure::DeadlineExceeded,
             KernelFailure::ResourceExhausted,
@@ -380,7 +380,7 @@ mod capability_projection_tests {
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,
             CompileControlError::ResourceExhausted,
-            CompileControlError::from_domain(novarocks_type_contract::ValueTypeError::TooDeep),
+            CompileControlError::from_domain(novarocks_scalar_types::ValueTypeError::TooDeep),
             CompileControlError::from_domain(DataClassControlSource),
         ] {
             let expected = cause.failure_fact();
@@ -456,7 +456,7 @@ mod constant_limit_projection_tests {
                 ConstantError::Invalid("rows exceed policy"),
             )),
             PhysicalArgumentError::from(ConstantError::Type(
-                novarocks_type_contract::ValueTypeError::TooDeep,
+                novarocks_scalar_types::ValueTypeError::TooDeep,
             )),
         ] {
             let error = PhysicalFragmentEffectsError::TableRequest(T::Argument(argument));
@@ -484,7 +484,7 @@ mod comparison_source_projection_tests {
     use arrow::datatypes::{DataType, Field};
     use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
     use novarocks_functions::{ComparisonPrepareError, PreparedComparisonRecipe};
-    use novarocks_type_contract::{ComparisonOperator, FunctionValueType};
+    use novarocks_scalar_types::{ComparisonOperator, FunctionValueType};
     use std::{error::Error, sync::Arc};
 
     fn domain(data_type: DataType) -> FunctionValueType {
@@ -573,7 +573,7 @@ mod comparison_source_projection_tests {
 
     #[test]
     fn actual_comparison_control_refusal_keeps_all_original_control_causes() {
-        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+        use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
         let source = SharedFailureCause::new(LayoutResourceError::SourceModel);
         let value = domain(DataType::Int32);
         for control in [
@@ -598,7 +598,7 @@ mod comparison_source_projection_tests {
 
     #[test]
     fn comparison_kernel_source_keeps_its_real_invalid_author() {
-        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+        use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
         let kernel =
             novarocks_functions::KernelFailure::from_domain(LayoutResourceError::SourceModel);
         let original = ComparisonPrepareError::Kernel(kernel);

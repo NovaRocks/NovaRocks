@@ -19,7 +19,7 @@ use super::support::*;
 use arrow_schema::DataType;
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_type_contract::*;
+use novarocks_scalar_types::*;
 use std::collections::BTreeMap;
 
 #[test]
@@ -563,7 +563,7 @@ fn invoked_calls_require_explicit_control_every_claim_and_every_original_request
 fn not_unit(
     input: ValueType,
     output: ValueType,
-) -> Result<(BoundExprSet, novarocks_constant_contract::ConstantPools), UnitError> {
+) -> Result<(BoundExprSet, novarocks_constant_types::ConstantPools), UnitError> {
     let (pools, reference) = null_source(&input);
     let mut b = BoundExprSetBuilder::new(limits());
     let child = b.add(None, input, ExprKind::Constant(reference)).unwrap();
@@ -667,7 +667,7 @@ fn table_function_binding_cannot_be_published_as_a_scalar_call() {
 
 #[test]
 fn deciding_boolean_source_uses_the_actual_pool_and_preserves_every_control_prefix() {
-    use novarocks_constant_contract::{
+    use novarocks_constant_types::{
         ConstantPoolId, ConstantPools, ConstantTableError, ConstantValue,
     };
     use std::sync::Arc;
@@ -684,7 +684,7 @@ fn deciding_boolean_source_uses_the_actual_pool_and_preserves_every_control_pref
         &Control::good(),
     )
     .unwrap();
-    let reference = novarocks_constant_contract::ConstantReference {
+    let reference = novarocks_constant_types::ConstantReference {
         pool: ConstantPoolId::new(7),
         ordinal: value.ordinal(),
     };

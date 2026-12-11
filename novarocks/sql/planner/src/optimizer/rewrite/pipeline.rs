@@ -21,7 +21,7 @@ use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::phase::RewritePhase;
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 use crate::optimizer::rewrite::tree::rewrite_with_rule;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
 pub(crate) struct RewriteStage {
     name: &'static str,
@@ -500,7 +500,7 @@ mod tests {
 
     #[test]
     fn empty_pipeline_checks_entry_and_finish_without_rules() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         struct Stop {
             calls: AtomicUsize,
             stop_at: usize,
@@ -529,7 +529,7 @@ mod tests {
                 };
                 let mut ctx = RewriteContext::for_query_with_settings(
                     Default::default(),
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                     &control,
                 );
                 let pipeline = RewritePipeline::from_stages(vec![]);
@@ -545,7 +545,7 @@ mod tests {
 
     #[test]
     fn control_after_apply_never_enters_collect_diagnostics() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         struct Owner {
             stopped: std::sync::atomic::AtomicBool,
             error: CompileControlError,
@@ -593,7 +593,7 @@ mod tests {
             };
             let mut ctx = RewriteContext::for_query_with_settings(
                 Default::default(),
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 &owner,
             );
             // Direct invocation borrows the real rule owner; pipeline boxes are

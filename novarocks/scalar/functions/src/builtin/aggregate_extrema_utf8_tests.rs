@@ -18,7 +18,7 @@
 use super::*;
 use arrow_array::{BinaryArray, BinaryViewArray, StringArray, StringViewArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionInstanceState,
     FunctionNullBehavior, PureCompileControl, SemanticParameters,
@@ -68,9 +68,9 @@ impl KernelEvaluationControl for RuntimeControl {
         panic!("MIN/MAX never waits")
     }
 }
-fn context() -> novarocks_type_contract::RelationEffectContext {
-    novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(0),
+fn context() -> novarocks_scalar_types::RelationEffectContext {
+    novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(0),
     )
 }
 fn ty(nullable: bool) -> FunctionValueType {

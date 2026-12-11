@@ -22,7 +22,7 @@ use novarocks_coordination_types::{
     ExecutionFailureInput, ObservedTaskTransition, StatusObservation, classify_observation,
     classify_observed_task_transition,
 };
-use novarocks_execution_contract::{TaskIdentity, TaskState};
+use novarocks_execution_types::{TaskIdentity, TaskState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RootControlKind {

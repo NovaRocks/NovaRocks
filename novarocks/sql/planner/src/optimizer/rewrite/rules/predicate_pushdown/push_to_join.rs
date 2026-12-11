@@ -171,7 +171,7 @@ fn push_filter_predicates_opt(
     right: OptExpr,
     required_output_columns: Option<HashSet<ColumnId>>,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(OptExpr, bool), SqlCompileError> {
     let mut left_ids = collect_output_ids_opt(&left);
     let mut right_ids = collect_output_ids_opt(&right);
@@ -346,7 +346,7 @@ fn push_join_condition_predicates_opt(
     right: OptExpr,
     required_output_columns: Option<HashSet<ColumnId>>,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<OptExpr>, SqlCompileError> {
     if !matches!(join.join_type, JoinKind::Inner | JoinKind::Cross) {
         return Ok(None);
@@ -573,7 +573,7 @@ fn merge_join_conditions(
     arena: &mut ScalarArena,
     existing: Option<ScalarId>,
     new_preds: Vec<ScalarId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, SqlCompileError> {
     if new_preds.is_empty() {
         return Ok(existing);
@@ -604,7 +604,7 @@ fn extract_implied_or_side_filters(
     expr: ScalarId,
     left_ids: &HashSet<ColumnId>,
     right_ids: &HashSet<ColumnId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(Vec<ScalarId>, Vec<ScalarId>), SqlCompileError> {
     if !arena.effects(expr).can_share() {
         return Ok((Vec::new(), Vec::new()));
@@ -680,7 +680,7 @@ fn factor_common_eq_from_or(
     expr: ScalarId,
     left_ids: &HashSet<ColumnId>,
     right_ids: &HashSet<ColumnId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(Vec<ScalarId>, Option<ScalarId>), SqlCompileError> {
     if !arena.effects(expr).can_share() {
         return Ok((Vec::new(), None));
@@ -792,7 +792,7 @@ mod tests {
     use crate::optimizer::rewrite::context::RewriteContext;
     use crate::planner::optimizer_bridge::scalar::{intern_typed, materialize};
     use crate::planner::table::TableDef;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     fn col_id(id: u32) -> ColumnId {
         ColumnId::new_for_test(id)
@@ -805,14 +805,14 @@ mod tests {
                 qualifier: Some(alias.to_string()),
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         }
     }
 
     fn int_lit(value: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(value)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -821,7 +821,7 @@ mod tests {
             BinOp::Eq,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -832,7 +832,7 @@ mod tests {
                 op: crate::common::BooleanOp::And,
                 right: novarocks_sql_parser::ast::AstBox::new(right),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
         }
     }
 
@@ -840,7 +840,7 @@ mod tests {
         OutputColumn {
             column_id: col_id(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }
@@ -999,13 +999,13 @@ mod tests {
     }
     #[test]
     fn throwing_decimal_filter_stays_above_join_while_try_cast_can_push() {
-        use novarocks_type_contract::{DecimalOverflowPolicy::OutputNull, TrinoCastMode};
+        use novarocks_scalar_types::{DecimalOverflowPolicy::OutputNull, TrinoCastMode};
         for (cast_mode, may_raise) in [(TrinoCastMode::Explicit, true), (TrinoCastMode::Try, false)]
         {
             let mut arena = ScalarArena::new();
             let source = arena.intern(
                 ScalarNode::ColumnRef(col_id(1)),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             );
             let cast = arena.intern(
                 ScalarNode::Cast {
@@ -1014,13 +1014,13 @@ mod tests {
                     target: DataType::Decimal128(9, 0),
                     decimal_overflow_policy: OutputNull,
                 },
-                novarocks_type_contract::FunctionValueType::new(DataType::Decimal128(9, 0), true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Decimal128(9, 0), true),
             );
             let literal = arena.intern(
                 ScalarNode::Literal(crate::optimizer::scalar::HashableLiteral(
                     LiteralValue::Decimal("1".to_string()),
                 )),
-                novarocks_type_contract::FunctionValueType::new(DataType::Decimal128(9, 0), false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Decimal128(9, 0), false),
             );
             let predicate = arena.test_intern_operator(BinOp::Eq, cast, literal, OutputNull);
             let join = OptExpr::new(
@@ -1046,7 +1046,7 @@ mod selected_boolean_factor_tests {
     use arrow::array::{Array, BooleanArray};
     use arrow::datatypes::DataType;
     use novarocks_functions::ConstantPool;
-    use novarocks_type_contract::{CompilePhase, FunctionValueType};
+    use novarocks_scalar_types::{CompilePhase, FunctionValueType};
     use std::sync::Arc;
 
     #[test]
@@ -1091,7 +1091,7 @@ mod selected_boolean_factor_tests {
                 op,
                 left,
                 right,
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             )
         };
         let equality = binary(BinOp::Eq.into(), left, right);

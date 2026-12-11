@@ -26,6 +26,7 @@
 
 use arrow::array::{ArrayRef, Int64Array, StructArray};
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_memory::lane::{RecordRef, global_store};
 use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_native_adapter::worker_task_execution::node_test_support::{
@@ -37,11 +38,7 @@ use novarocks_native_adapter::worker_task_execution::{
 use novarocks_plan_codec::host_projection_v2::ProjectionFailure;
 use novarocks_plan_codec::physical_package_v2::test_support::types_projection_limits;
 use novarocks_proto::{physical_package_v2 as package, physical_type_v2 as wire, plan};
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_types::{
-    QueryId,
-    identity::{AttemptId, QueryExecutionId},
-};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::Arc;
 
 struct Control;
@@ -260,7 +257,7 @@ fn materialized_type_metadata_hits_original_task_limit_before_publication() {
     // The original type host produced real retained field metadata in the
     // original Task scope. The native receiver uses this publication check after
     // preparing the complete package and dormant execution.
-    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_execution_types::failure::FailureProjection;
     let scope = binding.memory_scope().unwrap();
     assert!(scope.query().accounted_bytes() > scope.query().limit_bytes() as i64);
     let exceeded = scope.check_limit().unwrap_err();
@@ -284,7 +281,7 @@ fn original_type_host_preserves_original_worker_stop() {
     let binding = binding(16 << 20);
     let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     assert!(owner.stop(PreparationStop::Abort(
-        novarocks_execution_contract::AbortCause::QueryFailed
+        novarocks_execution_types::AbortCause::QueryFailed
     )));
     let loan = owner.loan();
     let accepted = loan.checkpoint().unwrap_err();
@@ -307,13 +304,13 @@ fn original_type_host_preserves_original_worker_stop() {
 }
 
 fn preparation_identity(
-    execution: novarocks_types::identity::QueryExecutionId,
-) -> novarocks_execution_contract::TaskIdentity {
-    use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
-    novarocks_execution_contract::TaskIdentity::new(
+    execution: novarocks_execution_types::QueryExecutionId,
+) -> novarocks_execution_types::TaskIdentity {
+    use novarocks_execution_types::{StageId, TaskId};
+    novarocks_execution_types::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }

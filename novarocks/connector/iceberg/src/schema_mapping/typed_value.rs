@@ -22,10 +22,10 @@ use crate::iceberg::spec::{PrimitiveType, Type};
 use crate::typed_read::runtime::IcebergReadProjection;
 use arrow::datatypes::{DataType, Field, TimeUnit};
 use novarocks_connector_contract::{ConnectorError, ConnectorErrorKind, PureProviderCompileError};
-use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
 };
+use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
 use std::sync::Arc;
 
 pub(crate) type Failure = PureProviderCompileError<ConnectorError>;
@@ -250,10 +250,10 @@ fn author(
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<(DataType, DataType, ValueTypeRef), Failure> {
     creation.work(1)?;
-    if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+    if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
-            novarocks_type_contract::ValueTypeError::TooDeep.to_string(),
+            novarocks_scalar_types::ValueTypeError::TooDeep.to_string(),
         )
         .into());
     }
@@ -508,8 +508,8 @@ enum LayoutFailure {
     Caller(Failure),
     Source,
 }
-impl From<novarocks_type_contract::ExecutionValueTypeError> for LayoutFailure {
-    fn from(_: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ExecutionValueTypeError> for LayoutFailure {
+    fn from(_: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::Source
     }
 }

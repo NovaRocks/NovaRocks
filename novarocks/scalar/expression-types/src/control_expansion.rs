@@ -19,7 +19,7 @@
 
 use crate::unit_creation::{UnitValidationCreation, ValidationFailure};
 use crate::{ExprId, ExprKind, ExprNode, UnitConstructionFailure, UnitError};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, FunctionKind, OperatorFunction, ValueSchemaCreationScope,
     ValueTypeStorageLifetime,
 };

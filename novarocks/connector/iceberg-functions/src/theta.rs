@@ -683,14 +683,14 @@ mod tests {
     };
     use novarocks_functions::{EngineFunctionCatalogBuilder, FunctionResolutionError};
 
-    fn compile_control() -> &'static dyn novarocks_type_contract::PureCompileControl {
+    fn compile_control() -> &'static dyn novarocks_scalar_types::PureCompileControl {
         struct Control;
-        impl novarocks_type_contract::PureCompileControl for Control {
+        impl novarocks_scalar_types::PureCompileControl for Control {
             fn checkpoint(
                 &self,
-                _phase: novarocks_type_contract::CompilePhase,
+                _phase: novarocks_scalar_types::CompilePhase,
                 _work: u32,
-            ) -> Result<(), novarocks_type_contract::CompileControlError> {
+            ) -> Result<(), novarocks_scalar_types::CompileControlError> {
                 Ok(())
             }
         }
@@ -1125,7 +1125,7 @@ mod tests {
             DataType::FixedSizeBinary(16),
             false,
         ));
-        changed.selected.argument_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+        changed.selected.argument_types = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
             changed_arguments.into_boxed_slice(),
         );
         assert!(
@@ -1170,7 +1170,7 @@ mod tests {
             let mut changed_arguments = changed.selected.argument_types.to_vec();
             changed_arguments[0] = FunctionArgumentType::Value(value_type.clone());
             changed.selected.argument_types =
-                novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     changed_arguments.into_boxed_slice(),
                 );
             // Change both the request and selected root to exercise the

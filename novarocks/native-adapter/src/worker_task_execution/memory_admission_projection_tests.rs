@@ -18,12 +18,10 @@
 //! Exact real admission refusal projected at the existing task-resource boundary.
 use super::memory_admission_failure_to_host;
 use crate::rpc_query_context::RpcTaskAdmissionError;
-use novarocks_execution_contract::{TaskFailureCategory, TaskIdentity};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{TaskFailureCategory, TaskIdentity};
 use novarocks_memory::lane::{
     CoverageError, RecordRegion, RecordStorePin, ResponsibilityClass, UNATTRIBUTED_RECORDS,
-};
-use novarocks_types::identity::{
-    AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 
 #[test]
@@ -51,12 +49,12 @@ fn a_real_observation_record_refusal_keeps_the_task_resource_category() {
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let expected = novarocks_execution_contract::failure::FailureProjection::failure_fact(&error);
+    let expected = novarocks_execution_types::failure::FailureProjection::failure_fact(&error);
     let projected = memory_admission_failure_to_host(identity, error);
     assert_eq!(
-        novarocks_execution_contract::failure::FailureProjection::failure_fact(&projected),
+        novarocks_execution_types::failure::FailureProjection::failure_fact(&projected),
         expected
     );
     assert_eq!(projected.category(), TaskFailureCategory::ResourceExhausted);
@@ -70,14 +68,14 @@ fn read_schema_construction_failure_keeps_resource_and_local_model_categories() 
     use novarocks_plan_codec::physical_package_v2::PackageDecodeError;
     use novarocks_plan_codec::physical_public_source_schema_v2::PublicSourceSchemaCodecError;
     use novarocks_plan_codec::physical_read_scan_v2::ReadScanCodecError;
-    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
     let execution =
         QueryExecutionId::new(QueryId::new(97411, 97412), AttemptId::new(1).unwrap()).unwrap();
     let identity = TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     // The real checked Layout author refuses this array before allocation.
     let arithmetic = std::alloc::Layout::array::<u64>(usize::MAX)
@@ -106,7 +104,7 @@ fn read_schema_construction_failure_keeps_resource_and_local_model_categories() 
         ),
     ] {
         let cause = CompiledPackageError::Decode(PackageDecodeError::Scan(scan));
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         let expected = cause.failure_fact();
         let projected = compiled_package_rejection(identity, cause);
         assert_eq!(projected.category(), category);
@@ -144,16 +142,16 @@ fn actual_schema_tracker_refusal_is_projected_as_resource_without_text_inference
 #[test]
 fn compiled_capability_refusal_does_not_reclassify_content_or_control_failures() {
     use super::{CompiledPackageError, compiled_package_rejection};
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection, domain};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection, domain};
     use novarocks_local_compiler::FragmentCompileError;
     use novarocks_physical_plan::NodeId;
     use novarocks_plan_codec::physical_package_v2::PackageDecodeError;
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
     let identity = TaskIdentity::new(
         QueryExecutionId::new(QueryId::new(97421, 97422), AttemptId::new(1).unwrap()).unwrap(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     for (error, expected) in [
         (

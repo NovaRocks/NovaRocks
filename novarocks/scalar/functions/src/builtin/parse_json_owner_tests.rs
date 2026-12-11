@@ -26,7 +26,7 @@ use crate::{
 };
 use arrow_array::{Array, ArrayRef, LargeBinaryArray, StringArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
     ExpressionUseId, SemanticParameters,
 };
@@ -547,7 +547,7 @@ fn json_object_selected_keeps_original_members_and_applies_null_and_unique_polic
         let json = FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,
-            novarocks_type_contract::ValueLogicalType::Json,
+            novarocks_scalar_types::ValueLogicalType::Json,
         )
         .unwrap();
         let text = FunctionValueType::new(DataType::Utf8, true);
@@ -687,7 +687,7 @@ fn sql_json_accepts_plain_views_and_formats_into_exact_view_carriers() {
         value_type: FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,
-            novarocks_type_contract::ValueLogicalType::Json,
+            novarocks_scalar_types::ValueLogicalType::Json,
         )
         .unwrap(),
         constant: None,

@@ -32,7 +32,7 @@ use novarocks_functions::{
     KernelDiagnostic, KernelFailure, PureEngineFunctionCatalog, ScalarInvocationActivation,
     ScalarInvocationScope, ScalarResourceError, Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ExpressionControlFlowError, PureCompileControl,
 };
 
@@ -221,7 +221,7 @@ fn compiled_for_fold(
 fn evaluate_fold(
     source: &StandaloneScalarEmission,
     compiled: Arc<CompiledExprSet>,
-    arena_type: &novarocks_type_contract::FunctionValueType,
+    arena_type: &novarocks_scalar_types::FunctionValueType,
     path_allocator: Option<Arc<dyn AggregateStateAllocator>>,
     control: &dyn PureCompileControl,
 ) -> Result<FoldNodeOutcome, SqlCompileError> {

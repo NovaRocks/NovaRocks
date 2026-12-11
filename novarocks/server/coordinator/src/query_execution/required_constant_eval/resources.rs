@@ -26,13 +26,13 @@ use novarocks_functions::opaque_memory::OpaqueAllocationHost;
 use novarocks_functions::{
     AggregateStateAllocator, KernelDiagnostic, KernelFailure, ScalarResourceError,
 };
-use novarocks_sql::compiler::SqlConstantEvaluationError;
-use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreationFactory,
     ValueSchemaCreationScope, ValueSchemaScopeBeginFailure, ValueTypeStorageHold,
     ValueTypeStorageLifetime,
 };
+use novarocks_sql::compiler::SqlConstantEvaluationError;
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias, WorkError, WorkScope};
 use std::{
     alloc::Layout,
@@ -190,7 +190,7 @@ impl RootScope<'_> {
     pub(super) fn with_creation<T>(
         &self,
         body: impl FnOnce(
-            &mut novarocks_type_contract::ValueSchemaCreation<'_, CompileControlError>,
+            &mut novarocks_scalar_types::ValueSchemaCreation<'_, CompileControlError>,
         ) -> T,
     ) -> T {
         let mut request = |layout: Layout| {
@@ -201,7 +201,7 @@ impl RootScope<'_> {
             self.control.checkpoint(CompilePhase::LowerProgram, 0)?;
             self.reserve(bytes)
         };
-        let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
+        let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
             self.backing.storage(),
             &mut request,
             &mut opaque,
@@ -228,7 +228,7 @@ pub(crate) fn with_root_value_creation<T>(
     root: &WorkScope,
     window: &ResultWindowAlias,
     control: &dyn PureCompileControl,
-    body: impl FnOnce(&mut novarocks_type_contract::ValueSchemaCreation<'_, CompileControlError>) -> T,
+    body: impl FnOnce(&mut novarocks_scalar_types::ValueSchemaCreation<'_, CompileControlError>) -> T,
 ) -> Result<T, CompileControlError> {
     let factory = root_factory(root, window, control)?;
     let scope = factory.begin_scope()?;

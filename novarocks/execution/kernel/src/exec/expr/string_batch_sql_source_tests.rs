@@ -21,10 +21,10 @@ use novarocks_expression_types::ExprKind;
 use novarocks_functions::{
     FunctionArgumentType, FunctionResultType, PureCallLifecycle, ResolvedFunctionBinding,
 };
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use novarocks_sql::compiler::{
     SqlCallDependencySite, SqlCompileControl, builtin_sql_function_catalog,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
 const LENGTH_SQL: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../tests/sql/correctness/project/sql/project_string_length_limit_semantics.sql"
@@ -117,7 +117,7 @@ fn assert_metadata_profile(index: usize) {
             unreachable!()
         };
         *target =
-            novarocks_type_contract::FunctionValueType::new(DataType::Binary, target.nullable());
+            novarocks_scalar_types::FunctionValueType::new(DataType::Binary, target.nullable());
         catalog
             .admit_bound_lifecycle_observed(&stale, PureCallLifecycle::Scalar, &control)
             .unwrap();

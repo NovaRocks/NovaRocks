@@ -24,8 +24,8 @@ use novarocks_connector_contract::{
     ConnectorSourceInitialDefault, ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape,
     MAX_CONNECTOR_SOURCE_FIELD_PATH_DEPTH,
 };
+use novarocks_scalar_types::{TemporalType, ValueKind, ValueLayout, ValueTypeRef};
 use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
-use novarocks_type_contract::{TemporalType, ValueKind, ValueLayout, ValueTypeRef};
 use std::{alloc::Layout, collections::HashMap};
 
 use crate::typed_read::schema_binding::mutation_partition;
@@ -318,10 +318,10 @@ fn count_fields(
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<usize, CreationFailure> {
     creation.work(1)?;
-    if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+    if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
-            novarocks_type_contract::ValueTypeError::TooDeep.to_string(),
+            novarocks_scalar_types::ValueTypeError::TooDeep.to_string(),
         )
         .into());
     }
@@ -605,7 +605,7 @@ fn append_facts(
         creation.work(1)?;
         let payload = Layout::array::<u8>(json.len()).map_err(|_| resource_creation())?;
         creation.request(
-            novarocks_type_contract::owned_resources::layout::arc_layout(payload)
+            novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
                 .map_err(|_| resource_creation())?,
         )?;
         creation.work(json.len())?;
@@ -696,7 +696,7 @@ fn source_attributes(
         // Preserve that actual source absence instead of fabricating an empty key.
     }
     let mut attrs = HashMap::new();
-    let layout = novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<
+    let layout = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
         String,
         String,
     >(count)
@@ -713,7 +713,7 @@ fn source_attributes(
         .max()
         .unwrap_or(0);
     creation.work(
-        novarocks_type_contract::owned_resources::hashmap::fresh_string_table_work_upper_bound(
+        novarocks_scalar_types::owned_resources::hashmap::fresh_string_table_work_upper_bound(
             count, key_bytes, max_key,
         )
         .map_err(|_| resource_creation())?,

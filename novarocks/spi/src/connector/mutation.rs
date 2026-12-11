@@ -364,7 +364,7 @@ pub enum ConnectorViewDialect {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorViewColumn {
     pub name: Arc<str>,
-    pub value_type: novarocks_type_contract::FunctionValueType,
+    pub value_type: novarocks_scalar_types::FunctionValueType,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -416,7 +416,7 @@ pub enum ConnectorDataType {
     Double,
     Decimal { precision: u8, scale: i8 },
     String,
-    BoundedCharacter(novarocks_type_contract::CharacterType),
+    BoundedCharacter(novarocks_scalar_types::CharacterType),
     Binary,
     Json,
     Bitmap,
@@ -425,7 +425,7 @@ pub enum ConnectorDataType {
     DateTime,
     DateTimeNs,
     Time,
-    Temporal(novarocks_type_contract::TemporalType),
+    Temporal(novarocks_scalar_types::TemporalType),
     Array(Box<ConnectorDataType>),
     Map(Box<ConnectorDataType>, Box<ConnectorDataType>),
     Struct(Vec<ConnectorStructField>),
@@ -453,8 +453,8 @@ pub enum ConnectorDefaultValue {
     Date(i32),
     DateTime(i64),
     Temporal {
-        data_type: novarocks_type_contract::TemporalType,
-        value: novarocks_type_contract::TemporalValue,
+        data_type: novarocks_scalar_types::TemporalType,
+        value: novarocks_scalar_types::TemporalValue,
     },
     Binary(Bytes),
 }

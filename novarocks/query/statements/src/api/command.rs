@@ -203,7 +203,7 @@ pub struct CommandError {
     failure_cause: Option<novarocks_failure_types::SharedFailureCause>,
     kind: CommandErrorKind,
     message: Arc<str>,
-    compile_control: Option<novarocks_type_contract::CompileControlError>,
+    compile_control: Option<novarocks_scalar_types::CompileControlError>,
     execution_failure: Option<crate::execution_error::ExecutionFailureInput>,
     user_error: Option<novarocks_user_error::UserError>,
     analyze_error: Option<Box<novarocks_sql::analyze_error::AnalyzeError>>,
@@ -309,9 +309,9 @@ impl CommandError {
         self.execution_failure.as_ref()
     }
 
-    pub fn from_compile_control(error: novarocks_type_contract::CompileControlError) -> Self {
+    pub fn from_compile_control(error: novarocks_scalar_types::CompileControlError) -> Self {
         let kind = match error {
-            novarocks_type_contract::CompileControlError::Cancelled => CommandErrorKind::Cancelled,
+            novarocks_scalar_types::CompileControlError::Cancelled => CommandErrorKind::Cancelled,
             _ => CommandErrorKind::Failed,
         };
         let mut failure = Self::new(kind, error.to_string());
@@ -320,13 +320,13 @@ impl CommandError {
     }
     pub fn with_compile_control(
         mut self,
-        control: Option<novarocks_type_contract::CompileControlError>,
+        control: Option<novarocks_scalar_types::CompileControlError>,
     ) -> Self {
         self.compile_control = control;
         self
     }
 
-    pub fn compile_control_error(&self) -> Option<novarocks_type_contract::CompileControlError> {
+    pub fn compile_control_error(&self) -> Option<novarocks_scalar_types::CompileControlError> {
         self.compile_control.clone()
     }
 
@@ -337,8 +337,8 @@ impl CommandError {
 
 impl From<novarocks_sql::compiler::SqlCompileError> for CommandError {
     fn from(error: novarocks_sql::compiler::SqlCompileError) -> Self {
+        use novarocks_scalar_types::CompileControlError as C;
         use novarocks_sql::compiler::SqlCompileError as E;
-        use novarocks_type_contract::CompileControlError as C;
         match error {
             E::CompilationSource(source) => Self::from_failure_cause(source),
             E::Cancelled => Self::from_compile_control(C::Cancelled),
@@ -789,7 +789,7 @@ mod tests {
 #[cfg(test)]
 mod compile_control_tests {
     use super::*;
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
 
     #[test]
     fn command_terminal_retains_control_without_inferring_from_display_text() {
@@ -846,11 +846,11 @@ mod compile_control_tests {
 #[cfg(test)]
 mod sql_analysis_tests {
     use super::*;
-    use novarocks_sql::{analyze_error::AnalyzeError, compiler::SqlCompileError};
-    use novarocks_sql_parser::Span;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, owned_resources::layout::LayoutResourceError,
     };
+    use novarocks_sql::{analyze_error::AnalyzeError, compiler::SqlCompileError};
+    use novarocks_sql_parser::Span;
 
     #[test]
     fn statement_source_renders_original_utf8_byte_coordinates_without_reviving_a_committed_refusal()

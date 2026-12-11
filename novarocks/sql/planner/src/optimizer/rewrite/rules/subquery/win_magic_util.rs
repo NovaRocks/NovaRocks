@@ -26,7 +26,7 @@ use crate::optimizer::operator::{Operator, ScanOp};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 use crate::planner::table::{ScanSource, SqlScanKind};
-use novarocks_type_contract::OperatorFunction;
+use novarocks_scalar_types::OperatorFunction;
 
 /// Physical identity of a scanned table. Two scans of the same physical table
 /// (e.g. a self-join's two legs, or an outer table re-scanned in a subquery)
@@ -303,7 +303,7 @@ mod tests {
                     .map(|(cid, name)| OutputColumn {
                         column_id: cid,
                         name: name.to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -327,14 +327,14 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
     fn int_lit(v: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -343,7 +343,7 @@ mod tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -608,7 +608,7 @@ mod tests {
     #[test]
     fn reversed_catalog_comparisons_require_the_same_exact_pairing() {
         use novarocks_functions::{FunctionArgument, FunctionBindingRequest, FunctionKind};
-        use novarocks_type_contract::DecimalOverflowPolicy;
+        use novarocks_scalar_types::DecimalOverflowPolicy;
 
         let catalog = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
         let control = crate::optimizer::test_optimizer_control();
@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn materialized_constants_match_only_the_same_observed_arena_identity() {
         use novarocks_functions::ConstantValue;
-        use novarocks_type_contract::{CompilePhase, FunctionValueType};
+        use novarocks_scalar_types::{CompilePhase, FunctionValueType};
         use std::sync::Arc;
         let ty = FunctionValueType::new(DataType::Int64, false);
         let control = crate::optimizer::test_optimizer_control();

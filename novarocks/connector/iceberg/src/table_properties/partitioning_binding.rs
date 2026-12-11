@@ -106,7 +106,7 @@ pub(super) fn resolve_property_partition_source(
         .fields()
         .iter()
         .any(|field| field.id == source_id)
-        || !novarocks_types::naming::normalize_identifier(name)
+        || !novarocks_catalog_types::naming::normalize_identifier(name)
             .is_ok_and(|normalized| normalized == name)
     {
         return Err(unsupported(&format!(

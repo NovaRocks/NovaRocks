@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use novarocks_execution::runtime::task::io::ExchangeReceiverPort;
-use novarocks_execution_contract::CatalogManifest;
+use novarocks_execution_types::CatalogManifest;
 use novarocks_proto::{catalog, filter, novarocks as proto};
 
 use crate::rpc_ingress::RpcIngressOwnership;
@@ -224,8 +224,8 @@ impl NovaRocksGrpc for WorkerRpcService {
             if tracing::enabled!(target: "novarocks::exchange_delivery", tracing::Level::TRACE) {
                 let started = Instant::now();
                 let source_task_key =
-                    novarocks_types::UniqueId::new(raw.source_task_key_hi, raw.source_task_key_lo);
-                let destination_task_key = novarocks_types::UniqueId::new(raw.task_key_hi, raw.task_key_lo);
+                    novarocks_cluster_types::UniqueId::new(raw.source_task_key_hi, raw.source_task_key_lo);
+                let destination_task_key = novarocks_cluster_types::UniqueId::new(raw.task_key_hi, raw.task_key_lo);
                 let sender_ordinal = raw.sender_ordinal;
                 let node_id = raw.node_id;
                 let response = kernel.deliver_unit(raw, caller);

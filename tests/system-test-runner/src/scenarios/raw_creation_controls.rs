@@ -21,9 +21,9 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::test_sessions::{
     ClusterTestSessionPlan, RoleLaunchReference, RoleSlot,
 };
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_failpoint::{session::DomainGrant, target_binding::RoleProcessReceipt};
 use novarocks_proto::common;
-use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use serde_json::json;
 use std::{sync::Mutex, time::Instant};
 
@@ -138,7 +138,7 @@ mod tests {
         assert_eq!(original.0.hi, 0x5b5b);
         assert_eq!(owner.take_identity(plan.deadline()).unwrap(), original);
         assert!(owner.take_identity(plan.deadline()).is_err());
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let reference = owner.0.lock().unwrap().as_ref().unwrap().reference.clone();
         RoleProcessReceipt {
             schema_version: 1,
@@ -150,6 +150,10 @@ mod tests {
         .write_private(&reference.process_receipt)
         .unwrap();
         assert!(owner.verify_worker(process).is_ok());
-        assert!(owner.verify_worker(WorkerProcessId::new_v7()).is_err());
+        assert!(
+            owner
+                .verify_worker(novarocks_cluster_types::testkit::worker_process_id())
+                .is_err()
+        );
     }
 }

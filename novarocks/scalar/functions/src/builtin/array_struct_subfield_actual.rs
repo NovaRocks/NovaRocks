@@ -55,7 +55,7 @@ pub(super) fn project_actual(
             crate::kernel_control::invalid("ARRAY projection has no declared source type").into(),
         );
     };
-    if !novarocks_type_contract::arrow_data_types_exact_observed::<crate::KernelFailure>(
+    if !novarocks_scalar_types::arrow_data_types_exact_observed::<crate::KernelFailure>(
         source.data_type(),
         expected_source.data_type(),
         || work.step(),

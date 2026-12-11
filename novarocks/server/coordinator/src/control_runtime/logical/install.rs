@@ -45,7 +45,7 @@ use novarocks_control_runtime_core::{
 use novarocks_coordination_types::{
     ExecutionFailureInput, ExecutionFailureSite, QueryExecutionError,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     SafeDetail,
     failure::{FailureClass, FailureFact, FailureReason, domain},
 };

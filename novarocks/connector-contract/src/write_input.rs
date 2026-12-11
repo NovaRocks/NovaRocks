@@ -22,7 +22,7 @@ use crate::{
     ConnectorWriteFieldToken,
 };
 use arrow_schema::Field;
-use novarocks_type_contract::owned_resources::hashmap;
+use novarocks_scalar_types::owned_resources::hashmap;
 use std::collections::HashSet;
 
 /// The exact provider generation a write value belongs to.
@@ -54,17 +54,17 @@ impl ConnectorWriteBinding {
 
 #[derive(Debug)]
 pub(crate) struct CreatedWriterField {
-    field: novarocks_type_contract::owned_resources::metadata_materialization::OriginalFieldMaterialization,
+    field: novarocks_scalar_types::owned_resources::metadata_materialization::OriginalFieldMaterialization,
     // Only this copied root and its actual reachable child backing loans.
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 #[derive(Clone, Debug)]
 enum WriterFieldStorage {
-    Pure(novarocks_type_contract::owned_resources::metadata_materialization::OriginalFieldMaterialization),
+    Pure(novarocks_scalar_types::owned_resources::metadata_materialization::OriginalFieldMaterialization),
     Created(std::sync::Arc<CreatedWriterField>),
 }
 impl WriterFieldStorage {
-    fn original(&self) -> &novarocks_type_contract::owned_resources::metadata_materialization::OriginalFieldMaterialization{
+    fn original(&self) -> &novarocks_scalar_types::owned_resources::metadata_materialization::OriginalFieldMaterialization{
         match self {
             Self::Pure(field) => field,
             Self::Created(field) => &field.field,
@@ -75,10 +75,10 @@ impl WriterFieldStorage {
 pub struct ConnectorWriteFieldBinding {
     token: ConnectorWriteFieldToken,
     field: WriterFieldStorage,
-    execution_type: Option<novarocks_type_contract::FunctionValueType>,
+    execution_type: Option<novarocks_scalar_types::FunctionValueType>,
     // None is the original exact/NULL-only input relation. Some(T) explicitly
     // licenses only the checked plain-Fixed-byte projection into input W.
-    storage_type: Option<novarocks_type_contract::FunctionValueType>,
+    storage_type: Option<novarocks_scalar_types::FunctionValueType>,
 }
 
 impl PartialEq for ConnectorWriteFieldBinding {
@@ -93,33 +93,33 @@ impl Eq for ConnectorWriteFieldBinding {}
 
 impl ConnectorWriteFieldBinding {
     pub fn new(token: ConnectorWriteFieldToken, field: Field) -> Self {
-        Self { token, field: WriterFieldStorage::Pure(novarocks_type_contract::owned_resources::metadata_materialization::OriginalFieldMaterialization::Plain(field)), execution_type: None, storage_type: None }
+        Self { token, field: WriterFieldStorage::Pure(novarocks_scalar_types::owned_resources::metadata_materialization::OriginalFieldMaterialization::Plain(field)), execution_type: None, storage_type: None }
     }
 
     pub(crate) fn from_owned_materialization(
         token: ConnectorWriteFieldToken,
-        field: novarocks_type_contract::owned_resources::metadata_materialization::MaterializedField,
+        field: novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedField,
     ) -> Self {
-        Self { token, field: WriterFieldStorage::Pure(novarocks_type_contract::owned_resources::metadata_materialization::OriginalFieldMaterialization::Materialized(field)), execution_type: None, storage_type: None }
+        Self { token, field: WriterFieldStorage::Pure(novarocks_scalar_types::owned_resources::metadata_materialization::OriginalFieldMaterialization::Materialized(field)), execution_type: None, storage_type: None }
     }
 
     pub(crate) fn created_allocation_layout() -> Result<
         std::alloc::Layout,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
-        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
             CreatedWriterField,
         >())
     }
     pub(crate) fn from_created_materialization(
         token: ConnectorWriteFieldToken,
-        field:novarocks_type_contract::owned_resources::metadata_materialization::MaterializedField,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        field: novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedField,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     ) -> Self {
         Self {
             token,
             field:WriterFieldStorage::Created(std::sync::Arc::new(CreatedWriterField {
-                field:novarocks_type_contract::owned_resources::metadata_materialization::OriginalFieldMaterialization::Materialized(field),
+                field:novarocks_scalar_types::owned_resources::metadata_materialization::OriginalFieldMaterialization::Materialized(field),
                 _storage:storage,
             })),
             execution_type:None,
@@ -131,17 +131,17 @@ impl ConnectorWriteFieldBinding {
     pub fn try_new_typed(
         token: ConnectorWriteFieldToken,
         field: Field,
-        execution_type: novarocks_type_contract::FunctionValueType,
+        execution_type: novarocks_scalar_types::FunctionValueType,
     ) -> Result<Self, ConnectorError> {
         Self::new(token, field).with_execution_type(execution_type)
     }
 
     pub fn with_execution_type(
         mut self,
-        execution_type: novarocks_type_contract::FunctionValueType,
+        execution_type: novarocks_scalar_types::FunctionValueType,
     ) -> Result<Self, ConnectorError> {
         let matches = write_field_matches_execution_type_observed::<
-            novarocks_type_contract::ValueTypeError,
+            novarocks_scalar_types::ValueTypeError,
         >(self.field(), &execution_type, |_| Ok(()))
         .map_err(|error| {
             ConnectorError::new(ConnectorErrorKind::InvalidRequest, error.to_string())
@@ -161,7 +161,7 @@ impl ConnectorWriteFieldBinding {
         Ok(self)
     }
 
-    pub fn execution_type(&self) -> Option<&novarocks_type_contract::FunctionValueType> {
+    pub fn execution_type(&self) -> Option<&novarocks_scalar_types::FunctionValueType> {
         self.execution_type.as_ref()
     }
 
@@ -169,7 +169,7 @@ impl ConnectorWriteFieldBinding {
     /// This is a closed raw-byte projection declaration, not a cast capability.
     pub fn with_storage_type(
         mut self,
-        storage_type: novarocks_type_contract::FunctionValueType,
+        storage_type: novarocks_scalar_types::FunctionValueType,
     ) -> Result<Self, ConnectorError> {
         let input = self.execution_type.as_ref().ok_or_else(|| {
             ConnectorError::new(
@@ -184,12 +184,12 @@ impl ConnectorWriteFieldBinding {
         Ok(self)
     }
 
-    pub fn storage_type(&self) -> Option<&novarocks_type_contract::FunctionValueType> {
+    pub fn storage_type(&self) -> Option<&novarocks_scalar_types::FunctionValueType> {
         self.storage_type.as_ref()
     }
 
     /// Borrow the exact immutable writer-owned field and its constructor fact.
-    pub fn original_field_materialization(&self) -> &novarocks_type_contract::owned_resources::metadata_materialization::OriginalFieldMaterialization{
+    pub fn original_field_materialization(&self) -> &novarocks_scalar_types::owned_resources::metadata_materialization::OriginalFieldMaterialization{
         self.field.original()
     }
 
@@ -205,19 +205,19 @@ impl ConnectorWriteFieldBinding {
 /// Emit complete normalized W/T identities without formatting a shadow
 /// tree or including storage lifetimes. Source Field attributes are separate.
 pub fn write_input_projection_identity_observed<E>(
-    input: Option<&novarocks_type_contract::FunctionValueType>,
-    storage: Option<&novarocks_type_contract::FunctionValueType>,
+    input: Option<&novarocks_scalar_types::FunctionValueType>,
+    storage: Option<&novarocks_scalar_types::FunctionValueType>,
     mut write: impl FnMut(&[u8]) -> Result<(), E>,
 ) -> Result<(), E> {
     write(b"novarocks-write-input-projection-v1")?;
     for value in [input, storage] {
         write(&[u8::from(value.is_some())])?;
         if let Some(value) = value {
-            novarocks_type_contract::write_value_type_identity_observed(
+            novarocks_scalar_types::write_value_type_identity_observed(
                 value.value_type(),
                 &mut write,
             )?;
-            novarocks_type_contract::write_value_layout_identity_observed(
+            novarocks_scalar_types::write_value_layout_identity_observed(
                 value.typed_binding().layout(),
                 &mut write,
             )?;
@@ -229,14 +229,14 @@ pub fn write_input_projection_identity_observed<E>(
 /// Validate the closed input W / storage T declaration using the neutral
 /// type author. Provider Field attributes remain a separate namespace.
 pub fn validate_write_input_projection_observed<E: From<ConnectorError>>(
-    input: &novarocks_type_contract::FunctionValueType,
-    storage: Option<&novarocks_type_contract::FunctionValueType>,
+    input: &novarocks_scalar_types::FunctionValueType,
+    storage: Option<&novarocks_scalar_types::FunctionValueType>,
     observe: impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
     let Some(storage) = storage else {
         return Ok(());
     };
-    let valid = novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+    let valid = novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
         input.typed_binding().borrowed(),
         input.typed_binding().borrowed(),
         Some(storage.typed_binding().borrowed()),
@@ -256,17 +256,17 @@ pub fn validate_write_input_projection_observed<E: From<ConnectorError>>(
 /// provider's Field remains a source fact, and contributes no inferred logical
 /// domain. Ownership and allocation admission remain with the real author.
 pub fn write_field_matches_execution_type_observed<
-    E: From<novarocks_type_contract::ValueTypeError>,
+    E: From<novarocks_scalar_types::ValueTypeError>,
 >(
     field: &Field,
-    execution_type: &novarocks_type_contract::FunctionValueType,
+    execution_type: &novarocks_scalar_types::FunctionValueType,
     mut observe: impl FnMut(usize) -> Result<(), E>,
 ) -> Result<bool, E> {
     observe(1)?;
     if field.is_nullable() != execution_type.nullable() {
         return Ok(false);
     }
-    novarocks_type_contract::value_layout_matches_carrier_observed(
+    novarocks_scalar_types::value_layout_matches_carrier_observed(
         execution_type.typed_binding().layout(),
         field.data_type(),
         observe,
@@ -279,8 +279,8 @@ pub fn write_field_matches_execution_type_observed<
 pub struct ConnectorWriteFieldRef<'a> {
     token: ConnectorWriteFieldToken,
     field: &'a Field,
-    execution_type: Option<&'a novarocks_type_contract::FunctionValueType>,
-    storage_type: Option<&'a novarocks_type_contract::FunctionValueType>,
+    execution_type: Option<&'a novarocks_scalar_types::FunctionValueType>,
+    storage_type: Option<&'a novarocks_scalar_types::FunctionValueType>,
 }
 
 impl<'a> ConnectorWriteFieldRef<'a> {
@@ -298,7 +298,7 @@ impl<'a> ConnectorWriteFieldRef<'a> {
     pub const fn new_typed(
         token: ConnectorWriteFieldToken,
         field: &'a Field,
-        execution_type: &'a novarocks_type_contract::FunctionValueType,
+        execution_type: &'a novarocks_scalar_types::FunctionValueType,
     ) -> Self {
         Self {
             token,
@@ -311,8 +311,8 @@ impl<'a> ConnectorWriteFieldRef<'a> {
     pub const fn new_typed_with_storage(
         token: ConnectorWriteFieldToken,
         field: &'a Field,
-        execution_type: &'a novarocks_type_contract::FunctionValueType,
-        storage_type: Option<&'a novarocks_type_contract::FunctionValueType>,
+        execution_type: &'a novarocks_scalar_types::FunctionValueType,
+        storage_type: Option<&'a novarocks_scalar_types::FunctionValueType>,
     ) -> Self {
         Self {
             token,
@@ -321,7 +321,7 @@ impl<'a> ConnectorWriteFieldRef<'a> {
             storage_type,
         }
     }
-    pub const fn storage_type(&self) -> Option<&'a novarocks_type_contract::FunctionValueType> {
+    pub const fn storage_type(&self) -> Option<&'a novarocks_scalar_types::FunctionValueType> {
         self.storage_type
     }
     pub fn from_binding(binding: &'a ConnectorWriteFieldBinding) -> Self {
@@ -332,7 +332,7 @@ impl<'a> ConnectorWriteFieldRef<'a> {
             storage_type: binding.storage_type(),
         }
     }
-    pub const fn execution_type(&self) -> Option<&'a novarocks_type_contract::FunctionValueType> {
+    pub const fn execution_type(&self) -> Option<&'a novarocks_scalar_types::FunctionValueType> {
         self.execution_type
     }
 
@@ -452,7 +452,7 @@ impl ConnectorWriteInputShape {
                 (None, None) | (Some(_), Some(_)) => {}
                 _ => return Ok(false),
             }
-            if !novarocks_type_contract::arrow_fields_exact_observed::<E>(
+            if !novarocks_scalar_types::arrow_fields_exact_observed::<E>(
                 left.field(),
                 right.field(),
                 &mut observe,
@@ -694,7 +694,7 @@ impl<F> ConnectorWriteInput<F> {
             context.flush()?;
             // Preserve the original role-local trim; its conservative second
             // request and inline moves were admitted by preflight_owned_roles.
-            if let Some(layout) = novarocks_type_contract::owned_resources::vec::box_facts(&output)
+            if let Some(layout) = novarocks_scalar_types::owned_resources::vec::box_facts(&output)
                 .map_err(|_| context.arithmetic())?
                 .requested_backing
             {

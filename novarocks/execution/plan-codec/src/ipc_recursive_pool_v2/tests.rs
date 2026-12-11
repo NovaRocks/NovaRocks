@@ -26,8 +26,8 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
-use novarocks_constant_contract::ConstantPolicy;
-use novarocks_type_contract::{
+use novarocks_constant_types::ConstantPolicy;
+use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, NR_LOGICAL_TYPE_KEY, ValueLogicalType,
 };
 use std::{

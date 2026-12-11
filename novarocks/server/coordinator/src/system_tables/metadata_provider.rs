@@ -18,13 +18,13 @@
 use super::{Batches, CoordinatorSystemTableProvider, SystemTableBinding};
 use crate::system_tables::metadata_type::{JdbcColumnType, MetadataTypeName};
 use crate::system_tables::source::SystemValueRef as V;
+use novarocks_catalog_types::naming::{DEFAULT_CATALOG, INFORMATION_SCHEMA, SYSTEM_CATALOG};
 use novarocks_query::system_tables::{SystemTableError, SystemTableRequest};
 use novarocks_spi::connector::{
     DiscoveredColumn, DiscoveryColumnProjection, DiscoveryProjection, DiscoveryRelationKind,
     DiscoveryViewDomainUnavailable,
 };
 use novarocks_sql::system_table::SystemTableKeyValues;
-use novarocks_types::naming::{DEFAULT_CATALOG, INFORMATION_SCHEMA, SYSTEM_CATALOG};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum DiscoveryTable {
@@ -608,7 +608,7 @@ async fn emit_relation(
 struct ColumnRow<'a> {
     name: &'a str,
     nullable: bool,
-    value_type: Option<&'a novarocks_type_contract::ValueTypeRef>,
+    value_type: Option<&'a novarocks_scalar_types::ValueTypeRef>,
     comment: Option<&'a str>,
     default_expression: Option<&'a str>,
 }

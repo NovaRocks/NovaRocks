@@ -6,7 +6,7 @@ use crate::runtime::exchange::{
 };
 use crate::runtime::execution_runtime::ExecutionRuntime;
 use crate::runtime::mem_tracker::MemTracker;
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -37,7 +37,7 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
     fn bind_unit_receiver(
         &self,
         key: ExchangeReceiverKey,
-        streams: Vec<novarocks_execution_contract::ExchangeStreamIdentity>,
+        streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
         control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
         grantable_unit_bytes: u64,
         observation: Option<novarocks_memory::lane::LaneShards>,
@@ -46,14 +46,14 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
     fn bind_unit_receiver_with_memory(
         &self,
         key: ExchangeReceiverKey,
-        streams: Vec<novarocks_execution_contract::ExchangeStreamIdentity>,
+        streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
         control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
         grantable_unit_bytes: u64,
         memory: crate::runtime::query_memory::QueryMemoryBinding,
-        order: novarocks_execution_contract::ExchangeInputOrder,
+        order: novarocks_execution_types::ExchangeInputOrder,
     ) -> Result<(), crate::runtime::exchange::ExchangeFailure> {
         if memory.memory_scope().is_some()
-            || order != novarocks_execution_contract::ExchangeInputOrder::Unordered
+            || order != novarocks_execution_types::ExchangeInputOrder::Unordered
         {
             return Err(crate::runtime::exchange::ExchangeFailure::receiver_unavailable());
         }
@@ -79,8 +79,8 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
     /// A page from the real owner, with its change feed installed first.
     fn unit_sender_states(
         &self,
-        sender: novarocks_types::WorkerProcessId,
-        after: Option<novarocks_execution_contract::ExchangeStreamIdentity>,
+        sender: novarocks_cluster_types::WorkerProcessId,
+        after: Option<novarocks_execution_types::ExchangeStreamIdentity>,
         limit: usize,
     ) -> Result<
         Vec<super::exchange_unit::ExchangeStreamObservation>,
@@ -125,9 +125,9 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
     fn stream_close_facts(
         &self,
         key: ExchangeReceiverKey,
-        expected: &[novarocks_execution_contract::ExchangeStreamIdentity],
+        expected: &[novarocks_execution_types::ExchangeStreamIdentity],
     ) -> Result<
-        Vec<novarocks_execution_contract::ExchangeStreamClose>,
+        Vec<novarocks_execution_types::ExchangeStreamClose>,
         crate::runtime::exchange::ExchangeFailure,
     >;
     fn ensure_mem_tracker(
@@ -185,7 +185,7 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
     fn bind_unit_receiver(
         &self,
         key: ExchangeReceiverKey,
-        streams: Vec<novarocks_execution_contract::ExchangeStreamIdentity>,
+        streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
         control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
         grantable_unit_bytes: u64,
         observation: Option<novarocks_memory::lane::LaneShards>,
@@ -202,11 +202,11 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
     fn bind_unit_receiver_with_memory(
         &self,
         key: ExchangeReceiverKey,
-        streams: Vec<novarocks_execution_contract::ExchangeStreamIdentity>,
+        streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
         control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
         grantable_unit_bytes: u64,
         memory: crate::runtime::query_memory::QueryMemoryBinding,
-        order: novarocks_execution_contract::ExchangeInputOrder,
+        order: novarocks_execution_types::ExchangeInputOrder,
     ) -> Result<(), crate::runtime::exchange::ExchangeFailure> {
         self.runtime
             .exchange_registry()
@@ -248,8 +248,8 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
 
     fn unit_sender_states(
         &self,
-        sender: novarocks_types::WorkerProcessId,
-        after: Option<novarocks_execution_contract::ExchangeStreamIdentity>,
+        sender: novarocks_cluster_types::WorkerProcessId,
+        after: Option<novarocks_execution_types::ExchangeStreamIdentity>,
         limit: usize,
     ) -> Result<
         Vec<super::exchange_unit::ExchangeStreamObservation>,
@@ -351,9 +351,9 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
     fn stream_close_facts(
         &self,
         key: ExchangeReceiverKey,
-        expected: &[novarocks_execution_contract::ExchangeStreamIdentity],
+        expected: &[novarocks_execution_types::ExchangeStreamIdentity],
     ) -> Result<
-        Vec<novarocks_execution_contract::ExchangeStreamClose>,
+        Vec<novarocks_execution_types::ExchangeStreamClose>,
         crate::runtime::exchange::ExchangeFailure,
     > {
         self.runtime
@@ -388,7 +388,7 @@ impl ExchangeReceiverPort for UnavailableExchangeReceiverPort {
     fn bind_unit_receiver(
         &self,
         _key: ExchangeReceiverKey,
-        _streams: Vec<novarocks_execution_contract::ExchangeStreamIdentity>,
+        _streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
         _control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
         _grantable_unit_bytes: u64,
         _observation: Option<novarocks_memory::lane::LaneShards>,
@@ -415,8 +415,8 @@ impl ExchangeReceiverPort for UnavailableExchangeReceiverPort {
     }
     fn unit_sender_states(
         &self,
-        _sender: novarocks_types::WorkerProcessId,
-        _after: Option<novarocks_execution_contract::ExchangeStreamIdentity>,
+        _sender: novarocks_cluster_types::WorkerProcessId,
+        _after: Option<novarocks_execution_types::ExchangeStreamIdentity>,
         _limit: usize,
     ) -> Result<
         Vec<super::exchange_unit::ExchangeStreamObservation>,
@@ -459,9 +459,9 @@ impl ExchangeReceiverPort for UnavailableExchangeReceiverPort {
     fn stream_close_facts(
         &self,
         _key: ExchangeReceiverKey,
-        _expected: &[novarocks_execution_contract::ExchangeStreamIdentity],
+        _expected: &[novarocks_execution_types::ExchangeStreamIdentity],
     ) -> Result<
-        Vec<novarocks_execution_contract::ExchangeStreamClose>,
+        Vec<novarocks_execution_types::ExchangeStreamClose>,
         crate::runtime::exchange::ExchangeFailure,
     > {
         Err(crate::runtime::exchange::ExchangeFailure::receiver_unavailable())
@@ -489,12 +489,12 @@ mod tests {
     use crate::runtime::execution_runtime::test_execution_runtime;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task_control::test_support::Owner;
-    use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitSequence;
+    use novarocks_execution_types::{
         ExchangeCloseDisposition, ExchangeSource, ExchangeStreamIdentity, FragmentNodeId,
         TaskConclusionPort, TaskFailurePhase, TaskIdentity,
     };
-    use novarocks_types::{StageId, TaskId};
+    use novarocks_execution_types::{StageId, TaskId};
 
     #[test]
     fn runtime_port_uses_exact_source_identity_for_eos() {
@@ -551,7 +551,7 @@ mod tests {
             key,
             streams.to_vec(),
             control,
-            novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES as u64,
+            novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES as u64,
             None,
         )
         .unwrap();

@@ -814,8 +814,8 @@ impl ClusterTestSessionPlan {
         );
         let checked = novarocks_failpoint::target_binding::StatementTaskBinding::new(
             task.statement.clone(),
-            novarocks_types::StageId::new(task.stage_id)?,
-            novarocks_types::TaskId::new(task.task_id)?,
+            novarocks_execution_types::StageId::new(task.stage_id)?,
+            novarocks_execution_types::TaskId::new(task.task_id)?,
             task.remote_destination_process_id.parse()?,
         )?;
         ensure!(
@@ -1421,7 +1421,7 @@ mod tests {
         .unwrap();
         let body=serde_json::to_vec(&serde_json::json!({"kind":"hello","session_id":declaration.session_id,
             "launch_id":declaration.launch_id,"role":declaration.role,
-            "process_id":match role { RoleSlot::Coordinator => novarocks_types::CoordinatorProcessId::new_v7().to_string(), RoleSlot::Backend(_) => novarocks_types::WorkerProcessId::new_v7().to_string() },"handshake_secret":declaration.handshake_secret})).unwrap();
+            "process_id":match role { RoleSlot::Coordinator => novarocks_cluster_types::testkit::coordinator_process_id().to_string(), RoleSlot::Backend(_) => novarocks_cluster_types::testkit::worker_process_id().to_string() },"handshake_secret":declaration.handshake_secret})).unwrap();
         peer.write_all(&(body.len() as u32).to_be_bytes()).unwrap();
         peer.write_all(&body).unwrap();
         while runner.bound_process().unwrap().is_none() {
@@ -1519,9 +1519,9 @@ mod tests {
                     "statement-a".into(),
                     index,
                     selected.process_id.parse().unwrap(),
-                    novarocks_types::QueryExecutionId::new(
-                        novarocks_types::QueryId::new(7, 9),
-                        novarocks_types::AttemptId::new(1).unwrap(),
+                    novarocks_execution_types::QueryExecutionId::new(
+                        novarocks_execution_types::QueryId::new(7, 9),
+                        novarocks_execution_types::AttemptId::new(1).unwrap(),
                     )
                     .unwrap(),
                 )

@@ -23,11 +23,9 @@
 
 use super::*;
 use novarocks_connector_contract::{ConnectorReadExecutionSchema, PureProviderCompileError};
+use novarocks_scalar_types::{FunctionValueType, ValueField, ValueKind, ValueLayout, ValueTypeRef};
 use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-use novarocks_type_contract::{
-    FunctionValueType, ValueField, ValueKind, ValueLayout, ValueTypeRef,
-};
 
 type Failure = PureProviderCompileError<ConnectorError>;
 fn bad() -> Failure {
@@ -49,8 +47,8 @@ enum LayoutError {
     Caller(Failure),
     Source,
 }
-impl From<novarocks_type_contract::ExecutionValueTypeError> for LayoutError {
-    fn from(_: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ExecutionValueTypeError> for LayoutError {
+    fn from(_: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::Source
     }
 }
@@ -69,10 +67,10 @@ fn declaration(
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<(DataType, ValueTypeRef), Failure> {
     creation.work(1)?;
-    if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+    if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
-            novarocks_type_contract::ValueTypeError::TooDeep.to_string(),
+            novarocks_scalar_types::ValueTypeError::TooDeep.to_string(),
         )
         .into());
     }

@@ -65,7 +65,7 @@ use novarocks_expression::CompiledExpressionInstance;
 struct AssignedValue {
     root: usize,
     expression: ProgramRootRef,
-    write_input: Option<novarocks_type_contract::WriteInputDeclaration>,
+    write_input: Option<novarocks_scalar_types::WriteInputDeclaration>,
 }
 
 #[derive(Clone)]
@@ -182,7 +182,7 @@ impl CompiledChangeEventProcessorFactory {
                                 .as_ref()
                                 .map(|ty| ty.typed_binding().borrowed())
                         });
-                        if novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+                        if novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
                             source.typed_binding().borrowed(),
                             requirement.borrowed(),
                             storage,

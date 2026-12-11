@@ -19,10 +19,10 @@
 
 use arrow::array::{Array, ArrayRef};
 use arrow::datatypes::{DataType, i256};
-use novarocks_constant_contract::{
+use novarocks_constant_types::{
     ConstantError, ConstantValidation, ConstantValue, preflight_scalar_construction,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::sync::Arc;
@@ -237,13 +237,13 @@ pub fn validate_syntax_type(
                 ConstantError::Control(cause)
             }
             novarocks_functions::KernelFailure::Cancelled => {
-                ConstantError::Control(novarocks_type_contract::CompileControlError::Cancelled)
+                ConstantError::Control(novarocks_scalar_types::CompileControlError::Cancelled)
             }
             novarocks_functions::KernelFailure::DeadlineExceeded => ConstantError::Control(
-                novarocks_type_contract::CompileControlError::DeadlineExceeded,
+                novarocks_scalar_types::CompileControlError::DeadlineExceeded,
             ),
             novarocks_functions::KernelFailure::ResourceExhausted => ConstantError::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             ),
             error => ConstantError::from_domain(error),
         },

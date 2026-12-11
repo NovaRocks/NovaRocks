@@ -23,9 +23,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::runtime_filter::{RuntimeFilterBindingId, RuntimeFilterChannelId};
-use novarocks_types::{UniqueId, WorkerProcessId};
 
 use super::{BackendEnvelopeKind, BackendParticipantIdentity, BackendRouteEdgeId};
 
@@ -667,7 +667,7 @@ mod tests {
                     aggregator.clone(),
                     BackendRoutePeer::Remote {
                         participant_id: 2,
-                        worker_process_id: WorkerProcessId::new_v7(),
+                        worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
                         endpoint: RuntimeEndpoint::new("be-2", 8060).unwrap(),
                     },
                     [
@@ -683,7 +683,7 @@ mod tests {
                     consumer,
                     BackendRoutePeer::Remote {
                         participant_id: 3,
-                        worker_process_id: WorkerProcessId::new_v7(),
+                        worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
                         endpoint: RuntimeEndpoint::new("be-3", 8060).unwrap(),
                     },
                     [

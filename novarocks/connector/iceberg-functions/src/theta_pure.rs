@@ -21,7 +21,7 @@
 use super::*;
 use arrow_buffer::{Buffer, OffsetBuffer};
 use novarocks_functions::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompileControlError,
     CompilePhase, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
     ObservableEffects, PureCompileControl,

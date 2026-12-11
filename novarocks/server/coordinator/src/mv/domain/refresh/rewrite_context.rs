@@ -33,6 +33,7 @@ use crate::mv::domain::rewrite::context::{
 use crate::mv::domain::storage_observation::{
     MvSchemaValidationObservation, MvSourceSchemaObservation,
 };
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_mv::persistence::keyed_documents::{
     MvStrictRecoveryPublication, StoredKeyedMvProjection,
 };
@@ -45,7 +46,6 @@ use novarocks_spi::connector::{
 };
 use novarocks_sql::planning::mv::SqlMvAggregateCalls;
 use novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregatePhysicalLayout;
-use novarocks_types::naming::TableIdentity;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OccurrenceWindow {

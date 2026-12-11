@@ -18,7 +18,7 @@
 //! The default channel of three-argument LEAD/LAG is already typed by SQL.
 
 use crate::control_values::supports_indexed_result;
-use novarocks_type_contract::{FunctionValueType, ValueTypeError};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeError};
 
 pub(super) fn supports_common_offset_type<E: From<ValueTypeError>>(
     default: &FunctionValueType,

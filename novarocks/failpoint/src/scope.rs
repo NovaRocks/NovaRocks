@@ -18,7 +18,7 @@
 //! Role-bound, finite once grants. Domain owners validate their own targets.
 
 use crate::session::{SessionDeclaration, SessionRole, invalid};
-use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use serde::Serialize;
 use std::io;
 use std::sync::{Arc, Condvar, Mutex};
@@ -405,7 +405,7 @@ mod tests {
                 parameters: serde_json::json!({}),
             })
             .collect();
-        let process = ProcessBinding::Worker(WorkerProcessId::new_v7());
+        let process = ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id());
         let scope = SessionScope::bind(
             SessionDeclaration {
                 schema_version: 1,

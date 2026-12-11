@@ -25,7 +25,7 @@ use super::physical_fragment_effects::{
 };
 
 use novarocks_functions::{FunctionBindingError, PureCallLifecycle};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use {
@@ -63,7 +63,7 @@ impl From<CompileControlError> for SqlSourceSupportError {
 fn admit_loan(
     functions: &dyn crate::compiler::SqlFunctionCatalog,
     loan: SqlCallDependencyLoan<'_>,
-    parameters: &novarocks_type_contract::SemanticParameters,
+    parameters: &novarocks_scalar_types::SemanticParameters,
     lifecycle: PureCallLifecycle,
     control: &dyn PureCompileControl,
 ) -> Result<(), SqlSourceSupportError> {
@@ -90,12 +90,12 @@ pub(super) fn admit_original_binding_observed(
     functions: &dyn crate::compiler::SqlFunctionCatalog,
     binding: &crate::binding::SqlFunctionBinding,
     original: &crate::binding::SqlFunctionBinding,
-    parameters: &novarocks_type_contract::SemanticParameters,
+    parameters: &novarocks_scalar_types::SemanticParameters,
     lifecycle: PureCallLifecycle,
     control: &dyn PureCompileControl,
 ) -> Result<(), FunctionBindingError> {
     functions.admit_bound_lifecycle_observed(binding.resolved(), lifecycle, control)?;
-    let admit = |references: &[novarocks_type_contract::SemanticParameterRef]| {
+    let admit = |references: &[novarocks_scalar_types::SemanticParameterRef]| {
         functions.admit_bound_environment_observed(
             binding.resolved(),
             references,

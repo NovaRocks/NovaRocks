@@ -28,7 +28,7 @@ pub use novarocks_expression_types::{
 
 use crate::{Fragment, FragmentId, FrozenCallError, PhysicalCallBinding, PhysicalCallSite};
 use novarocks_function_types::FunctionBindingError;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionArgumentType, PureCompileControl,
 };
 use std::{collections::BTreeMap, fmt, sync::Arc};
@@ -38,7 +38,7 @@ pub struct FragmentCallRequests {
     fragment: FragmentId,
     entries: Arc<BTreeMap<PhysicalCallSite, PhysicalCallRequest>>,
     // The independent table may outlive its Fragment and decoded request Vec.
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl PartialEq for FragmentCallRequests {
     fn eq(&self, other: &Self) -> bool {
@@ -58,13 +58,13 @@ pub enum CallRequestError {
     ExtraDefinition,
     InvalidArgumentCount(PhysicalCallSite),
     ArgumentTypeMismatch(PhysicalCallSite),
-    ConstructionResource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
-    ConstructionTree(novarocks_type_contract::owned_resources::btree::BTreeResourceError),
+    ConstructionResource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
+    ConstructionTree(novarocks_scalar_types::owned_resources::btree::BTreeResourceError),
 }
-impl From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for CallRequestError
 {
-    fn from(error: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::ConstructionResource(error)
     }
 }
@@ -83,10 +83,10 @@ impl<H> From<CompileControlError> for CallRequestCreationFailure<H> {
         Self::Request(error.into())
     }
 }
-impl<H> From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl<H> From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for CallRequestCreationFailure<H>
 {
-    fn from(error: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::Request(error.into())
     }
 }
@@ -161,7 +161,7 @@ impl FragmentCallRequests {
         Self {
             fragment,
             entries: Arc::new(BTreeMap::new()),
-            storage: novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            storage: novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         }
     }
     pub const fn fragment(&self) -> FragmentId {
@@ -182,7 +182,7 @@ impl FragmentCallRequests {
         let result = Self::try_new_core(
             fragment,
             entries,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
             &mut work,
             |table, fragment, _| table.validate_fragment(fragment, control),
@@ -200,7 +200,7 @@ impl FragmentCallRequests {
         Self::try_new_core(
             fragment,
             entries,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
             work,
             |table, fragment, work| table.validate_fragment_in(fragment, work),
@@ -211,8 +211,8 @@ impl FragmentCallRequests {
     pub fn try_new_created_in<H>(
         fragment: &Fragment,
         entries: Vec<(PhysicalCallSite, PhysicalCallRequest)>,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
-        creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
+        creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, CallRequestCreationFailure<H>> {
         creation.with_error_mapping(CallRequestCreationFailure::Creator, |mapped| {
@@ -230,21 +230,21 @@ impl FragmentCallRequests {
             )
         })
     }
-    pub fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    pub fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.storage.clone()
     }
     fn try_new_core<E>(
         fragment: &Fragment,
         entries: Vec<(PhysicalCallSite, PhysicalCallRequest)>,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
-        creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, E>>,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
+        creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, E>>,
         work: &mut CompileCheckpoints<'_>,
         validate: impl FnOnce(&Self, &Fragment, &mut CompileCheckpoints<'_>) -> Result<(), E>,
     ) -> Result<Self, E>
     where
         E: From<CallRequestError>
             + From<CompileControlError>
-            + From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>,
+            + From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>,
     {
         crate::resource::validate_call_request_source_observed(&entries, entries.capacity(), work)?;
         let storage = if let Some(creation) = creation {
@@ -252,7 +252,7 @@ impl FragmentCallRequests {
             let storage = creation
                 .storage_lifetime()
                 .retaining_observed(&storage, |layout| creation.request_layout(layout))?;
-            let tree = novarocks_type_contract::owned_resources::btree::insertion_only::<
+            let tree = novarocks_scalar_types::owned_resources::btree::insertion_only::<
                 PhysicalCallSite,
                 PhysicalCallRequest,
             >(entries.len())
@@ -260,7 +260,7 @@ impl FragmentCallRequests {
             if tree.request_bytes_upper_bound != 0 {
                 creation.observe_opaque_upper_bound(tree.request_bytes_upper_bound)?;
             }
-            let arc = novarocks_type_contract::owned_resources::layout::arc_layout(
+            let arc = novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<BTreeMap<PhysicalCallSite, PhysicalCallRequest>>(),
             )?;
             creation.request_layout(arc)?;
@@ -409,8 +409,8 @@ impl Fragment {
     pub fn with_call_requests_created_in<H>(
         mut self,
         entries: Vec<(PhysicalCallSite, PhysicalCallRequest)>,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
-        creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
+        creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, CallRequestCreationFailure<H>> {
         self.call_requests =

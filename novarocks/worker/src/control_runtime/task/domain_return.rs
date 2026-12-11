@@ -27,7 +27,7 @@ pub(crate) struct DomainReturnRefusal {
 impl TaskHostRecord {
     pub(crate) fn production_domain_descriptor(
         &self,
-    ) -> Option<novarocks_execution_contract::TaskDescriptor> {
+    ) -> Option<novarocks_execution_types::TaskDescriptor> {
         self.resources
             .production
             .as_ref()?
@@ -66,8 +66,8 @@ impl TaskHostRecord {
                 task: self.task,
                 pending: self.pending.clone(),
                 health: self.health.clone(),
-                unresolved: novarocks_execution_contract::failure::FailureFact::new(
-                    novarocks_execution_contract::failure::FailureClass::Invariant,
+                unresolved: novarocks_execution_types::failure::FailureFact::new(
+                    novarocks_execution_types::failure::FailureClass::Invariant,
                     crate::failure_reason::WorkerFailureReason::CausalInputUnresolved.reason(),
                 ),
             },

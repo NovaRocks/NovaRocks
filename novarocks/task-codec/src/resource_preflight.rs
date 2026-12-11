@@ -29,7 +29,7 @@ pub use paid_reply::OperationReplyDecodePlan;
 mod operation_reply;
 pub use operation_reply::check_operation_reply;
 
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CatalogHandle, result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
 };
 
@@ -101,7 +101,7 @@ pub const ROOT_REPLY_PROTOBUF_MAX_BYTES: usize =
 /// V1 authoring sizes from service.proto and result.proto. The raw decoder
 /// accepts the existing envelope above, including noncanonical encodings.
 mod root_v1_known_fields {
-    use novarocks_execution_contract::status::SAFE_DETAIL_MAX_BYTES;
+    use novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES;
     use novarocks_result_types::RootProfileV1;
 
     const fn varint_len(mut value: u64) -> usize {
@@ -1016,22 +1016,21 @@ mod tests {
         use crate::descriptor::encode_task_descriptor;
         use crate::identity::{encode_participation_ref, encode_task_identity};
         use crate::operation::{DecodedOperation, decode_operation, encode_create_task};
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+        use novarocks_execution_types::{
             FrozenBytes, OperationEnvelope, OperationKind, ParticipationRef, TaskIdentity,
-            TaskOperationId,
         };
         use novarocks_proto::common;
         use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
-        use novarocks_types::identity::{
-            AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-            WorkerProcessId,
-        };
 
         let execution =
             QueryExecutionId::new(QueryId::new(11, 12), AttemptId::new(3).unwrap()).unwrap();
-        let process = WorkerProcessId::new_v7();
-        let participation =
-            ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), process);
+        let process = novarocks_cluster_types::testkit::worker_process_id();
+        let participation = ParticipationRef::new(
+            execution,
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            process,
+        );
         let identity = |stage, task| {
             TaskIdentity::new(
                 execution,
@@ -1126,7 +1125,7 @@ mod tests {
             );
             let operation = encode_create_task(
                 OperationEnvelope::with_default_wait(
-                    TaskOperationId::new_v7(),
+                    novarocks_execution_types::testkit::task_operation_id(),
                     OperationKind::CreateTask,
                 ),
                 &fragment,
@@ -1370,13 +1369,11 @@ mod root_preflight_tests {
         use novarocks::fetch_root_result_response::Result as Reply;
         use novarocks::root_read_deferred::Reason;
         use novarocks::root_read_receipt::Outcome;
-        use novarocks_execution_contract::status::SAFE_DETAIL_MAX_BYTES;
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-        };
+        use novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
         let from =
-            crate::identity::encode_task_identity(novarocks_execution_contract::TaskIdentity::new(
+            crate::identity::encode_task_identity(novarocks_execution_types::TaskIdentity::new(
                 QueryExecutionId::new(
                     QueryId::new(i64::MIN, i64::MIN),
                     AttemptId::new(u64::MAX).unwrap(),
@@ -1384,7 +1381,7 @@ mod root_preflight_tests {
                 .unwrap(),
                 StageId::new(u32::MAX).unwrap(),
                 TaskId::new(u32::MAX).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ));
         let kind = novarocks_proto_codec::root_result::encode_kind(
             novarocks_result_types::RootOutputKind::InternalFacts(

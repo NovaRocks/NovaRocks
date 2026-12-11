@@ -30,7 +30,7 @@ use crate::control_runtime::{
 };
 use novarocks_attempt::effect::{EffectBody, OperationIntent};
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::{ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{ParticipationRef, TaskOperationId};
 use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
     task::Waker,

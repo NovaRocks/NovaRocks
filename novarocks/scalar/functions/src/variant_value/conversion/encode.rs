@@ -19,7 +19,7 @@ use arrow_array::{
     Array, BinaryArray, BinaryViewArray, FixedSizeBinaryArray, LargeBinaryArray, ListArray,
     MapArray, StructArray,
 };
-use novarocks_type_contract::{TemporalValue, ValueKind, ValueLogicalType, ValueTypeRef};
+use novarocks_scalar_types::{TemporalValue, ValueKind, ValueLogicalType, ValueTypeRef};
 use novarocks_value_arrays::variant::{
     Primitive, ValueKind as VariantKind, VariantError, VariantRef, envelope_size,
 };

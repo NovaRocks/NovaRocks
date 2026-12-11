@@ -26,7 +26,7 @@ use crate::{
     provider_manifest::ServerProviderManifest, scan_io::ScanIoRuntime,
     static_plan::ServerStaticPlan,
 };
-use novarocks_execution_contract::membership::NodeVersion;
+use novarocks_cluster_types::NodeVersion;
 use novarocks_memory::LocalMemoryManager;
 use novarocks_native_adapter::role_stop::{RoleStop, role_stop_channel};
 
@@ -112,7 +112,7 @@ fn init_process(role: &launch::RoleConfig) -> anyhow::Result<tokio::runtime::Run
             novarocks_memory::attribution::set_current_thread_role(role)
                 .expect("data runtime thread can install its process memory role");
         })
-        .thread_stack_size(novarocks_types::WORKER_STACK_SIZE_BYTES)
+        .thread_stack_size(crate::WORKER_STACK_SIZE_BYTES)
         .build()
         .map_err(|error| anyhow::anyhow!("build data Tokio runtime: {error}"))
 }

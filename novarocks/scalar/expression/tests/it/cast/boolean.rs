@@ -23,7 +23,7 @@ use novarocks_expression::{EvaluationInput, ExprEvaluationFailure};
 use novarocks_functions::{
     CastPrepareError, PreparedCastRecipe, ScalarInvocationActivation, ScalarInvocationScope,
 };
-use novarocks_type_contract::{ExpressionEffects, TrinoCastMode, ValueLogicalType};
+use novarocks_scalar_types::{ExpressionEffects, TrinoCastMode, ValueLogicalType};
 
 fn profiles() -> Vec<(DataType, DataType)> {
     let numeric = [
@@ -610,7 +610,7 @@ fn actual_compiled_largeint_identity_preserves_extreme_bytes_nulls_and_full_meta
                     assert_eq!(
                         field
                             .metadata()
-                            .get(novarocks_type_contract::NR_LOGICAL_TYPE_KEY)
+                            .get(novarocks_scalar_types::NR_LOGICAL_TYPE_KEY)
                             .map(String::as_str),
                         Some("largeint")
                     );

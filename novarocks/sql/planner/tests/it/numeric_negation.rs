@@ -18,9 +18,9 @@ use super::fixtures::{assert_original_same_owner, compile_table_free, session};
 use arrow::datatypes::DataType;
 use novarocks_expression_types::ExprKind;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql::compiler::{SqlCompileControl, check_pure_call_definitions_observed};
 use novarocks_sql_testkit::sql_source;
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 use std::time::Duration;
 struct Control;
 impl PureCompileControl for Control {
@@ -45,8 +45,8 @@ fn negation_input(kind: &ExprKind) -> Option<novarocks_expression_types::ExprId>
     let [input] = args.as_ref() else {
         return None;
     };
-    (novarocks_type_contract::OperatorFunction::from_function_id(&function.function_id)
-        == Some(novarocks_type_contract::OperatorFunction::Negation))
+    (novarocks_scalar_types::OperatorFunction::from_function_id(&function.function_id)
+        == Some(novarocks_scalar_types::OperatorFunction::Negation))
     .then_some(*input)
 }
 

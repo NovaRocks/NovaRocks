@@ -30,6 +30,7 @@ use crate::control_runtime::{
     },
     metrics::CoordinatorHostObservations,
 };
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::{
     actor_turn::{Clock, EffectTicket, StandingInputObligation},
     transaction::RuntimeLedger,
@@ -45,7 +46,8 @@ use novarocks_coordination_types::{
     MonotonicInstant, OperationIds, QueryExecutionError, RecoveryMode,
     logical_port::{AttemptToLogical, AttemptToLogicalBody, LogicalToAttempt},
 };
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_logical_execution::{
     LogicalExecutionCore, LogicalRequestToken,
     effect::{BackendEffect, ConsumerEffect, GovernanceEffect, LogicalEffectBody},
@@ -56,9 +58,6 @@ use novarocks_logical_execution::{
     },
 };
 use novarocks_query::api::LogicalFuture;
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
 use std::{
     future::Future,
     num::{NonZeroU32, NonZeroU64, NonZeroUsize},

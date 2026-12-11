@@ -34,6 +34,9 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
     )
 }
 
+// Deep SQL planning and fragment building need more than the platform default stack.
+const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
+
 mod command;
 pub use command::main;
 

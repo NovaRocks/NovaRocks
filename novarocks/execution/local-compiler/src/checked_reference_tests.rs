@@ -33,7 +33,7 @@ use novarocks_physical_plan::{
     PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort, StagePlacementPolicy,
     ValidationErrors, ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     PureCompileControl, SemanticParameters,
 };
@@ -369,7 +369,7 @@ fn root_definition(
 fn root_use(
     program: &novarocks_local_program::LocalProgram,
     reference: ProgramRootRef,
-) -> novarocks_type_contract::ExpressionUseId {
+) -> novarocks_scalar_types::ExpressionUseId {
     program
         .unit(reference.unit)
         .unwrap()

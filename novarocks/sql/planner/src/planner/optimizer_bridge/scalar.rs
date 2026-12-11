@@ -20,7 +20,7 @@
 
 use std::collections::HashSet;
 
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 use crate::analysis::{ExprKind, OutputColumn, ProjectItem, SortItem, TypedExpr};
 use crate::column_id::ColumnId;
@@ -35,7 +35,7 @@ use crate::planner::payload::{AggregateCall, WindowExpr};
 pub(crate) fn intern_exprs(
     arena: &mut ScalarArena,
     exprs: &[TypedExpr],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<ScalarId>, crate::compiler::SqlCompileError> {
     exprs
         .iter()
@@ -50,7 +50,7 @@ pub(crate) fn materialize_exprs(arena: &ScalarArena, exprs: &[ScalarId]) -> Vec<
 pub(crate) fn intern_sort_item(
     arena: &mut ScalarArena,
     item: &SortItem,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<SortKey, crate::compiler::SqlCompileError> {
     Ok(SortKey {
         expr: intern_typed(arena, &item.expr, control)?,
@@ -63,7 +63,7 @@ pub(crate) fn intern_sort_item(
 pub(crate) fn intern_sort_items(
     arena: &mut ScalarArena,
     items: &[SortItem],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<SortKey>, crate::compiler::SqlCompileError> {
     items
         .iter()
@@ -90,7 +90,7 @@ pub(crate) fn materialize_sort_keys(arena: &ScalarArena, keys: &[SortKey]) -> Ve
 pub(crate) fn intern_project_item(
     arena: &mut ScalarArena,
     item: &ProjectItem,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarProjectItem, crate::compiler::SqlCompileError> {
     let scalar_item = ScalarProjectItem {
         expr: intern_typed(arena, &item.expr, control)?,
@@ -105,7 +105,7 @@ pub(crate) fn intern_project_item(
 pub(crate) fn intern_project_items(
     arena: &mut ScalarArena,
     items: &[ProjectItem],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<ScalarProjectItem>, crate::compiler::SqlCompileError> {
     items
         .iter()
@@ -139,7 +139,7 @@ pub(crate) fn materialize_project_items(
 pub(crate) fn intern_aggregate_call(
     arena: &mut ScalarArena,
     call: &AggregateCall,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarAggregateSpec, crate::compiler::SqlCompileError> {
     assert!(
         call.output_column_id != ColumnId::UNSET,
@@ -163,7 +163,7 @@ pub(crate) fn intern_aggregate_call(
 pub(crate) fn intern_aggregate_calls(
     arena: &mut ScalarArena,
     calls: &[AggregateCall],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<ScalarAggregateSpec>, crate::compiler::SqlCompileError> {
     calls
         .iter()
@@ -242,7 +242,7 @@ pub(crate) fn materialize_aggregate_calls(
 pub(crate) fn intern_window_expr(
     arena: &mut ScalarArena,
     expr: &WindowExpr,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarWindowSpec, crate::compiler::SqlCompileError> {
     assert!(
         expr.output_column_id != ColumnId::UNSET,
@@ -267,7 +267,7 @@ pub(crate) fn intern_window_expr(
 pub(crate) fn intern_window_exprs(
     arena: &mut ScalarArena,
     exprs: &[WindowExpr],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<ScalarWindowSpec>, crate::compiler::SqlCompileError> {
     exprs
         .iter()
@@ -351,7 +351,7 @@ pub(crate) fn intern_column_sort_key(
     arena: &mut ScalarArena,
     key: &crate::optimizer::property::SortKey,
     value_type: FunctionValueType,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<SortKey, crate::compiler::SqlCompileError> {
     let expr = TypedExpr {
         kind: ExprKind::ColumnRef {
@@ -401,7 +401,7 @@ mod tests {
         AggregateCall {
             name: name.to_string(),
             distinct: false,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             output_column_id,
             source: crate::binding::AggregateArgumentSource::uncertified(
                 vec![],
@@ -444,7 +444,7 @@ mod tests {
         OutputColumn {
             column_id: id,
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }
@@ -454,7 +454,7 @@ mod tests {
         OutputColumn {
             column_id: id,
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, true),
 
             is_internal: false,
         }
@@ -693,7 +693,7 @@ mod tests {
                 qualifier: None,
                 column: "value".to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         };
         let aggregate_binding =
             crate::functions::test_resolved_aggregate("array_agg", &[DataType::Int64], false);
@@ -859,9 +859,9 @@ fn column_display_from_expr(expr: &TypedExpr) -> Option<ColumnDisplay> {
 pub(crate) fn intern_typed(
     arena: &mut ScalarArena,
     expr: &TypedExpr,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let node = match &expr.kind {
         ExprKind::ColumnRef {
             column_id,

@@ -18,9 +18,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use novarocks_cluster_types::ClusterRole;
 use novarocks_native_adapter::node_metrics::register_node_info;
 use novarocks_query::cpu::ElasticExecutorObservation;
-use novarocks_types::ClusterRole;
 use once_cell::sync::Lazy;
 use prometheus::{
     Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,

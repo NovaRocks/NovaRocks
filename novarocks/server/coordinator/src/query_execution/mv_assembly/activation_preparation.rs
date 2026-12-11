@@ -95,7 +95,7 @@ pub(crate) async fn prepare_analysis(
                 ));
             }
             let request = prepared.request;
-            let target_identity = novarocks_types::naming::TableIdentity::new(
+            let target_identity = novarocks_catalog_types::naming::TableIdentity::new(
                 &request.target_catalog,
                 &request.target_namespace,
                 &request.target_name,
@@ -575,7 +575,7 @@ pub(crate) async fn prepare_analysis(
 fn validate_target(
     target: &MvTargetBinding,
     planning: &ConnectorControlPlanningPin,
-    identity: &novarocks_types::naming::TableIdentity,
+    identity: &novarocks_catalog_types::naming::TableIdentity,
 ) -> Result<(), MvApplicationError> {
     if target.identity().instance_id.as_str() != identity.catalog
         || target.identity().namespace.as_ref() != identity.namespace

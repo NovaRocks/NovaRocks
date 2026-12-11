@@ -28,13 +28,13 @@ use crate::runtime::query_options::QueryOptions;
 use crate::runtime::task::ExecutionResult;
 use crate::runtime::{ExecutionRuntime, execution_services::IoExecutor};
 use crate::runtime_filter::RuntimeFilterSessionRef;
-use novarocks_types::QueryId;
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::QueryId;
 
 #[cfg(novarocks_dev_controls)]
 #[derive(Clone, Debug)]
 pub(crate) struct TaskProtocolTestObservation {
-    pub execution: novarocks_types::QueryExecutionId,
+    pub execution: novarocks_execution_types::QueryExecutionId,
     pub task_key: UniqueId,
     pub observer: std::sync::Arc<dyn crate::runtime::exchange::TestEventObserver>,
 }
@@ -140,7 +140,7 @@ impl crate::runtime::task::ExecutionFailureReporter for RuntimeErrorState {
     }
 }
 impl RuntimeErrorState {
-    pub(crate) fn task_identity(&self) -> Option<novarocks_execution_contract::TaskIdentity> {
+    pub(crate) fn task_identity(&self) -> Option<novarocks_execution_types::TaskIdentity> {
         match &self.control {
             RuntimeFailureControl::Task(control) => Some(control.identity()),
             RuntimeFailureControl::Local(_) => None,
@@ -247,9 +247,8 @@ impl RuntimeErrorState {
     /// local execution has no Task authority to inspect or manufacture.
     pub(crate) fn task_conclusion(
         &self,
-    ) -> Option<
-        std::sync::Arc<novarocks_execution_contract::AcceptedTaskConclusion<ExecutionFailure>>,
-    > {
+    ) -> Option<std::sync::Arc<novarocks_execution_types::AcceptedTaskConclusion<ExecutionFailure>>>
+    {
         match &self.control {
             RuntimeFailureControl::Task(owner) => owner.accepted(),
             RuntimeFailureControl::Local(_) => None,
@@ -508,7 +507,7 @@ impl RuntimeState {
     }
     #[cfg(test)]
     pub(crate) fn with_test_query_memory(self) -> Self {
-        use novarocks_types::{AttemptId, QueryExecutionId};
+        use novarocks_execution_types::{AttemptId, QueryExecutionId};
 
         let execution = self.error_state.task_identity().map_or_else(
             || {

@@ -1704,7 +1704,7 @@ mod tests {
     #[test]
     fn original_provider_cause_reaches_actual_statement_terminal_projection() {
         use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         // This is a real first-party source, not a synthetic class inferred
         // from a message or the broad Connector Interrupted kind.
         let compilation = SharedFailureCause::new(

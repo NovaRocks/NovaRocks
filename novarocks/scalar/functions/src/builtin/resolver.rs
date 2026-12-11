@@ -40,7 +40,7 @@
 use super::binding_control::{self, ScalarCarriers, ScalarTypes};
 use crate::{FunctionResolutionError, FunctionValueType, ResolvedFunctionSignature};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 
@@ -365,7 +365,7 @@ pub(super) fn scalar_value_decision_at_overload_with_creator_in<H>(
     name: &str,
     overload_index: usize,
     arguments: ScalarTypes<'_>,
-    creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+    creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
     control: &dyn PureCompileControl,
 ) -> Result<ScalarValueSignatureDecision<'static>, ResolutionFailure<H>> {
     decide_scalar_value_signature_with_creation(
@@ -382,7 +382,7 @@ fn decide_scalar_value_signature_with_creation<T, H>(
     overload_index: usize,
     arguments: ScalarTypes<'_>,
     control: &dyn PureCompileControl,
-    mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     consume: impl FnOnce(
         ScalarValueSignatureDecision<'static>,
         &mut CompileCheckpoints<'_>,
@@ -515,7 +515,7 @@ fn select_match<'a>(
             for (actual, target) in actuals.iter().zip(&decision.argument_types) {
                 work.step()?;
                 if actual.data_type() != &DataType::Null
-                    && !novarocks_type_contract::trino_same_type(
+                    && !novarocks_scalar_types::trino_same_type(
                         actual.value_type(),
                         target.value_type(),
                         work,
@@ -546,7 +546,7 @@ fn select_match<'a>(
             let decision = &matches[index].1;
             let signature = decision.signature.canonical();
             if !returns_null_on_unknown(&signature, work)?
-                || !novarocks_type_contract::trino_same_type(
+                || !novarocks_scalar_types::trino_same_type(
                     result,
                     decision.checked_return_type.value_type(),
                     work,
@@ -598,7 +598,7 @@ fn value_signature_decision_with_creation<'a, H>(
     arguments: ScalarTypes<'_>,
     pass: MatchPass,
     work: &mut CompileCheckpoints<'_>,
-    mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<Option<ScalarValueSignatureDecision<'a>>, ResolutionFailure<H>> {
     if !check_arity(signature, arguments.len()) {
         return Ok(None);
@@ -628,7 +628,7 @@ fn value_signature_decision_with_creation<'a, H>(
         {
             // A lookup coerces its probe to the existing key type. Widening
             // the binding would demand a different MAP and change key identity.
-            if !novarocks_type_contract::trino_can_coerce(
+            if !novarocks_scalar_types::trino_can_coerce(
                 actual.value_type(),
                 key.value_type(),
                 work,
@@ -678,17 +678,13 @@ fn value_signature_decision_with_creation<'a, H>(
         binding_control::value_type(&target, work).map_err(binding_to_resolution)?;
         work.flush()?;
         let applies = if allow_coercion {
-            novarocks_type_contract::trino_can_coerce(
+            novarocks_scalar_types::trino_can_coerce(
                 actual.value_type(),
                 target.value_type(),
                 work,
             )?
         } else {
-            novarocks_type_contract::trino_same_type(
-                actual.value_type(),
-                target.value_type(),
-                work,
-            )?
+            novarocks_scalar_types::trino_same_type(actual.value_type(), target.value_type(), work)?
         };
         if !applies {
             return Ok(None);
@@ -973,7 +969,7 @@ fn signature_spec_at(sig: &Signature, idx: usize) -> &super::signature::TypeSpec
 mod tests {
     use super::super::signature::CharacterWidth;
     use super::*;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CharacterKind, CharacterType, ValueKind, ValueLayout, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -1213,14 +1209,14 @@ mod tests {
                 &self,
                 _: CompilePhase,
                 _: u32,
-            ) -> Result<(), novarocks_type_contract::CompileControlError> {
+            ) -> Result<(), novarocks_scalar_types::CompileControlError> {
                 Ok(())
             }
         }
         let json = FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,
-            novarocks_type_contract::ValueLogicalType::Json,
+            novarocks_scalar_types::ValueLogicalType::Json,
         )
         .unwrap();
         let plain = FunctionValueType::new(DataType::LargeBinary, false);
@@ -1369,7 +1365,7 @@ mod tests {
                 &self,
                 _: CompilePhase,
                 _: u32,
-            ) -> Result<(), novarocks_type_contract::CompileControlError> {
+            ) -> Result<(), novarocks_scalar_types::CompileControlError> {
                 Ok(())
             }
         }
@@ -1377,7 +1373,7 @@ mod tests {
         let json = FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             false,
-            novarocks_type_contract::ValueLogicalType::Json,
+            novarocks_scalar_types::ValueLogicalType::Json,
         )
         .unwrap();
         for (name, arguments) in [
@@ -1390,7 +1386,7 @@ mod tests {
             assert_eq!(resolved.return_type.data_type(), &DataType::LargeBinary);
             assert_eq!(
                 resolved.return_type.logical_type(),
-                novarocks_type_contract::ValueLogicalType::Json,
+                novarocks_scalar_types::ValueLogicalType::Json,
                 "the installed function declaration owns its nominal result"
             );
             assert_eq!(
@@ -1410,14 +1406,14 @@ mod tests {
             .unwrap();
             assert_eq!(
                 coalesce.return_type.logical_type(),
-                novarocks_type_contract::ValueLogicalType::Json
+                novarocks_scalar_types::ValueLogicalType::Json
             );
         }
         let (_, upper) =
             resolve_scalar_value_signature_with_overload("upper", &[text], &Control).unwrap();
         assert_eq!(
             upper.return_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Physical,
+            novarocks_scalar_types::ValueLogicalType::Physical,
             "a text producer retains its physical domain"
         );
     }
@@ -1528,7 +1524,7 @@ mod tests {
     #[test]
     fn resolve_now_returns_datetime_with_no_args() {
         use crate::{FunctionBindingRequest, FunctionKind, FunctionResultType};
-        use novarocks_type_contract::{TemporalPrecision, TemporalType};
+        use novarocks_scalar_types::{TemporalPrecision, TemporalType};
 
         assert_eq!(
             resolve_scalar_function("now", &[]),

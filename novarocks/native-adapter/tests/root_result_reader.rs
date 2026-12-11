@@ -26,7 +26,7 @@
 use novarocks_execution::runtime::task::{
     LocalTaskOutcome, LocalTaskTerminalFact, TaskCancelDetail,
 };
-use novarocks_execution_contract::AdmissionTicketId;
+use novarocks_execution_types::AdmissionTicketId;
 use novarocks_worker::control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits};
 use novarocks_worker::{
     AdmissionEpochCapability, LeaseBounds, NODE_CONTROL_STEP_BUDGET,
@@ -48,50 +48,46 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_execution::runtime::task::io::{
     ResultWriteAdmission, ResultWriteCredit, RootResultWriteSpec,
 };
-use novarocks_execution_contract::TaskOutputFacts;
-use novarocks_execution_contract::failure::{
+use novarocks_execution_types::TaskOutputFacts;
+use novarocks_execution_types::failure::{
     FailureClass, FailureFact, FailureReason, ResourceDimension, ResourceFacts, ResourceScope,
     domain,
 };
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
-use novarocks_execution_contract::root_result::{
+use novarocks_execution_types::result_support::ResultSupportGeometry;
+use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadOutcome, RootReadRefusal, RootReadResponse, RootResultData,
     RootResultEnd, RootResultRead, RootResultReply,
 };
-use novarocks_execution_contract::task_execution::creation::{
+use novarocks_execution_types::task_execution::creation::{
     CreationContent, FrozenBytes, PreparedTaskFacts, TaskCreationInput,
 };
-use novarocks_execution_contract::task_execution::descriptor::{
+use novarocks_execution_types::task_execution::descriptor::{
     ExchangeTopology, FragmentSinkKind, TaskDescriptor,
 };
-use novarocks_execution_contract::task_execution::domain::{
+use novarocks_execution_types::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, PlanNodeId,
 };
-use novarocks_execution_contract::task_execution::identity::{
-    ParticipationRef, TaskIdentity, TaskOperationId,
-};
-use novarocks_execution_contract::task_execution::lease::{LeaseSequence, LeaseValidFor};
-use novarocks_execution_contract::task_execution::operation::{
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::lease::{LeaseSequence, LeaseValidFor};
+use novarocks_execution_types::task_execution::operation::{
     AcquireParticipationAdmissionTicket, CreateTask, CredentialUpdate, EstablishParticipation,
     OperationOutcome, QuiesceParticipation, ReleaseParticipation, RenewParticipationLease,
     TaskDomainUpdate,
 };
-use novarocks_execution_contract::task_execution::status::{AbortCause, CancelReason};
-use novarocks_execution_contract::task_execution::transition::ParticipationState;
+use novarocks_execution_types::task_execution::status::{AbortCause, CancelReason};
+use novarocks_execution_types::task_execution::transition::ParticipationState;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_native_adapter::root_result_reader::{
     RpcRootReadResponse, RpcRootResultReader, RpcRootResultReply, rpc_root_send_metadata_bytes,
 };
 use novarocks_result_types::{
     ClientRenderSchema, FrozenRootOutput, RenderColumn, RenderField, RenderPresentation,
     RenderType, RootOutputContract, RootOutputKind, RootProfileId, RootProfileV1,
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId,
-    WorkerProcessId,
 };
 use novarocks_worker::result_buffer::ResultRetainedBudget;
 use novarocks_worker::root_result_channel::RootResultChannel;
@@ -172,7 +168,7 @@ impl ParticipationHostInstance for FixtureParticipationHost {
     }
     fn advance_shared_domain(
         &self,
-        _: &novarocks_execution_contract::ParticipationDomainUpdate,
+        _: &novarocks_execution_types::ParticipationDomainUpdate,
     ) -> Result<(), HostRejection> {
         Ok(())
     }
@@ -260,7 +256,7 @@ impl Runnable {
             && self.control.accepted().is_some_and(|accepted| {
                 matches!(
                     accepted.neutral().conclusion(),
-                    novarocks_execution_contract::TaskConclusion::Terminated(_)
+                    novarocks_execution_types::TaskConclusion::Terminated(_)
                 )
             })
     }
@@ -385,7 +381,7 @@ struct RootChild(Arc<RootResultChannel>);
 impl TaskPreparationChild for RootChild {
     fn request_rollback(&self) {
         self.0.close(
-            novarocks_execution_contract::root_lifetime::RootRetentionClose::ParticipationReleased,
+            novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationReleased,
         );
     }
     fn poll_exit(&self) -> TaskPreparationChildExit {
@@ -559,7 +555,7 @@ impl TaskExecutionHost for Host {
         &self,
         _: &TaskDescriptor,
         _: &TaskDomainUpdate,
-        _operation: novarocks_execution_contract::TaskOperationId,
+        _operation: novarocks_execution_types::TaskOperationId,
     ) -> Result<Option<u64>, HostRejection> {
         Ok(None)
     }
@@ -598,11 +594,14 @@ impl Fixture {
         gate: Option<Arc<Gate>>,
         history: Option<novarocks_worker::WorkerHistoryCapture>,
     ) -> Self {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let execution =
             QueryExecutionId::new(QueryId::new(32100, 32101), AttemptId::new(1).unwrap()).unwrap();
-        let participation =
-            ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
+        let participation = ParticipationRef::new(
+            execution,
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            backend,
+        );
         let identity = TaskIdentity::new(
             execution,
             StageId::new(1).unwrap(),
@@ -671,11 +670,13 @@ impl Fixture {
         let (node, ingress) = start_node(backend, clock.clone(), host.clone(), health, history);
         let control = node.task_control();
         let lease = || LeaseValidFor::new(Duration::from_secs(10)).unwrap();
-        let ticket =
-            AdmissionTicketId::try_from_bytes(TaskOperationId::new_v7().to_bytes()).unwrap();
+        let ticket = AdmissionTicketId::try_from_bytes(
+            novarocks_execution_types::testkit::task_operation_id().to_bytes(),
+        )
+        .unwrap();
         let admitted = await_original(control.acquire(
             AcquireParticipationAdmissionTicket::new(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 participation,
                 lease(),
                 control.admission_epoch_capability(),
@@ -691,7 +692,7 @@ impl Fixture {
         drop(admitted);
         let established = await_original(control.establish(
             EstablishParticipation::new(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 participation,
                 ticket,
                 Arc::new(Content),
@@ -745,7 +746,7 @@ impl Fixture {
         )
         .unwrap();
         let create = CreateTask::try_new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             self.participation,
             descriptor,
             Vec::new(),
@@ -834,7 +835,10 @@ impl Fixture {
     }
     fn seal(&self) {
         let reply = await_original(self.control.quiesce(
-            QuiesceParticipation::new(TaskOperationId::new_v7(), self.participation),
+            QuiesceParticipation::new(
+                novarocks_execution_types::testkit::task_operation_id(),
+                self.participation,
+            ),
             deadline(&self.control),
         ))
         .unwrap();
@@ -850,7 +854,10 @@ impl Fixture {
         let participation = self.participation;
         *self.release.lock().unwrap() = Some(std::thread::spawn(move || {
             let reply = await_original(control.release(
-                ReleaseParticipation::new(TaskOperationId::new_v7(), participation),
+                ReleaseParticipation::new(
+                    novarocks_execution_types::testkit::task_operation_id(),
+                    participation,
+                ),
                 deadline(&control),
             ))
             .unwrap();
@@ -1309,7 +1316,7 @@ mod root_observation_tests {
         // closed-participation Renew cannot extend its original lease.
         let releasing = await_original(fixture.control.renew(
             RenewParticipationLease::new(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 fixture.participation,
                 LeaseSequence::new(1),
                 LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
@@ -1375,7 +1382,7 @@ mod root_observation_tests {
             task.query_execution_id(),
             task.stage_id(),
             task.task_id(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let foreign_attempt = TaskIdentity::new(
             QueryExecutionId::new(
@@ -1419,7 +1426,7 @@ async fn participation_read_survives_task_retirement_and_horizon() {
         fixture.clock.advance(Duration::from_secs(5));
         let renewed = await_original(fixture.control.renew(
             RenewParticipationLease::new(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 fixture.participation,
                 LeaseSequence::new(sequence),
                 LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
@@ -1791,7 +1798,10 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
                 return;
             }
             let reply = await_original(control.quiesce(
-                QuiesceParticipation::new(TaskOperationId::new_v7(), participation),
+                QuiesceParticipation::new(
+                    novarocks_execution_types::testkit::task_operation_id(),
+                    participation,
+                ),
                 deadline(&control),
             ))
             .unwrap();
@@ -1809,7 +1819,10 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
             let control = control.clone();
             *callback_release.lock().unwrap() = Some(std::thread::spawn(move || {
                 let result = await_original(control.release(
-                    ReleaseParticipation::new(TaskOperationId::new_v7(), participation),
+                    ReleaseParticipation::new(
+                        novarocks_execution_types::testkit::task_operation_id(),
+                        participation,
+                    ),
                     deadline(&control),
                 ))
                 .unwrap();
@@ -1898,7 +1911,7 @@ async fn installation_in_progress_is_preparing_without_new_read_holder() {
     assert_eq!(
         unary_decoded_response(&data, &request, 0),
         RootReadResponse::Deferred(
-            novarocks_execution_contract::root_result::RootReadDeferred::for_request(
+            novarocks_execution_types::root_result::RootReadDeferred::for_request(
                 &request,
                 RootReadDeferral::Preparing,
             )
@@ -2424,7 +2437,7 @@ async fn unary_extra_metadata_is_pregranted_before_ack_or_projection() {
     let data = unary_data(&mut body).await;
     let response = unary_decoded_response(&data, &read, 1);
     assert_eq!(response, RootReadResponse::Deferred(
-        novarocks_execution_contract::root_result::RootReadDeferred::for_request(
+        novarocks_execution_types::root_result::RootReadDeferred::for_request(
             &read,
             send_metadata_busy(
                 reader_metadata + novarocks_native_adapter::root_result_unary::rpc_root_unary_metadata_bytes(),
@@ -2512,7 +2525,7 @@ async fn unary_two_bodies_hold_two_read_positions_before_first_poll() {
     assert_eq!(
         unary_decoded_response(&third_data, &read, 0),
         RootReadResponse::Deferred(
-            novarocks_execution_contract::root_result::RootReadDeferred::for_request(
+            novarocks_execution_types::root_result::RootReadDeferred::for_request(
                 &read,
                 read_holders_busy(),
             )

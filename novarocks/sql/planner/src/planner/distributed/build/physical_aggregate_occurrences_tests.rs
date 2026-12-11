@@ -36,7 +36,7 @@ use novarocks_functions::{
     FunctionArgument, FunctionResultType, PreparedPureKernel, PureCallPreparation,
     ScopedExpressionEffects, ScopedRelationalEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateFormatId, CompilePhase, EvaluationDemand, ExpressionEffectContext,
     FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior, FunctionValueType,
     PureCompileControl, RelationEffectContext, SemanticParameterId, SemanticParameterKey,
@@ -92,8 +92,8 @@ fn ty(dt: DataType, nullable: bool) -> FunctionValueType {
     FunctionValueType::new(dt, nullable)
 }
 fn policy() -> ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 8,
             max_array_nodes: 32,
             max_logical_elements: 4096,
@@ -287,7 +287,7 @@ impl Fixture {
                 let add = novarocks_expression::testkit::add_catalogue_predicate(
                     b.unit(owner).unwrap(),
                     &mut pools,
-                    novarocks_type_contract::OperatorFunction::Add,
+                    novarocks_scalar_types::OperatorFunction::Add,
                     vec![a, c],
                 )
                 .unwrap();
@@ -328,7 +328,7 @@ impl Fixture {
             let ordered_type = channels[0].clone();
             channels.extend((0..order).map(|_| ordered_type.clone()));
             binding.function.argument_types =
-                novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     channels.into_boxed_slice(),
                 );
         }
@@ -909,7 +909,7 @@ fn aggregate_occurrences_repeated_definition_has_independent_child_and_relationa
         context(&o, f.site(1)).identity
     );
     assert_ne!(
-        novarocks_type_contract::CallEffectContext::from(context(&o, f.site(0))),
+        novarocks_scalar_types::CallEffectContext::from(context(&o, f.site(0))),
         f.node().expressions.as_ref().unwrap().control_flow().uses()[&a]
             .context
             .into()
@@ -983,7 +983,7 @@ fn aggregate_occurrences_genuine_composed_arithmetic_child_error_survives_lifecy
     let p = SemanticParameters::try_new([(
         allow_ref().id,
         SemanticParameterValue::StatementStartUtc(
-            novarocks_type_contract::StatementStartUtc::try_new(0, 0).unwrap(),
+            novarocks_scalar_types::StatementStartUtc::try_new(0, 0).unwrap(),
         ),
     )])
     .unwrap();
@@ -1139,7 +1139,7 @@ fn aggregate_occurrences_missing_foreign_source_scope_environment_and_proof_keep
     let ep = SemanticParameters::try_new([(
         reference.id,
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
         ),
     )])
     .unwrap();
@@ -1171,7 +1171,7 @@ fn aggregate_occurrences_state_format_drift_and_nominal_json_keep_selected_owner
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         true,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     for (name, t) in [
@@ -1676,7 +1676,7 @@ fn aggregate_fragment_composer_single_partial_complete_coverage_keeps_real_child
             let p = SemanticParameters::try_new([(
                 allow_ref().id,
                 SemanticParameterValue::StatementStartUtc(
-                    novarocks_type_contract::StatementStartUtc::try_new(0, 0).unwrap(),
+                    novarocks_scalar_types::StatementStartUtc::try_new(0, 0).unwrap(),
                 ),
             )])
             .unwrap();

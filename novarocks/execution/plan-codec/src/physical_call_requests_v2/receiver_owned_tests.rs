@@ -190,7 +190,7 @@ fn caller_request_receiver_final_facts_replay_all_six_axes_and_dictionary_layout
             .size()
         + 2 * Layout::array::<StaticFunctionArgument>(3).unwrap().size()
         + 2 * Layout::array::<FunctionValueType>(4).unwrap().size()
-        + novarocks_type_contract::FunctionParameterTypes::storage_allocation_layout()
+        + novarocks_scalar_types::FunctionParameterTypes::storage_allocation_layout()
             .unwrap()
             .size();
     assert_eq!(final_facts.request_bytes_upper_bound, expected);
@@ -369,7 +369,7 @@ fn caller_request_receiver_every_success_and_original_ordinary_callback_has_prim
                 ordinary,
                 Err(E::Constant(
                     novarocks_physical_plan::ConstantReferenceError::Table(
-                        novarocks_constant_contract::ConstantTableError::MissingPool(_)
+                        novarocks_constant_types::ConstantTableError::MissingPool(_)
                     )
                 ))
             )),
@@ -383,7 +383,7 @@ fn caller_request_receiver_every_success_and_original_ordinary_callback_has_prim
                 ordinary,
                 Err(E::Constant(
                     novarocks_physical_plan::ConstantReferenceError::Table(
-                        novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(_)
+                        novarocks_constant_types::ConstantTableError::SourceTypeMismatch(_)
                     )
                 ))
             )),

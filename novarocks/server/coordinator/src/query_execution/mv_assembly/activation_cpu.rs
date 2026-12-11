@@ -109,7 +109,7 @@ pub(crate) enum MvWriteAnalysisInput {
 pub(crate) enum AggregateDeltaAnalysis {
     Result,
     StateWindow {
-        table: novarocks_types::naming::TableIdentity,
+        table: novarocks_catalog_types::naming::TableIdentity,
         from: i64,
         to: i64,
     },

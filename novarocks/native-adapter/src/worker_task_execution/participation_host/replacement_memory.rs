@@ -4,8 +4,8 @@
 
 use crate::test_controls::{RpcFaultClaim, RpcTestControls};
 use novarocks_execution::runtime::{query_memory::QueryMemoryBinding, task::ExecutionFailure};
-use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
-use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_failpoint::{QueryLifecycleFaultKind, observation_marker::REPLACEMENT_QUERY_BACKING};
 use novarocks_functions::{KernelDiagnostic, KernelFailure};
 use novarocks_memory::{MemoryConsumer, MemoryScope, attribution::ATTRIBUTION_TOKEN_BYTES};
@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, sync::Mutex};
 const MIB: usize = 1024 * 1024;
 
 #[derive(Default)]
-pub(super) struct ReplacementMemory(Mutex<BTreeMap<novarocks_types::QueryId, Trial>>);
+pub(super) struct ReplacementMemory(Mutex<BTreeMap<novarocks_execution_types::QueryId, Trial>>);
 
 struct RetainedBacking {
     _allocation: Vec<u8>,

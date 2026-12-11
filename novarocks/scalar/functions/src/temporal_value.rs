@@ -18,7 +18,7 @@
 use std::sync::LazyLock;
 
 use crate::temporal_zone_rules::{JdkGapPolicy, ZoneRuleError, jdk_local_to_utc};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     IntervalField, IntervalQualifier, PICOS_PER_DAY, PICOS_PER_SECOND, TemporalMicros,
     TemporalPrecision, TemporalType, TemporalValue, TimeZoneKey,
 };
@@ -247,8 +247,8 @@ fn rounded_fraction(
 /// DATE literals use the original observed Trino Date32 author.
 pub fn parse_date_literal_observed(
     text: &str,
-    mut step: impl FnMut() -> Result<(), novarocks_type_contract::CompileControlError>,
-) -> Result<Option<i32>, novarocks_type_contract::CompileControlError> {
+    mut step: impl FnMut() -> Result<(), novarocks_scalar_types::CompileControlError>,
+) -> Result<Option<i32>, novarocks_scalar_types::CompileControlError> {
     crate::datetime_value::parse_trino_date32_observed(text, |_| step())
 }
 

@@ -175,7 +175,7 @@ fn collection_fragment_with_scalar(
     let expression = builder.root_definition(
         project,
         expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let input = builder
@@ -202,7 +202,7 @@ fn collection_fragment_with_scalar(
         let expression = builder.root_definition(
             unpivot,
             expression,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         UnpivotConstant::Scalar(expression)
@@ -309,7 +309,7 @@ fn borrowed_fragment_scalar_sparse_source_and_closed_ordinary_errors_keep_every_
             reference(4, 1),
             backing.value_type().clone(),
             ConstantReferenceError::Table(
-                novarocks_constant_contract::ConstantTableError::MissingPool(ConstantPoolId::new(
+                novarocks_constant_types::ConstantTableError::MissingPool(ConstantPoolId::new(
                     4,
                 )),
             ),
@@ -325,7 +325,7 @@ fn borrowed_fragment_scalar_sparse_source_and_closed_ordinary_errors_keep_every_
             reference(0, 1),
             FunctionValueType::new(DataType::Int64, true),
             ConstantReferenceError::Table(
-                novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(reference(
+                novarocks_constant_types::ConstantTableError::SourceTypeMismatch(reference(
                     0, 1,
                 )),
             ),

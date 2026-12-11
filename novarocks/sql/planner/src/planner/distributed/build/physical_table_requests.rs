@@ -26,7 +26,7 @@ use novarocks_functions::{
 use novarocks_physical_plan::{
     BoundTableFunction, ConstantPools, ExprId, Fragment, NodeKind, PhysicalNode,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionKind,
     ValueTypeError,
 };

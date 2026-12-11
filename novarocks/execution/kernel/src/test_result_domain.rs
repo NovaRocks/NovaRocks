@@ -16,7 +16,7 @@
 // under the License.
 
 use novarocks_physical_plan::ResultValueDomain;
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
 /// Project the fixture's original nominal identity; no carrier infers a domain.
 pub(crate) fn result_value_domain(ty: &FunctionValueType) -> ResultValueDomain {

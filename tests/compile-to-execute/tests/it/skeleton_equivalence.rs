@@ -39,6 +39,10 @@ use novarocks_functions::{
     PureEngineFunctionCatalog, testkit::shared_installed_builtin_owner_catalogue,
 };
 use novarocks_physical_plan::{ConstantPools, ConstantReference, ConstantValue};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionValueType,
+    SemanticParameterId, SemanticParameterRef, SemanticParameterValue, SemanticParameters,
+};
 use novarocks_sql::{
     analyze_error::AnalyzeErrorKind,
     compiler::{
@@ -50,10 +54,6 @@ use novarocks_sql::{
     sql_mode::{SqlMode, SqlSemanticSettings},
 };
 use novarocks_sql_testkit::sql_fixture_constant_policy;
-use novarocks_type_contract::{
-    CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionValueType,
-    SemanticParameterId, SemanticParameterRef, SemanticParameterValue, SemanticParameters,
-};
 
 struct Fixture {
     functions: Arc<PureEngineFunctionCatalog>,
@@ -164,9 +164,12 @@ fn compare_units(sql: &SqlAuthoredScalarUnit, text: &TypedText<'_>) -> Result<()
                     .map_err(|cause| cause.to_string())?
                 {
                     let diagnostic = |value: &ConstantValue| {
-                        value
-                            .format_diagnostic_observed(CompilePhase::Validate, &HarnessControl)
-                            .map_err(|cause| cause.to_string())
+                        novarocks_functions::constant_diagnostic::format_diagnostic_observed(
+                            value,
+                            CompilePhase::Validate,
+                            &HarnessControl,
+                        )
+                        .map_err(|cause| cause.to_string())
                     };
                     return Err(format!(
                         "constant value differs: {} versus {}",
@@ -567,7 +570,7 @@ fn row_syntax_freezes_distinct_names_and_executes_the_same_selected_field() {
         panic!("compiled ROW constructor");
     };
     assert_eq!(function.function_id.as_str(), "builtin.scalar/row/v1");
-    let novarocks_type_contract::ValueKind::Struct(fields) = root.ty.value_type().kind() else {
+    let novarocks_scalar_types::ValueKind::Struct(fields) = root.ty.value_type().kind() else {
         panic!("declared ROW");
     };
     assert_eq!(

@@ -25,7 +25,7 @@ use arrow::array::{
 use arrow::buffer::Buffer;
 use arrow::datatypes::i256;
 use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, NR_LOGICAL_TYPE_KEY, ValueLayout, ValueTypeStorageLifetime,
 };
 use std::sync::Mutex;

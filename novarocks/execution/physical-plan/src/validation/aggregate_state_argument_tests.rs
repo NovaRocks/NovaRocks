@@ -16,26 +16,26 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::{AggregateStateArgumentContract, FunctionArgumentType};
+use novarocks_scalar_types::{AggregateStateArgumentContract, FunctionArgumentType};
 use std::sync::Arc;
 
 fn binding(ty: crate::ValueType) -> crate::AggregateBinding {
     crate::AggregateBinding {
         function: crate::BoundFunction {
-            function_id: novarocks_type_contract::FunctionId::try_new("test/state-argument-owner")
+            function_id: novarocks_scalar_types::FunctionId::try_new("test/state-argument-owner")
                 .unwrap(),
-            overload: novarocks_type_contract::FunctionOverloadId::try_new("domain-v1").unwrap(),
-            kind: novarocks_type_contract::FunctionKind::Aggregate,
-            argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            overload: novarocks_scalar_types::FunctionOverloadId::try_new("domain-v1").unwrap(),
+            kind: novarocks_scalar_types::FunctionKind::Aggregate,
+            argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 FunctionArgumentType::Value(ty),
             ])),
             result_type: crate::ValueType::new(arrow_schema::DataType::Int64, false),
             legacy_metadata: Some(crate::LegacyBindingMetadata {
-                volatility: novarocks_type_contract::FunctionVolatility::Immutable,
-                argument_evaluation: novarocks_type_contract::FunctionArgumentEvaluation::Eager,
-                failure_behavior: novarocks_type_contract::FunctionFailureBehavior::Propagate,
+                volatility: novarocks_scalar_types::FunctionVolatility::Immutable,
+                argument_evaluation: novarocks_scalar_types::FunctionArgumentEvaluation::Eager,
+                failure_behavior: novarocks_scalar_types::FunctionFailureBehavior::Propagate,
                 intrinsic_row_error:
-                    novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated,
+                    novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated,
                 semantic_parameters: Box::default(),
             }),
         },
@@ -48,7 +48,7 @@ fn binding(ty: crate::ValueType) -> crate::AggregateBinding {
             state_argument_contract:
                 AggregateStateArgumentContract::ValueRootNullabilityIndependent,
             intermediate_type: crate::ValueType::new(arrow_schema::DataType::Int64, false),
-            state_format: novarocks_type_contract::AggregateStateFormatId::try_new(
+            state_format: novarocks_scalar_types::AggregateStateFormatId::try_new(
                 "test/domain-state-v1",
             )
             .unwrap(),
@@ -72,7 +72,7 @@ fn set_argument(binding: &mut crate::AggregateBinding, value: crate::ValueType) 
     let mut arguments = binding.function.argument_types.to_vec();
     arguments[0] = FunctionArgumentType::Value(value);
     binding.function.argument_types =
-        novarocks_type_contract::TypedFactSlice::from_pure_boxed(arguments.into_boxed_slice());
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(arguments.into_boxed_slice());
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn state_contract_only_relaxes_logical_value_root_nullability() {
         crate::ValueType::try_with_logical_type(
             arrow_schema::DataType::LargeBinary,
             true,
-            novarocks_type_contract::ValueLogicalType::Json,
+            novarocks_scalar_types::ValueLogicalType::Json,
         )
         .unwrap(),
     );
@@ -119,18 +119,18 @@ fn state_contract_only_relaxes_logical_value_root_nullability() {
     let mut order_a = a.clone();
     let mut order_b = b.clone();
     order_a.function.argument_types =
-        novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
             a.function.argument_types[0].clone(),
             a.function.argument_types[0].clone(),
         ]));
     order_b.function.argument_types =
-        novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
             b.function.argument_types[0].clone(),
             b.function.argument_types[0].clone(),
         ]));
     assert!(!matches(&order_a, &order_b));
     let lambda = |nullable| FunctionArgumentType::Lambda {
-        parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+        parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
             crate::ValueType::new(arrow_schema::DataType::LargeBinary, nullable),
         ])),
         result_type: crate::ValueType::new(arrow_schema::DataType::LargeBinary, false),
@@ -138,16 +138,16 @@ fn state_contract_only_relaxes_logical_value_root_nullability() {
     let mut lambda_a = a.clone();
     let mut lambda_b = a.clone();
     lambda_a.function.argument_types =
-        novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([lambda(false)]));
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([lambda(false)]));
     lambda_b.function.argument_types =
-        novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([lambda(true)]));
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([lambda(true)]));
     assert!(!matches(&lambda_a, &lambda_b));
     for mutation in 0..6 {
         let mut changed = b.clone();
         match mutation {
             0 => {
                 changed.merge_state.as_mut().unwrap().state_format =
-                    novarocks_type_contract::AggregateStateFormatId::try_new("test/other-state-v1")
+                    novarocks_scalar_types::AggregateStateFormatId::try_new("test/other-state-v1")
                         .unwrap()
             }
             1 => {
@@ -171,7 +171,7 @@ fn state_contract_only_relaxes_logical_value_root_nullability() {
             }
             5 => {
                 changed.function.overload =
-                    novarocks_type_contract::FunctionOverloadId::try_new("other-v1").unwrap()
+                    novarocks_scalar_types::FunctionOverloadId::try_new("other-v1").unwrap()
             }
             _ => unreachable!(),
         }
@@ -246,7 +246,7 @@ fn state_contract_preserves_nested_semantics_and_charges_actual_type_work() {
 #[test]
 fn state_contract_preserves_nested_nominal_domain_when_carriers_are_identical() {
     use arrow_schema::{DataType, Field};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -290,7 +290,7 @@ fn state_contract_preserves_nested_nominal_domain_when_carriers_are_identical() 
 #[test]
 fn special_string_map_profile_cannot_accept_nested_json_by_arrow_shape() {
     use arrow_schema::{DataType, Field};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
     };
     let storage = ValueTypeStorageLifetime::pure();
@@ -332,8 +332,8 @@ fn special_string_map_profile_cannot_accept_nested_json_by_arrow_shape() {
     );
     let constrained = binding(
         ValueKind::BoundedCharacter(
-            novarocks_type_contract::CharacterType::new(
-                novarocks_type_contract::CharacterKind::Varchar,
+            novarocks_scalar_types::CharacterType::new(
+                novarocks_scalar_types::CharacterKind::Varchar,
                 7,
             )
             .unwrap(),
@@ -368,7 +368,7 @@ fn special_string_map_profile_cannot_accept_nested_json_by_arrow_shape() {
 #[test]
 fn variant_count_distinct_state_binding_cannot_cross_a_shared_binary_carrier() {
     use arrow_schema::DataType;
-    use novarocks_type_contract::{AggregateStateFormatId, FunctionOverloadId, ValueLogicalType};
+    use novarocks_scalar_types::{AggregateStateFormatId, FunctionOverloadId, ValueLogicalType};
 
     let mut variant = binding(
         crate::ValueType::try_with_logical_type(

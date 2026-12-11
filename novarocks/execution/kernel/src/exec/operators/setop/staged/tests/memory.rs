@@ -23,8 +23,8 @@ use arrow::{
     datatypes::{DataType, Field, Int32Type},
 };
 use novarocks_local_program::SetOpKind;
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use std::sync::Arc;
 
 #[test]

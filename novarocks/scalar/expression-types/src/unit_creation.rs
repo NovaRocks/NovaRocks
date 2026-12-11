@@ -19,7 +19,7 @@
 //! No scope, quota, entry or footer is created here. Receiving borrows scratch
 //! and diagnostics; producing additionally retains actual newly built storage.
 use crate::{ExprId, RootOrdinal, UnitError};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ExpressionUseId, ValueSchemaCreationScope,
     ValueTypeStorageLifetime,
     owned_resources::{btree, layout::LayoutResourceError},
@@ -199,9 +199,9 @@ macro_rules! owner_error {
     })* };
 }
 owner_error!(
-    novarocks_type_contract::ExpressionControlFlowError,
-    novarocks_type_contract::EffectContractError,
-    novarocks_type_contract::ValueTypeError,
+    novarocks_scalar_types::ExpressionControlFlowError,
+    novarocks_scalar_types::EffectContractError,
+    novarocks_scalar_types::ValueTypeError,
     novarocks_function_types::FunctionBindingError,
     crate::TemporalSourceProjectionError
 );
@@ -348,13 +348,13 @@ impl<'a, H> UnitValidationCreation<'a, H> {
     /// actual scope lifetime, including those moved Boxes.
     pub(crate) fn flow<'source>(
         &mut self,
-        regions: Vec<novarocks_type_contract::ExpressionEvaluationRegion>,
-        uses: Vec<novarocks_type_contract::ExpressionInvocation<ExprId>>,
-        definitions: &impl novarocks_type_contract::ExpressionDefinitionMembership<ExprId>,
+        regions: Vec<novarocks_scalar_types::ExpressionEvaluationRegion>,
+        uses: Vec<novarocks_scalar_types::ExpressionInvocation<ExprId>>,
+        definitions: &impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<novarocks_type_contract::ExpressionControlFlow<ExprId>, ValidationFailure<'source, H>>
+    ) -> Result<novarocks_scalar_types::ExpressionControlFlow<ExprId>, ValidationFailure<'source, H>>
     {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ExpressionControlCreationFailure as F, ExpressionControlFlow,
         };
         let result = match &mut self.scopes {
@@ -420,12 +420,12 @@ impl<'a, H> UnitValidationCreation<'a, H> {
         // Use the locked original Vec author, never infer private RawVec
         // geometry or replace amortized growth with one allocation per item.
         if self.observer.is_some() || !matches!(self.scopes, UnitValidationScopes::Pure) {
-            let facts = novarocks_type_contract::owned_resources::vec::push_growth(out).map_err(
+            let facts = novarocks_scalar_types::owned_resources::vec::push_growth(out).map_err(
                 |error| match error {
-                    novarocks_type_contract::ControlResourceError::Control(cause) => {
+                    novarocks_scalar_types::ControlResourceError::Control(cause) => {
                         UnitAllocationFailure::Control(cause)
                     }
-                    novarocks_type_contract::ControlResourceError::SourceModel(_) => {
+                    novarocks_scalar_types::ControlResourceError::SourceModel(_) => {
                         UnitAllocationFailure::Resource(LayoutResourceError::SourceModel)
                     }
                 },

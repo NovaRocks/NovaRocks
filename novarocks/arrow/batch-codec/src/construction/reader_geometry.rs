@@ -21,7 +21,7 @@
 //! not exact retained-byte measurements or unique allocator facts.
 use arrow_ipc as ipc;
 use arrow_schema::{DataType, Field, FieldRef, Schema};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ControlResourceError,
     owned_resources::{
         arrow_metadata::hashmap_conversion_requests,
@@ -135,7 +135,7 @@ impl<H> ReaderStructureObserver<'_, H> {
         // A real borrowed association scratch author avoids a quadratic source
         // scan. This temporary map creates no String and never escapes this
         // metadata callback; its exact constructor is admitted before use.
-        let table = novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<
+        let table = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
             &str,
             (usize, usize),
         >(entries.len())?;
@@ -234,7 +234,7 @@ impl<H> ReaderStructureObserver<'_, H> {
     }
     /// Call once after the sole schema's profile/field count has been checked.
     pub fn schema(&mut self, source: ipc::Schema<'_>) -> Result<(), ReaderStructureFailure<H>> {
-        if !novarocks_type_contract::owned_resources::profile::LOCKED_TOOLCHAIN {
+        if !novarocks_scalar_types::owned_resources::profile::LOCKED_TOOLCHAIN {
             return Err(ReaderStructureFailure::SourceModel(
                 "IPC reader toolchain source model drift",
             ));

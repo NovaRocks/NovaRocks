@@ -33,8 +33,8 @@ use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::exec::pipeline::builder::build_compiled_pipeline_graph;
 use crate::exec::pipeline::dependency::DependencyManager;
 use crate::runtime::task::io::exchange::test_support::Fixture;
+use novarocks_cluster_types::UniqueId;
 use novarocks_physical_plan::{Distribution, EdgeId, Fragment, PhysicalPlan, ValueId};
-use novarocks_types::UniqueId;
 
 const SOURCE: FragmentId = FragmentId::new(1);
 const INNER: FragmentId = FragmentId::new(2);
@@ -96,14 +96,14 @@ fn grouped_stage(
     let group_key = unit
         .root(
             definition,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             novarocks_expression_types::RootScope::Port(0),
         )
         .unwrap();
     let order_key = unit
         .root(
             definition,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             novarocks_expression_types::RootScope::Port(0),
         )
         .unwrap();
@@ -129,7 +129,7 @@ fn grouped_stage(
                 .unwrap()
                 .root(
                     definition,
-                    novarocks_type_contract::EvaluationDemand::Value,
+                    novarocks_scalar_types::EvaluationDemand::Value,
                     novarocks_expression_types::RootScope::Port(0),
                 )
                 .unwrap()
@@ -183,7 +183,7 @@ fn grouped_stage(
                 reduction: TopNReduction::GroupedStates {
                     group_by: Box::from([(group_key, columns[0])]),
                     calls: calls.into_boxed_slice(),
-                    comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
+                    comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
                 },
             },
         })
@@ -229,7 +229,7 @@ fn final_stage(
             .unwrap()
             .root(
                 definition,
-                novarocks_type_contract::EvaluationDemand::Value,
+                novarocks_scalar_types::EvaluationDemand::Value,
                 novarocks_expression_types::RootScope::Port(0),
             )
             .unwrap()
@@ -281,7 +281,7 @@ fn plan(
     limit: usize,
 ) -> (PhysicalPlan, novarocks_functions::PureEngineFunctionCatalog) {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+    let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     let catalog = aggregate_catalog(&[
         ("count", PureKernelAbi::AggregateWindowV1),

@@ -25,7 +25,7 @@ use novarocks_result_types::{
     ClientRenderSchema, ClientRowProfile, ClientRowStreamCursor, NamedRenderField, RenderColumn,
     RenderField, RenderPresentation as P, RenderTimeUnit as U, RenderType as N, RootProfileV1 as V,
 };
-use novarocks_type_contract::{CharacterKind, CharacterType};
+use novarocks_scalar_types::{CharacterKind, CharacterType};
 use std::sync::Arc;
 #[path = "support/json_value.rs"]
 mod json_value_fixture;

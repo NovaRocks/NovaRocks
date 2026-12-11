@@ -40,7 +40,7 @@ use super::{EquiClass, MultiJoinGraph};
 pub(crate) fn flatten_join_chain(
     memo: &mut Memo,
     root: GroupId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<MultiJoinGraph>, crate::compiler::SqlCompileError> {
     let mut atoms: Vec<GroupId> = Vec::new();
     let mut raw_predicates: Vec<ScalarId> = Vec::new();
@@ -99,7 +99,7 @@ fn project_root_equi_classes(
     root: GroupId,
     atoms: &[GroupId],
     atom_cols: &[HashSet<ColumnId>],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<EquiClass>, crate::compiler::SqlCompileError> {
     let classes: Vec<_> = memo
         .groups
@@ -149,7 +149,7 @@ fn atom_output_column(
 fn intern_output_column_ref(
     memo: &mut Memo,
     column: &crate::common::OutputColumn,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     memo.scalars
         .remember_source_column_display(column.column_id, None, column.name.clone());
@@ -361,14 +361,14 @@ mod tests {
     fn col(memo: &mut Memo, id: u32) -> ScalarId {
         memo.scalars.intern(
             ScalarNode::ColumnRef(ColumnId::new_for_test(id)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )
     }
 
     fn int_lit(memo: &mut Memo, v: i64) -> ScalarId {
         memo.scalars.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Int(v))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )
     }
 
@@ -382,7 +382,7 @@ mod tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -420,7 +420,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: format!("c{id}"),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }

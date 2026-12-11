@@ -22,7 +22,7 @@ use crate::{
     FunctionValueType, refine_call_effects,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, EvaluationDemand, EvaluationRegionId,
     ExpressionUseId, FunctionEffectDeclaration, FunctionFailureBehavior, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility, ObservableEffects,
@@ -92,7 +92,7 @@ impl Fixture {
         let environment = [SemanticParameterRef {
             id: SemanticParameterId::new(u32::MAX),
             expected_key: SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
             )
             .key(),
         }];
@@ -100,7 +100,7 @@ impl Fixture {
             function: FunctionId::try_new("fixture/call-footer").unwrap(),
             selected: Arc::new(FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new("fixture/call-footer/i64").unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     arguments
                         .iter()
                         .map(FunctionArgument::argument_type)
@@ -128,13 +128,13 @@ impl Fixture {
                 (
                     SemanticParameterId::new(u32::MAX),
                     SemanticParameterValue::TimeZone(
-                        novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
+                        novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
                     ),
                 ),
                 (
                     SemanticParameterId::new(0),
                     SemanticParameterValue::TimeZone(
-                        novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                        novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
                     ),
                 ),
             ])
@@ -338,14 +338,14 @@ fn admitted_refinement_headers_still_require_call_kind_and_result_shape() {
         if aggregate_header {
             selected.aggregate = Some(AggregateBindingSelection {
                 state_argument_contract:
-                    novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                    novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                 intermediate_type: FunctionValueType::new(DataType::Int64, false),
                 state_format: AggregateStateFormatIdentity::try_new("fixture/call-footer/state")
                     .unwrap(),
             });
         } else {
             selected.result_type = FunctionResultType::Relation(
-                novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                     vec![FunctionValueType::new(DataType::Int64, false)].into_boxed_slice(),
                 ),
             );
@@ -408,4 +408,4 @@ fn real_wide_signature_reports_256_and_stops_before_projection_on_refusal() {
     );
 }
 
-use novarocks_type_contract::ExpressionEffectContext;
+use novarocks_scalar_types::ExpressionEffectContext;

@@ -233,7 +233,7 @@ fn failure_site_debug(
     use serde_json::json;
     match site {
         S::Task { identity, phase } => {
-            json!({"kind":"task", "identity":encode_task_identity(identity).encode_to_vec(), "phase":match phase { novarocks_execution_contract::TaskFailurePhase::Preparation=>"preparation", novarocks_execution_contract::TaskFailurePhase::Execution=>"execution" }})
+            json!({"kind":"task", "identity":encode_task_identity(identity).encode_to_vec(), "phase":match phase { novarocks_execution_types::TaskFailurePhase::Preparation=>"preparation", novarocks_execution_types::TaskFailurePhase::Execution=>"execution" }})
         }
         S::TaskControl { identity } => {
             json!({"kind":"task-control", "identity":encode_task_identity(identity).encode_to_vec()})
@@ -475,8 +475,8 @@ mod tests {
         RuntimeFilterTerminalRollup, RuntimeFilterTerminalTotals,
         RuntimeFilterTerminalTotalsTelemetry, RuntimeFilterTerminalTotalsUnavailable,
     };
+    use novarocks_execution_types::QueryId;
     use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
-    use novarocks_types::QueryId;
 
     fn debug_snapshot_with_runtime_filter(
         runtime_filter: RuntimeFilterTerminalRollupSnapshot,
@@ -500,7 +500,7 @@ mod tests {
         RuntimeFilterTerminalRollup {
             participants: vec![RuntimeFilterParticipantTerminalTelemetry {
                 participant: RuntimeFilterTerminalParticipant {
-                    process_id: novarocks_types::WorkerProcessId::new_v7(),
+                    process_id: novarocks_cluster_types::testkit::worker_process_id(),
                 },
                 telemetry: RuntimeFilterParticipantTerminalTelemetryValue::Available(
                     RuntimeFilterParticipantTerminalDetails {
@@ -615,7 +615,7 @@ mod tests {
 
     #[test]
     fn terminal_observation_projects_original_attempt_input_without_claiming_logical_acceptance() {
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         use novarocks_query::execution_error::{
             ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
         };
@@ -625,7 +625,7 @@ mod tests {
             ));
         let original = ExecutionFailureInput::new(
             QueryFailureReason::BackendLost.failure_fact(),
-            novarocks_execution_contract::SafeDetail::truncating("original dependency refusal"),
+            novarocks_execution_types::SafeDetail::truncating("original dependency refusal"),
             ExecutionFailureSite::Coordinator,
         );
         snapshot.failure = Some(original.clone());

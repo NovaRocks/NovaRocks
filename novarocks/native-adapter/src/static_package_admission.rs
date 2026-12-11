@@ -39,8 +39,8 @@ use novarocks_plan_codec::resource_preflight_v2::{
 };
 use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_task_codec::operation::{DecodedCreateTask, DecodedOperation};
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 use prost::Message;
 
 /// The generated package preflight over every create's package carrier.

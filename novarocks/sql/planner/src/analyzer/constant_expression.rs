@@ -25,11 +25,11 @@ use std::{
 
 use arrow::datatypes::DataType;
 use novarocks_functions::FunctionVolatility;
-use novarocks_sql_parser::ast::Visit;
-use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl, ValueKind,
 };
+use novarocks_sql_parser::ast::Visit;
+use novarocks_sql_parser::{Span, ast};
 
 use crate::compiler::{
     PreparedRequiredConstant, RequiredConstantEligibility, RequiredConstantInput,
@@ -298,13 +298,13 @@ impl super::AnalyzerContext<'_> {
                 Ok(prepared) => Ok(prepared),
                 Err(SqlCompileError::Analyze(error)) => Err(error),
                 Err(SqlCompileError::Cancelled) => Err(AnalyzeError::control(
-                    novarocks_type_contract::CompileControlError::Cancelled,
+                    novarocks_scalar_types::CompileControlError::Cancelled,
                 )),
                 Err(SqlCompileError::DeadlineExceeded) => Err(AnalyzeError::control(
-                    novarocks_type_contract::CompileControlError::DeadlineExceeded,
+                    novarocks_scalar_types::CompileControlError::DeadlineExceeded,
                 )),
                 Err(SqlCompileError::ResourceExhausted) => Err(AnalyzeError::control(
-                    novarocks_type_contract::CompileControlError::ResourceExhausted,
+                    novarocks_scalar_types::CompileControlError::ResourceExhausted,
                 )),
                 Err(SqlCompileError::CompilationSource(source)) => {
                     Err(AnalyzeError::shared_domain_source(source))
@@ -565,7 +565,7 @@ fn validate_implicit_target(
         if matches!(
             ty.kind(),
             ValueKind::String | ValueKind::BoundedCharacter(_)
-        ) || matches!(ty.temporal(), Some(novarocks_type_contract::TemporalType::Interval(qualifier)) if !qualifier.is_year_month())
+        ) || matches!(ty.temporal(), Some(novarocks_scalar_types::TemporalType::Interval(qualifier)) if !qualifier.is_year_month())
         {
             return Ok(());
         }
@@ -577,7 +577,7 @@ fn validate_implicit_target(
     // The semantic value kind owns this decision. A dictionary layout, a
     // nominal Utf8 value, and a physical SQL string are not interchangeable.
     let allowed = if target == RequiredConstantTarget::Timestamp {
-        source.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+        source.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
             && match source.value_type().kind() {
                 ValueKind::Scalar(ty @ DataType::Timestamp(..)) => source.data_type() == ty,
                 ValueKind::Scalar(DataType::Null) => {
@@ -590,7 +590,7 @@ fn validate_implicit_target(
     } else {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)
             .map_err(AnalyzeError::control)?;
-        let allowed = novarocks_type_contract::trino_can_coerce(
+        let allowed = novarocks_scalar_types::trino_can_coerce(
             source.value_type(),
             result.value_type(),
             &mut work,
@@ -621,7 +621,7 @@ fn required_target_value_type(
     target: RequiredConstantTarget,
     control: &dyn PureCompileControl,
 ) -> Result<FunctionValueType, AnalyzeError> {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ArrayCommonTypeFailure, ValueConstructionRequest, ValueLogicalType,
         ValueTypeStorageLifetime,
     };
@@ -690,7 +690,7 @@ fn required_target_value_type(
             .map_err(|cause| {
                 required_array_type_failure(ArrayCommonTypeFailure::Construction(cause))
             })?;
-            novarocks_type_contract::list_value_type_with_construction(
+            novarocks_scalar_types::list_value_type_with_construction(
                 &child,
                 source.nullable()
                     || matches!(
@@ -706,12 +706,12 @@ fn required_target_value_type(
 }
 
 fn required_array_type_failure(
-    failure: novarocks_type_contract::ArrayCommonTypeFailure<
-        novarocks_type_contract::CompileControlError,
+    failure: novarocks_scalar_types::ArrayCommonTypeFailure<
+        novarocks_scalar_types::CompileControlError,
     >,
 ) -> AnalyzeError {
     use novarocks_failure_types::SharedFailureCause;
-    use novarocks_type_contract::{ArrayCommonTypeFailure, ValueConstructionFailure};
+    use novarocks_scalar_types::{ArrayCommonTypeFailure, ValueConstructionFailure};
     match failure {
         ArrayCommonTypeFailure::Construction(cause) => match cause {
             ValueConstructionFailure::Observer(cause) => AnalyzeError::control(cause),
@@ -722,7 +722,7 @@ fn required_array_type_failure(
                 AnalyzeError::shared_domain_source(SharedFailureCause::new(cause))
             }
             ValueConstructionFailure::Vec(
-                novarocks_type_contract::ControlResourceError::Control(cause),
+                novarocks_scalar_types::ControlResourceError::Control(cause),
             ) => AnalyzeError::control(cause),
             ValueConstructionFailure::Vec(cause) => {
                 AnalyzeError::shared_domain_source(SharedFailureCause::new(cause))

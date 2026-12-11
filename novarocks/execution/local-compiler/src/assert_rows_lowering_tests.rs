@@ -28,6 +28,7 @@ use novarocks_functions::{
     InstalledPureKernel, PureEngineFunctionCatalog, PureImplementationDeclaration,
     PureImplementationId, PureKernelAbi,
 };
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     AssertRowsMode, KernelAbiVersion, LocalOperatorId, LocalOperatorOrigin,
     ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId, ProgramNodeKind, RowAssertion,
@@ -40,11 +41,10 @@ use novarocks_physical_plan::{
     PropertyProofProjectionLimits, ResultField, ResultPort, RowCountAssertion,
     RowCountAssertionSpec, ValueId, ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
     SemanticParameters,
 };
-use novarocks_types::SlotId;
 use std::{
     collections::BTreeMap,
     num::NonZeroUsize,

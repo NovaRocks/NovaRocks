@@ -551,7 +551,7 @@ mod tests {
 
     #[test]
     fn operator_publication_reports_the_original_task_limit_with_its_failure_site() {
-        use novarocks_execution_contract::failure::{FailureProjection, memory_reason};
+        use novarocks_execution_types::failure::{FailureProjection, memory_reason};
         use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
         use novarocks_memory::{
             AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,

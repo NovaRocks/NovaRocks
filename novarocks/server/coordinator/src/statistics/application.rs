@@ -420,7 +420,7 @@ impl StatisticsApplicationError {
         let mut error = if let Some(failure) = &self.publication_failure {
             QueryServiceError::from_execution_failure(ExecutionFailureInput::new(
                 failure.fact(),
-                novarocks_execution_contract::SafeDetail::new(failure.public_message())
+                novarocks_execution_types::SafeDetail::new(failure.public_message())
                     .expect("fixed statistics publication detail fits safe boundary"),
                 ExecutionFailureSite::Coordinator,
             ))
@@ -506,7 +506,7 @@ mod tests {
         }
     }
     fn failed() -> StatisticsPublicationFailure {
-        let original = novarocks_type_contract::CompileControlError::ResourceExhausted;
+        let original = novarocks_scalar_types::CompileControlError::ResourceExhausted;
         StatisticsPublicationFailure::capture(
             original.failure_fact(),
             Some(original.provenance()),

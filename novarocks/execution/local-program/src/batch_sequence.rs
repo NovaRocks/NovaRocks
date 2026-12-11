@@ -18,8 +18,8 @@
 //! Immutable batch sequence with creator-owned headers and no SQL VALUES quota.
 use crate::StaticLayout;
 use arrow_array::RecordBatch;
-use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
     ValueTypeStorageLifetime,
 };
@@ -119,9 +119,9 @@ impl StaticBatchSequence {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SlotId;
     use arrow_array::{ArrayRef, RecordBatchOptions, StringArray};
     use arrow_schema::{DataType, Field, Schema};
-    use novarocks_types::SlotId;
     struct Control;
     impl PureCompileControl for Control {
         fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
@@ -142,7 +142,7 @@ mod tests {
         let mut opaque = |_: usize| Ok::<_, std::convert::Infallible>(());
         let mut creator =
             ValueSchemaCreation::new(ValueTypeStorageLifetime::pure(), &mut request, &mut opaque);
-        let ty = novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false);
+        let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false);
         let layout = StaticLayout::try_new_typed_with_creator(
             schema,
             Arc::from([SlotId::new(0)]),

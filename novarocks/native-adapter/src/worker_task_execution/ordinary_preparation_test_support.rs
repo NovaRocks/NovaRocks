@@ -27,13 +27,14 @@ use novarocks_execution::runtime::{
     query_options::QueryOptions,
     task::io::{NoopTaskEventSink, UnavailableExchangeReceiverPort},
 };
-use novarocks_execution_contract::{ExchangeTopology, FrozenBytes, ParticipationDomainUpdate};
+use novarocks_execution_types::{
+    ExchangeTopology, FrozenBytes, ParticipationDomainUpdate, StageId, TaskId,
+};
 use novarocks_memory::LocalMemoryManager;
 use novarocks_proto::novarocks as proto;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ResolvedVendedS3Access, StorageAccessRequest,
 };
-use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
 use novarocks_worker::{
     ParticipationHost, ReleasedParticipationEvidence, SharedFactsRequest,
     WorkerResultRetainedLimits,
@@ -188,7 +189,7 @@ impl ParticipationHost for ClosedPreparationFacts {
 pub struct NativePreparationMemoryObservation {
     pub installed: bool,
     pub program: Option<Arc<LocalProgram>>,
-    pub refusal: Option<novarocks_execution_contract::failure::FailureFact>,
+    pub refusal: Option<novarocks_execution_types::failure::FailureFact>,
     pub accounted_at_return: i64,
 }
 
@@ -261,7 +262,7 @@ pub fn observe_original_native_preparation(
         binding.execution(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let sink_edge_ids = topology.edge_ids().map(|edge| edge.get()).collect();
     let descriptor = TaskDescriptor::try_new(
@@ -301,7 +302,7 @@ pub fn observe_original_native_preparation(
         TaskCreationInput::new(carrier, Box::new(assignment)),
         None,
         move |original| {
-            use novarocks_execution_contract::failure::FailureProjection;
+            use novarocks_execution_types::failure::FailureProjection;
             let refusal = original.as_ref().err().map(FailureProjection::failure_fact);
             *write.lock().unwrap() = Some((
                 inspecting.task_runtime(identity).is_some(),

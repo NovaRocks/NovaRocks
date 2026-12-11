@@ -35,7 +35,7 @@ use novarocks_connector_contract::{
     ConnectorReadBinding, ConnectorReadInputVersion, ConnectorReadRelationKind,
     ConnectorReadRelationPayload,
 };
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::sync::{Arc, Mutex};
 const PRIOR: usize = 64 * 1024;
 const SOURCE: usize = 2 * 1024 * 1024;

@@ -17,8 +17,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_spi::connector::ConnectorTableObjectId;
-use novarocks_types::naming::TableIdentity;
 
 /// Exact upstream identity used by destructive dependency guards. Names are
 /// lookup coordinates only; safety is keyed by catalog instance and the

@@ -26,7 +26,7 @@ use arrow_array::{
 use arrow_buffer::{NullBufferBuilder, OffsetBuffer};
 use arrow_schema::{DataType, FieldRef, Fields};
 use novarocks_failure_types::{FailureReason, kernel_reason::INVALID_FUNCTION_ARGUMENT};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, KeyComparison, KeyRelation, ValueLogicalType,
     arrow_data_types_exact_observed,
 };

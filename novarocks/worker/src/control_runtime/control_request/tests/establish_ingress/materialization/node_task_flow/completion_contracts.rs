@@ -21,7 +21,7 @@ use super::*;
 use crate::task_completion::{
     CompletionReservationError, TaskCompletionReservation, TaskCompletionSupervisor,
 };
-use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+use novarocks_execution_types::failure::{FailureClass, FailureProjection};
 
 #[derive(Clone, Copy)]
 enum Contract {

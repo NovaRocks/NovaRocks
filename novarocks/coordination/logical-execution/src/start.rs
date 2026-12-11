@@ -21,9 +21,9 @@ use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionEffect, IdSeed, LogicalExecutionActorId, MonotonicInstant,
     RecoveryMode,
 };
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::QueryId;
 use novarocks_result_types::{ClientRowProfile, RootOutputKind};
-use novarocks_types::QueryId;
 use std::{
     collections::BTreeSet,
     num::{NonZeroU32, NonZeroUsize},

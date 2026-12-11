@@ -23,12 +23,13 @@ use std::collections::HashMap;
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::outcome::FragmentProfileSet;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::task_execution::FinalTaskInfo;
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_physical_plan::FragmentId;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionRef;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use novarocks_spi::connector::read_stack::SplitSourceProfile;
-use novarocks_types::{QueryExecutionId, WorkerProcessId};
 
 /// The counters a task's operator statistics are rendered as.
 ///
@@ -264,7 +265,7 @@ impl ProfileTerminalBuilder {
     /// row count or wall time is fabricated for this missing observation.
     pub(crate) fn apply_missing_task_information(
         &mut self,
-        identity: novarocks_execution_contract::TaskIdentity,
+        identity: novarocks_execution_types::TaskIdentity,
         fragment_id: FragmentId,
     ) {
         let task = RuntimeProfile::new(format!(
@@ -406,7 +407,7 @@ fn runtime_filter_profile_tree(
             let consumer_profile = channel_profile.child(format!(
                 "RuntimeFilterConsumer (consumer_binding_id={}, task_key={})",
                 consumer.consumer_binding_id,
-                novarocks_types::UniqueId::new(
+                novarocks_cluster_types::UniqueId::new(
                     consumer
                         .task_key
                         .as_ref()
@@ -1092,19 +1093,20 @@ mod tests {
         collect_distributed_profile_summary_from_profile_trees, collect_per_fragment_actuals,
         collect_per_fragment_profile_summaries, merge_actual_metrics, profile_counter,
     };
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::runtime::profile::{ProfileUnit, Profiler, SCAN_SOURCE_ROWS_READ};
     use novarocks_execution::task_execution::{
         FinalTaskInfo, FinalTaskInfoKey, OperatorStatistics, SafeDetail, TaskConvergenceVersion,
         TaskIdentity,
     };
+    use novarocks_execution_types::QueryId;
+    use novarocks_execution_types::{StageId, TaskId};
     use novarocks_physical_plan::FragmentId;
     use novarocks_proto::{common, novarocks};
     use novarocks_proto_codec::lifecycle::{
         AttemptId, QueryExecutionId, QueryTerminalProfileContributionTelemetry,
     };
     use novarocks_spi::connector::read_stack::SplitSourceProfile;
-    use novarocks_types::QueryId;
-    use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
 
     fn test_worker_process_id(participant_seed: u64) -> novarocks::WorkerProcessId {
         let mut value = vec![
@@ -1966,7 +1968,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(31, 41), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(4).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let mut builder = ProfileTerminalBuilder::new();
         builder.apply_missing_task_information(identity, FragmentId::new(7));
@@ -2006,7 +2008,7 @@ mod tests {
             .expect("execution id"),
             StageId::new(stage).expect("nonzero stage"),
             TaskId::new(task).expect("nonzero task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let key = FinalTaskInfoKey::new(identity, TaskConvergenceVersion::FIRST);
         FinalTaskInfo::try_new(key, operators, false).expect("a matching final info")

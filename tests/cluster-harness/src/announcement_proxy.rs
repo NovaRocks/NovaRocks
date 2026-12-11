@@ -180,7 +180,7 @@ async fn forward(
             Ok(body) => {
                 let endpoint = std::str::from_utf8(&body)
                     .ok()
-                    .and_then(|body| body.parse::<novarocks_types::RpcEndpoint>().ok())
+                    .and_then(|body| body.parse::<novarocks_cluster_types::RpcEndpoint>().ok())
                     .map(|endpoint| endpoint.to_string());
                 let blocked = state.lock().expect("announcement observation lock").blocked;
                 let mut request = client

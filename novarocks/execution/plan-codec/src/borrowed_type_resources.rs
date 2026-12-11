@@ -21,7 +21,7 @@
 //! comparison observers. Frozen work facts grant no memory or capacity.
 
 use crate::physical_type_v2::TypeCodecError;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, FunctionValueType};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, FunctionValueType};
 use std::mem;
 
 #[derive(Clone, Copy, Debug)]

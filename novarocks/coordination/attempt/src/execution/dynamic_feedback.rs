@@ -26,7 +26,7 @@ use crate::{
     start::PayloadRef,
 };
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken};
-use novarocks_execution_contract::{DomainVersion, TaskIdentity};
+use novarocks_execution_types::{DomainVersion, TaskIdentity};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -376,7 +376,7 @@ mod tests {
     use crate::{
         execution::StatusReport, failure::HostFailureRef, test_support::execution_with_strict_input,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         DynamicFilterAdvertisement, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
     };
     use std::num::NonZeroU64;

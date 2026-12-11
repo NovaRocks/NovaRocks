@@ -40,7 +40,7 @@ pub struct ByteSource<'a> {
     layout: ByteLayout,
     mapping: SourceMapping<'a>,
     len: usize,
-    storage: Option<&'a novarocks_type_contract::ValueTypeStorageLifetime>,
+    storage: Option<&'a novarocks_scalar_types::ValueTypeStorageLifetime>,
 }
 impl<'a> ByteSource<'a> {
     /// Dictionary-value layout is an explicit primitive parameter. Engine
@@ -89,15 +89,15 @@ impl<'a> ByteSource<'a> {
     /// Carry real source and creator custody without retaining a runtime owner.
     pub fn with_storage(
         mut self,
-        storage: &'a novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: &'a novarocks_scalar_types::ValueTypeStorageLifetime,
     ) -> Self {
         self.storage = Some(storage);
         self
     }
-    pub(crate) fn storage(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    pub(crate) fn storage(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.storage
             .cloned()
-            .unwrap_or_else(novarocks_type_contract::ValueTypeStorageLifetime::pure)
+            .unwrap_or_else(novarocks_scalar_types::ValueTypeStorageLifetime::pure)
     }
     pub fn constant(
         value: &'a ArrayRef,

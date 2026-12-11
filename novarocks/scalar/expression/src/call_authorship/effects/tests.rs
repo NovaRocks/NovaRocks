@@ -24,16 +24,16 @@ use crate::{
     },
 };
 use arrow::datatypes::DataType;
-use novarocks_constant_contract::{ConstantPools, ConstantValue};
+use novarocks_constant_types::{ConstantPools, ConstantValue};
 use novarocks_expression_types::{BoundExprSetBuilder, RootScope, UnitLimits};
 use novarocks_functions::FunctionArgument;
-use novarocks_type_contract::{DecimalOverflowPolicy, EvaluationDemand, FunctionValueType};
+use novarocks_scalar_types::{DecimalOverflowPolicy, EvaluationDemand, FunctionValueType};
 
 #[test]
 fn missing_or_foreign_guarded_child_summary_is_refused() {
     let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
     let policy = constant_policy();
-    let parameters = novarocks_type_contract::SemanticParameters::default();
+    let parameters = novarocks_scalar_types::SemanticParameters::default();
     let ty = FunctionValueType::new(DataType::Boolean, false);
     let mut constants = ConstantPools::empty();
     let value = ConstantValue::from_boolean(

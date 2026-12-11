@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_contract::task_execution::identity::ParticipationRef;
+use novarocks_execution_types::task_execution::identity::ParticipationRef;
 
 /// Adapter-owned gate that can hold task creation for one exact context.
 ///

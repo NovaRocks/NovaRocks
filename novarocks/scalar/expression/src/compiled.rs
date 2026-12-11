@@ -24,12 +24,12 @@ use crate::{
     CompiledExprId, ExprCompileError, ExprCompileFailure, ImmutableExpressions, InputBinding,
     ScopeLayout, ScopeLayouts,
 };
-use novarocks_constant_contract::{ConstantPools, ConstantValidation};
+use novarocks_constant_types::{ConstantPools, ConstantValidation};
 use novarocks_expression_types::{BoundExprSet, ExprId, RootOrdinal, RootScope};
 use novarocks_functions::{
     PureCallSpecialization, PureEngineFunctionCatalog, ScopedExpressionEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, ExpressionControlFlow, ExpressionInvocation, ExpressionUseId,
     FunctionArgumentTypes, SemanticParameters, ValueSchemaCreationFactory,
     ValueSchemaCreationScope, ValueTypeStorageLifetime,
@@ -49,7 +49,7 @@ pub struct ExprCreation<'a, H, F: ValueSchemaCreationFactory<H>> {
 #[derive(Clone, Copy, Debug)]
 pub struct CompiledRoot {
     pub definition: CompiledExprId,
-    pub demand: novarocks_type_contract::EvaluationDemand,
+    pub demand: novarocks_scalar_types::EvaluationDemand,
     pub scope: RootScope,
     pub use_id: ExpressionUseId,
 }
@@ -71,7 +71,7 @@ pub struct CompiledExprSet {
     pub(crate) json_paths: BTreeMap<
         CompiledExprId,
         novarocks_functions::json_path::PreparedJsonPath<
-            novarocks_constant_contract::ConstantReference,
+            novarocks_constant_types::ConstantReference,
         >,
     >,
     recipes: UnitRecipes,
@@ -377,7 +377,7 @@ fn compile_core<H, F: ValueSchemaCreationFactory<H>>(
         })
         .collect();
     struct Definitions<'a>(usize, &'a [Option<u32>]);
-    impl novarocks_type_contract::ExpressionDefinitionMembership<CompiledExprId> for Definitions<'_> {
+    impl novarocks_scalar_types::ExpressionDefinitionMembership<CompiledExprId> for Definitions<'_> {
         fn definition_count(&self) -> usize {
             self.0
         }
@@ -406,16 +406,16 @@ fn compile_core<H, F: ValueSchemaCreationFactory<H>>(
             work,
         )
         .map_err(|e| match e {
-            novarocks_type_contract::ExpressionControlCreationFailure::Control(e) => {
+            novarocks_scalar_types::ExpressionControlCreationFailure::Control(e) => {
                 ExprCompileFailure::Control(e)
             }
-            novarocks_type_contract::ExpressionControlCreationFailure::Creator(e) => {
+            novarocks_scalar_types::ExpressionControlCreationFailure::Creator(e) => {
                 ExprCompileFailure::Creator(e)
             }
-            novarocks_type_contract::ExpressionControlCreationFailure::Resource(e) => {
+            novarocks_scalar_types::ExpressionControlCreationFailure::Resource(e) => {
                 ExprCompileFailure::Resource(e)
             }
-            novarocks_type_contract::ExpressionControlCreationFailure::Owner(e) => {
+            novarocks_scalar_types::ExpressionControlCreationFailure::Owner(e) => {
                 ExprCompileError::from(e).into()
             }
         })?,
@@ -480,7 +480,7 @@ fn charge_structure<H>(
     retained: &mut Option<&mut dyn ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ExprCompileFailure<H>> {
-    use novarocks_type_contract::owned_resources::{
+    use novarocks_scalar_types::owned_resources::{
         btree,
         layout::{LayoutResourceError, arc_layout},
     };
@@ -510,7 +510,7 @@ fn charge_structure<H>(
                 .map_err(ExprCompileFailure::Resource)?,
             arc_layout(Layout::new::<[crate::ScopeColumn; 0]>())
                 .map_err(ExprCompileFailure::Resource)?,
-            arc_layout(Layout::new::<[novarocks_type_contract::FunctionValueType; 0]>())
+            arc_layout(Layout::new::<[novarocks_scalar_types::FunctionValueType; 0]>())
                 .map_err(ExprCompileFailure::Resource)?,
         ] {
             out.request::<ProgramPrimitiveError>(layout, work)
@@ -558,7 +558,7 @@ fn charge_structure<H>(
 
 type ScopeIndex<'a> = BTreeMap<
     novarocks_expression_types::ValueId,
-    (u32, &'a novarocks_type_contract::FunctionValueType),
+    (u32, &'a novarocks_scalar_types::FunctionValueType),
 >;
 fn index_scopes<'a, H>(
     scopes: ScopeLayouts<'a>,
@@ -573,7 +573,7 @@ fn index_scopes<'a, H>(
         .len()
         .checked_add(usize::from(scopes.all_ports.is_some()))
         .ok_or(ExprCompileFailure::Resource(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         ))?;
     let mut indexes = owner
         .reserve::<ProgramPrimitiveError, ScopeIndex<'a>>(count, work)
@@ -582,7 +582,7 @@ fn index_scopes<'a, H>(
         let mut index = ScopeIndex::new();
         for column in scope.columns() {
             work.step()?;
-            owner.before_tree_insert::<ProgramPrimitiveError,novarocks_expression_types::ValueId,(u32,&'a novarocks_type_contract::FunctionValueType)>(index.len(),work).map_err(publication)?;
+            owner.before_tree_insert::<ProgramPrimitiveError,novarocks_expression_types::ValueId,(u32,&'a novarocks_scalar_types::FunctionValueType)>(index.len(),work).map_err(publication)?;
             if index
                 .insert(column.value, (column.ordinal, &column.ty))
                 .is_some()

@@ -20,7 +20,7 @@ use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
 use novarocks_connector_contract::*;
 use novarocks_physical_plan::*;
-use novarocks_type_contract::{SemanticParameters, ValueLogicalType};
+use novarocks_scalar_types::{SemanticParameters, ValueLogicalType};
 use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},

@@ -25,8 +25,8 @@ use crate::{
     resource_source_model::{LOCKED_FAMILY, LOCKED_TOOLCHAIN},
 };
 use flatbuffers::FlatBufferBuilder;
-use novarocks_constant_contract::ConstantPool;
-use novarocks_type_contract::{
+use novarocks_constant_types::ConstantPool;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::alloc::Layout;
@@ -316,9 +316,9 @@ pub(crate) fn validate_pure_pool_source(
 ) -> Result<(), TypeCodecError> {
     work.flush()?;
     if pool.source_owner().is_none() {
-        novarocks_constant_contract::validate_pure_borrowed_source_in(pool.field(), work).map_err(
+        novarocks_constant_types::validate_pure_borrowed_source_in(pool.field(), work).map_err(
             |error| match error {
-                novarocks_constant_contract::ConstantError::Control(cause) => {
+                novarocks_constant_types::ConstantError::Control(cause) => {
                     TypeCodecError::Control(cause)
                 }
                 _ => TypeCodecError::ResourceSource(

@@ -211,7 +211,7 @@ fn pinned_snapshots_by_occurrence(
     contract: &RefreshPlanContract,
     context: &str,
 ) -> Result<
-    BTreeMap<SqlMvRelationOccurrenceId, (novarocks_types::naming::TableIdentity, i64)>,
+    BTreeMap<SqlMvRelationOccurrenceId, (novarocks_catalog_types::naming::TableIdentity, i64)>,
     String,
 > {
     contract
@@ -236,7 +236,7 @@ fn pinned_snapshots_by_occurrence(
 /// projecting away the ids here loses nothing those consumers use.
 fn contract_base_tables(
     contract: &RefreshPlanContract,
-) -> Vec<novarocks_types::naming::TableIdentity> {
+) -> Vec<novarocks_catalog_types::naming::TableIdentity> {
     contract
         .base_refs
         .iter()

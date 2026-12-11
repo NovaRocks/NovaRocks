@@ -18,7 +18,7 @@
 use super::*;
 use crate::{AggregateSignatureResolver, FunctionResolutionError, ResolvedAggregateSignature};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, EvaluationDemand, FunctionEffectDeclaration, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, ObservableEffects, SemanticParameterKey,
 };
@@ -30,7 +30,7 @@ impl FunctionBindingResolver for MetadataResolver {
     fn resolve(
         &self,
         _: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         panic!("metadata catalogue must not resolve a call")
     }
@@ -38,7 +38,7 @@ impl FunctionBindingResolver for MetadataResolver {
         &self,
         _: &FunctionBindingSelection,
         _: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         panic!("metadata catalogue must not validate a call")
     }
@@ -95,7 +95,7 @@ fn overload(kind: FunctionKind, effects: FunctionEffectDeclaration) -> FunctionO
         "T",
         (kind == FunctionKind::Aggregate).then(|| AggregateBindingDeclaration {
             state_argument_contract:
-                novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
             intermediate_pattern: "state<T>".into(),
             state_format: AggregateStateFormatIdentity::try_new("fixture/effect-metadata/state-v1")
                 .unwrap(),
@@ -606,7 +606,7 @@ fn state_argument_contract_changes_catalog_digest_with_identical_types_and_effec
         .as_mut()
         .unwrap()
         .state_argument_contract =
-        novarocks_type_contract::AggregateStateArgumentContract::ValueRootNullabilityIndependent;
+        novarocks_scalar_types::AggregateStateArgumentContract::ValueRootNullabilityIndependent;
     assert_eq!(original.function_id, changed.function_id);
     assert_eq!(original.overloads[0].effects, changed.overloads[0].effects);
     assert_eq!(

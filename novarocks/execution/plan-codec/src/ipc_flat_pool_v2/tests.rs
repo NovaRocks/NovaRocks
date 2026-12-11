@@ -36,8 +36,8 @@ use arrow_buffer::{
     BooleanBuffer, Buffer, IntervalDayTime, IntervalMonthDayNano, NullBuffer, ScalarBuffer, i256,
 };
 use novarocks_arrow_ipc_frame::VerifierOptions;
-use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
-use novarocks_type_contract::{
+use novarocks_constant_types::{ConstantPolicy, ConstantPool};
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, NR_LOGICAL_TYPE_KEY, PureCompileControl,
     ValueLogicalType,
 };
@@ -163,7 +163,7 @@ fn invoice(pool: &ConstantPool) -> usize {
     // Explicit conservative fixture retention, not a global allocator or MEM receipt.
     32768
         + pool.resource_facts().retained_buffer_capacity_bytes as usize
-        + novarocks_type_contract::owned_resources::arrow_metadata::retained_backing_upper_bound(
+        + novarocks_scalar_types::owned_resources::arrow_metadata::retained_backing_upper_bound(
             pool.field().metadata().len(),
         )
         .unwrap()

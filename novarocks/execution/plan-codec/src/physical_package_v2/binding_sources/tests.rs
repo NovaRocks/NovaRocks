@@ -30,7 +30,7 @@ use crate::physical_type_v2::{
 use arrow::datatypes::DataType;
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::*;
+use novarocks_scalar_types::*;
 use std::{collections::BTreeMap, sync::Mutex};
 
 // This invoice covers only bounded fresh fixture owners and their temporary
@@ -80,7 +80,7 @@ fn function(
         FunctionId::try_new("fixture/binding-source").unwrap(),
         FunctionOverloadId::try_new("fixture/selected-v1").unwrap(),
         kind,
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(args),
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(args),
         int(),
     )
 }
@@ -698,10 +698,11 @@ fn first_known_binding_header_buffers_refuse_before_pending_copy_control() {
         let views = collect_package_type_views_in(&mut budget, &mut work).unwrap();
         work.flush().unwrap();
         let spelling = "x".repeat(255);
-        let owned = novarocks_type_contract::owned_resources::copy::copy_string::<
-            CompileControlError,
-        >(&spelling, &mut work)
-        .unwrap();
+        let owned =
+            novarocks_scalar_types::owned_resources::copy::copy_string::<CompileControlError>(
+                &spelling, &mut work,
+            )
+            .unwrap();
         assert_eq!(owned, spelling);
         let trace = control.trace.lock().unwrap().clone();
         if let Some(request_axis) = reject {

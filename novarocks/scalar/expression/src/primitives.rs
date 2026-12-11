@@ -24,8 +24,8 @@ use novarocks_functions::{
     ComparisonOperator, ComparisonPrepareError, FunctionArgumentType, FunctionValueType,
     PreparedComparisonRecipe, PreparedCompositeComparisonRecipe,
 };
-use novarocks_type_contract::ExpressionUseId;
-use novarocks_type_contract::{
+use novarocks_scalar_types::ExpressionUseId;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, ControlShape, OperatorFunction,
     PureCompileControl, ValueSchemaCreationFactory, ValueSchemaCreationScope,
     ValueTypeStorageLifetime,
@@ -49,7 +49,7 @@ pub(crate) enum PreparedNodeComparison {
 pub(crate) fn case_own_effects<'a, E: From<CompileControlError>>(
     operand: Option<&FunctionValueType>,
     labels: impl Iterator<Item = Result<&'a FunctionValueType, E>>,
-    context: novarocks_type_contract::ExpressionEffectContext,
+    context: novarocks_scalar_types::ExpressionEffectContext,
     work: &mut CompileCheckpoints<'_>,
     comparison_error: impl Fn(ComparisonPrepareError) -> E,
 ) -> Result<novarocks_functions::ScopedExpressionEffects, E> {
@@ -63,8 +63,8 @@ pub fn case_static_own_effects<'a, E: From<CompileControlError>>(
     labels: impl Iterator<Item = Result<&'a FunctionValueType, E>>,
     work: &mut CompileCheckpoints<'_>,
     comparison_error: impl Fn(ComparisonPrepareError) -> E,
-) -> Result<novarocks_type_contract::ExpressionEffects, E> {
-    let mut effects = novarocks_type_contract::ExpressionEffects::PURE_VALUE;
+) -> Result<novarocks_scalar_types::ExpressionEffects, E> {
+    let mut effects = novarocks_scalar_types::ExpressionEffects::PURE_VALUE;
     if let Some(operand) =
         operand.filter(|ty| PreparedCompositeComparisonRecipe::uses_typed_key_relation(ty))
     {
@@ -427,7 +427,7 @@ pub fn prepare_cast_node(
     _operation: novarocks_functions::CastOperation,
     source: &FunctionValueType,
     result: &FunctionValueType,
-    cast_mode: novarocks_type_contract::TrinoCastMode,
+    cast_mode: novarocks_scalar_types::TrinoCastMode,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_functions::PreparedCastRecipe, ProgramPrimitiveError> {
     Ok(novarocks_functions::PreparedCastRecipe::try_new_trino(

@@ -42,7 +42,7 @@ use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use novarocks_memory::{
     AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, QueryContext,
 };
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::sync::{Arc, Mutex};
 use support::{batch_for_arguments, pooled_runtime_for_names, program_for_arguments, site, task};
 
@@ -54,9 +54,9 @@ fn binding(query: i64) -> (Arc<LocalMemoryManager>, QueryMemoryBinding) {
 
 fn binding_with_limit(query: i64, limit: u64) -> (Arc<LocalMemoryManager>, QueryMemoryBinding) {
     let manager = Arc::new(LocalMemoryManager::for_worker(16 << 20, 4 << 20, 12 << 20).unwrap());
-    let execution = novarocks_types::QueryExecutionId::new(
-        novarocks_types::QueryId::new(37, query),
-        novarocks_types::AttemptId::new(1).unwrap(),
+    let execution = novarocks_execution_types::QueryExecutionId::new(
+        novarocks_execution_types::QueryId::new(37, query),
+        novarocks_execution_types::AttemptId::new(1).unwrap(),
     )
     .unwrap();
     let context = manager
@@ -625,7 +625,7 @@ fn nonterminal_json_wildcard_refunds_temporary_backing_and_preserves_a_reported_
         if limit == HIGH_LIMIT {
             publication.unwrap();
         } else {
-            use novarocks_execution_contract::failure::FailureProjection;
+            use novarocks_execution_types::failure::FailureProjection;
             let refusal = publication.unwrap_err().failure_fact();
             let report = scope.check_limit().unwrap_err();
             let bytes = refusal.resource().unwrap();
@@ -724,32 +724,30 @@ fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
 
 struct PlanControl;
 
-impl novarocks_type_contract::PureCompileControl for PlanControl {
+impl novarocks_scalar_types::PureCompileControl for PlanControl {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }
 
 fn static_path_package(
     sql: &str,
-    execution: novarocks_types::identity::QueryExecutionId,
-) -> (Vec<u8>, novarocks_execution_contract::ExchangeTopology) {
-    use novarocks_execution_contract::task_execution::descriptor::{
+    execution: novarocks_execution_types::QueryExecutionId,
+) -> (Vec<u8>, novarocks_execution_types::ExchangeTopology) {
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::task_execution::descriptor::{
         DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeTopology,
         RuntimeEndpoint,
     };
-    use novarocks_execution_contract::{ExchangeEdgeId, FragmentNodeId, TaskIdentity};
+    use novarocks_execution_types::{ExchangeEdgeId, FragmentNodeId, TaskIdentity};
+    use novarocks_execution_types::{StageId, TaskId};
     use novarocks_physical_plan::{Distribution, FragmentSink, NodeKind};
     use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
     use novarocks_test_compile_to_execute::compiler_results::source_packages;
-    use novarocks_types::{
-        UniqueId,
-        identity::{StageId, TaskId, WorkerProcessId},
-    };
     use prost::Message;
 
     let source = novarocks_sql_testkit::sql_source(sql, DataType::Utf8);
@@ -784,7 +782,7 @@ fn static_path_package(
             execution,
             StageId::new(2).unwrap(),
             TaskId::new(2).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ),
         UniqueId::new(1, 3),
         RuntimeEndpoint::new("127.0.0.1", 1).unwrap(),
@@ -810,7 +808,7 @@ fn observe_preparation(
     binding: &QueryMemoryBinding,
     memory: Arc<novarocks_memory::LocalMemoryManager>,
     package: Vec<u8>,
-    topology: novarocks_execution_contract::ExchangeTopology,
+    topology: novarocks_execution_types::ExchangeTopology,
     runtime: Arc<novarocks_execution::runtime::execution_runtime::ExecutionRuntime>,
 ) -> novarocks_native_adapter::worker_task_execution::NativePreparationMemoryObservation {
     use novarocks_native_adapter::worker_task_execution::{
@@ -851,9 +849,9 @@ fn static_json_regex_is_charged_to_the_task_until_the_last_program_alias_exits()
             MemoryConsumer::Named("RuntimeFilter"),
         )
         .unwrap();
-    let execution = novarocks_types::QueryExecutionId::new(
-        novarocks_types::QueryId::new(414, 415),
-        novarocks_types::AttemptId::new(1).unwrap(),
+    let execution = novarocks_execution_types::QueryExecutionId::new(
+        novarocks_execution_types::QueryId::new(414, 415),
+        novarocks_execution_types::AttemptId::new(1).unwrap(),
     )
     .unwrap();
     let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, owner).unwrap();

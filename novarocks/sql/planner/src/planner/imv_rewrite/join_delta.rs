@@ -107,7 +107,7 @@ impl LogicalRewriteRule for RewriteJoinDeltaRule {
                 None => allocate_imv_column(
                     ctx,
                     ImvActionColumn::NAME,
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
                 )?,
             };
 
@@ -519,7 +519,7 @@ pub(crate) fn plan_output_columns(plan: &LogicalPlanNode) -> Result<Vec<OutputCo
         LogicalPlanKind::GenerateSeries(generate) => vec![OutputColumn {
             column_id: ColumnId::UNSET,
             name: generate.column_name.clone(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }],
@@ -673,7 +673,7 @@ mod tests {
     use crate::planner::table::{
         ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
     };
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     #[test]
     fn supported_join_delta_kinds_are_inner_and_cross_only() {
@@ -762,7 +762,7 @@ mod tests {
     #[test]
     fn pure_join_delta_preserves_bound_ieee_equality_on_both_branches() {
         use novarocks_functions::{FunctionArgument, FunctionBindingRequest};
-        use novarocks_type_contract::{DecimalOverflowPolicy, OperatorFunction};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, OperatorFunction};
 
         let mut ctx = build_ctx();
         let float_key = |name, id| {
@@ -772,7 +772,7 @@ mod tests {
             };
             scan.table.columns[0].data_type = DataType::Float64;
             scan.columns[0].value_type =
-                novarocks_type_contract::FunctionValueType::new(DataType::Float64, false);
+                novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false);
             plan
         };
         let left = float_key("left", 1);
@@ -783,7 +783,7 @@ mod tests {
             .map(|(id, name)| {
                 let mut column = col_expr(id, name);
                 column.value_type =
-                    novarocks_type_contract::FunctionValueType::new(DataType::Float64, false);
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false);
                 column
             })
             .collect::<Vec<_>>();
@@ -1246,7 +1246,7 @@ mod tests {
                     BinOp::Eq,
                     col_expr(left_key.column_id.0, &left_key.name),
                     col_expr(right_key.column_id.0, &right_key.name),
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 )),
             }),
             vec![left, right],
@@ -1289,28 +1289,28 @@ mod tests {
             OutputColumn {
                 column_id: ColumnId(first_id + 2),
                 name: crate::common::ICEBERG_FILE_PATH_COL.to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
 
                 is_internal: false,
             },
             OutputColumn {
                 column_id: ColumnId(first_id + 3),
                 name: crate::common::ICEBERG_ROW_POS_COL.to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: false,
             },
             OutputColumn {
                 column_id: ColumnId(first_id + 4),
                 name: crate::common::ICEBERG_ROW_ID_COL.to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: false,
             },
             OutputColumn {
                 column_id: ColumnId(first_id + 5),
                 name: crate::common::ICEBERG_LAST_UPDATED_SEQ_COL.to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: false,
             },
@@ -1367,7 +1367,7 @@ mod tests {
         scan.columns.push(OutputColumn {
             column_id: ColumnId(action_id),
             name: ImvActionColumn::NAME.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
 
             is_internal: false,
         });
@@ -1396,7 +1396,7 @@ mod tests {
         scan.columns.push(OutputColumn {
             column_id: ColumnId(row_id),
             name: ImvRowIdColumn::NAME.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         });
@@ -1417,7 +1417,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -1444,7 +1444,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -1453,7 +1453,7 @@ mod tests {
             BinOp::Eq,
             col_expr(1, "left_k"),
             col_expr(10, "right_k"),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 

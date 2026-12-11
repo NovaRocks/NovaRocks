@@ -29,13 +29,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use futures::future::{AbortHandle, Abortable};
 use futures::stream::{FuturesUnordered, StreamExt};
 
+use novarocks_cluster_types::NodeVersion;
+use novarocks_cluster_types::{ClusterRole, RpcEndpoint, WorkerProcessId};
 use novarocks_execution::task_execution::AdmissionEpochCapability;
-use novarocks_execution_contract::membership::NodeVersion;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CatalogManagementMode, RuntimeEndpoint, VerifiedCatalogManifest, WorkerProcessDescriptor,
     WorkerReportedState,
 };
-use novarocks_types::{ClusterRole, RpcEndpoint, WorkerProcessId};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
 

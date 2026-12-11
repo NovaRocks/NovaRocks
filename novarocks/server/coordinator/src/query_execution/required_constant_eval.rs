@@ -36,12 +36,12 @@ use novarocks_functions::{
     ConstantValidation, ConstantValue, KernelDiagnostic, KernelFailure, PureEngineFunctionCatalog,
     ScalarInvocationActivation, ScalarInvocationScope, Selection,
 };
-use novarocks_sql::compiler::{
-    PackageSemanticsError, PreparedRequiredConstant, SqlConstantEvaluationError,
-};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionArgumentType,
     PureCompileControl, ValueSchemaCreationFactory, ValueSchemaCreationScope,
+};
+use novarocks_sql::compiler::{
+    PackageSemanticsError, PreparedRequiredConstant, SqlConstantEvaluationError,
 };
 use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 use std::{fmt, sync::Arc};
@@ -256,7 +256,7 @@ impl RequiredConstantInterpreter {
             return Err(SqlConstantEvaluationError::from_domain(required));
         }
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
-        if !novarocks_type_contract::arrow_data_types_exact_observed::<SqlConstantEvaluationError>(
+        if !novarocks_scalar_types::arrow_data_types_exact_observed::<SqlConstantEvaluationError>(
             array.data_type(),
             prepared.value_type().data_type(),
             || {
@@ -274,12 +274,12 @@ impl RequiredConstantInterpreter {
         let retains_source = *array.data_type() == DataType::Null
             || matches!(
                 prepared.value_type().value_type().kind(),
-                novarocks_type_contract::ValueKind::List(child)
-                    if matches!(child.kind(), novarocks_type_contract::ValueKind::String)
+                novarocks_scalar_types::ValueKind::List(child)
+                    if matches!(child.kind(), novarocks_scalar_types::ValueKind::String)
             )
             || matches!(
                 prepared.value_type().value_type().kind(),
-                novarocks_type_contract::ValueKind::Map { .. }
+                novarocks_scalar_types::ValueKind::Map { .. }
             );
         // Arrow take can alias variadic view buffers. Publish the single
         // selected text row through the independently owned view author.
@@ -299,7 +299,7 @@ impl RequiredConstantInterpreter {
                     .map_err(|_| CompileControlError::ResourceExhausted)?,
             )?;
             indices_scope.request_layout(
-                novarocks_type_contract::owned_resources::layout::arc_layout(
+                novarocks_scalar_types::owned_resources::layout::arc_layout(
                     std::alloc::Layout::new::<UInt64Array>(),
                 )
                 .map_err(|cause| {
@@ -355,9 +355,9 @@ impl RequiredConstantInterpreter {
                 .map_err(|_| CompileControlError::ResourceExhausted)?,
         )?;
         storage.request_layout(
-            novarocks_type_contract::owned_resources::layout::arc_layout(
-                std::alloc::Layout::new::<arrow::datatypes::Field>(),
-            )
+            novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+                arrow::datatypes::Field,
+            >())
             .map_err(|cause| {
                 CompileControlError::Source(novarocks_failure_types::SharedFailureCause::new(cause))
             })?,

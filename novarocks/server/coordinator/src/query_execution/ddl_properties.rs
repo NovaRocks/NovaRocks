@@ -25,6 +25,7 @@ use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
     sql::property_evaluation::{DdlPropertyConstantError, DdlPropertyConstantPort},
 };
+use novarocks_scalar_types::CompileControlError;
 use novarocks_sql::{
     analyze_error::AnalyzeErrorKind,
     compiler::{
@@ -35,7 +36,6 @@ use novarocks_sql::{
     sql_mode::SqlSemanticSettings,
 };
 use novarocks_sql_parser::ast::Expr;
-use novarocks_type_contract::CompileControlError;
 use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 use std::sync::Arc;
 
@@ -172,7 +172,7 @@ mod tests {
     fn actual_cast_capability_and_outer_data_do_not_become_property_input_errors() {
         use arrow::datatypes::DataType;
         use novarocks_functions::{CastOperation, CastPrepareError, PreparedCastRecipe};
-        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
         let refusal = PreparedCastRecipe::try_new(
             CastOperation::Carrier,
             &FunctionValueType::new(DataType::Date32, false),

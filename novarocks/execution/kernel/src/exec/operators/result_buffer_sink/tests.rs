@@ -31,7 +31,7 @@ use crate::exec::pipeline::operator::BlockedReason;
 use crate::runtime::query_options::QueryOptions;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::{ResultAbort, TaskIoError, TaskIoErrorKind, TaskIoOperation};
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 struct CreditSession {
     inner: Arc<CreditSessionInner>,
@@ -194,7 +194,7 @@ fn one_row_chunk() -> Chunk {
 
 fn values_chunk(values: Vec<i32>) -> Chunk {
     use crate::exec::chunk::ChunkSlotSchema;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
     let rows = values.len();

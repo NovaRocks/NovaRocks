@@ -30,7 +30,7 @@ use crate::{
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use arrow::{array::ArrayRef, datatypes::DataType};
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_value_arrays::{
     ByteLayout, ValueViolation,
     batch::{OwnedPreparedBytes, PreparedBytes},
@@ -97,12 +97,12 @@ enum ComplexKeyMode {
 
 impl ComplexKeyMode {
     fn from_declaration(
-        declaration: &novarocks_type_contract::ValueTypeRef,
+        declaration: &novarocks_scalar_types::ValueTypeRef,
         unordered_maps: bool,
         variant_keys: bool,
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
     ) -> ExecutionResult<Self> {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TemporalType, ValueKind, ValueSemanticVisit, visit_value_type_observed,
         };
 
@@ -116,7 +116,7 @@ impl ComplexKeyMode {
                 if variant_keys
                     && matches!(
                         value.kind(),
-                        ValueKind::Nominal(novarocks_type_contract::ValueLogicalType::Variant)
+                        ValueKind::Nominal(novarocks_scalar_types::ValueLogicalType::Variant)
                     )
                 {
                     mode = Self::Variant;
@@ -231,7 +231,7 @@ impl KeySpec {
             copied_types.push(ty.clone_observed(checkpoint)?);
             let policy = equality(i);
             if policy == KeyEquality::IeeeFloat
-                && !novarocks_type_contract::JoinKeyMatch::IeeeFloat.supports(
+                && !novarocks_scalar_types::JoinKeyMatch::IeeeFloat.supports(
                     ty.data_type(),
                     ty.logical_type(),
                     false,
@@ -613,11 +613,11 @@ pub(super) fn sort_by_key<T: Copy, K: Ord>(
 }
 
 pub(super) enum DomainFailure {
-    Type(novarocks_type_contract::ValueTypeError),
+    Type(novarocks_scalar_types::ValueTypeError),
     Caller(ExecutionFailure),
 }
-impl From<novarocks_type_contract::ValueTypeError> for DomainFailure {
-    fn from(e: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for DomainFailure {
+    fn from(e: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Type(e)
     }
 }
@@ -730,7 +730,7 @@ fn prepare_projection(
             let value = actual.value_type().clone();
             checkpoint()?;
             let layout = expected.typed_binding().layout().clone();
-            let binding = novarocks_type_contract::TypedValueBinding::try_new_observed::<
+            let binding = novarocks_scalar_types::TypedValueBinding::try_new_observed::<
                 super::store::BindingFailure,
             >(value, layout, |_| {
                 checkpoint().map_err(super::store::BindingFailure::Caller)

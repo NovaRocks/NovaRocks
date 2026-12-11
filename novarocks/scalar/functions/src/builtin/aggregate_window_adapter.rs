@@ -48,7 +48,7 @@ use crate::{
     PreparedAggregateKernel, PreparedWindowKernel, SelectedAggregateUpdateInput, SelectedValues,
     Selection, WindowCallContract, WindowKernelPartition, WindowPartitionInput, WindowRowRange,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, PureCompileControl, WindowFrameExclusion,
 };
 use std::{alloc::Layout, fmt, sync::Arc};

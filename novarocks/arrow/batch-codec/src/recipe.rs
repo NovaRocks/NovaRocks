@@ -19,7 +19,7 @@
 use std::{alloc::Layout, sync::Arc};
 
 use arrow::datatypes::{DataType, Field, FieldRef, Schema, SchemaRef, UnionFields};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CarrierNullabilityPolicy, FunctionValueType, ValueTypeVisit, dictionary_value_layout,
     owned_resources::layout::arc_layout,
 };
@@ -112,9 +112,9 @@ impl BatchRecipe {
             observer.checkpoint().map_err(CodecError::Observer)?;
             // Shared traversal enforces current depth/node/field grammar before
             // recursive Arrow constructors can run. It allocates no shadow tree.
-            novarocks_type_contract::validate_arrow_layout_structure_with_profile_observed(
+            novarocks_scalar_types::validate_arrow_layout_structure_with_profile_observed(
                 input.field.data_type(),
-                novarocks_type_contract::ArrowTypeProfile::Value,
+                novarocks_scalar_types::ArrowTypeProfile::Value,
                 |visit| {
                     observer.checkpoint().map_err(CodecError::Observer)?;
                     if let ValueTypeVisit::Field(field) = visit
@@ -125,7 +125,7 @@ impl BatchRecipe {
                         ));
                     }
                     if let ValueTypeVisit::TypeNode(ty) = visit {
-                        novarocks_type_contract::validate_arrow_carrier_parameters_observed(
+                        novarocks_scalar_types::validate_arrow_carrier_parameters_observed(
                             ty,
                             || observer.checkpoint().map_err(CodecError::Observer),
                         )?;
@@ -137,7 +137,7 @@ impl BatchRecipe {
                 || (input.nullability == CarrierNullabilityPolicy::Permissive
                     && input.field.is_nullable());
             if !root_nullability_matches
-                || !novarocks_type_contract::value_layout_matches_carrier_with_nullability_observed(
+                || !novarocks_scalar_types::value_layout_matches_carrier_with_nullability_observed(
                     input.value_type.typed_binding().layout(),
                     input.field.data_type(),
                     input.nullability,
@@ -152,7 +152,7 @@ impl BatchRecipe {
                 CarrierNullabilityPolicy::Exact => 0,
                 CarrierNullabilityPolicy::Permissive => 1,
             }]);
-            novarocks_type_contract::write_value_type_identity_observed(
+            novarocks_scalar_types::write_value_type_identity_observed(
                 input.value_type.value_type(),
                 |bytes| {
                     observer.checkpoint().map_err(CodecError::Observer)?;
@@ -160,7 +160,7 @@ impl BatchRecipe {
                     Ok::<_, CodecError<O::Error>>(())
                 },
             )?;
-            novarocks_type_contract::write_value_layout_identity_observed(
+            novarocks_scalar_types::write_value_layout_identity_observed(
                 input.value_type.typed_binding().layout(),
                 |bytes| {
                     observer.checkpoint().map_err(CodecError::Observer)?;
@@ -405,8 +405,8 @@ fn rebuild_type<O: UnitObserver>(
                         .before_allocation(layout)
                         .map_err(CodecError::Observer)
                 };
-                let mut loan:Option<novarocks_type_contract::owned_resources::metadata_materialization::MetadataAllocationLoan<'_,CodecError<O::Error>>>=Some(&mut allocation);
-                novarocks_type_contract::owned_resources::vec::original_fresh_push_allocation_requests_observed::<(i8,FieldRef),CodecError<O::Error>>(fields.len(), &mut || shared.borrow_mut().checkpoint().map_err(CodecError::Observer), &mut loan)?;
+                let mut loan:Option<novarocks_scalar_types::owned_resources::metadata_materialization::MetadataAllocationLoan<'_,CodecError<O::Error>>>=Some(&mut allocation);
+                novarocks_scalar_types::owned_resources::vec::original_fresh_push_allocation_requests_observed::<(i8,FieldRef),CodecError<O::Error>>(fields.len(), &mut || shared.borrow_mut().checkpoint().map_err(CodecError::Observer), &mut loan)?;
             }
             observe_arc_slice::<(i8, FieldRef), O>(fields.len(), observer)?;
             DataType::Union(
@@ -574,9 +574,9 @@ impl BatchRecipe {
             .enumerate()
         {
             observer.checkpoint().map_err(CodecError::Observer)?;
-            novarocks_type_contract::validate_arrow_layout_structure_with_profile_observed(
+            novarocks_scalar_types::validate_arrow_layout_structure_with_profile_observed(
                 array.data_type(),
-                novarocks_type_contract::ArrowTypeProfile::Value,
+                novarocks_scalar_types::ArrowTypeProfile::Value,
                 |_| observer.checkpoint().map_err(CodecError::Observer),
             )?;
             let normalized;

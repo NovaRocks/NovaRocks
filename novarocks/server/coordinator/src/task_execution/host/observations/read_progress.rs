@@ -25,7 +25,7 @@ use novarocks_control_runtime::{
     coalescing_input::{CoalescedReceipt, CoalescingInput, Merge},
 };
 use novarocks_control_runtime_core::identity::InputId;
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 
 pub(super) struct ReadProgressUpdate(Option<ReadProgressSnapshot>);
 
@@ -88,7 +88,7 @@ impl ReadProgressInput {
     pub(super) fn backing_bytes(participants: usize) -> Result<usize, ObservationError> {
         let layout =
             CoalescingInput::<CoordinatorActor, ReadProgressUpdate>::backing_payload_layout();
-        let role = novarocks_type_contract::owned_resources::layout::arc_layout(layout)
+        let role = novarocks_scalar_types::owned_resources::layout::arc_layout(layout)
             .map_err(|_| ObservationError::Budget)?;
         backing::sum([role.size(), std::mem::size_of::<AttemptInput>()])?
             .checked_mul(participants)

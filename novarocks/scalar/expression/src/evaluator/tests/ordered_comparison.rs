@@ -33,9 +33,7 @@ use arrow::{
     datatypes::DataType,
 };
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
-use novarocks_type_contract::{
-    ControlShape, FunctionValueType, OperatorFunction, ValueLogicalType,
-};
+use novarocks_scalar_types::{ControlShape, FunctionValueType, OperatorFunction, ValueLogicalType};
 use std::sync::Arc;
 fn result(output: &novarocks_functions::SelectedValues<'_>) -> Vec<Option<bool>> {
     output

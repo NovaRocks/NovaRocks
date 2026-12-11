@@ -16,8 +16,8 @@ use crate::query_execution::preparation::runtime_filter_view::{
     RuntimeFilterDeploymentBindingRoleFacts, RuntimeFilterDeploymentFactsView,
     RuntimeFilterDeploymentLifecycleFacts, RuntimeFilterLateApplyGranularity,
 };
+use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_proto::{common, filter, plan};
-use novarocks_types::{UniqueId, WorkerProcessId};
 use sha2::{Digest, Sha256};
 
 use super::install_encoder::{
@@ -1892,8 +1892,8 @@ mod tests {
 
     #[test]
     fn remote_route_uses_the_exact_process_from_its_frozen_topology() {
-        let source = WorkerProcessId::new_v7();
-        let target = WorkerProcessId::new_v7();
+        let source = novarocks_cluster_types::testkit::worker_process_id();
+        let target = novarocks_cluster_types::testkit::worker_process_id();
         let mut topology = BTreeMap::from([
             (
                 0,
@@ -1932,7 +1932,8 @@ mod tests {
         assert_eq!(remote(false).worker_process_id, source.to_bytes());
         // Reusing an endpoint in a later snapshot must not rewrite the saved
         // route of the current attempt.
-        topology.get_mut(&1).unwrap().process_id = WorkerProcessId::new_v7();
+        topology.get_mut(&1).unwrap().process_id =
+            novarocks_cluster_types::testkit::worker_process_id();
         assert_eq!(saved.worker_process_id, target.to_bytes());
         let next = routing_edge(&route, true, &topology).unwrap();
         let Some(filter::runtime_filter_route_peer::Peer::Remote(next)) = next.peer.unwrap().peer

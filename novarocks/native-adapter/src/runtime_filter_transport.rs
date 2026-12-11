@@ -834,14 +834,14 @@ mod tests {
         let fixture =
             novarocks_worker::runtime_filter::fixture::WorkerRuntimeFilterFixture::membership();
         let producer = fixture.producer_contract();
-        let task = novarocks_types::UniqueId::new(18, 19);
+        let task = novarocks_cluster_types::UniqueId::new(18, 19);
         let source = BackendRouteRole::Producer(producer.binding_id());
         let edge = BackendRoutingEdge::new(
             BackendRouteEdgeId::new(1),
             BackendRouteEndpoint::new(1, source).unwrap(),
             BackendRouteEndpoint::new(2, BackendRouteRole::Aggregator).unwrap(),
             BackendRoutePeer::Remote {
-                worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
+                worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
                 participant_id: 2,
                 endpoint: RuntimeEndpoint::new("127.0.0.1", 9072).unwrap(),
             },

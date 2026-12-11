@@ -36,8 +36,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, Weak};
 
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_task_codec::TransportBudget;
-use novarocks_types::WorkerProcessId;
 
 /// Refusal to install one attempt's process transport readiness registration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,9 +45,9 @@ pub(crate) enum RpcTransportRegistrationError {
     IdentityExhausted,
 }
 
-impl novarocks_execution_contract::failure::FailureProjection for RpcTransportRegistrationError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{
+impl novarocks_execution_types::failure::FailureProjection for RpcTransportRegistrationError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, domain,
         };
         FailureFact::new(
@@ -58,8 +58,8 @@ impl novarocks_execution_contract::failure::FailureProjection for RpcTransportRe
 }
 
 impl RpcTransportRegistrationError {
-    pub(crate) fn safe_detail(&self) -> novarocks_execution_contract::SafeDetail {
-        novarocks_execution_contract::SafeDetail::truncating(
+    pub(crate) fn safe_detail(&self) -> novarocks_execution_types::SafeDetail {
+        novarocks_execution_types::SafeDetail::truncating(
             "task transport waiter identity space is exhausted",
         )
     }
@@ -875,7 +875,7 @@ mod tests {
         let supervisor = RpcTransportSupervisor::new(
             RpcTransportSupervisorBudget::new(16, 1000, 1, 200, 4).unwrap(),
         );
-        let target = WorkerProcessId::new_v7();
+        let target = novarocks_cluster_types::testkit::worker_process_id();
         let wake = Arc::new(CountingWake::default());
         let waiter = supervisor.register_waiter(wake.clone()).unwrap();
         let actual = wire::ApplyTaskOperationsRequest {
@@ -957,7 +957,7 @@ mod tests {
     #[test]
     fn ordinary_work_cannot_consume_the_control_reserve() {
         let supervisor = supervisor();
-        let target = WorkerProcessId::new_v7();
+        let target = novarocks_cluster_types::testkit::worker_process_id();
         let wake = Arc::new(CountingWake::default());
         let waiter = supervisor
             .register_waiter(wake.clone())
@@ -1004,7 +1004,7 @@ mod tests {
     #[test]
     fn backpressure_registers_one_wake_and_drop_releases_exact_capacity() {
         let supervisor = supervisor();
-        let target = WorkerProcessId::new_v7();
+        let target = novarocks_cluster_types::testkit::worker_process_id();
         let wake = Arc::new(CountingWake::default());
         let waiter = supervisor
             .register_waiter(wake.clone())
@@ -1035,8 +1035,8 @@ mod tests {
         let mut budget = RpcTransportSupervisorBudget::new(4, 100, 1, 20, 4).expect("budget");
         budget.max_target_items = 1;
         let supervisor = RpcTransportSupervisor::new(budget);
-        let slow = WorkerProcessId::new_v7();
-        let healthy = WorkerProcessId::new_v7();
+        let slow = novarocks_cluster_types::testkit::worker_process_id();
+        let healthy = novarocks_cluster_types::testkit::worker_process_id();
         let waiter = supervisor
             .register_waiter(Arc::new(CountingWake::default()))
             .expect("waiter");
@@ -1075,8 +1075,8 @@ mod tests {
         let mut budget = RpcTransportSupervisorBudget::new(4, 100, 1, 20, 4).expect("budget");
         budget.max_target_items = 1;
         let supervisor = RpcTransportSupervisor::new(budget);
-        let slow = WorkerProcessId::new_v7();
-        let healthy = WorkerProcessId::new_v7();
+        let slow = novarocks_cluster_types::testkit::worker_process_id();
+        let healthy = novarocks_cluster_types::testkit::worker_process_id();
         let other_attempt = supervisor
             .register_waiter(Arc::new(CountingWake::default()))
             .expect("another attempt");
@@ -1147,7 +1147,7 @@ mod tests {
             .register_waiter(Arc::new(CountingWake::default()))
             .unwrap_err();
         assert_eq!(error, RpcTransportRegistrationError::IdentityExhausted);
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureEvidence, FailureProjection,
         };
         assert_eq!(error.failure_fact().class(), FailureClass::Resource);
@@ -1168,7 +1168,7 @@ mod tests {
 
     #[test]
     fn one_maximum_ordinary_batch_is_always_admissible() {
-        let target = WorkerProcessId::new_v7();
+        let target = novarocks_cluster_types::testkit::worker_process_id();
         let transport = TransportBudget::new(
             2,
             10,
@@ -1220,8 +1220,8 @@ mod tests {
         budget.max_target_items = 4;
         budget.max_target_retained_bytes = 40;
         let supervisor = RpcTransportSupervisor::new(budget);
-        let slow = WorkerProcessId::new_v7();
-        let healthy = WorkerProcessId::new_v7();
+        let slow = novarocks_cluster_types::testkit::worker_process_id();
+        let healthy = novarocks_cluster_types::testkit::worker_process_id();
         let slow_first = supervisor
             .register_waiter(Arc::new(CountingWake::default()))
             .expect("first attempt");
@@ -1290,8 +1290,8 @@ mod tests {
         let mut budget = RpcTransportSupervisorBudget::new(4, 100, 1, 20, 4).expect("budget");
         budget.max_target_items = 2;
         let supervisor = RpcTransportSupervisor::new(budget);
-        let slow = WorkerProcessId::new_v7();
-        let healthy = WorkerProcessId::new_v7();
+        let slow = novarocks_cluster_types::testkit::worker_process_id();
+        let healthy = novarocks_cluster_types::testkit::worker_process_id();
         let first_attempt = supervisor
             .register_waiter(Arc::new(CountingWake::default()))
             .expect("first attempt");

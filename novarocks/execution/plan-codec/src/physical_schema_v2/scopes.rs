@@ -18,8 +18,8 @@
 //! Actual schema entities and temporary construction on the sole emitter.
 use super::*;
 use crate::physical_type_v2::SourceFieldBorrow;
-use novarocks_constant_contract::{ConstantCreationFailure, ConstantSourceOwner};
-use novarocks_type_contract::{
+use novarocks_constant_types::{ConstantCreationFailure, ConstantSourceOwner};
+use novarocks_scalar_types::{
     ValueSchemaCreationFactory, ValueSchemaCreationScope, ValueSchemaScopeBeginFailure,
 };
 
@@ -293,7 +293,7 @@ fn source_failure<H>(failure: ConstantCreationFailure<Failure<H>>) -> Failure<H>
         ConstantCreationFailure::SourceMetadata(error) => {
             ProjectionFailure::Codec(Error::SourceMetadata(error))
         }
-        ConstantCreationFailure::Constant(novarocks_constant_contract::ConstantError::Control(
+        ConstantCreationFailure::Constant(novarocks_constant_types::ConstantError::Control(
             error,
         )) => error.into(),
         ConstantCreationFailure::Constant(error) => {
@@ -410,7 +410,7 @@ pub fn decode_schemas_with_factory_in<'loan, 'control, H, F: ValueSchemaCreation
             emitter.admit,
         )?;
         let prefix = *emitter.model;
-        let mut observe = |facts: &novarocks_constant_contract::ConstantSourceCreationFacts| {
+        let mut observe = |facts: &novarocks_constant_types::ConstantSourceCreationFacts| {
             emitter.model.requested = prefix
                 .requested
                 .checked_add(facts.temporary_request_bytes)

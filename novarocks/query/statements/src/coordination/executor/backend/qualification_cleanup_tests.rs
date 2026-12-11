@@ -24,9 +24,10 @@ use crate::coordination::replacement::{
     QualifiedWorkerAdmission,
 };
 use crate::coordination::{LogicalExecutionRuntimeRegistry, LogicalExecutionRuntimeReservation};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{IdSeed, OperationIds};
-use novarocks_execution_contract::ParticipationRef;
-use novarocks_types::{AttemptId, QueryId, WorkerProcessId};
+use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_workload_control::{
     ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
@@ -203,7 +204,7 @@ fn schedule(execution: QueryExecutionId) -> Arc<AttemptSchedule> {
     Arc::new(
         build_attempt_schedule(
             execution,
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             &[process],
             &facts,
             #[cfg(novarocks_dev_controls)]
@@ -270,7 +271,7 @@ impl Fixture {
             registration,
             initial,
             initial_schedule,
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             Arc::new(Clock),
             work.owner.scope().cancellation().unwrap(),
         ));

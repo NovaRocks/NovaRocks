@@ -19,7 +19,7 @@ use super::*;
 use arrow_array::*;
 use arrow_schema::{DataType, TimeUnit};
 use novarocks_functions::ScopedRelationalEffects;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     EvaluationDemand, EvaluationRegionId, ExpressionEffectContext, ExpressionUseId,
     FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl,
@@ -101,7 +101,7 @@ fn compile_causes() -> [CompileControlError; 4] {
         CompileControlError::DeadlineExceeded,
         CompileControlError::ResourceExhausted,
         CompileControlError::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         ),
     ]
 }
@@ -904,7 +904,7 @@ fn theta_pure_nominal_domains_and_distinct_order_stale_selection_refuse_precisel
     let mut arguments = stale.argument_types.to_vec();
     arguments[0] = FunctionArgumentType::Value(FunctionValueType::new(DataType::Int64, true));
     stale.argument_types =
-        novarocks_type_contract::TypedFactSlice::from_pure_boxed(arguments.into_boxed_slice());
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(arguments.into_boxed_slice());
     let stale = Arc::new(stale);
     let mut input = f.input(AggregateKernelPhase::Single);
     input.selected = &stale;
@@ -1088,7 +1088,7 @@ fn theta_pure_original_compile_causes_preserve_all_actual_success_and_ordinary_p
                 ) = (&actual, &cause)
                 {
                     type Source =
-                        novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+                        novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
                     assert!(std::ptr::eq(
                         actual.downcast_ref::<Source>().unwrap(),
                         original.downcast_ref::<Source>().unwrap()

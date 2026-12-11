@@ -23,7 +23,7 @@ use novarocks_functions::{
     ConstantValidation, FunctionArgument, FunctionBindingError, FunctionBindingRequest,
     FunctionResultType, MAX_CALL_EFFECT_ARGUMENTS,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 

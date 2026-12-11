@@ -32,7 +32,7 @@ use arrow_array::{Array, ListArray, make_array};
 use arrow_buffer::{NullBufferBuilder, OffsetBuffer};
 use arrow_data::{ArrayData, transform::MutableArrayData};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, ValueLogicalType, arrow_data_types_exact_observed,
 };
 use std::{cell::RefCell, sync::Arc};

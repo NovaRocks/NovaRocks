@@ -28,7 +28,7 @@ use crate::{
 use arrow_array::StringArray;
 use arrow_buffer::Buffer;
 use arrow_data::BufferSpec;
-use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 use std::alloc::Layout;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -147,28 +147,26 @@ impl From<KernelFailure> for InvocationPreparationFailure {
         Self::Kernel(cause)
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for InvocationPreparationFailure {
-    fn from(_: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for InvocationPreparationFailure {
+    fn from(_: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Source(ScalarResourceError::Invariant(
             "whole-invocation canonical type violates its prepared grammar",
         ))
     }
 }
-impl From<novarocks_type_contract::owned_resources::hashmap::HashMapResourceError>
+impl From<novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError>
     for InvocationPreparationFailure
 {
-    fn from(
-        cause: novarocks_type_contract::owned_resources::hashmap::HashMapResourceError,
-    ) -> Self {
-        use novarocks_type_contract::owned_resources::hashmap::HashMapResourceError;
+    fn from(cause: novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError) -> Self {
+        use novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError;
         Self::Source(match cause {
             HashMapResourceError::SourceModel(detail) => ScalarResourceError::SourceModel(detail),
             HashMapResourceError::Arithmetic(_) => ScalarResourceError::Arithmetic,
         })
     }
 }
-impl From<novarocks_type_contract::ControlResourceError> for InvocationPreparationFailure {
-    fn from(cause: novarocks_type_contract::ControlResourceError) -> Self {
+impl From<novarocks_scalar_types::ControlResourceError> for InvocationPreparationFailure {
+    fn from(cause: novarocks_scalar_types::ControlResourceError) -> Self {
         Self::Kernel(KernelFailure::from_domain(cause))
     }
 }
@@ -190,7 +188,7 @@ pub(crate) fn argument_metadata_geometry(
     ty: &arrow_schema::DataType,
     control: &dyn KernelEvaluationControl,
 ) -> Result<AllocationGeometry, InvocationPreparationFailure> {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueTypeVisit,
         owned_resources::{hashmap, vec},
         validate_value_type_structure_observed,
@@ -236,8 +234,8 @@ impl From<crate::EvaluationContractError> for ReachabilityFailure {
         Self::Ordinary
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for ReachabilityFailure {
-    fn from(_: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for ReachabilityFailure {
+    fn from(_: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Ordinary
     }
 }
@@ -245,7 +243,7 @@ impl From<novarocks_type_contract::ValueTypeError> for ReachabilityFailure {
 fn argument_body_reachable(
     argument: EvaluatedArgument<'_>,
     selection: Selection<'_>,
-    expected: &novarocks_type_contract::FunctionValueType,
+    expected: &novarocks_scalar_types::FunctionValueType,
     control: &dyn KernelEvaluationControl,
 ) -> Result<bool, KernelFailure> {
     use crate::kernel_input::{EvaluationCheckpoints, logical_is_null};
@@ -262,7 +260,7 @@ fn argument_body_reachable(
                 return Ok(false);
             }
         }
-        novarocks_type_contract::arrow_data_types_exact_borrowed_observed::<ReachabilityFailure>(
+        novarocks_scalar_types::arrow_data_types_exact_borrowed_observed::<ReachabilityFailure>(
             argument.array().data_type(),
             expected.data_type(),
             || work.step().map_err(ReachabilityFailure::Control),
@@ -308,7 +306,7 @@ pub(crate) fn invocation_input_resources<'types>(
     failed: bool,
     activation: ScalarInvocationActivation,
     expected: impl IntoIterator<
-        Item = &'types novarocks_type_contract::FunctionValueType,
+        Item = &'types novarocks_scalar_types::FunctionValueType,
         IntoIter: ExactSizeIterator,
     >,
     arguments: &[EvaluatedArgument<'_>],
@@ -403,7 +401,7 @@ pub(crate) fn json_object_invocation_resources<'types>(
     failed: bool,
     activation: ScalarInvocationActivation,
     expected: impl IntoIterator<
-        Item = &'types novarocks_type_contract::FunctionValueType,
+        Item = &'types novarocks_scalar_types::FunctionValueType,
         IntoIter: ExactSizeIterator,
     >,
     arguments: &[EvaluatedArgument<'_>],
@@ -576,8 +574,8 @@ mod tests {
             self.0.get_array_memory_size()
         }
     }
-    fn ty(data_type: DataType, nullable: bool) -> novarocks_type_contract::FunctionValueType {
-        novarocks_type_contract::FunctionValueType::new(data_type, nullable)
+    fn ty(data_type: DataType, nullable: bool) -> novarocks_scalar_types::FunctionValueType {
+        novarocks_scalar_types::FunctionValueType::new(data_type, nullable)
     }
 
     struct RequestHost {
@@ -656,7 +654,7 @@ mod tests {
 
     fn prepare_profile_fixture() -> Arc<dyn crate::PreparedInvocationScalarKernel> {
         use crate::*;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CallProofScope, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
             ExpressionEffectContext, ExpressionUseId, SemanticParameters,
         };
@@ -1085,7 +1083,7 @@ mod tests {
         let single = argument_metadata_geometry(&once, &control).unwrap();
         assert_eq!(bound, single.plus(single).unwrap());
         let (equal, actual) = measured(|| {
-            novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+            novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
                 &twice,
                 &twice,
                 || control.checkpoint(1),
@@ -1187,7 +1185,7 @@ mod tests {
 
     #[test]
     fn invocation_scalar_resources_constant_reuses_root_identity_nullability_and_pool_ordinal() {
-        use novarocks_type_contract::{CompilePhase, FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{CompilePhase, FunctionValueType, ValueLogicalType};
         let array: ArrayRef = Arc::new(crate::json_value::test_array(&[None, Some("{}")]));
         let actual = FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
@@ -1200,8 +1198,8 @@ mod tests {
             field,
             actual.clone(),
             array.to_data(),
-            novarocks_constant_contract::ConstantValidation::bounded(
-                novarocks_constant_contract::ConstantPolicy {
+            novarocks_constant_types::ConstantValidation::bounded(
+                novarocks_constant_types::ConstantPolicy {
                     max_rows: 2,
                     max_array_nodes: 8,
                     max_logical_elements: 16,

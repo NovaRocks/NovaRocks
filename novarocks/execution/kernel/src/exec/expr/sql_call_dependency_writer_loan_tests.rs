@@ -17,10 +17,10 @@
 
 //! Genuine original Writer DML source loans through the completed journal.
 use super::*;
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use novarocks_sql::compiler::{
     AggregateRuntimeDemand, SqlCallDependencyProvenance, SqlCallDependencySite,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
 #[test]
 fn sql_call_dependency_loan_actual_writer_statistics_retains_value_channel_and_phase() {
     {

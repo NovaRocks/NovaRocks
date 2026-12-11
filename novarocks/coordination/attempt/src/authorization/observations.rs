@@ -25,7 +25,7 @@ use crate::{
     input::{AckPayload, OperationReply},
     operation::OperationDispatchResult,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     OperationKind, OperationOutcome, ParticipationAdmissionTicketReceipt, TaskOperationId,
 };
 

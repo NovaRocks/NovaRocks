@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffectContext, CallEffects, CallProofScope, FunctionEffectDeclaration,
     FunctionInstanceState, FunctionNullBehavior, IntervalField, IntervalQualifier,
     ObservableEffects, PureCompileControl, TemporalPrecision, TemporalType, ValueKind,
@@ -258,7 +258,7 @@ impl SequenceResolver {
             }
             let exemplar = FunctionValueType::new(DataType::Date32, false);
             let element = generation_argument(&exemplar, &shape.element)?;
-            let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+            let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
             let mut construction =
                 ScalarConstruction::<std::convert::Infallible>::new(storage, None);
             let result =
@@ -760,7 +760,7 @@ mod tests {
     };
     use arrow_array::{Array, ArrayRef, Int64Array, ListArray};
     use novarocks_failure_types::{FailureClass, FailureProjection};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
         ExpressionUseId, SemanticParameters,
     };
@@ -893,7 +893,7 @@ mod tests {
     fn array_generation_sequence_uses_exact_temporal_child_and_host_refusal() {
         use super::super::temporal_output::TemporalOutputBuilder;
         use crate::temporal_cast::Type;
-        use novarocks_type_contract::{TemporalMicros, TemporalValue};
+        use novarocks_scalar_types::{TemporalMicros, TemporalValue};
         use novarocks_value_arrays::decode::PreparedTemporalArray;
 
         let host = Host::with_limit(usize::MAX);

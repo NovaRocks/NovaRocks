@@ -45,7 +45,7 @@ use novarocks_functions::{
     generate_series_core::{IntegerDiagnosticContext, SeriesError, integer_argument},
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ValueTypeStorageLifetime,
     owned_resources::layout::{LayoutResourceError, arc_layout},
 };

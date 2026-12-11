@@ -21,7 +21,7 @@ use novarocks_functions::{
     CallEffectInput, FunctionSpecializationFailure, PureCallPreparation, PureKernelAbi,
     PurePreparationSource, ScopedExpressionEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
     ExpressionEffectContext, ExpressionUseId, PureCompileControl, SemanticParameters,
 };
@@ -69,9 +69,9 @@ fn context() -> ExpressionEffectContext {
         demand: EvaluationDemand::Value,
     }
 }
-fn relation_context() -> novarocks_type_contract::RelationEffectContext {
-    novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(7),
+fn relation_context() -> novarocks_scalar_types::RelationEffectContext {
+    novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(7),
     )
 }
 fn arguments() -> [FunctionArgument; 1] {
@@ -104,9 +104,9 @@ fn input<'a>(
     parameters: &'a SemanticParameters,
 ) -> CallEffectInput<'a> {
     let context = match bound.kind {
-        FunctionKind::Scalar => novarocks_type_contract::CallEffectContext::Expression(context()),
+        FunctionKind::Scalar => novarocks_scalar_types::CallEffectContext::Expression(context()),
         FunctionKind::Aggregate | FunctionKind::Window | FunctionKind::Table => {
-            novarocks_type_contract::CallEffectContext::Relation(relation_context())
+            novarocks_scalar_types::CallEffectContext::Relation(relation_context())
         }
     };
     CallEffectInput {
@@ -306,9 +306,8 @@ fn sql_selected_port_rejects_substituted_owner_full_type_and_prepares_table_life
         panic!("value channel")
     };
     *value = value.with_nullable(false).unwrap();
-    wrong_type.argument_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
-        wrong_arguments.into_boxed_slice(),
-    );
+    wrong_type.argument_types =
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(wrong_arguments.into_boxed_slice());
     let wrong_type = Arc::new(wrong_type);
     let wrong_call = input(&bound, &wrong_type, &arguments, &uses, &parameters);
     assert!(matches!(
@@ -383,7 +382,7 @@ fn sql_selected_port_checks_exact_result_environment_and_lifecycle_without_rebin
         panic!("value channel")
     };
     let actual_child_nullable = value.child_at(0).unwrap().nullable();
-    *value = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+    *value = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
         DataType::List(Arc::new(arrow::datatypes::Field::new(
             "item",
             DataType::Int64,
@@ -393,9 +392,8 @@ fn sql_selected_port_checks_exact_result_environment_and_lifecycle_without_rebin
         value.logical_type(),
     )
     .unwrap();
-    wrong_field.argument_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
-        wrong_arguments.into_boxed_slice(),
-    );
+    wrong_field.argument_types =
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(wrong_arguments.into_boxed_slice());
     variants.push(wrong_field);
     for (index, variant) in variants.into_iter().enumerate() {
         let variant = Arc::new(variant);
@@ -408,17 +406,17 @@ fn sql_selected_port_checks_exact_result_environment_and_lifecycle_without_rebin
             "variant {index}: {failure:?}"
         );
     }
-    let parameter_id = novarocks_type_contract::SemanticParameterId::new(0);
+    let parameter_id = novarocks_scalar_types::SemanticParameterId::new(0);
     let parameters = SemanticParameters::try_new([(
         parameter_id,
-        novarocks_type_contract::SemanticParameterValue::StatementStartUtc(
-            novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+        novarocks_scalar_types::SemanticParameterValue::StatementStartUtc(
+            novarocks_scalar_types::StatementStartUtc::try_new(1, 0).unwrap(),
         ),
     )])
     .unwrap();
-    let environment = [novarocks_type_contract::SemanticParameterRef {
+    let environment = [novarocks_scalar_types::SemanticParameterRef {
         id: parameter_id,
-        expected_key: novarocks_type_contract::SemanticParameterKey::StatementStartUtc,
+        expected_key: novarocks_scalar_types::SemanticParameterKey::StatementStartUtc,
     }];
     let mut environment_call = call;
     environment_call.environment = &environment;

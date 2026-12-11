@@ -26,9 +26,9 @@ pub(crate) mod nominal_declaration;
 pub(crate) mod typed_value;
 
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+use novarocks_scalar_types::CanonicalFactWriter;
+pub use novarocks_scalar_types::variant::is_variant_struct_data_type;
 use novarocks_spi::connector::ConnectorError;
-use novarocks_type_contract::CanonicalFactWriter;
-pub use novarocks_types::value::variant::is_variant_struct_data_type;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 
 use crate::default_value::ICEBERG_INITIAL_DEFAULT_META_KEY;
@@ -63,7 +63,7 @@ fn sql_read_field(
     iceberg_field: &crate::iceberg::spec::NestedField,
 ) -> Result<Field, String> {
     use crate::iceberg::spec::{PrimitiveType, Type};
-    use novarocks_type_contract::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
+    use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
 
     // Storage authors the domain. Equal-width FIXED and UUID, or a binary
     // carrier and VARIANT, do not confer the same semantic identity.

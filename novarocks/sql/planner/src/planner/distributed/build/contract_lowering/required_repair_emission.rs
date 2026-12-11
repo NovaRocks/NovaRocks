@@ -161,7 +161,7 @@ impl<'p> RequiredRepairEmission<'p> {
             id,
             kind: RuntimeFilterKind::InList,
             domain: RuntimeFilterDomain::Membership {
-                ty: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+                ty: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
                 null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
             },
             lifecycle: RuntimeFilterLifecycle::CompleteOnce,

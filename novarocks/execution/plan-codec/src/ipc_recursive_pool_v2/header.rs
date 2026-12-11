@@ -26,7 +26,7 @@ use crate::{
 };
 use arrow::{array::ArrayData, ipc};
 use flatbuffers::FlatBufferBuilder;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 
 pub(super) fn descriptor(node: &Node<'_>, index: usize) -> Result<usize, TypeCodecError> {
     if let Some(leaf) = &node.leaf {

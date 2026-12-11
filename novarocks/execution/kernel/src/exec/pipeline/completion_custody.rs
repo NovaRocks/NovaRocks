@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::{ExecutionFailure, ExecutionReason, ExecutionResult};
-use novarocks_execution_contract::CompletionWork;
+use novarocks_execution_types::CompletionWork;
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
 
 pub(crate) type Payload = ManuallyDrop<Box<dyn Any + Send>>;
@@ -403,7 +403,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct WorkEvents(Arc<Mutex<Vec<&'static str>>>);
-    impl novarocks_execution_contract::CompletionWorkCapability for WorkEvents {
+    impl novarocks_execution_types::CompletionWorkCapability for WorkEvents {
         fn started(&mut self) {
             self.0.lock().unwrap().push("started");
         }

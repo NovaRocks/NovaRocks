@@ -26,7 +26,7 @@ use novarocks_execution::runtime::{
     },
     task_control::TaskExecutionControl,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     TaskFailurePhase, TaskIdentity,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
@@ -1061,7 +1061,7 @@ impl PreparedLocalTaskOffer {
 mod tests {
     use super::*;
     use novarocks_execution::runtime::task::{LocalTaskOutcome, LocalTaskTerminalFact};
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Wake, Waker};
 
@@ -1092,7 +1092,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(91_216, 1), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(4).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let original = Arc::new(OriginalReadiness::default());
         let health = Arc::new(ExecutionHealth::new());
@@ -1110,7 +1110,7 @@ mod tests {
         // or physical-exit proof is created by this fixture.
         let notification = LocalTaskTerminalFact::new(
             identity.query_execution_id().query_id(),
-            novarocks_types::UniqueId::new(91_216, 4),
+            novarocks_cluster_types::UniqueId::new(91_216, 4),
             LocalTaskOutcome::Succeeded,
             None,
         );

@@ -53,7 +53,7 @@ impl Document {
             Self::TableMetadata => 5,
             Self::TableResponse | Self::ViewResponse => 6,
         };
-        envelope + 3 * (novarocks_type_contract::MAX_VALUE_TYPE_DEPTH - 1)
+        envelope + 3 * (novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH - 1)
     }
 }
 
@@ -88,7 +88,7 @@ impl std::fmt::Display for Error {
             Self::UnsupportedDepth { limit } => write!(
                 f,
                 "Iceberg document exceeds {limit} JSON container levels derived from logical type depth {}; deeper schemas are unsupported",
-                novarocks_type_contract::MAX_VALUE_TYPE_DEPTH
+                novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH
             ),
             Self::MissingNextRowId => {
                 f.write_str("Iceberg v3 table metadata is missing next-row-id")

@@ -23,16 +23,16 @@ use std::fmt;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
+use crate::SlotId;
 use arrow_schema::{DataType, FieldRef};
 use novarocks_connector_contract::{
     ConnectorEnvelopeHeader, ConnectorMutationContributionGroupId, ConnectorReadProgramRecipe,
     ConnectorRowMutationEffect, WriteTargetOrdinal,
 };
 use novarocks_functions::ResolvedAggregateSignature;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
-use novarocks_types::SlotId;
 
 use crate::{
     BindingRequirement, BindingRequirements, CompileProfile, DiagnosticSourceNodeId,
@@ -48,7 +48,7 @@ pub const MAX_PROGRAM_NODES: usize = 65_536;
 /// A flat DAG must also bound its expanded execution shape; sharing nodes must
 /// not permit exponential pipeline construction.
 pub const MAX_PROGRAM_EXPANDED_OCCURRENCES: usize =
-    novarocks_type_contract::MAX_CONTROL_USE_REFERENCES;
+    novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RowAssertion {
@@ -90,9 +90,9 @@ pub struct ProjectExpressionSlot {
     pub slot_id: SlotId,
     pub field: FieldRef,
     /// The complete immutable expression purpose; Field is only its label/encoding.
-    pub binding: novarocks_type_contract::TypedValueBinding,
+    pub binding: novarocks_scalar_types::TypedValueBinding,
     /// The finite creator responsibility for the independently shared Field.
-    pub storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    pub storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     pub unique_id: Option<i32>,
 }
 
@@ -103,24 +103,24 @@ pub struct ProjectExpressionSlots(Option<Arc<ProjectExpressionSlotBacking>>);
 #[derive(Debug)]
 struct ProjectExpressionSlotBacking {
     slots: Box<[ProjectExpressionSlot]>,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl ProjectExpressionSlots {
     pub fn storage_allocation_layout() -> Result<
         std::alloc::Layout,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
-        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
             ProjectExpressionSlotBacking,
         >())
     }
     /// The caller created this Box through its original creator. No owned
     /// unguarded collection is returned, and refusal precedes the Arc header.
     pub fn try_from_boxed_observed<
-        E: From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>,
+        E: From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>,
     >(
         slots: Box<[ProjectExpressionSlot]>,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
         mut request: impl FnMut(std::alloc::Layout) -> Result<(), E>,
     ) -> Result<Self, E> {
         if slots.is_empty() {
@@ -132,9 +132,9 @@ impl ProjectExpressionSlots {
             storage,
         }))))
     }
-    pub fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    pub fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.0.as_ref().map_or_else(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure,
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure,
             |source| source.storage.clone(),
         )
     }
@@ -170,7 +170,7 @@ pub struct UnpivotMapping {
 
 #[derive(Clone, Debug)]
 pub struct ChangeEventOutputExpr {
-    pub write_input: Option<novarocks_type_contract::WriteInputDeclaration>,
+    pub write_input: Option<novarocks_scalar_types::WriteInputDeclaration>,
     pub output_slot_id: SlotId,
     pub expr: Option<ProgramRootRef>,
 }
@@ -221,7 +221,7 @@ pub struct StaticAggregateOrder {
 pub struct StaticAggregateCall {
     pub filter_root: Option<ProgramRootRef>,
     pub frozen: Option<Arc<crate::FrozenAggregateSelection>>,
-    pub state_interpretation: Option<novarocks_type_contract::AggregateStateInterpretation>,
+    pub state_interpretation: Option<novarocks_scalar_types::AggregateStateInterpretation>,
     pub name: Arc<str>,
     pub inputs: Vec<ProgramRootRef>,
     pub input_is_intermediate: bool,
@@ -259,7 +259,7 @@ pub struct ProgramJoinKey {
     pub probe: ProgramRootRef,
     pub build: ProgramRootRef,
     pub null_safe: bool,
-    pub match_relation: novarocks_type_contract::JoinKeyMatch,
+    pub match_relation: novarocks_scalar_types::JoinKeyMatch,
 }
 
 /// The admitted local condition. Value equality and scope equality retain
@@ -415,7 +415,7 @@ pub struct StaticWindowFunction {
     pub kind: WindowFunctionKind,
     pub args: Vec<ProgramRootRef>,
     pub function_order_by: Vec<ProgramRootRef>,
-    pub state_interpretation: Option<novarocks_type_contract::AggregateStateInterpretation>,
+    pub state_interpretation: Option<novarocks_scalar_types::AggregateStateInterpretation>,
     pub return_type: DataType,
     pub aggregate_binding: Option<(Arc<str>, ResolvedAggregateSignature)>,
     pub frame: Option<WindowFrame>,
@@ -483,7 +483,7 @@ pub struct AggregateTopNFilter {
 #[derive(Clone, Debug)]
 pub struct StaticWriterProjection {
     /// One independent storage declaration per projected input occurrence.
-    pub storage_types: Vec<Option<novarocks_type_contract::FunctionValueType>>,
+    pub storage_types: Vec<Option<novarocks_scalar_types::FunctionValueType>>,
     /// Roots address the same compiled unit table as every other node field.
     pub expressions: Vec<ProgramRootRef>,
     pub layout: StaticLayout,
@@ -660,7 +660,7 @@ pub enum ProgramNodeKind {
     PersistentGroupingHash {
         input: ProgramNodeId,
         keys: Box<[SlotId]>,
-        algorithm: novarocks_type_contract::PartitionHashAlgorithm,
+        algorithm: novarocks_scalar_types::PartitionHashAlgorithm,
     },
     PositionShard {
         group: ConnectorMutationContributionGroupId,
@@ -704,7 +704,7 @@ pub enum ProgramNodeKind {
         order_by: Vec<SortExpression>,
         rank_group_ordinals: Vec<usize>,
         limit: usize,
-        comparator: novarocks_type_contract::OrderedComparisonAlgorithm,
+        comparator: novarocks_scalar_types::OrderedComparisonAlgorithm,
         functions: Vec<StaticAggregateCall>,
     },
     Join {
@@ -853,10 +853,10 @@ impl ProgramNodeKind {
         &self,
         mut visit: impl FnMut(
             Option<ProgramRootRef>,
-            novarocks_type_contract::EvaluationDemand,
+            novarocks_scalar_types::EvaluationDemand,
         ) -> Result<(), E>,
     ) -> Result<(), E> {
-        use novarocks_type_contract::EvaluationDemand::{TruthOnly, Value};
+        use novarocks_scalar_types::EvaluationDemand::{TruthOnly, Value};
         match self {
             Self::SystemRelation { .. }
             | Self::AssertNumRows { .. }
@@ -1689,7 +1689,7 @@ impl LocalProgramGraph {
                     )?;
                     if *role != crate::ProgramOutputRole::Relational
                         && *delivery
-                            != novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                            != novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
                     {
                         return Err(LocalProgramError::InvalidRequirement.into());
                     }
@@ -1939,7 +1939,7 @@ impl LocalProgramGraph {
                     let field = fields
                         .get(column.source_ordinal as usize)
                         .ok_or(LocalProgramError::InvalidSink)?;
-                    if !novarocks_type_contract::result_render_type::render_field_matches_storage(
+                    if !novarocks_scalar_types::result_render_type::render_field_matches_storage(
                         &column.field,
                         field.data_type(),
                         field.is_nullable(),
@@ -1965,7 +1965,7 @@ impl LocalProgramGraph {
                 let binding = layout
                     .value_binding(*slot)
                     .ok_or(LocalProgramError::InvalidSink)?;
-                if !novarocks_type_contract::result_scalar_type::scalar_field_matches_binding_observed(
+                if !novarocks_scalar_types::result_scalar_type::scalar_field_matches_binding_observed(
                     schema.field(), binding, &mut || work.step(),
                 )? {
                     return Err(LocalProgramError::InvalidSink.into());
@@ -2311,7 +2311,7 @@ fn validate_relationships(
                 key_types.push(key.layout().data_type());
             }
             if *algorithm
-                != novarocks_type_contract::PartitionHashAlgorithm::for_grouping_keys(key_types)
+                != novarocks_scalar_types::PartitionHashAlgorithm::for_grouping_keys(key_types)
             {
                 return Err(LocalProgramError::LayoutMismatch.into());
             }
@@ -2858,7 +2858,7 @@ mod tests {
 
     use super::*;
     use crate::{KernelAbiVersion, LayoutIdentity};
-    use novarocks_type_contract::EvaluationDemand;
+    use novarocks_scalar_types::EvaluationDemand;
 
     fn values() -> (StaticValues, StaticLayout) {
         let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]));
@@ -2871,12 +2871,12 @@ mod tests {
             schema,
             Arc::from([SlotId::new(1)]),
             vec![(
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, false)
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false)
                     .typed_binding()
                     .clone(),
                 None,
             )],
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             |_| Ok(()),
             &OriginalControl::default(),
         )
@@ -2935,7 +2935,7 @@ mod tests {
                             rank_group_ordinals,
                             limit: 0,
                             comparator:
-                                novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
+                                novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
                             functions: vec![],
                         },
                         layout.clone(),
@@ -3450,13 +3450,12 @@ mod tests {
         let sink = StaticSinkProgram::try_data_stream(
             crate::StaticStreamBranch::try_new(
                 7,
-                novarocks_execution_contract::DataStreamPartitionType::Random,
+                novarocks_execution_types::DataStreamPartitionType::Random,
                 vec![],
                 vec![SlotId::new(1)],
                 crate::StaticStreamContract {
                     role: crate::ProgramOutputRole::Relational,
-                    delivery:
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                    delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     routing: crate::StaticStreamRouting::Ordinary,
                 },
             )
@@ -3582,8 +3581,7 @@ mod tests {
                 BindingRequirement::ExchangeInput {
                     order: crate::ExchangeInputOrder::Unordered,
                     role: crate::ProgramOutputRole::Relational,
-                    delivery:
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                    delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     node: ProgramNodeId::new(0),
                     layout: layout.clone(),
                 },
@@ -3816,13 +3814,12 @@ mod tests {
         let sink = StaticSinkProgram::try_data_stream(
             crate::StaticStreamBranch::try_new(
                 9,
-                novarocks_execution_contract::DataStreamPartitionType::Random,
+                novarocks_execution_types::DataStreamPartitionType::Random,
                 vec![],
                 vec![SlotId::new(1)],
                 crate::StaticStreamContract {
                     role: crate::ProgramOutputRole::Relational,
-                    delivery:
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                    delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     routing: crate::StaticStreamRouting::Ordinary,
                 },
             )
@@ -3834,13 +3831,13 @@ mod tests {
             BindingRequirement::ExchangeInput {
                 order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 node: ProgramNodeId::new(0),
                 layout: layout.clone(),
             },
             BindingRequirement::ExchangeOutput {
                 role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 branch: 0,
                 layout,
             },
@@ -3879,8 +3876,7 @@ mod tests {
                 BindingRequirements::try_new(vec![BindingRequirement::ExchangeInput {
                     order: crate::ExchangeInputOrder::Unordered,
                     role: crate::ProgramOutputRole::Relational,
-                    delivery:
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                    delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     node: ProgramNodeId::new(0),
                     layout: source.nodes()[0].output_layout().clone(),
                 }])

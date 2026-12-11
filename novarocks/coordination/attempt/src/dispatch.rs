@@ -42,9 +42,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::FrozenTransportLimits as TransportBudget;
 use crate::config::{DispatchBudget, DispatchLane};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::MonotonicInstant;
-use novarocks_execution_contract::{OperationKind, OperationShape, TaskOperationId};
-use novarocks_types::identity::WorkerProcessId;
+use novarocks_execution_types::{OperationKind, OperationShape, TaskOperationId};
 
 use super::error::{CapacityBound, TaskExecutionError};
 use crate::effect::{AttemptEffectId, DispatchBatch, OperationIntent};
@@ -96,7 +96,7 @@ impl ExpiredOperation {
         self.intent.operation_id()
     }
 
-    pub fn kind(&self) -> novarocks_execution_contract::OperationKind {
+    pub fn kind(&self) -> novarocks_execution_types::OperationKind {
         self.intent.kind()
     }
 
@@ -952,7 +952,7 @@ mod indexed_queue_tests {
         ids::{IdSeed, OperationIds},
         start::PayloadRef,
     };
-    use novarocks_execution_contract::OperationEnvelope;
+    use novarocks_execution_types::OperationEnvelope;
     use std::{num::NonZeroU64, time::Duration};
     fn limits() -> TransportBudget {
         TransportBudget {
@@ -1116,7 +1116,7 @@ mod indexed_queue_tests {
     #[test]
     fn task_cancel_leaves_update_backlog_first_and_reaches_control_capacity() {
         use crate::effect::TaskDomainIntent;
-        use novarocks_execution_contract::{CancelReason, CancelTask, ExchangeEdgeId};
+        use novarocks_execution_types::{CancelReason, CancelTask, ExchangeEdgeId};
         let identity = crate::test_support::remote(1).identity();
         let backend = identity.worker_process_id();
         let mut ids = OperationIds::new(IdSeed::new(91, 1));
@@ -1124,7 +1124,7 @@ mod indexed_queue_tests {
             envelope: OperationEnvelope::with_default_wait(ids.issue(), OperationKind::UpdateTask),
             identity,
             domains: std::sync::Arc::from([TaskDomainIntent::OpenExchangeEdges {
-                version: novarocks_execution_contract::EdgeOpenVersion::FIRST,
+                version: novarocks_execution_types::EdgeOpenVersion::FIRST,
                 edges: vec![ExchangeEdgeId::new(version).unwrap()],
             }]),
         };
@@ -1171,7 +1171,7 @@ mod indexed_queue_tests {
 
     #[test]
     fn small_operations_keep_grouping_at_the_target_without_losing_the_next_head() {
-        use novarocks_execution_contract::{CancelReason, CancelTask};
+        use novarocks_execution_types::{CancelReason, CancelTask};
         let identity = crate::test_support::remote(1).identity();
         let mut ids = OperationIds::new(IdSeed::new(92, 1));
         let operations = (0..3)
@@ -1215,7 +1215,7 @@ mod indexed_queue_tests {
     fn bounded_dispatch_sends_a_whole_configured_control_batch() {
         use crate::capacity::{QueueStage, ReservationToken, StepContext};
         use crate::effect::EffectBody;
-        use novarocks_execution_contract::{CancelReason, CancelTask};
+        use novarocks_execution_types::{CancelReason, CancelTask};
 
         struct Turn {
             left: usize,
@@ -1266,10 +1266,10 @@ mod indexed_queue_tests {
             let mut ids = OperationIds::new(IdSeed::new(index as u128, 1));
             let cancel = OperationIntent::CancelTask(CancelTask::new(
                 ids.issue(),
-                novarocks_execution_contract::TaskIdentity::new(
+                novarocks_execution_types::TaskIdentity::new(
                     identity.query_execution_id(),
                     identity.stage_id(),
-                    novarocks_types::TaskId::new(index as u32).unwrap(),
+                    novarocks_execution_types::TaskId::new(index as u32).unwrap(),
                     identity.worker_process_id(),
                 ),
                 CancelReason::UpstreamNoLongerNeeded,

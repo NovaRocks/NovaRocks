@@ -29,8 +29,8 @@ use crate::{
 use arrow_array::builder::BooleanBuilder;
 use arrow_array::{Array, ArrayRef, BooleanArray, LargeBinaryArray};
 use arrow_schema::DataType;
-use novarocks_constant_contract::{ConstantBackingIdentity, ConstantValue};
-use novarocks_type_contract::{ExpressionEffects, KeyRelation, arrow_data_types_exact_observed};
+use novarocks_constant_types::{ConstantBackingIdentity, ConstantValue};
+use novarocks_scalar_types::{ExpressionEffects, KeyRelation, arrow_data_types_exact_observed};
 use std::sync::Arc;
 #[derive(Clone, Copy, Debug)]
 pub enum InObservation {
@@ -366,7 +366,7 @@ enum MembershipEquality {
 /// equality to the fallible comparison phase. The caller still has to prove
 /// the original argument occurrences independently.
 pub fn selection_has_streaming_equality(selected: &crate::FunctionBindingSelection) -> bool {
-    use novarocks_type_contract::{FunctionArgumentType, OperatorFunction};
+    use novarocks_scalar_types::{FunctionArgumentType, OperatorFunction};
 
     let [
         FunctionArgumentType::Value(probe),
@@ -380,18 +380,18 @@ pub fn selection_has_streaming_equality(selected: &crate::FunctionBindingSelecti
         && !PreparedCompositeComparisonRecipe::uses_typed_key_relation(probe)
 }
 
-fn is_json(source: &novarocks_type_contract::FunctionValueType) -> bool {
-    source.logical_type() == novarocks_type_contract::ValueLogicalType::Json
+fn is_json(source: &novarocks_scalar_types::FunctionValueType) -> bool {
+    source.logical_type() == novarocks_scalar_types::ValueLogicalType::Json
         && source.data_type() == &DataType::LargeBinary
 }
 
 impl MembershipEquality {
     fn prepare_group(
-        probe: &novarocks_type_contract::FunctionValueType,
-        element: &novarocks_type_contract::FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        probe: &novarocks_scalar_types::FunctionValueType,
+        element: &novarocks_scalar_types::FunctionValueType,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, crate::ComparisonPrepareError> {
-        if probe.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+        if probe.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
             && matches!(probe.data_type(), DataType::Float32 | DataType::Float64)
         {
             return PreparedComparisonRecipe::try_new_ieee_float_equality(probe, element, control)
@@ -401,9 +401,9 @@ impl MembershipEquality {
     }
 
     fn prepare(
-        source: &novarocks_type_contract::FunctionValueType,
-        candidate: &novarocks_type_contract::FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        source: &novarocks_scalar_types::FunctionValueType,
+        candidate: &novarocks_scalar_types::FunctionValueType,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, crate::ComparisonPrepareError> {
         if is_json(source) {
             return Ok(Self::Json);
@@ -431,8 +431,8 @@ impl MembershipEquality {
 
     fn group_result_nullable(
         &self,
-        probe: &novarocks_type_contract::FunctionValueType,
-        element: &novarocks_type_contract::FunctionValueType,
+        probe: &novarocks_scalar_types::FunctionValueType,
+        element: &novarocks_scalar_types::FunctionValueType,
     ) -> bool {
         probe.nullable() || element.nullable() || self.nullable_result()
     }
@@ -453,9 +453,9 @@ impl MembershipEquality {
 }
 
 pub(crate) fn candidate_group_profile(
-    probe: &novarocks_type_contract::FunctionValueType,
-    element: &novarocks_type_contract::FunctionValueType,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    probe: &novarocks_scalar_types::FunctionValueType,
+    element: &novarocks_scalar_types::FunctionValueType,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(bool, ExpressionEffects), crate::ComparisonPrepareError> {
     let comparison = MembershipComparison::try_new(probe, element, control)?;
     Ok((comparison.result_nullable(element), comparison.effects()))
@@ -464,7 +464,7 @@ pub(crate) fn candidate_group_profile(
 /// Equality for the common domain of a selected probe and candidate group.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MembershipComparison {
-    source: novarocks_type_contract::FunctionValueType,
+    source: novarocks_scalar_types::FunctionValueType,
     equality: MembershipEquality,
 }
 
@@ -480,9 +480,9 @@ pub struct PreparedMembership {
 impl PreparedMembership {
     pub(crate) fn from_call(
         call: Arc<crate::FunctionCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, crate::FunctionSpecializationFailure> {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ArgumentControl, FunctionArgumentType, OperatorFunction, ValueLogicalType,
         };
         let [
@@ -531,11 +531,11 @@ impl PreparedMembership {
 
 impl MembershipComparison {
     pub fn try_new(
-        probe: &novarocks_type_contract::FunctionValueType,
-        element: &novarocks_type_contract::FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        probe: &novarocks_scalar_types::FunctionValueType,
+        element: &novarocks_scalar_types::FunctionValueType,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, crate::ComparisonPrepareError> {
-        use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+        use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
         let same_domain = probe.same_physical_binding_ignoring_root_nullability_observed::<
@@ -552,7 +552,7 @@ impl MembershipComparison {
         })
     }
 
-    fn result_nullable(&self, element: &novarocks_type_contract::FunctionValueType) -> bool {
+    fn result_nullable(&self, element: &novarocks_scalar_types::FunctionValueType) -> bool {
         self.equality.group_result_nullable(&self.source, element)
     }
 
@@ -837,7 +837,7 @@ impl MembershipComparison {
         }
     }
 
-    pub fn source_type(&self) -> &novarocks_type_contract::FunctionValueType {
+    pub fn source_type(&self) -> &novarocks_scalar_types::FunctionValueType {
         &self.source
     }
 }

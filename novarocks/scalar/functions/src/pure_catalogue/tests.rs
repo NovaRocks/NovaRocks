@@ -18,7 +18,7 @@
 use super::*;
 use arrow_array::{ArrayRef, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompileControlError, DecimalOverflowPolicy,
     EvaluationDemand, EvaluationRegionId, ExpressionEffectContext, ExpressionUseId,
     FunctionFailureBehavior, SemanticParameters,
@@ -163,7 +163,7 @@ impl FunctionBindingResolver for Owner {
     fn resolve(
         &self,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         self.mark();
         self.counts.resolve.fetch_add(1, Ordering::Relaxed);
@@ -173,7 +173,7 @@ impl FunctionBindingResolver for Owner {
             .any(|a| matches!(a, FunctionArgument::Lambda { .. }));
         let selection = FunctionBindingSelection {
             overload: overload_id(if higher { HIGHER } else { SCALAR }),
-            argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+            argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                 request
                     .arguments
                     .iter()
@@ -190,7 +190,7 @@ impl FunctionBindingResolver for Owner {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         if let Some(error) = self.binding_failure.lock().unwrap().clone() {
             return Err(error.into());
@@ -217,7 +217,7 @@ impl FunctionBindingResolver for Owner {
         if !arguments_match
             || request.logical_argument_count != expected.len()
             || selected.argument_types
-                != novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                != novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     expected
                         .iter()
                         .map(FunctionArgument::argument_type)
@@ -393,7 +393,7 @@ fn higher_arguments() -> Vec<FunctionArgument> {
     vec![
         scalar_arguments().remove(0),
         FunctionArgument::Lambda {
-            parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+            parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                 Box::from([value_type()]),
             ),
             result_type: value_type(),
@@ -1786,7 +1786,7 @@ fn control_intrinsic_registration_rejects_own_errors_state_observables_environme
     invalid.push(observable);
     let mut environment = coalesce_effects();
     environment.environment_dependencies =
-        Box::from([novarocks_type_contract::SemanticParameterKey::TimeZone]);
+        Box::from([novarocks_scalar_types::SemanticParameterKey::TimeZone]);
     invalid.push(environment);
     let mut stability = coalesce_effects();
     stability.value_stability = FunctionVolatility::Stable;

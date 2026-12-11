@@ -34,7 +34,7 @@ use crate::physical_type_v2::{
     encode_borrowed_type_table_associated_sources_pure_in,
 };
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, FunctionValueType, PureCompileControl, ValueField, ValueKind, ValueLayout,
     ValueTypeRef, ValueTypeStorageLifetime,
 };
@@ -134,7 +134,7 @@ fn schema_limits() -> NodeProjectionLimits {
 fn source_attributes(original: &arrow::datatypes::Metadata) -> (HashMap<String, String>, usize) {
     // The fixture author creates this table in one explicit reserve. Its
     // source work proof includes actual copied String backing, not a floor.
-    let table = novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<
+    let table = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
         String,
         String,
     >(original.len())

@@ -28,7 +28,7 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::{completion::Consumption, identity::ConsumerId};
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
-use novarocks_execution_contract::{TaskFailurePhase, TaskIdentity, failure::FailureFact};
+use novarocks_execution_types::{TaskFailurePhase, TaskIdentity, failure::FailureFact};
 use novarocks_worker_decisions::{participation::ParticipationInput, proposal_summary::CutId};
 use std::sync::{Arc, Mutex};
 
@@ -489,13 +489,10 @@ mod tests {
         mailbox::InputClass,
         scope::{WorkAdmission, WorkKind},
     };
-    use novarocks_execution_contract::failure::FailureClass;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::failure::FailureClass;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{
         CancelReason, OperationOutcome, ParticipationRef, TaskConclusionProposal, TaskOperationId,
-    };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
     };
     use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
@@ -519,8 +516,8 @@ mod tests {
     fn participation() -> ParticipationRef {
         ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(7301, 7302), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     fn task(c: ParticipationRef, n: u32) -> TaskIdentity {
@@ -1204,7 +1201,7 @@ mod tests {
         let effects = f.runtime.drain(delivery.event);
         assert!(effects.iter().any(|effect| matches!(effect,
             WorkerAction::Participation(ParticipationEffect::PublishTask { state, convergence, .. })
-                if *state == novarocks_execution_contract::TaskState::Running && !convergence.actual_stopped())));
+                if *state == novarocks_execution_types::TaskState::Running && !convergence.actual_stopped())));
         assert!(!effects.iter().any(|effect| matches!(effect,
             WorkerAction::Participation(ParticipationEffect::PublishTaskConvergence { snapshot, .. })
                 if snapshot.actual_stopped())));

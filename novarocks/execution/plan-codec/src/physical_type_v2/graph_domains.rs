@@ -26,7 +26,7 @@ use super::{
 };
 use crate::btree_resources_v2::{self as btree, BTreeResourceError, InsertionOnlyFacts};
 use novarocks_proto::{physical_package_v2 as package_wire, physical_type_v2 as wire};
-use novarocks_type_contract::{ArrowTypeProfile, CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{ArrowTypeProfile, CompileCheckpoints, CompileControlError};
 use std::{alloc::Layout, collections::BTreeMap};
 
 const STRICT: u8 = 1;
@@ -530,7 +530,7 @@ mod tests {
         root_sources::{TypeNamespace, prepare_package_type_root_sources_namespace_with_host},
     };
     use super::*;
-    use novarocks_type_contract::{CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompilePhase, PureCompileControl};
     use package_wire::connector_write_input_shape::Kind;
     use std::sync::Mutex;
     const SOURCE: usize = 1 << 26;

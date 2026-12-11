@@ -19,7 +19,7 @@
 use super::*;
 use crate::opaque_memory::OpaqueAllocationHost;
 use arrow_array::{Int32Array, StringArray};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
     SemanticParameters,
@@ -179,8 +179,8 @@ fn kernel(types: &[DataType], phase: AggregateKernelPhase) -> TopKKernel {
         .resolve_bound_trusted("approx_top_k", FunctionKind::Aggregate, request, &Compile)
         .unwrap();
     let selected = Arc::new(bound.selected);
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(1942),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(1942),
     );
     let state_context = ExpressionEffectContext {
         use_id: ExpressionUseId::new(1946),
@@ -731,7 +731,7 @@ fn topk_value_decoder_checks_the_original_value_type_depth_boundary() {
     }
     let host = Arc::new(Host::default());
     let allocator = HostAggregateAllocator::try_new(host.clone()).unwrap();
-    let maximum = novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
+    let maximum = novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
     let value = core::decode_optional_scalar_tracked_observed(
         &nested(maximum),
         &allocator,

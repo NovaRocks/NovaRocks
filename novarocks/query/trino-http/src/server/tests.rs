@@ -75,7 +75,7 @@ async fn info_uses_real_lifecycle_and_host_guard_precedes_routes() {
         Arc::new(InfoOnlyFactory),
         novarocks_query::session_control::QueryControlService::new(Arc::new(
             novarocks_query::query_control::QueryApplicationControl::new(
-                novarocks_types::CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
             ),
         )),
         access,

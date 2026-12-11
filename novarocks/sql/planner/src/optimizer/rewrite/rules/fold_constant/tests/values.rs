@@ -41,7 +41,7 @@ fn preserves_non_default_type_metadata_of_the_folded_node() {
     let mut fixture = Fixture::new();
     let one = fixture.intern(
         ScalarNode::Literal(HashableLiteral(LiteralValue::Int(1))),
-        novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
     );
     // The result retains its nullable arena type.
     let sum = fixture.binary_typed(crate::common::BinOp::Add, one, one, DataType::Int32);
@@ -78,7 +78,7 @@ fn folds_immutable_function_call() {
 
     let one = fixture.intern(
         ScalarNode::Literal(HashableLiteral(LiteralValue::Int(1))),
-        novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
     );
     let call = fixture.function_call(
         "abs",
@@ -96,7 +96,7 @@ fn folds_immutable_function_call() {
 
 #[test]
 fn throwing_fold_request_retains_original_node_and_try_cast_sibling_folds() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         DecimalOverflowPolicy::{OutputNull, ReportError},
         FunctionValueType, TrinoCastMode,
     };
@@ -167,7 +167,7 @@ fn throwing_fold_request_retains_original_node_and_try_cast_sibling_folds() {
 fn real_fold_author_preserves_root_domains_and_nested_field_identity() {
     use crate::compiler::SqlFoldDependencyObserver;
     use novarocks_functions::ConstantValue;
-    use novarocks_type_contract::{CompileControlError, FunctionValueType, PureCompileControl};
+    use novarocks_scalar_types::{CompileControlError, FunctionValueType, PureCompileControl};
     use std::sync::Arc;
 
     struct ReadUnit(FunctionValueType);
@@ -200,7 +200,7 @@ fn real_fold_author_preserves_root_domains_and_nested_field_identity() {
             cast_mode: None,
             child: literal,
             target: ty.data_type().clone(),
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         },
         ty,
     );

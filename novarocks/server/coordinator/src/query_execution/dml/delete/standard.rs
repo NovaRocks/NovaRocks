@@ -43,7 +43,9 @@ use chrono::NaiveDateTime;
 use novarocks_sql_parser::ast::{Expr, FunctionCall, LiteralKind, Predicate, Query, UnaryOperator};
 
 use super::PreparedPredicateDelete;
+use novarocks_catalog_types::schema::{ColumnDef, SqlType};
 use novarocks_query::admitted_query_context::QueryExecutionContext;
+use novarocks_scalar_types::TemporalType;
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationIntent,
     ConnectorRowMutationStrategy, ConnectorWriteOperationId,
@@ -52,8 +54,6 @@ use novarocks_sql::compiler::SqlPreparedParameters;
 use novarocks_sql::planning::dml::DmlWriteSinkMode;
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
 use novarocks_sql_parser::{SYNTHETIC, ast, build};
-use novarocks_type_contract::TemporalType;
-use novarocks_types::schema::{ColumnDef, SqlType};
 
 pub(super) fn resolve_target(
     state: &DmlExecutionKernel,
@@ -410,7 +410,7 @@ fn delete_input_request(
                 DataType::Utf8,
                 false,
             ),
-            novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         )
         .map_err(|error| error.to_string())?,
         ConnectorWriteFieldRequest::try_new_typed(
@@ -419,7 +419,7 @@ fn delete_input_request(
                 DataType::Int64,
                 false,
             ),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )
         .map_err(|error| error.to_string())?,
     ];
@@ -894,8 +894,8 @@ mod tests {
     use novarocks_sql_parser::Span;
     use novarocks_sql_parser::ast::{Expr, Literal, LiteralKind};
 
-    fn column(name: &str, data_type: DataType) -> novarocks_types::schema::ColumnDef {
-        novarocks_types::schema::ColumnDef {
+    fn column(name: &str, data_type: DataType) -> novarocks_catalog_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: name.to_string(),
             data_type,
             nullable: false,
@@ -916,7 +916,7 @@ mod tests {
 
     /// Variant columns reach row DML as LargeBinary, which is what keeps them
     /// distinguishable from a genuine string column.
-    fn columns_with_variant() -> Vec<novarocks_types::schema::ColumnDef> {
+    fn columns_with_variant() -> Vec<novarocks_catalog_types::schema::ColumnDef> {
         vec![
             column("id", DataType::Int32),
             column("v", DataType::LargeBinary),
@@ -1115,7 +1115,7 @@ mod tests {
         }
     }
 
-    fn columns_with_timestamp() -> Vec<novarocks_types::schema::ColumnDef> {
+    fn columns_with_timestamp() -> Vec<novarocks_catalog_types::schema::ColumnDef> {
         vec![
             column("id", DataType::Int32),
             column(
@@ -1127,8 +1127,8 @@ mod tests {
 
     #[test]
     fn delete_accepts_typed_timestamp_literals_using_the_column_declaration() {
-        use novarocks_type_contract::{TemporalPrecision, TemporalType};
-        use novarocks_types::schema::SqlType;
+        use novarocks_catalog_types::schema::SqlType;
+        use novarocks_scalar_types::{TemporalPrecision, TemporalType};
 
         let precision = TemporalPrecision::NANOSECONDS;
         for (declaration, value) in [

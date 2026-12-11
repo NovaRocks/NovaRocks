@@ -27,9 +27,9 @@ use arrow::{
     datatypes::DataType,
     record_batch::RecordBatch,
 };
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, RootScope, ValueId};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     EvaluationDemand, ExpressionUseId, FunctionValueType, OperatorFunction,
 };
 use std::{collections::BTreeMap, sync::Arc};

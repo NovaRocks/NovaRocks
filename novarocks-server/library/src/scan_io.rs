@@ -269,7 +269,7 @@ impl ScanIoRuntime {
             .worker_threads(config.actual_scan_io_threads())
             .max_blocking_threads(config.scan_io_max_blocking_threads)
             .thread_name("novarocks-scan-io")
-            .thread_stack_size(novarocks_types::WORKER_STACK_SIZE_BYTES)
+            .thread_stack_size(crate::WORKER_STACK_SIZE_BYTES)
             .on_thread_start(move || {
                 if let Some(role) = role {
                     novarocks_memory::attribution::set_current_thread_role(role)

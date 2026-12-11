@@ -94,7 +94,7 @@ fn join_probe_owned_actual_sql_compiler_every_callback_preserves_three_causes() 
     use super::filter_conjunction_actual_sql_compiler_tests::{
         compile_options, source_packages, validate_package,
     };
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use std::sync::Mutex;
     struct Trace {
         events: Mutex<Vec<(CompilePhase, u32)>>,

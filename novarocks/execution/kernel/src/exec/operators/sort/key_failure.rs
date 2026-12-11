@@ -17,7 +17,7 @@
 //! Sort-key preparation owns its structural failures and retains type/Arrow causes.
 use crate::runtime::task::{ExecutionFailure, ExecutionReason, SharedDomainFailure};
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
-use novarocks_type_contract::{ExecutionValueTypeError, NumberError};
+use novarocks_scalar_types::{ExecutionValueTypeError, NumberError};
 use std::{error::Error, fmt};
 #[derive(Debug)]
 pub(crate) enum SortKeyFailure {

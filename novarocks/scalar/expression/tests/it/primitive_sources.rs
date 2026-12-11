@@ -18,7 +18,7 @@
 use novarocks_expression::*;
 use novarocks_failure_types::{FailureProjection, FailureReason, domain};
 use novarocks_functions::{CastPrepareError as C, ComparisonPrepareError as B, KernelFailure};
-use novarocks_type_contract::{CompileControlError, ValueLogicalType};
+use novarocks_scalar_types::{CompileControlError, ValueLogicalType};
 use std::{error::Error, num::NonZeroU16};
 
 #[test]
@@ -33,9 +33,9 @@ fn primitive_preparation_keeps_bare_kernel_stops_capacity_and_domain_sources() {
             8,
             16,
         )),
-        KernelFailure::from(novarocks_type_contract::ValueTypeError::TooDeep),
+        KernelFailure::from(novarocks_scalar_types::ValueTypeError::TooDeep),
         KernelFailure::from(
-            novarocks_type_contract::ValueTypeError::InvalidLogicalCarrier(ValueLogicalType::Json),
+            novarocks_scalar_types::ValueTypeError::InvalidLogicalCarrier(ValueLogicalType::Json),
         ),
     ] {
         let expected = original.failure_fact();
@@ -65,7 +65,7 @@ fn primitive_preparation_unwraps_only_actual_caller_control_channels() {
         CompileControlError::Cancelled,
         CompileControlError::DeadlineExceeded,
         CompileControlError::ResourceExhausted,
-        CompileControlError::from_domain(novarocks_type_contract::ValueTypeError::TooDeep),
+        CompileControlError::from_domain(novarocks_scalar_types::ValueTypeError::TooDeep),
     ] {
         let expected = original.failure_fact();
         for error in [
@@ -88,10 +88,10 @@ fn primitive_preparation_unwraps_only_actual_caller_control_channels() {
 }
 
 struct RecipeControl;
-impl novarocks_type_contract::PureCompileControl for RecipeControl {
+impl novarocks_scalar_types::PureCompileControl for RecipeControl {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
     ) -> Result<(), CompileControlError> {
         Ok(())
@@ -102,7 +102,7 @@ impl novarocks_type_contract::PureCompileControl for RecipeControl {
 fn cast_recipe_keeps_illegal_and_type_mismatch_failures() {
     use arrow::datatypes::DataType;
     use novarocks_functions::{CastOperation, FunctionValueType};
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
 
     let date = FunctionValueType::new(DataType::Date32, true);
     let tinyint = FunctionValueType::new(DataType::Int8, true);

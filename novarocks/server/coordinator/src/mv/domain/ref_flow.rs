@@ -527,10 +527,10 @@ mod tests {
                     data_type.clone(),
                     false,
                 )),
-                novarocks_type_contract::FunctionValueType::new(data_type, false),
+                novarocks_scalar_types::FunctionValueType::new(data_type, false),
                 data,
                 crate::application::test_constant_policy(),
-                novarocks_type_contract::CompilePhase::Validate,
+                novarocks_scalar_types::CompilePhase::Validate,
                 &novarocks_sql::compiler::SqlCompileControl::unbounded(),
             )
             .unwrap();

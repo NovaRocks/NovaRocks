@@ -34,7 +34,7 @@ use crate::physical_writer_recipe_v2::WriterRecipeSource;
 use arrow::datatypes::Schema;
 use novarocks_connector_contract as c;
 use novarocks_physical_plan as p;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, PureCompileControl};
 use std::{fmt, ops::Range};
 
 #[derive(Debug)]

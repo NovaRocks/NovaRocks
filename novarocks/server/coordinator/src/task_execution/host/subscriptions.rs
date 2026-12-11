@@ -37,7 +37,7 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::MonotonicInstant;
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use novarocks_proto::novarocks::TaskStatusStreamEvent;
 use novarocks_proto_codec::{FieldPath, ProtocolError};
 use novarocks_task_codec::operation::{
@@ -382,7 +382,7 @@ impl<A: Actor> SubscriptionSource<A> {
         backing::sum([
             backing::tree::<NonZeroU64, GenerationRecord>(1)?,
             backing::arc::<SubscriptionPhasePublisher<A>>()?.size(),
-            novarocks_type_contract::owned_resources::layout::arc_layout(CoalescingInput::<
+            novarocks_scalar_types::owned_resources::layout::arc_layout(CoalescingInput::<
                 A,
                 PhaseUpdate<A>,
             >::backing_payload_layout(

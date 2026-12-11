@@ -37,7 +37,7 @@ pub enum JoinKind {
 pub(crate) struct LambdaParam {
     pub name: String,
     pub slot_id: i32,
-    pub value_type: novarocks_type_contract::FunctionValueType,
+    pub value_type: novarocks_scalar_types::FunctionValueType,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -107,7 +107,7 @@ impl JoinKind {
         Some(crate::common::OutputColumn {
             column_id: mark,
             name: format!("__in_mark_{}", mark.0),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Boolean,
                 true,
             ),

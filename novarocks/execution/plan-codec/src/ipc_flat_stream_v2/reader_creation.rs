@@ -17,11 +17,11 @@
 
 //! Borrowed actual reader ports; this adapter owns no scope or policy.
 use arrow::{array::ArrayData, datatypes::Field};
-use novarocks_constant_contract::{
+use novarocks_constant_types::{
     ConstantCreationFailure, ConstantOwnerResourceFacts, ConstantPolicy, ConstantPool,
     ConstantSourceOwner,
 };
-use novarocks_type_contract::{CompileCheckpoints, ValueSchemaCreationScope};
+use novarocks_scalar_types::{CompileCheckpoints, ValueSchemaCreationScope};
 use std::sync::Arc;
 
 pub(crate) enum ReaderCreation<'a, E> {
@@ -42,7 +42,7 @@ impl<'a, E> ReaderCreation<'a, E> {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), E>
     where
-        E: From<novarocks_type_contract::CompileControlError>,
+        E: From<novarocks_scalar_types::CompileControlError>,
     {
         match self {
             Self::Single(port) => port.observe_opaque_upper_bound(complete),
@@ -53,11 +53,11 @@ impl<'a, E> ReaderCreation<'a, E> {
             } => {
                 let result = payload
                     .checked_add(result_headers)
-                    .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+                    .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
                 let scratch = complete
                     .checked_sub(result)
                     .and_then(|bytes| bytes.checked_sub(pool_data_headers))
-                    .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+                    .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
                 work.flush()?;
                 if scratch != 0 {
                     temporary.observe_opaque_upper_bound(scratch)?;
@@ -77,7 +77,7 @@ impl<'a, E> ReaderCreation<'a, E> {
     pub(crate) fn pool(
         self,
         field: Arc<Field>,
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
         data: ArrayData,
         policy: ConstantPolicy,
         source: ConstantSourceOwner,
@@ -116,7 +116,7 @@ impl<H>
         crate::host_projection_v2::ProjectionFailure<super::FlatReaderError, H>,
     > for MappedScope<'_, H>
 {
-    fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.0.storage_lifetime()
     }
     fn request_layout(

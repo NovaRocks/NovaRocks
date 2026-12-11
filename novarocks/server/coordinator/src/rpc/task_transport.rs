@@ -45,13 +45,15 @@ use crate::task_execution::operation::OperationDispatchResult;
 #[cfg(test)]
 use novarocks_attempt::config::DispatchLane;
 #[cfg(test)]
+use novarocks_cluster_types::WorkerProcessId;
+#[cfg(test)]
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::{
     AcquireParticipationAdmissionTicket, OperationKind, OperationOutcome, ParticipationRef,
     TaskIdentity, TaskOperationId, UpdateParticipation,
 };
 #[cfg(test)]
-use novarocks_execution_contract::WorkerProcessDescriptor;
+use novarocks_execution_types::WorkerProcessDescriptor;
 use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::FieldPath;
 #[cfg(test)]
@@ -68,8 +70,6 @@ use novarocks_task_codec::operation::{
     encode_release_participation, encode_renew_lease, encode_update_task,
 };
 use novarocks_task_codec::{TransportBudget, domain as codec_domain};
-#[cfg(test)]
-use novarocks_types::identity::WorkerProcessId;
 
 use novarocks_execution::task_execution::operation::ParticipationReceipt;
 

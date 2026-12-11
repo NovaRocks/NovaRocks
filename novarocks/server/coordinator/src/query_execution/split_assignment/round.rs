@@ -380,7 +380,7 @@ impl RoundSplitAssignment {
         mut request: RoundSplitEnumerationRequest,
         retained: Option<&crate::task_execution::blocking_io::ConnectorSourceCloseResult<'_>>,
     ) -> RoundSplitEnumerationResult {
-        use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+        use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
         use novarocks_query::execution_error::QueryFailureReason;
         let scan = request.source.scan;
         let mut waiting = None;
@@ -537,7 +537,7 @@ impl RoundSplitAssignment {
         collect_profile: bool,
         retained: Option<&crate::task_execution::blocking_io::ConnectorSourceCloseResult<'_>>,
     ) -> Result<SplitSourceProfile, SplitAssignmentDriverError> {
-        use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+        use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
         if self.closed {
             return Ok(SplitSourceProfile::default());
         }
@@ -668,12 +668,12 @@ pub(crate) type RoundSplitAssignmentStop = SplitAssignmentStop;
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_spi::connector::ConnectorError;
     use novarocks_spi::connector::read_stack::{
         ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorReadSplitSource,
         ConnectorSplitBatch,
     };
-    use novarocks_types::{AttemptId, QueryId};
 
     use crate::query_execution::connector_domain::TaskUpdateRequest;
     use crate::query_execution::split_assignment::{
@@ -835,7 +835,6 @@ mod tests {
             feedback_domain::RuntimeFilterFeedbackDomain,
         };
         use novarocks_proto::filter;
-        use novarocks_types::WorkerProcessId;
 
         struct TargetSource(Arc<AtomicUsize>);
         impl ConnectorReadSplitSource for TargetSource {
@@ -869,7 +868,7 @@ mod tests {
         );
         let source = round.sources[0].as_mut().unwrap();
         let execution = fixture_execution();
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let feedback = Arc::new(
             RuntimeFilterFeedbackState::new(
                 execution,
@@ -993,9 +992,9 @@ enum SourceClosePanic {
     Profile,
     Close,
 }
-impl novarocks_execution_contract::failure::FailureProjection for SourceClosePanic {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{
+impl novarocks_execution_types::failure::FailureProjection for SourceClosePanic {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, domain,
         };
         FailureFact::new(
@@ -1015,7 +1014,7 @@ fn source_close_panic(
     scan: super::ScanNodeKey,
     cause: SourceClosePanic,
 ) -> SplitAssignmentDriverError {
-    use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
     SplitAssignmentDriverError::SourceClose {
         scan,
         fact: cause.failure_fact(),

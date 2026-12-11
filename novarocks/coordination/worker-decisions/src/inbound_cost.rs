@@ -17,8 +17,8 @@
 
 //! Shared retained Exchange route cost and neutral record layout.
 
-use novarocks_execution_contract::task_execution::descriptor::InboundExchangeIndex;
-use novarocks_execution_contract::{
+use novarocks_execution_types::task_execution::descriptor::InboundExchangeIndex;
+use novarocks_execution_types::{
     ExchangeInbound, ExchangeSource, ExchangeStreamClose, TaskDescriptor, TaskIdentity,
 };
 use std::mem::size_of;

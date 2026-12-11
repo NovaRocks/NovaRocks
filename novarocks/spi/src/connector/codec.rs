@@ -26,7 +26,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 
@@ -43,7 +43,7 @@ pub use novarocks_connector_contract::{
 
 /// A private type path carries its envelope root in addition to its logical nodes.
 pub const MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH: usize =
-    novarocks_type_contract::MAX_VALUE_TYPE_DEPTH + 1;
+    novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH + 1;
 pub const MAX_CONNECTOR_CODEC_FIELD_NAME_BYTES: usize = 256;
 pub const MAX_CONNECTOR_CODEC_ERROR_DETAIL_BYTES: usize = 512;
 
@@ -1210,7 +1210,7 @@ mod tests {
             CompileControlError::DeadlineExceeded,
             CompileControlError::ResourceExhausted,
             CompileControlError::Source(novarocks_failure_types::SharedFailureCause::new(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
             )),
         ] {
             let owner = CompileOwner {

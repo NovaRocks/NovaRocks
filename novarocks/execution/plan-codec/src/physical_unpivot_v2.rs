@@ -31,7 +31,7 @@ use crate::{
 };
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 type Error = UnpivotNodeCodecError;
 
 pub(crate) trait Expressions {

@@ -72,7 +72,7 @@ fn definition_analysis_failure_keeps_only_confirmed_effect_rejections() {
     };
     assert_eq!(
         cancelled.0.compile_control_error(),
-        Some(novarocks_type_contract::CompileControlError::Cancelled)
+        Some(novarocks_scalar_types::CompileControlError::Cancelled)
     );
 
     let source = RefreshError::from(ConnectorError::new(

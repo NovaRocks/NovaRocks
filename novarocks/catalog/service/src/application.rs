@@ -216,7 +216,7 @@ pub fn validate_catalog_create_name(
 ) -> Result<(), CatalogApplicationError> {
     if instance
         .as_str()
-        .eq_ignore_ascii_case(novarocks_types::naming::SYSTEM_CATALOG)
+        .eq_ignore_ascii_case(novarocks_catalog_types::naming::SYSTEM_CATALOG)
     {
         return Err(CatalogApplicationError::new(
             CatalogApplicationErrorKind::AlreadyExists,
@@ -230,7 +230,7 @@ pub fn validate_catalog_drop_name(
 ) -> Result<(), CatalogApplicationError> {
     if instance
         .as_str()
-        .eq_ignore_ascii_case(novarocks_types::naming::SYSTEM_CATALOG)
+        .eq_ignore_ascii_case(novarocks_catalog_types::naming::SYSTEM_CATALOG)
     {
         return Err(CatalogApplicationError::new(
             CatalogApplicationErrorKind::UnsupportedOperation,

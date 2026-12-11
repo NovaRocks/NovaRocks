@@ -18,7 +18,7 @@
 //! Delegated observation of the original receiver numerical authors. This
 //! adapter borrows one caller meter; it owns no controller or work counter.
 use super::FlatPoolResourceError;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 
 pub(crate) trait ResourceWork {
     type Error: From<CompileControlError>

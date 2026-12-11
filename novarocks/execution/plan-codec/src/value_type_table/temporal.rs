@@ -16,7 +16,7 @@
 // under the License.
 
 use super::{Failure, resources::invalid, wire};
-use novarocks_type_contract::TemporalType;
+use novarocks_scalar_types::TemporalType;
 
 pub(super) fn decode<H>(value: &wire::TemporalType) -> Result<TemporalType, Failure<H>> {
     novarocks_proto_codec::temporal_type::decode(value).map_err(invalid)

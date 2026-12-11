@@ -45,7 +45,7 @@ use novarocks_physical_plan::{
     WriteTargetOrdinal,
 };
 use novarocks_proto::novarocks as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
     ValueTypeStorageLifetime,
 };
@@ -68,7 +68,7 @@ pub(crate) struct StaticSinkTarget {
     role: novarocks_physical_plan::OutputRole,
     target_fragment_id: FragmentId,
     target_exchange_node_id: i32,
-    delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+    delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
 }
 
 impl StaticSinkTarget {
@@ -77,7 +77,7 @@ impl StaticSinkTarget {
         edge: EdgeId,
         target_fragment_id: FragmentId,
         target_exchange_node_id: i32,
-        delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+        delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     ) -> Self {
         Self {
             edge,
@@ -96,9 +96,7 @@ impl StaticSinkTarget {
         self.role
     }
 
-    pub(crate) const fn delivery(
-        self,
-    ) -> novarocks_execution_contract::ExchangeDeliveryRequirement {
+    pub(crate) const fn delivery(self) -> novarocks_execution_types::ExchangeDeliveryRequirement {
         self.delivery
     }
 
@@ -431,10 +429,10 @@ fn package_sink_targets(
                 target_exchange_node_id,
                 delivery: match edge.delivery {
                     novarocks_physical_plan::DeliveryRequirement::DemandDriven => {
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven
+                        novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven
                     }
                     novarocks_physical_plan::DeliveryRequirement::MustDrain => {
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                        novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
                     }
                 },
             })
@@ -487,13 +485,13 @@ pub(crate) mod tests {
             EdgeId,
             u32,
             i32,
-            novarocks_execution_contract::ExchangeDeliveryRequirement,
+            novarocks_execution_types::ExchangeDeliveryRequirement,
         )>,
         padding: usize,
     ) -> Arc<FragmentArtifact> {
         use novarocks_expression_types::{ExprKind, RootScope};
         use novarocks_physical_plan as p;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileCheckpoints, CompilePhase, EvaluationDemand, SemanticParameters,
         };
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
@@ -599,10 +597,10 @@ pub(crate) mod tests {
         let result = match target {
             Some((edge_id, target_fragment, target_node, delivery)) => {
                 let delivery = match delivery {
-                    novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven => {
+                    novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven => {
                         p::DeliveryRequirement::DemandDriven
                     }
-                    novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain => {
+                    novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain => {
                         p::DeliveryRequirement::MustDrain
                     }
                 };
@@ -796,9 +794,11 @@ pub(crate) mod tests {
             assert_eq!(retained_static_fragments(), gauges_with_fragment);
             let rpc = artifact.content().to_bytes();
             let replay = rpc.clone();
-            assert!(artifact.content().shares_backing_with(
-                &novarocks_execution_contract::FrozenBytes::freeze(rpc.clone())
-            ));
+            assert!(
+                artifact.content().shares_backing_with(
+                    &novarocks_execution_types::FrozenBytes::freeze(rpc.clone())
+                )
+            );
             drop(artifact);
             assert_eq!(retained_static_fragments(), gauges_with_fragment);
             drop(rpc);
@@ -892,7 +892,7 @@ pub(crate) mod tests {
                 EdgeId::new(0),
                 5,
                 20,
-                novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
             )),
             0,
         );
@@ -906,7 +906,7 @@ pub(crate) mod tests {
                 EdgeId::new(0),
                 5,
                 20,
-                novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
             )]
         );
         assert!(!facts.declares_table_writer());

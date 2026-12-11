@@ -80,7 +80,7 @@ pub(super) async fn reset_to_current_view(
     let operation = ConnectorMutationOperationId::new();
     let resolution = &current.definition.query.resolution;
     let sql = &current.definition.query.effective_sql;
-    let identity = novarocks_types::naming::TableIdentity::new(
+    let identity = novarocks_catalog_types::naming::TableIdentity::new(
         &target.catalog,
         &target.namespace,
         &target.table,

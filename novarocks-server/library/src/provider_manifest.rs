@@ -22,6 +22,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use anyhow::Context;
+use novarocks_cluster_types::ClusterRole;
 use novarocks_connector_contract::{
     PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
 };
@@ -46,7 +47,6 @@ use novarocks_spi::connector::{
     ConnectorCodecError, ConnectorControlRoleBindingFactory, ConnectorExecutionRoleBindingFactory,
     ConnectorProviderId,
 };
-use novarocks_types::ClusterRole;
 
 use crate::app_config::NovaRocksConfig;
 use crate::deployment_config::{

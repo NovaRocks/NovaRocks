@@ -20,14 +20,14 @@
 //! provider implementation, plan lowering or provider capability proof.
 
 use super::super::*;
+use crate::SlotId;
 use crate::*;
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
 use novarocks_connector_contract::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, NR_LOGICAL_TYPE_KEY, ValueLogicalType,
 };
-use novarocks_types::SlotId;
 use std::{
     collections::HashMap,
     num::NonZeroUsize,

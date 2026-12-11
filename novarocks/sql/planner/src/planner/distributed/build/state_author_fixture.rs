@@ -24,7 +24,7 @@ use crate::compiler::SqlAuthoredPhysicalPlan;
 use arrow::array::{Array, Int64Array};
 use novarocks_functions::FunctionArgument;
 use novarocks_physical_plan::{AggregatePhase, NodeKind, PhysicalCallSite};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct OrdinaryStateObservation {

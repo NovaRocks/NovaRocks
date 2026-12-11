@@ -24,11 +24,11 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     routing::post,
 };
+use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_http_access::HttpAccess;
 use novarocks_rpc_trust::{
     INTERNAL_ANNOUNCE_BEARER_HEADER, RpcTrust, is_unspecified_rpc_reference_host,
 };
-use novarocks_types::{RpcEndpoint, WorkerProcessId};
 
 /// 253 ASCII DNS bytes, the colon separator, and up to five port digits.
 const MAX_ENDPOINT_BYTES: usize = 259;
@@ -147,7 +147,7 @@ mod tests {
         };
         let coordinator = Arc::new(trust("registration-test"));
         let worker = trust("registration-test");
-        let worker_id = WorkerProcessId::new_v7();
+        let worker_id = novarocks_cluster_types::testkit::worker_process_id();
         worker
             .bind_process_identity(RpcProcessIdentity::Worker(worker_id))
             .unwrap();

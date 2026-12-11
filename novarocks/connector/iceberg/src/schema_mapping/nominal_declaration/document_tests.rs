@@ -88,7 +88,7 @@ fn unified_five_domains_have_one_document_and_two_exact_views() {
         &arrow::datatypes::DataType::Int16
     );
     assert_eq!(
-        novarocks_type_contract::field_logical_type(arrow.field(2)).unwrap(),
+        novarocks_scalar_types::field_logical_type(arrow.field(2)).unwrap(),
         ValueLogicalType::LargeInt
     );
 }
@@ -114,11 +114,11 @@ fn external_rename_and_drop_name_reuse_follow_only_stable_ids() {
     .unwrap();
     assert_eq!(arrow.field(0).name(), "renamed");
     assert_eq!(
-        novarocks_type_contract::field_logical_type(arrow.field(0)).unwrap(),
+        novarocks_scalar_types::field_logical_type(arrow.field(0)).unwrap(),
         ValueLogicalType::Hll
     );
     assert_eq!(
-        novarocks_type_contract::field_logical_type(arrow.fields().last().unwrap()).unwrap(),
+        novarocks_scalar_types::field_logical_type(arrow.fields().last().unwrap()).unwrap(),
         ValueLogicalType::Physical
     );
 }
@@ -364,7 +364,7 @@ fn ordinary_properties_cannot_author_any_nominal_domain() {
     )
     .unwrap();
     assert_eq!(
-        novarocks_type_contract::field_logical_type(arrow.field(0)).unwrap(),
+        novarocks_scalar_types::field_logical_type(arrow.field(0)).unwrap(),
         ValueLogicalType::Physical
     );
     assert_eq!(

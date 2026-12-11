@@ -27,7 +27,7 @@ use novarocks_cluster_harness::{
     LaunchProfile, QueryLifecycleFailureSite, QueryLifecycleStatementObservation,
     QueryLifecycleStructuredSnapshot, TestClusterOwner, test_sessions::ClusterTestSessionPlan,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     TaskFailurePhase, TaskIdentity,
     failure::{FailureClass, FailureFact, FailureReason, domain},
 };

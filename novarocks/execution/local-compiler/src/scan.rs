@@ -22,13 +22,13 @@
 
 use crate::lowering::FragmentCompileError;
 use novarocks_connector_contract::{ConnectorReadProgramRecipe, ConnectorReadRelationKind};
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     BindingRequirement, CompiledScanInput, ProgramNodeId, ProgramNodeKind, ProgramScanSource,
     ScanSourceKind, StaticLayout,
 };
 use novarocks_physical_plan::{NodeKind, PhysicalNode, PredicateGuaranteeKind, Relation};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
-use novarocks_types::SlotId;
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 pub(crate) struct LoweredScan {
     pub kind: ProgramNodeKind,
@@ -135,7 +135,7 @@ pub(crate) fn lower_scan_with_creation<H>(
     slots: &[SlotId],
     expressions: &crate::expressions::RootMap,
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredScan, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = lower_core_with_creation(
@@ -159,7 +159,7 @@ fn lower_core_with_creation<H>(
     slots: &[SlotId],
     expressions: &crate::expressions::RootMap,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredScan, crate::FragmentCreationError<H>> {
     let NodeKind::Scan {
         provider_outputs,

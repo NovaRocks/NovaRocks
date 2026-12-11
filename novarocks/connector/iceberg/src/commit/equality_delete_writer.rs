@@ -456,7 +456,7 @@ mod tests {
         use arrow::array::builder::FixedSizeBinaryBuilder;
         use arrow::array::{DictionaryArray, LargeStringArray, TimestampMicrosecondArray};
         use arrow::datatypes::Int32Type;
-        use novarocks_type_contract::{TemporalCarrier, TemporalValue, TimeZoneKey};
+        use novarocks_scalar_types::{TemporalCarrier, TemporalValue, TimeZoneKey};
         use parquet::basic::LogicalType;
         let dir = tempfile::tempdir().unwrap();
         let location = format!("file://{}", dir.path().display());
@@ -475,7 +475,7 @@ mod tests {
         let mut canonical = FixedSizeBinaryBuilder::new(14);
         for micros in [Some(-1234567), None, Some(42)] {
             if let Some(micros) = micros {
-                let instant = novarocks_type_contract::TemporalMicros::whole_micros(micros);
+                let instant = novarocks_scalar_types::TemporalMicros::whole_micros(micros);
                 let value = TemporalValue::TimestampWithTimeZone {
                     instant,
                     zone: TimeZoneKey::UTC,

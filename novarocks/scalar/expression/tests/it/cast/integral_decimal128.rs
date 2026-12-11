@@ -22,7 +22,7 @@ use novarocks_expression::EvaluationInput;
 use novarocks_expression::testkit::{PassThroughCallHost, numeric_fixtures::compiled_cast};
 use novarocks_failure_types::kernel_reason::NUMERIC_OUT_OF_RANGE;
 use novarocks_functions::{DataFailureReason, ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 const MODES: [TrinoCastMode; 2] = [TrinoCastMode::Explicit, TrinoCastMode::Try];
 
@@ -167,7 +167,7 @@ mod after;
 fn decimal_to_tinyint_overflow_keeps_its_selected_row_error() {
     use crate::zero_port;
     use novarocks_expression_types::ExprKind;
-    use novarocks_type_contract::SemanticParameters;
+    use novarocks_scalar_types::SemanticParameters;
 
     let input: ArrayRef = Arc::new(
         Decimal128Array::from(vec![1000])

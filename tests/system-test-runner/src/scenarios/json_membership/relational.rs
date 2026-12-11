@@ -37,6 +37,7 @@ use novarocks_cluster_harness::{
     QueryExecutionResourceSnapshot, QueryLifecycleStructuredSnapshot, TestClusterOwner,
 };
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
+use novarocks_execution_types::QueryId;
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_SNAPSHOT, EXCHANGE_SOURCE_HANDOFF, ObservationAction, QUERY_MEMORY_RELEASED,
     ROOT_ASYNC_MEMORY_COMPLETED, TASK_CREATE_APPLIED, WRITER_DIAGNOSTIC,
@@ -45,7 +46,6 @@ use novarocks_functions::{
     KernelFailure,
     json_value::{JsonWork, parse},
 };
-use novarocks_types::identity::QueryId;
 use serde::Serialize;
 use serde_json::json;
 use std::{

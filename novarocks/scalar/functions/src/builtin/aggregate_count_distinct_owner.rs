@@ -28,7 +28,7 @@ use super::{
 use crate::kernel_control::{compile_failure, invalid};
 use crate::*;
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -166,7 +166,7 @@ impl AggregateSignatureResolver for CountDistinctOwner {
     ) -> Result<(), FunctionResolutionError> {
         if types
             .iter()
-            .any(|ty| novarocks_type_contract::contains_variant(ty.value_type()))
+            .any(|ty| novarocks_scalar_types::contains_variant(ty.value_type()))
         {
             for source in types {
                 source
@@ -210,7 +210,7 @@ impl AggregateSignatureResolver for CountDistinctOwner {
     fn state_argument_contract(
         &self,
         selected_overload: &crate::AggregateOverloadIdentity,
-    ) -> Result<novarocks_type_contract::AggregateStateArgumentContract, FunctionResolutionError>
+    ) -> Result<novarocks_scalar_types::AggregateStateArgumentContract, FunctionResolutionError>
     {
         self.resolver.state_argument_contract(selected_overload)
     }

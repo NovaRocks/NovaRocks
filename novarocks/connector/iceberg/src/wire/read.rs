@@ -3991,11 +3991,11 @@ mod compile_control_tests {
     use super::*;
     use std::sync::Mutex;
 
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_spi::connector::{
         CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
         ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
     };
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 
     #[derive(Default)]
     struct Control {
@@ -4041,8 +4041,8 @@ mod compile_control_tests {
     fn split_statistics_admit_depth_64_under_the_change_window_envelope() {
         use dto::iceberg_change_split::Rows;
         use dto::iceberg_read_split_payload::Split;
+        use novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
         use novarocks_spi::connector::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH;
-        use novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
 
         let wrap = |identity: dto::ColumnIdentity, id| dto::ColumnIdentity {
             field_id: id,

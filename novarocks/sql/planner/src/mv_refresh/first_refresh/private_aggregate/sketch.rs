@@ -23,7 +23,7 @@ use crate::planning::mv_aggregate_layout::SqlMvAggregateSketchAccuracy;
 use novarocks_functions::{
     AggregateMaintenanceEncoding, EngineFunctionCatalog, MvSketchKernel, ResolvedFunctionBinding,
 };
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 
 pub(super) const TRINO_APPROX_DISTINCT: &str = "builtin.aggregate/approx_distinct/v1";
 

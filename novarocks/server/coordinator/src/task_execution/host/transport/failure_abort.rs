@@ -46,6 +46,7 @@ use crate::{
     },
 };
 use novarocks_attempt::input::SendGeneration;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     completion::ReportSlot,
     exit_work::{HandoffCell, PanicPayload, PanicSink},
@@ -58,11 +59,10 @@ use novarocks_control_runtime_core::{
     scope::WorkKind,
 };
 use novarocks_coordination_types::{AttemptActionId, MonotonicClock};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortParticipation, ParticipationState, TaskOperationId, operation::OperationResult,
 };
-use novarocks_type_contract::owned_resources::layout::arc_layout;
-use novarocks_types::WorkerProcessId;
+use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use novarocks_workload_control::{
     WorkError,
     joint_admission::{RpcAsyncActionAuthority, RpcAsyncActionQuote},

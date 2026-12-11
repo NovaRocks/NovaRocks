@@ -21,10 +21,10 @@ use std::alloc::Layout;
 use std::mem::size_of;
 use std::sync::Arc;
 
+use novarocks_scalar_types::owned_resources::{hashmap::fresh_table_layout, layout::arc_layout};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard,
 };
-use novarocks_type_contract::owned_resources::{hashmap::fresh_table_layout, layout::arc_layout};
 
 use crate::iceberg::spec::{
     DataContentType, DataFile, DataFileFormat, Datum, PrimitiveLiteral, TableMetadata,

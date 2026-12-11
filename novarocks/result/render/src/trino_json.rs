@@ -19,7 +19,7 @@
 use super::*;
 use novarocks_functions::temporal_value::{TemporalFormatError, TemporalTextFormat};
 use novarocks_result_types::ClientPresentationFamily;
-use novarocks_type_contract::{NumberRef, TemporalType};
+use novarocks_scalar_types::{NumberRef, TemporalType};
 use novarocks_value_arrays::decode::PreparedTemporalArray;
 
 pub struct ArrowTrinoJsonEncoder(ArrowClientRowEncoder);

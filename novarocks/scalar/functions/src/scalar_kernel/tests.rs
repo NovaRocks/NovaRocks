@@ -21,7 +21,7 @@ use arrow_array::types::{Int8Type, Int16Type};
 use arrow_array::{Array, DictionaryArray, RunArray};
 use arrow_array::{ArrayRef, Int8Array, Int16Array, Int64Array, NullArray, StringArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, EvaluationDemand, EvaluationRegionId, ExpressionUseId,
     FunctionFailureBehavior, FunctionInstanceState, FunctionNullBehavior, FunctionVolatility,
     ObservableEffects,
@@ -46,7 +46,7 @@ fn contract_with_argument_nullability(
     argument_nullable: bool,
 ) -> Arc<ScalarCallContract> {
     use crate::{FunctionArgument, FunctionBindingRequest, FunctionEffectOwnerError};
-    use novarocks_type_contract::FunctionEffectDeclaration;
+    use novarocks_scalar_types::FunctionEffectDeclaration;
     struct FixtureOwner {
         selected: Arc<FunctionBindingSelection>,
         base: FunctionEffectDeclaration,
@@ -93,7 +93,7 @@ fn contract_with_argument_nullability(
     let argument_type = FunctionValueType::new(DataType::Int64, argument_nullable);
     let selected = Arc::new(FunctionBindingSelection {
         overload: FunctionOverloadId::try_new("fixture/i64").unwrap(),
-        argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+        argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
             vec![FunctionArgumentType::Value(argument_type.clone())].into_boxed_slice(),
         ),
         result_type: FunctionResultType::Scalar(FunctionValueType::new(DataType::Int64, nullable)),
@@ -483,7 +483,7 @@ fn nonnullable_arguments_check_only_selected_logical_values() {
 #[test]
 fn specialization_uses_one_exact_owner_and_preserves_checked_signature_backing() {
     use crate::{FunctionArgument, FunctionBindingRequest, FunctionEffectOwnerError};
-    use novarocks_type_contract::FunctionEffectDeclaration;
+    use novarocks_scalar_types::FunctionEffectDeclaration;
     struct Owner {
         base: FunctionEffectDeclaration,
         wrong_contract: bool,
@@ -493,7 +493,7 @@ fn specialization_uses_one_exact_owner_and_preserves_checked_signature_backing()
         fn resolve(
             &self,
             _: FunctionBindingRequest<'_>,
-            _control: &dyn novarocks_type_contract::PureCompileControl,
+            _control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<FunctionBindingSelection, FunctionBindingError> {
             panic!("specialization must not resolve an overload")
         }
@@ -501,7 +501,7 @@ fn specialization_uses_one_exact_owner_and_preserves_checked_signature_backing()
             &self,
             selected: &FunctionBindingSelection,
             request: FunctionBindingRequest<'_>,
-            _control: &dyn novarocks_type_contract::PureCompileControl,
+            _control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<(), FunctionBindingError> {
             self.validations.fetch_add(1, Ordering::Relaxed);
             if selected.overload.as_str() != "fixture/i64" || request.arguments.len() != 1 {
@@ -881,7 +881,7 @@ fn primary_scalar_control_survives_retained_growth_and_latches_without_replay() 
 
 #[test]
 fn scalar_original_source_survives_real_retained_growth_and_latches_without_replay() {
-    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
     #[derive(Debug)]
     struct OriginalPrepared {
         contract: Arc<ScalarCallContract>,

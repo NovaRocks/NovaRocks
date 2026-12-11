@@ -19,7 +19,7 @@
 
 use crate::{allocation_exit_v2::reserve_exit, physical_type_v2::TypeCodecError};
 use novarocks_proto::plan;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 use std::cmp::Ordering;
 
 fn reserve<T>(n: usize, work: &mut CompileCheckpoints<'_>) -> Result<Vec<T>, TypeCodecError> {
@@ -38,7 +38,7 @@ pub(crate) fn copy_string(
     input: &str,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<String, TypeCodecError> {
-    novarocks_type_contract::owned_resources::copy::copy_string(input, work)
+    novarocks_scalar_types::owned_resources::copy::copy_string(input, work)
 }
 
 /// Exact UTF-8 byte lexical order, including prefix length and embedded NUL.

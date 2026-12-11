@@ -41,11 +41,11 @@ use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
 
 /// Maximum nesting depth of a column identity tree, mirroring the wire bound.
-pub const MAX_COLUMN_IDENTITY_DEPTH: usize = novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
+pub const MAX_COLUMN_IDENTITY_DEPTH: usize = novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
 
 /// Maximum number of field IDs in one dereference path, mirroring the wire
 /// bound on `IcebergColumnHandle.field_id_path`.
-pub const MAX_FIELD_ID_PATH_DEPTH: usize = novarocks_type_contract::MAX_VALUE_TYPE_DEPTH - 1;
+pub const MAX_FIELD_ID_PATH_DEPTH: usize = novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH - 1;
 
 pub(crate) fn invalid(message: impl Into<String>) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::InvalidRequest, message)
@@ -131,7 +131,7 @@ impl ColumnIdentity {
         let depth = 1 + children.iter().map(|child| child.depth).max().unwrap_or(0);
         if depth > MAX_COLUMN_IDENTITY_DEPTH {
             return Err(invalid(
-                novarocks_type_contract::ValueTypeError::TooDeep.to_string(),
+                novarocks_scalar_types::ValueTypeError::TooDeep.to_string(),
             ));
         }
         Ok(Self {
@@ -160,7 +160,7 @@ impl ColumnIdentity {
     fn from_nested_field_at(field: &NestedField, depth: usize) -> Result<Self, ConnectorError> {
         if depth > MAX_COLUMN_IDENTITY_DEPTH {
             return Err(invalid(
-                novarocks_type_contract::ValueTypeError::TooDeep.to_string(),
+                novarocks_scalar_types::ValueTypeError::TooDeep.to_string(),
             ));
         }
         let (category, children) = match field.field_type.as_ref() {
@@ -229,7 +229,7 @@ impl ColumnIdentity {
     fn from_proto_at(raw: &dto::ColumnIdentity, depth: usize) -> Result<Self, ConnectorError> {
         if depth > MAX_COLUMN_IDENTITY_DEPTH {
             return Err(invalid(
-                novarocks_type_contract::ValueTypeError::TooDeep.to_string(),
+                novarocks_scalar_types::ValueTypeError::TooDeep.to_string(),
             ));
         }
         let category = dto::ColumnIdentityCategory::try_from(raw.category)
@@ -290,8 +290,8 @@ pub enum TableChangesColumnRole {
 }
 
 impl TableChangesColumnRole {
-    pub const fn temporal_type(self) -> Option<novarocks_type_contract::TemporalType> {
-        use novarocks_type_contract::{TemporalPrecision, TemporalType};
+    pub const fn temporal_type(self) -> Option<novarocks_scalar_types::TemporalType> {
+        use novarocks_scalar_types::{TemporalPrecision, TemporalType};
         match self {
             Self::Timestamp => {
                 let Ok(precision) = TemporalPrecision::new(3) else {
@@ -367,7 +367,7 @@ impl IcebergColumnHandle {
         let projected_type = parse_type(&type_json, "type_json")?;
         if field_id_path.len() > MAX_FIELD_ID_PATH_DEPTH {
             return Err(invalid(
-                novarocks_type_contract::ValueTypeError::TooDeep.to_string(),
+                novarocks_scalar_types::ValueTypeError::TooDeep.to_string(),
             ));
         }
         if field_id_path.iter().any(|field_id| *field_id <= 0) {
@@ -1326,7 +1326,7 @@ pub(super) mod tests {
             ConnectorInstanceId, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
             ConnectorProviderId, MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
         };
-        let depth = novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
+        let depth = novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
         let mut field = NestedField::optional(
             depth as i32,
             "element",

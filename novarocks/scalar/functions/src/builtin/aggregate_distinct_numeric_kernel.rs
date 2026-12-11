@@ -84,11 +84,11 @@ impl PreparedAggregateKernel for DistinctNumericKernel {
     fn clone_for_local_phase(
         &self,
         contract: Arc<AggregateCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<Self>, KernelFailure> {
         control
             .checkpoint(
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 0,
             )
             .map_err(crate::kernel_control::compile_failure)?;
@@ -384,9 +384,9 @@ impl PreparedAggregateKernel for DistinctNumericKernel {
 pub(super) fn validate_contract(
     operation: DistinctOperation,
     contract: &AggregateCallContract,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
     let selected = contract.call().selected();
     let [FunctionArgumentType::Value(source)] = selected.argument_types.as_ref() else {
         return Err(invalid(
@@ -411,7 +411,7 @@ pub(super) fn validate_contract(
             DistinctOperation::Sum,
         ) => DataType::Int64,
         (DataType::Float32 | DataType::Float64, DistinctOperation::Sum) => DataType::Float64,
-        (ty @ DataType::Decimal128(..), op) => novarocks_type_contract::canonical_agg_decimal_type(
+        (ty @ DataType::Decimal128(..), op) => novarocks_scalar_types::canonical_agg_decimal_type(
             if op == DistinctOperation::Avg {
                 "avg"
             } else {

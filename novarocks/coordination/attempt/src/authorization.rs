@@ -35,7 +35,7 @@ use novarocks_coordination_types::{
     AttemptAuthorizationDecision, AttemptAuthorizationFailure, AttemptAuthorizationRef,
     AttemptRequestToken,
 };
-use novarocks_execution_contract::AcquireParticipationAdmissionTicket;
+use novarocks_execution_types::AcquireParticipationAdmissionTicket;
 
 #[derive(Clone, Copy, Debug)]
 enum AdmissionCall {

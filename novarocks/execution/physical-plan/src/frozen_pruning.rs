@@ -25,7 +25,7 @@ use crate::{
     FragmentId, FragmentPackage, PruningDomainField, PruningDomainStructure, PruningDomainWitness,
     PruningStructureError,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, MAX_CONTROL_DEPTH,
     MAX_CONTROL_USE_REFERENCES, PureCompileControl,
 };
@@ -53,8 +53,8 @@ impl FrozenFragmentPruning {
     /// Original target-set and final Arc geometry, usable before projection.
     pub fn construction_resources(
         count: usize,
-    ) -> Result<novarocks_type_contract::ControlOwnedResourceFacts, FrozenPruningError> {
-        let mut resources = novarocks_type_contract::ControlResourceCounter::default();
+    ) -> Result<novarocks_scalar_types::ControlOwnedResourceFacts, FrozenPruningError> {
+        let mut resources = novarocks_scalar_types::ControlResourceCounter::default();
         resources
             .arc::<PruningDomainWitness>(count)
             .map_err(resource_error)?;
@@ -71,11 +71,11 @@ impl FrozenFragmentPruning {
         fragment: FragmentId,
         witnesses: Vec<PruningDomainWitness>,
         admit: &mut impl FnMut(
-            &novarocks_type_contract::ControlOwnedResourceFacts,
+            &novarocks_scalar_types::ControlOwnedResourceFacts,
         ) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, FrozenPruningError> {
-        let mut resources = novarocks_type_contract::ControlResourceCounter::default();
+        let mut resources = novarocks_scalar_types::ControlResourceCounter::default();
         resources
             .merge(Self::construction_resources(witnesses.len())?)
             .map_err(resource_error)?;
@@ -215,21 +215,21 @@ fn count_items(
     Ok(items)
 }
 
-fn resource_error(error: novarocks_type_contract::ControlResourceError) -> FrozenPruningError {
+fn resource_error(error: novarocks_scalar_types::ControlResourceError) -> FrozenPruningError {
     match error {
-        novarocks_type_contract::ControlResourceError::Control(cause) => {
+        novarocks_scalar_types::ControlResourceError::Control(cause) => {
             FrozenPruningError::Control(cause)
         }
-        novarocks_type_contract::ControlResourceError::SourceModel(message) => {
+        novarocks_scalar_types::ControlResourceError::SourceModel(message) => {
             FrozenPruningError::ResourceSource(message)
         }
     }
 }
 
-type PruningAdmission<'a> = dyn FnMut(&novarocks_type_contract::ControlOwnedResourceFacts) -> Result<(), CompileControlError>
+type PruningAdmission<'a> = dyn FnMut(&novarocks_scalar_types::ControlOwnedResourceFacts) -> Result<(), CompileControlError>
     + 'a;
 type PruningResources<'a> = Option<(
-    &'a mut novarocks_type_contract::ControlResourceCounter,
+    &'a mut novarocks_scalar_types::ControlResourceCounter,
     &'a mut PruningAdmission<'a>,
 )>;
 fn charge_walk(
@@ -241,7 +241,7 @@ fn charge_walk(
         // this original constructor's arithmetic, local laws and completed
         // steps. Tree movement and Arc copying are separate fixed requests.
         counter
-            .work(novarocks_type_contract::control_resource_mul(count, 32).map_err(resource_error)?)
+            .work(novarocks_scalar_types::control_resource_mul(count, 32).map_err(resource_error)?)
             .map_err(resource_error)?;
         admit(&counter.facts())?;
     }
@@ -293,11 +293,11 @@ fn count_items_core(
             ] {
                 add_items(&mut items, size)?;
             }
-            let captured = novarocks_type_contract::control_resource_add(
+            let captured = novarocks_scalar_types::control_resource_add(
                 source.conjunct_path.len(),
                 source.input_path.len(),
             )
-            .and_then(|n| novarocks_type_contract::control_resource_add(n, source.columns.len()))
+            .and_then(|n| novarocks_scalar_types::control_resource_add(n, source.columns.len()))
             .map_err(resource_error)?;
             charge_walk(&mut resources, captured)?;
             // Length gates precede traversal; every source and column has an

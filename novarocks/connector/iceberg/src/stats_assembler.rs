@@ -475,7 +475,7 @@ pub(crate) fn statistics_carry_backing(
         })
         .ok_or_else(overflow)?;
     for blob in &source.blob_metadata {
-        let properties = novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<
+        let properties = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
             String,
             String,
         >(blob.properties.len())

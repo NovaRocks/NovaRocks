@@ -65,10 +65,8 @@ pub enum HashSource {
 }
 
 impl HashSource {
-    pub(crate) const fn exchange_algorithm(
-        self,
-    ) -> novarocks_type_contract::PartitionHashAlgorithm {
-        use novarocks_type_contract::PartitionHashAlgorithm;
+    pub(crate) const fn exchange_algorithm(self) -> novarocks_scalar_types::PartitionHashAlgorithm {
+        use novarocks_scalar_types::PartitionHashAlgorithm;
         match self {
             Self::ShuffleAgg | Self::ShuffleJoin => PartitionHashAlgorithm::ExchangeV1,
             Self::MapGrouping | Self::MapSet => PartitionHashAlgorithm::ExchangeV2,

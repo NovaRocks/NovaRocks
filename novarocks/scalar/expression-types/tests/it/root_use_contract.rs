@@ -19,7 +19,7 @@
 use super::support::*;
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_type_contract::*;
+use novarocks_scalar_types::*;
 fn roots(count: usize) -> BoundExprSetBuilder {
     let mut builder = BoundExprSetBuilder::new(limits());
     let definition = builder

@@ -30,7 +30,7 @@ use crate::{
 };
 use arrow_array::{Array, ArrayRef, Int32Array, Int64Array, ListArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::{alloc::Layout, cell::RefCell, sync::Arc};
 pub(super) fn validate_profile(
     contract: &ScalarCallContract,
@@ -76,7 +76,7 @@ pub(super) fn validate_profile(
             item,
             &mut observe,
         )?
-        || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+        || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
             target.data_type(),
             field.data_type(),
             &mut observe,

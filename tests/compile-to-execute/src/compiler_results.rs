@@ -23,8 +23,8 @@ use novarocks_local_compiler::{
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::*;
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc, time::Duration};
 struct Control;
 impl PureCompileControl for Control {
@@ -241,7 +241,7 @@ fn frozen_reads_with_declared_fields(
                 .unwrap();
                 // The original relation fields already own complete execution
                 // declarations. Names remain fixture/provider source facts.
-                let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+                let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
                 let schema = Arc::new(Schema::new(fields));
                 let execution = ConnectorReadExecutionSchema::try_new(
                     schema.clone(),

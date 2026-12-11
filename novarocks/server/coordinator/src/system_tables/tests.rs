@@ -34,6 +34,7 @@ use novarocks_query::{
     },
     view::{LocalViewSnapshot, QueryViewService, ViewService},
 };
+use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorRequestContext, ConnectorStopOwner,
     MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
@@ -41,7 +42,6 @@ use novarocks_spi::connector::{
 use novarocks_sql::system_table::{
     SystemTableBinding, SystemTableDeclaration, SystemTableKeyConstraint, SystemTableKeyValues,
 };
-use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -116,7 +116,10 @@ impl StatementSystemTableSource for Source {
         Ok(true)
     }
     fn can_probe_discovery_name(&self, _: &str, name: &str) -> Result<bool, SystemTableError> {
-        Ok(novarocks_types::naming::normalize_identifier(name).is_ok_and(|key| key == name))
+        Ok(
+            novarocks_catalog_types::naming::normalize_identifier(name)
+                .is_ok_and(|key| key == name),
+        )
     }
     fn has_public_iceberg_views(&self, _: &str) -> Result<bool, SystemTableError> {
         Ok(self.iceberg_public_views)
@@ -188,7 +191,7 @@ impl StatementSystemTableSource for Source {
         _context: &ConnectorRequestContext,
     ) -> Result<bool, SystemTableError> {
         self.call(format!("exists:{schema}"));
-        let key = novarocks_types::naming::normalize_identifier(schema).unwrap();
+        let key = novarocks_catalog_types::naming::normalize_identifier(schema).unwrap();
         Ok(self.schemas.contains(&key))
     }
     async fn table_names(
@@ -286,10 +289,10 @@ impl StatementSystemTableSource for Source {
         // This is a fake fact source, not a proof of production capacity. The
         // real CPU source owns the original-window construction tests.
         let mut exact =
-            |_: std::alloc::Layout| Ok::<_, novarocks_type_contract::CompileControlError>(());
-        let mut opaque = |_: usize| Ok::<_, novarocks_type_contract::CompileControlError>(());
+            |_: std::alloc::Layout| Ok::<_, novarocks_scalar_types::CompileControlError>(());
+        let mut opaque = |_: usize| Ok::<_, novarocks_scalar_types::CompileControlError>(());
         let storage = held();
-        let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
+        let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
             storage.clone(),
             &mut exact,
             &mut opaque,
@@ -899,7 +902,7 @@ impl novarocks_query::view::ViewEngine for ViewEngine {
     > {
         Ok(vec![novarocks_query::view::ViewColumnDefinition {
             name: "x".into(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }])
     }
 }

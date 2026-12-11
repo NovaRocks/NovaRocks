@@ -24,7 +24,7 @@ use novarocks_physical_plan::{
     PhysicalCallSite, PhysicalNode, PhysicalPlan, PlanAnnotation, PlanBuilder,
     PlanConstructionError, ValueId, WriterAggregateCall,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 
@@ -313,7 +313,7 @@ pub(super) struct SqlRelationalSourceFacts<'a> {
     fragments: &'a BTreeMap<FragmentId, Fragment>,
     edges: &'a BTreeMap<novarocks_physical_plan::EdgeId, novarocks_physical_plan::Edge>,
     constants: &'a novarocks_physical_plan::ConstantPools,
-    parameters: &'a novarocks_type_contract::SemanticParameters,
+    parameters: &'a novarocks_scalar_types::SemanticParameters,
     call_sources: &'a SqlLogicalSourceJournal,
     functions: &'a Arc<dyn crate::compiler::SqlFunctionCatalog>,
 }
@@ -336,7 +336,7 @@ impl<'a> SqlRelationalSourceFacts<'a> {
     pub(super) const fn constants(self) -> &'a novarocks_physical_plan::ConstantPools {
         self.constants
     }
-    pub(super) const fn parameters(self) -> &'a novarocks_type_contract::SemanticParameters {
+    pub(super) const fn parameters(self) -> &'a novarocks_scalar_types::SemanticParameters {
         self.parameters
     }
     pub(crate) const fn function_catalog(

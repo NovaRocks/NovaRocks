@@ -146,7 +146,7 @@ impl ViewEngine for FakeViewEngine {
         Ok((0..width)
             .map(|index| ViewColumnDefinition {
                 name: format!("c{}", index + 1).into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     true,
                 ),
@@ -489,7 +489,7 @@ fn session_view_ddl_preserves_registry_and_immutable_snapshot_behavior() {
     let replaced = service.catalog_snapshot().unwrap();
     assert_eq!(
         replaced
-            .get(&novarocks_types::naming::TableIdentity::new(
+            .get(&novarocks_catalog_types::naming::TableIdentity::new(
                 "default_catalog",
                 "db",
                 "v1"
@@ -506,7 +506,7 @@ fn session_view_ddl_preserves_registry_and_immutable_snapshot_behavior() {
         service
             .catalog_snapshot()
             .unwrap()
-            .get(&novarocks_types::naming::TableIdentity::new(
+            .get(&novarocks_catalog_types::naming::TableIdentity::new(
                 "default_catalog",
                 "db",
                 "v1"
@@ -529,7 +529,8 @@ fn local_views_do_not_exist_on_a_new_service_instance() {
             context(None, "db"),
         )
         .unwrap();
-    let identity = novarocks_types::naming::TableIdentity::new("default_catalog", "db", "v");
+    let identity =
+        novarocks_catalog_types::naming::TableIdentity::new("default_catalog", "db", "v");
     let original = service.catalog_snapshot().unwrap();
     assert!(original.get(&identity).is_some());
     drop(service);
@@ -581,7 +582,7 @@ fn trino_ignore_nulls_preserves_local_and_external_raw_source() {
     let snapshot = service.catalog_snapshot().unwrap();
     assert_eq!(
         snapshot
-            .get(&novarocks_types::naming::TableIdentity::new(
+            .get(&novarocks_catalog_types::naming::TableIdentity::new(
                 "default_catalog",
                 "db",
                 "dialect_view"

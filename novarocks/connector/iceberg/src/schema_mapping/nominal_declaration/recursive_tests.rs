@@ -19,10 +19,10 @@ use super::*;
 use crate::iceberg::spec::{
     FormatVersion, NestedField, PartitionSpec, SortOrder, TableMetadataBuilder,
 };
+use novarocks_scalar_types::ValueLogicalType;
 use novarocks_spi::connector::{
     ConnectorColumnDefinition, ConnectorDataType as D, ConnectorStructField,
 };
-use novarocks_type_contract::ValueLogicalType;
 use std::sync::Arc;
 
 pub(crate) fn columns() -> Vec<ConnectorColumnDefinition> {
@@ -92,7 +92,7 @@ fn recursive_declarations_survive_sdk_create_and_author_complete_values() {
     let mut request = |_: std::alloc::Layout| Ok(());
     let mut work = |_: usize| Ok(());
     let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut work,
     );
@@ -133,11 +133,11 @@ fn recursive_declarations_survive_sdk_create_and_author_complete_values() {
         panic!("list");
     };
     assert_eq!(
-        novarocks_type_contract::field_logical_type(item).unwrap(),
+        novarocks_scalar_types::field_logical_type(item).unwrap(),
         ValueLogicalType::LargeInt
     );
     assert_eq!(
-        novarocks_type_contract::field_logical_type(&fields[3]).unwrap(),
+        novarocks_scalar_types::field_logical_type(&fields[3]).unwrap(),
         ValueLogicalType::Physical
     );
 }
@@ -232,7 +232,7 @@ fn nominal_metadata_refuses_unknown_ids_and_nested_storage_conflicts() {
 #[test]
 fn recursive_arrow_projection_rejects_undeclared_and_conflicting_nominal_annotations() {
     use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
-    use novarocks_type_contract::NR_LOGICAL_TYPE_KEY;
+    use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
     let foreign = |field: Field, logical: &str| {
         field.with_metadata(HashMap::from([(
             NR_LOGICAL_TYPE_KEY.into(),

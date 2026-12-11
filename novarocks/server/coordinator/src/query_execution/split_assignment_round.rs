@@ -1447,12 +1447,12 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_spi::connector::ConnectorError;
     use novarocks_spi::connector::read_stack::{
         ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorReadSplitSource,
         ConnectorSplitBatch,
     };
-    use novarocks_types::{AttemptId, QueryId};
 
     use super::*;
 
@@ -1750,7 +1750,7 @@ mod tests {
             let targets = (0..3)
                 .map(|backend_idx| AssignmentTarget {
                     backend_idx,
-                    task_key: novarocks_types::UniqueId::new(17, 20 + backend_idx as i64),
+                    task_key: novarocks_cluster_types::UniqueId::new(17, 20 + backend_idx as i64),
                 })
                 .collect();
             let transport = Arc::new(AcknowledgedSplitUpdates {
@@ -1827,7 +1827,7 @@ mod tests {
         // terminal assignment and exact cover still have separate node keys.
         let target = AssignmentTarget {
             backend_idx: 0,
-            task_key: novarocks_types::UniqueId::new(17, 20),
+            task_key: novarocks_cluster_types::UniqueId::new(17, 20),
         };
         let transport = Arc::new(AcknowledgedSplitUpdates::default());
         let mut round = RoundSplitAssignment::new(
@@ -1899,7 +1899,7 @@ mod tests {
         let targets = (0..3)
             .map(|backend_idx| AssignmentTarget {
                 backend_idx,
-                task_key: novarocks_types::UniqueId::new(17, 20 + backend_idx as i64),
+                task_key: novarocks_cluster_types::UniqueId::new(17, 20 + backend_idx as i64),
             })
             .collect();
         let transport = Arc::new(AcknowledgedSplitUpdates::default());
@@ -1951,7 +1951,7 @@ mod tests {
             let targets = (0..2)
                 .map(|backend_idx| AssignmentTarget {
                     backend_idx,
-                    task_key: novarocks_types::UniqueId::new(17, 20 + backend_idx as i64),
+                    task_key: novarocks_cluster_types::UniqueId::new(17, 20 + backend_idx as i64),
                 })
                 .collect();
             let transport = Arc::new(AcknowledgedSplitUpdates {
@@ -2114,7 +2114,7 @@ mod tests {
         let targets = (0..3)
             .map(|backend_idx| AssignmentTarget {
                 backend_idx,
-                task_key: novarocks_types::UniqueId::new(17, 20 + backend_idx as i64),
+                task_key: novarocks_cluster_types::UniqueId::new(17, 20 + backend_idx as i64),
             })
             .collect();
         let receipts = Arc::new(
@@ -2401,7 +2401,7 @@ mod tests {
     #[test]
     fn typed_close_cause_survives_its_real_source_drop_panic() {
         use crate::task_execution::blocking_io::tests::{admitted, until};
-        use novarocks_execution_contract::failure::{FailureFact, FailureProjection};
+        use novarocks_execution_types::failure::{FailureFact, FailureProjection};
         use novarocks_spi::connector::ConnectorErrorKind;
         use std::sync::atomic::AtomicUsize;
 
@@ -2973,7 +2973,7 @@ mod tests {
     ) {
         use crate::task_execution::blocking_io::tests::{admitted, until};
         use crate::wake::CountingWake;
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -3438,7 +3438,7 @@ mod tests {
             source.scan,
             vec![AssignmentTarget {
                 backend_idx: 0,
-                task_key: novarocks_types::UniqueId::new(17, 19),
+                task_key: novarocks_cluster_types::UniqueId::new(17, 19),
             }],
         )]);
         let plan = RoundSplitAssignmentPlan::new(
@@ -3538,7 +3538,7 @@ mod tests {
             scan,
             vec![AssignmentTarget {
                 backend_idx: 0,
-                task_key: novarocks_types::UniqueId::new(17, 19),
+                task_key: novarocks_cluster_types::UniqueId::new(17, 19),
             }],
         )]);
         let plan = RoundSplitAssignmentPlan::new(

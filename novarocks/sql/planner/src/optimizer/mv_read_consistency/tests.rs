@@ -20,9 +20,9 @@ use crate::planner::table::{SqlScanSource, SqlTableIdentity, SqlTableVersionSele
 use crate::planning::catalog::SqlTimeTravelSelection;
 use arrow::datatypes::DataType;
 use bytes::Bytes;
+use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_scalar_types::{CompileControlError, FunctionValueType};
 use novarocks_spi::connector::{ConnectorProviderId, ConnectorTableObjectId};
-use novarocks_type_contract::{CompileControlError, FunctionValueType};
-use novarocks_types::schema::ColumnDef;
 
 fn column(id: u32) -> OutputColumn {
     OutputColumn {

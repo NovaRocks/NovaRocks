@@ -19,8 +19,8 @@
 //! These facts are numerical upper bounds, not a wallet or allocator grant.
 
 use crate::{ConnectorError, ConnectorErrorKind, PureProviderCompileError};
-use novarocks_type_contract::owned_resources::{copy, hashmap, layout};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::owned_resources::{copy, hashmap, layout};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::{alloc::Layout, collections::TryReserveError};
 
 mod created;
@@ -54,12 +54,12 @@ pub(crate) trait OwnedCopy {
     }
     fn finish_field(
         &mut self,
-    ) -> Result<novarocks_type_contract::ValueTypeStorageLifetime, Self::Error> {
-        Ok(novarocks_type_contract::ValueTypeStorageLifetime::pure())
+    ) -> Result<novarocks_scalar_types::ValueTypeStorageLifetime, Self::Error> {
+        Ok(novarocks_scalar_types::ValueTypeStorageLifetime::pure())
     }
     fn retain_shared_field(
         &mut self,
-        _: novarocks_type_contract::ValueTypeStorageLifetime,
+        _: novarocks_scalar_types::ValueTypeStorageLifetime,
     ) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -77,24 +77,24 @@ pub(crate) trait OwnedCopy {
     fn receipt_request(&mut self, _: Layout, _: usize) -> Result<(), Self::Error> {
         Ok(())
     }
-    fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
-        novarocks_type_contract::ValueTypeStorageLifetime::pure()
+    fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure()
     }
-    fn receipt_storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
-        novarocks_type_contract::ValueTypeStorageLifetime::pure()
+    fn receipt_storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure()
     }
     fn prepare_field_materialization(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
     fn materialized_field(
         &mut self,
-        _: &novarocks_type_contract::owned_resources::metadata_materialization::SharedMaterializedField,
+        _: &novarocks_scalar_types::owned_resources::metadata_materialization::SharedMaterializedField,
     ) -> Result<(), Self::Error> {
         Ok(())
     }
     fn materialized_schema(
         &mut self,
-        _: &novarocks_type_contract::owned_resources::metadata_materialization::SharedMaterializedSchema,
+        _: &novarocks_scalar_types::owned_resources::metadata_materialization::SharedMaterializedSchema,
     ) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -216,13 +216,13 @@ pub(crate) trait OwnedCopy {
     }
     fn metadata_error(
         &self,
-        error: novarocks_type_contract::owned_resources::btree::BTreeResourceError,
+        error: novarocks_scalar_types::owned_resources::btree::BTreeResourceError,
     ) -> Self::Error {
         let kind = match error {
-            novarocks_type_contract::owned_resources::btree::BTreeResourceError::Arithmetic(_) => {
+            novarocks_scalar_types::owned_resources::btree::BTreeResourceError::Arithmetic(_) => {
                 ConnectorErrorKind::ResourceExhausted
             }
-            novarocks_type_contract::owned_resources::btree::BTreeResourceError::SourceModel(_) => {
+            novarocks_scalar_types::owned_resources::btree::BTreeResourceError::SourceModel(_) => {
                 ConnectorErrorKind::InvalidRequest
             }
         };
@@ -237,7 +237,7 @@ pub(crate) trait OwnedCopy {
             let units = if entries == 0 {
                 64
             } else {
-                novarocks_type_contract::owned_resources::btree::insertion_only::<String, String>(
+                novarocks_scalar_types::owned_resources::btree::insertion_only::<String, String>(
                     entries,
                 )
                 .map_err(|error| self.metadata_error(error))?

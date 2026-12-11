@@ -29,7 +29,7 @@ use crate::{
     },
 };
 use arrow_array::LargeBinaryArray;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, TemporalCarrier, TemporalMicros, TemporalType, TemporalValue, TimeZoneKey,
     ValueKind, ValueTypeRef,
 };
@@ -352,7 +352,7 @@ fn fixed_value(
             }
             _ => {
                 let picos = timestamp_picos(value).ok_or_else(conversion::bad_cast)?;
-                i64::try_from(picos.div_euclid(i128::from(novarocks_type_contract::PICOS_PER_DAY)))
+                i64::try_from(picos.div_euclid(i128::from(novarocks_scalar_types::PICOS_PER_DAY)))
                     .map(R::Signed)
                     .map_err(|_| conversion::bad_cast())
             }
@@ -473,7 +473,7 @@ fn temporal(
     ty: TemporalType,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<TemporalCarrier, RowFailure> {
-    use novarocks_type_contract::PICOS_PER_DAY;
+    use novarocks_scalar_types::PICOS_PER_DAY;
     let result = if let Primitive::String(bytes) = value {
         let text = checked_text(bytes, work)?;
         work.flush()?;

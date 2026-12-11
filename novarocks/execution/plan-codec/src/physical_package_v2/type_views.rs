@@ -29,7 +29,7 @@ use crate::physical_type_v2::{BorrowedFieldTypeRoot, WriterTypeSource};
 use arrow::datatypes::Field;
 use novarocks_connector_contract::ConnectorWriteRecipeDraft;
 use novarocks_physical_plan as p;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ControlResourceError, PureCompileControl,
     owned_resources::vec::{self as growth, VecPushGrowthFacts},
 };
@@ -100,7 +100,7 @@ pub(crate) fn capture_source_input_reserve<'source, T>(
     source: &Vec<T>,
     additional: usize,
 ) -> Result<SourceInputReserve<'source>, TypeViewError> {
-    if !novarocks_type_contract::owned_resources::profile::LOCKED_TOOLCHAIN {
+    if !novarocks_scalar_types::owned_resources::profile::LOCKED_TOOLCHAIN {
         return Err(TypeViewError::SourceModel(
             "source input Vec reserve model drift",
         ));
@@ -989,7 +989,7 @@ mod tests {
     };
     use arrow::datatypes::DataType;
     use novarocks_connector_contract as c;
-    use novarocks_type_contract::CompilePhase;
+    use novarocks_scalar_types::CompilePhase;
     use std::{collections::HashMap, sync::Mutex};
 
     // The bounded fresh original fixture and its new view loans fit this
@@ -1066,7 +1066,7 @@ mod tests {
                             ("embedded".into(), "a\0b".into()),
                         ])),
                     )
-                    .with_execution_type(novarocks_type_contract::FunctionValueType::new(
+                    .with_execution_type(novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ))
@@ -1238,7 +1238,7 @@ mod tests {
             work.flush().unwrap();
             let spelling = "x".repeat(255);
             assert_eq!(
-                novarocks_type_contract::owned_resources::copy::copy_string::<CompileControlError>(
+                novarocks_scalar_types::owned_resources::copy::copy_string::<CompileControlError>(
                     &spelling, &mut work
                 )
                 .unwrap(),
@@ -1500,7 +1500,7 @@ mod tests {
             .unwrap();
             let text = "x".repeat(255);
             assert_eq!(
-                novarocks_type_contract::owned_resources::copy::copy_string::<CompileControlError>(
+                novarocks_scalar_types::owned_resources::copy::copy_string::<CompileControlError>(
                     &text, &mut work,
                 )
                 .unwrap(),
@@ -1785,7 +1785,7 @@ mod tests {
             };
             let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();
             let spelling = "x".repeat(255);
-            let copied = novarocks_type_contract::owned_resources::copy::copy_string::<
+            let copied = novarocks_scalar_types::owned_resources::copy::copy_string::<
                 CompileControlError,
             >(&spelling, &mut work)
             .unwrap();

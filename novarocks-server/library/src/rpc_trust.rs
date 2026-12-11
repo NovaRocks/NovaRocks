@@ -22,12 +22,12 @@ pub(crate) mod address;
 use std::{collections::BTreeMap, fs, io, sync::Arc};
 
 use anyhow::{Context, Result, bail};
+use novarocks_cluster_types::{ClusterRole, RpcEndpoint};
 use novarocks_rpc_trust::{
     AutomaticTlsMaterial, DeploymentId, PemClientTlsMaterial, PemTransportMaterial,
     RpcCallerSubject, RpcClientTransport, RpcTlsMaterial, RpcTransportMode, RpcTrust,
     ValidatedSharedSecret,
 };
-use novarocks_types::{ClusterRole, RpcEndpoint};
 
 use crate::app_config::{NovaRocksConfig, RpcTrustConfig};
 use crate::deployment_config::{Diagnostic, DiagnosticKind};
@@ -265,8 +265,8 @@ fn read_pem(path: Option<&std::path::Path>, key: &str, sources: &PemSources) -> 
 mod tests {
     use super::{DeploymentId, RpcTrustTransport, build_directory_rpc_trust_snapshot};
     use crate::app_config::{RpcTrustConfig, RpcTrustTransportConfig};
+    use novarocks_cluster_types::{ClusterRole, RpcEndpoint};
     use novarocks_rpc_trust::RpcTransportMode;
-    use novarocks_types::{ClusterRole, RpcEndpoint};
 
     fn trust_config(mode: RpcTransportMode) -> RpcTrustConfig {
         RpcTrustConfig {

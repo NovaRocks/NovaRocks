@@ -98,7 +98,7 @@ fn trino_484_equality_examples() {
 #[test]
 fn typed_real_widens_before_double_decimal_and_temporal_domains_stay_distinct() {
     use crate::json_value::{Input, Scalar, encode};
-    use novarocks_type_contract::{TemporalPrecision, TemporalType, TemporalValue};
+    use novarocks_scalar_types::{TemporalPrecision, TemporalType, TemporalValue};
     let of = |scalar| key_of(&encode(Input::Scalar(scalar), &mut Build).unwrap());
     assert_eq!(of(Scalar::Double(0.1)), key("0.1"));
     assert_ne!(of(Scalar::Real(0.1)), key("0.1"));

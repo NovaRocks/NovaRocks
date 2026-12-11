@@ -54,6 +54,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use novarocks_catalog::ConnectorControlHost;
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_physical_plan::{
     ExactInputVersion, NullOrdering, PredicateGuaranteeKind, ProviderColumnReference,
     ProviderReadReference, SortDirection,
@@ -88,7 +89,6 @@ use novarocks_sql::compiler::{
     ProviderReadStaticContract, ProviderReadVersionNeed,
 };
 use novarocks_sql::planning::catalog::MetadataTableKind;
-use novarocks_types::naming::TableIdentity;
 
 use crate::catalog_application::query_bindings::{QueryFrozenReadInput, QueryTableBindingStore};
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;

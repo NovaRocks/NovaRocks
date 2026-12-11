@@ -29,12 +29,13 @@ use novarocks_cluster_harness::process_resources::{
 use novarocks_cluster_harness::test_sessions::{
     ClusterTestSessionPlan, RoleLaunchReference, RoleSlot,
 };
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_GRANT_ONLY_PROBE, ObservationAction, PARTICIPATION_ESTABLISH_APPLIED,
     PARTICIPATION_LEASE_EXPIRED, PARTICIPATION_LEASE_RENEWED, PARTICIPATION_TERMINATION_COMPLETED,
     TASK_CREATE_APPLIED, TASK_TERMINAL_RETAINED,
 };
-use novarocks_types::{QueryExecutionId, WorkerProcessId};
 use serde_json::{Value, json};
 use std::sync::Mutex;
 

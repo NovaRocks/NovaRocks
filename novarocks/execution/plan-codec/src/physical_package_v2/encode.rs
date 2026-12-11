@@ -68,7 +68,7 @@ use crate::physical_writer_recipe_v2::{
 };
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 #[cfg(test)]
@@ -212,8 +212,8 @@ pub fn encode_fragment_package(
 ) -> Result<wire::FragmentPackage, PackageEncodeError> {
     let mut request = |_: std::alloc::Layout| Ok::<_, std::convert::Infallible>(());
     let mut opaque = |_: usize| Ok::<_, std::convert::Infallible>(());
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut opaque,
     );
@@ -223,7 +223,7 @@ pub fn encode_fragment_package(
 
 pub fn encode_fragment_package_with_creator<H>(
     package: &p::FragmentPackage,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     control: &dyn PureCompileControl,
 ) -> Result<
     wire::FragmentPackage,

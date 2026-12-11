@@ -28,7 +28,7 @@ use crate::{KernelControlObservation, KernelEvaluationControl};
 use arrow_array::{Array, ArrayRef};
 use arrow_data::ArrayData;
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArrowTypeProfile, ValueLayout, ValueSchemaCreation, ValueTypeError,
     visit_arrow_layout_nodes_observed,
 };
@@ -228,7 +228,7 @@ fn interleave_validity<E: From<CopyError>>(
 /// Borrow a validated normalized layout before Arrow's sole empty author.
 /// No ArrayData or temporary empty array is created by this projection.
 pub fn preflight_empty_construction<H>(
-    layout: &novarocks_type_contract::ValueLayout,
+    layout: &novarocks_scalar_types::ValueLayout,
     creation: &mut ValueSchemaCreation<'_, H>,
     control: &dyn KernelEvaluationControl,
 ) -> Result<CopyOperationFacts, CopyConstructionError<H>> {
@@ -239,7 +239,7 @@ pub fn preflight_empty_construction<H>(
 /// This is a construction envelope, not a payload funding or custody receipt.
 /// The caller must checkpoint before/after the actual opaque Arrow operation.
 pub fn preflight_null_construction<H>(
-    layout: &novarocks_type_contract::ValueLayout,
+    layout: &novarocks_scalar_types::ValueLayout,
     rows: usize,
     creation: &mut ValueSchemaCreation<'_, H>,
     control: &dyn KernelEvaluationControl,
@@ -260,7 +260,7 @@ pub fn preflight_null_construction<H>(
 /// construction/control cause. Unlike structure-only preflight, this includes
 /// the zero-row offset buffers of bytes and nested arrays.
 pub fn preflight_empty_construction_observed<H>(
-    layout: &novarocks_type_contract::ValueLayout,
+    layout: &novarocks_scalar_types::ValueLayout,
     creation: &mut ValueSchemaCreation<'_, H>,
     observe: &mut impl FnMut(bool) -> Result<(), H>,
 ) -> Result<CopyOperationFacts, CopyConstructionError<H>> {
@@ -270,7 +270,7 @@ pub fn preflight_empty_construction_observed<H>(
 }
 
 fn preflight_null_construction_with_observation<H>(
-    layout: &novarocks_type_contract::ValueLayout,
+    layout: &novarocks_scalar_types::ValueLayout,
     rows: usize,
     creation: &mut ValueSchemaCreation<'_, H>,
     observe: &mut impl FnMut(bool) -> Result<(), CopyConstructionError<H>>,
@@ -288,7 +288,7 @@ fn preflight_null_construction_with_observation<H>(
 /// Only the Arrow constructor's wrapper/header geometry is newly observed.
 /// The original caller's null payload allocation/accounting policy is unchanged.
 pub fn preflight_null_structure_construction<H>(
-    layout: &novarocks_type_contract::ValueLayout,
+    layout: &novarocks_scalar_types::ValueLayout,
     rows: usize,
     creation: &mut ValueSchemaCreation<'_, H>,
     control: &dyn KernelEvaluationControl,
@@ -581,7 +581,7 @@ pub fn preflight_null_arrow_structure_observed<H>(
     Ok(facts)
 }
 pub fn preflight_null_structure_construction_observed<H>(
-    layout: &novarocks_type_contract::ValueLayout,
+    layout: &novarocks_scalar_types::ValueLayout,
     rows: usize,
     creation: &mut ValueSchemaCreation<'_, H>,
     observe: &mut impl FnMut(bool) -> Result<(), H>,
@@ -658,7 +658,7 @@ pub fn preflight_flat_arrow_structure_construction<H>(
     }
 }
 pub fn preflight_flat_array_structure_construction<H>(
-    layout: &novarocks_type_contract::ValueLayout,
+    layout: &novarocks_scalar_types::ValueLayout,
     has_nulls: bool,
     creation: &mut ValueSchemaCreation<'_, H>,
     observe: &mut impl FnMut(bool) -> Result<(), H>,
@@ -679,7 +679,7 @@ pub fn preflight_uint64_indices_construction<H>(
 mod tests {
     use super::*;
     use arrow_array::{Int64Array, StringArray};
-    use novarocks_type_contract::{ValueLayout, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueLayout, ValueTypeStorageLifetime};
     use std::{
         alloc::Layout,
         sync::{
@@ -1417,7 +1417,7 @@ mod values_copy_tests {
             Ok::<_, ()>(())
         };
         let mut creation = ValueSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut observe,
         );
@@ -1468,7 +1468,7 @@ mod values_copy_tests {
         use arrow_buffer::{OffsetBuffer, ScalarBuffer};
         use arrow_schema::Field;
         let mut values: ArrayRef = Arc::new(Int64Array::from(leaf.to_vec()));
-        for _ in 1..novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+        for _ in 1..novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
             let fields = vec![
                 Arc::new(Field::new("key", DataType::Int64, false)),
                 Arc::new(Field::new("value", values.data_type().clone(), true)),
@@ -1490,7 +1490,7 @@ mod values_copy_tests {
         values
     }
     fn selected_map_leaf(mut value: ArrayRef, mut row: usize) -> Option<i64> {
-        for _ in 1..novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+        for _ in 1..novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
             let map = value
                 .as_any()
                 .downcast_ref::<arrow_array::MapArray>()
@@ -1517,7 +1517,7 @@ mod values_copy_tests {
         ];
         let layout = ValueLayout::try_new(
             sources[0].data_type(),
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         assert_eq!(
@@ -1540,7 +1540,7 @@ mod values_copy_tests {
             Ok::<_, ()>(())
         };
         let mut creation = ValueSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut opaque,
         );
@@ -1567,13 +1567,13 @@ mod values_copy_tests {
         ];
         let layout = ValueLayout::try_new(
             sources[0].data_type(),
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         let mut request = |_| Ok::<_, ()>(());
         let mut opaque = |_| Ok::<_, ()>(());
         let mut creation = ValueSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut opaque,
         );
@@ -1589,7 +1589,7 @@ mod values_copy_tests {
         ));
         let layout = ValueLayout::try_new(
             &DataType::Int64,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         let flat: Vec<ArrayRef> = vec![Arc::new(arrow_array::Int32Array::from(vec![10]))];
@@ -1610,7 +1610,7 @@ mod values_copy_tests {
         let sources = vec![map64_source([Some(10), Some(11)])];
         let layout = ValueLayout::try_new(
             sources[0].data_type(),
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         for cause in [
@@ -1624,7 +1624,7 @@ mod values_copy_tests {
             let mut request = |_| Ok::<_, ()>(());
             let mut opaque = |_| Ok::<_, ()>(());
             let mut creation = ValueSchemaCreation::new(
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 &mut request,
                 &mut opaque,
             );
@@ -1635,7 +1635,7 @@ mod values_copy_tests {
         let mut request = |_| Err(OriginalRefusal);
         let mut opaque = |_| Ok(());
         let mut creation = ValueSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut opaque,
         );
@@ -1652,7 +1652,7 @@ mod values_copy_tests {
         let mut request = |_| Ok(());
         let mut opaque = |_| Err(OriginalRefusal);
         let mut creation = ValueSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut opaque,
         );
@@ -1675,7 +1675,7 @@ mod values_copy_tests {
             DataType::Struct(vec![Arc::new(Field::new("v", DataType::Int64, false))].into());
         let layout = ValueLayout::try_new(
             &required,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         let fields = vec![Arc::new(Field::new("v", DataType::Int64, true))].into();
@@ -1685,12 +1685,12 @@ mod values_copy_tests {
             None,
         ));
         assert!(
-            novarocks_type_contract::value_layout_matches_carrier_with_nullability_observed::<
-                novarocks_type_contract::ValueTypeError,
+            novarocks_scalar_types::value_layout_matches_carrier_with_nullability_observed::<
+                novarocks_scalar_types::ValueTypeError,
             >(
                 &layout,
                 actual.data_type(),
-                novarocks_type_contract::CarrierNullabilityPolicy::Permissive,
+                novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
                 |_| Ok(())
             )
             .unwrap()
@@ -1702,7 +1702,7 @@ mod values_copy_tests {
         let mut request = |_| Ok::<_, ()>(());
         let mut opaque = |_| Ok::<_, ()>(());
         let mut creation = ValueSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut opaque,
         );
@@ -1743,7 +1743,7 @@ mod values_copy_tests {
         use arrow_array::{DictionaryArray, Int8Array, StringArray, types::Int8Type};
         let layout = ValueLayout::try_new(
             &DataType::Utf8,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         let actual: ArrayRef = Arc::new(
@@ -1754,8 +1754,8 @@ mod values_copy_tests {
             .unwrap(),
         );
         assert!(
-            novarocks_type_contract::value_layout_matches_carrier_observed::<
-                novarocks_type_contract::ValueTypeError,
+            novarocks_scalar_types::value_layout_matches_carrier_observed::<
+                novarocks_scalar_types::ValueTypeError,
             >(&layout, actual.data_type(), |_| Ok(()))
             .unwrap()
         );
@@ -1766,7 +1766,7 @@ mod values_copy_tests {
         let mut request = |_| Ok::<_, ()>(());
         let mut opaque = |_| Ok::<_, ()>(());
         let mut creation = ValueSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut opaque,
         );
@@ -1799,7 +1799,7 @@ mod values_copy_tests {
         let mut request = |_| Err(OriginalRefusal);
         let mut opaque = |_| Ok(());
         let mut creation = ValueSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut opaque,
         );
@@ -1810,7 +1810,7 @@ mod values_copy_tests {
         let mut request = |_| Ok(());
         let mut opaque = |_| Err(OriginalRefusal);
         let mut creation = ValueSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut opaque,
         );
@@ -1826,7 +1826,7 @@ mod values_copy_tests {
             let mut request = |_| Ok::<_, ()>(());
             let mut opaque = |_| Ok::<_, ()>(());
             let mut creation = ValueSchemaCreation::new(
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 &mut request,
                 &mut opaque,
             );
@@ -1845,7 +1845,7 @@ mod values_copy_tests {
 #[cfg(test)]
 mod empty_union_601_tests {
     use super::*;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     use std::alloc::Layout;
     #[test]
     fn raw_empty_union_constructor_keeps_zero_length_sdk_success_without_typed_admission() {

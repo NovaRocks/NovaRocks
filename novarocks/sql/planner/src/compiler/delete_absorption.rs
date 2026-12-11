@@ -17,13 +17,15 @@
 
 //! Provider-read probe for the original, analyzed DELETE predicate.
 
+#[cfg(test)]
+use crate::column_value_type::ColumnValueType;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_physical_plan::ProviderReadOccurrenceId;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
-use novarocks_types::naming::TableIdentity;
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
 use super::completion::provider_relation_need_from_sql_scan;
 use super::completion_driver::provider_columns;
@@ -257,7 +259,7 @@ mod tests {
         SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
     };
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     fn probe(predicate: &str) -> DeleteAbsorption {
         let control = SqlCompileControl::unbounded();
@@ -281,13 +283,13 @@ mod tests {
             columns: vec![
                 ColumnDef::from_value_type(
                     "id".into(),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
                     None,
                 )
                 .unwrap(),
                 ColumnDef::from_value_type(
                     "dt".into(),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Date32, true),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Date32, true),
                     None,
                 )
                 .unwrap(),

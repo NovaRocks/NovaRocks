@@ -54,7 +54,7 @@ fn canonical_name_mapping_is_strict_and_provider_owned() {
 #[test]
 fn source_path_mapping_excludes_aliases_hidden_by_an_unmapped_ancestor() {
     use super::{ReadNameMapping, parse_name_mapping};
-    use novarocks_type_contract::CanonicalFactWriter;
+    use novarocks_scalar_types::CanonicalFactWriter;
 
     let mapping = parse_name_mapping(
         r#"[
@@ -163,7 +163,7 @@ fn frozen_variant_annotation_keeps_physical_children_opaque() {
 
 #[test]
 fn real_storage_schema_authors_uuid_variant_and_distinct_fixed_domains() {
-    use novarocks_type_contract::{ValueLogicalType, field_logical_type};
+    use novarocks_scalar_types::{ValueLogicalType, field_logical_type};
     let iceberg = IcebergSchema::builder()
         .with_schema_id(8)
         .with_fields(vec![
@@ -217,7 +217,7 @@ fn real_storage_schema_authors_uuid_variant_and_distinct_fixed_domains() {
 
 #[test]
 fn recursive_storage_fields_preserve_uuid_and_variant_in_read_schema() {
-    use novarocks_type_contract::{ValueLogicalType, field_logical_type};
+    use novarocks_scalar_types::{ValueLogicalType, field_logical_type};
     let iceberg = IcebergSchema::builder()
         .with_fields(vec![
             NestedField::required(
@@ -301,14 +301,14 @@ fn recursive_storage_fields_preserve_uuid_and_variant_in_read_schema() {
     assert!(!map[1].is_nullable());
     let frozen = crate::schema_facts::iceberg_schema_def(&iceberg);
     let annotated = annotate_read_schema_from_scan_model(&schema, &frozen).unwrap();
-    assert!(novarocks_type_contract::arrow_schemas_exact(
+    assert!(novarocks_scalar_types::arrow_schemas_exact(
         &schema, &annotated
     ));
 }
 
 #[test]
 fn authored_logical_metadata_conflicts_and_wrong_uuid_carriers_fail() {
-    use novarocks_type_contract::{NR_LOGICAL_TYPE_KEY, ValueLogicalType, field_logical_type};
+    use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType, field_logical_type};
     let uuid = NestedField::optional(11, "u", Type::Primitive(PrimitiveType::Uuid));
     for field in [
         Field::new("u", DataType::Utf8, true),
@@ -367,7 +367,7 @@ fn authored_logical_metadata_conflicts_and_wrong_uuid_carriers_fail() {
 #[test]
 #[allow(deprecated)]
 fn read_field_projection_preserves_provider_metadata_and_dictionary_facts() {
-    use novarocks_type_contract::{NR_LOGICAL_TYPE_KEY, arrow_fields_exact};
+    use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, arrow_fields_exact};
     let source = Field::new("u", DataType::FixedSizeBinary(16), false).with_metadata(
         std::collections::HashMap::<String, String>::from([
             (PARQUET_FIELD_ID_META_KEY.into(), "91".into()),

@@ -33,7 +33,7 @@ use crate::{
 use novarocks_connector_contract::ConnectorRowMutationEffect;
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 type Error = ChangeEventNodeCodecError;
 
 /// Sole v2 mapping. Effects describe SQL row mutation, not provider routing.
@@ -412,7 +412,7 @@ fn prepare_decode(
                         .map_err(|error| match error {
                             crate::btree_resources_v2::BTreeResourceError::Arithmetic(_) => {
                                 Error::from(
-                                    novarocks_type_contract::CompileControlError::ResourceExhausted,
+                                    novarocks_scalar_types::CompileControlError::ResourceExhausted,
                                 )
                             }
                             crate::btree_resources_v2::BTreeResourceError::SourceModel(message) => {
@@ -467,7 +467,7 @@ fn prepare_decode(
                             > physical_type_v2::value_type_clone_preflight_work_upper_bound()
                         {
                             return Err(Error::from(
-                                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                                novarocks_scalar_types::CompileControlError::ResourceExhausted,
                             ));
                         }
                         gate(&model, known, &mut parent)?;
@@ -551,7 +551,7 @@ fn prepare_decode(
     Ok(facts)
 }
 fn encode_type_ids(
-    declaration: &novarocks_type_contract::WriteInputDeclaration,
+    declaration: &novarocks_scalar_types::WriteInputDeclaration,
     sources: Option<&OriginalValueTypeSourceIndex<'_>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(u32, Option<u32>), Error> {
@@ -678,7 +678,7 @@ fn emit_decode(
                             )?)
                         })
                         .transpose()?;
-                    Ok(novarocks_type_contract::WriteInputDeclaration { input, storage })
+                    Ok(novarocks_scalar_types::WriteInputDeclaration { input, storage })
                 })
                 .transpose()?;
             assignments.push(p::ChangeAssignment {

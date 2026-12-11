@@ -18,7 +18,7 @@
 use arrow_schema::DataType;
 use novarocks_expression_types::{ExprKind, ExprPort, RootScope};
 use novarocks_physical_plan::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -216,7 +216,7 @@ fn units_in_different_nodes_keep_independent_dense_definition_ids() {
 
 fn window_fragment(count: u32) -> Fragment {
     use novarocks_expression_types::BoundFunction;
-    use novarocks_type_contract::{FunctionId, FunctionOverloadId, TypedFactSlice};
+    use novarocks_scalar_types::{FunctionId, FunctionOverloadId, TypedFactSlice};
     let mut builder = FragmentBuilder::new(FragmentId::new(0));
     let input = builder.reserve_node_id().unwrap();
     source(&mut builder, input, &[]);
@@ -290,7 +290,7 @@ fn window_fragment(count: u32) -> Fragment {
         .unwrap()
 }
 fn window_claim(site: PhysicalCallSite, identity: u32) -> FrozenPhysicalCall {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ArgumentControl, CallEffects, CallProofScope, FunctionFailureBehavior,
         FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility,
         ObservableEffects, RelationCallId, RelationEffectContext,
@@ -351,7 +351,7 @@ fn window_claim_must_name_its_actual_ordered_call_site() {
 }
 #[test]
 fn real_window_call_cannot_use_a_materialized_input_role() {
-    use novarocks_type_contract::RelationEffectContext;
+    use novarocks_scalar_types::RelationEffectContext;
     let fragment = window_fragment(1);
     let mut claim = window_claim(
         PhysicalCallSite::Window {
@@ -638,7 +638,7 @@ fn fragment_definition_limit_is_the_sum_of_its_node_units() {
 
 #[test]
 fn local_definition_finish_keeps_the_original_values_placement_proof_gate() {
-    let source = novarocks_constant_contract::ConstantValue::from_boolean(
+    let source = novarocks_constant_types::ConstantValue::from_boolean(
         Arc::new(arrow_schema::Field::new("source", DataType::Boolean, false)),
         boolean(false),
         true,
@@ -703,7 +703,7 @@ fn local_definition_finish_keeps_the_original_values_placement_proof_gate() {
 #[test]
 fn window_request_keeps_logical_arguments_separate_from_function_order_channels() {
     use novarocks_expression_types::{BoundFunction, PhysicalCallRequest};
-    use novarocks_type_contract::TypedFactSlice;
+    use novarocks_scalar_types::TypedFactSlice;
     let mut builder = FragmentBuilder::new(FragmentId::new(991));
     let input = builder.reserve_node_id().unwrap();
     let ty = ValueType::new(DataType::Int64, false);
@@ -796,9 +796,8 @@ fn window_request_keeps_logical_arguments_separate_from_function_order_channels(
         .unwrap();
     let site = PhysicalCallSite::Window { node, call: 0 };
     let mut claim = window_claim(site, 0);
-    claim.effects.argument_control = novarocks_type_contract::ArgumentControl::Aggregate;
-    claim.effects.instance_state =
-        novarocks_type_contract::FunctionInstanceState::AggregateInstance;
+    claim.effects.argument_control = novarocks_scalar_types::ArgumentControl::Aggregate;
+    claim.effects.instance_state = novarocks_scalar_types::FunctionInstanceState::AggregateInstance;
     let fragment = fragment.with_calls_observed(vec![claim], &Control).unwrap();
     validate_fragment(&fragment, &FragmentCuts::default()).unwrap();
     let original = PhysicalCallRequest {
@@ -840,7 +839,7 @@ fn window_request_keeps_logical_arguments_separate_from_function_order_channels(
 fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
     let policy = fixture_policy();
     let ty = ValueType::new(DataType::Int64, false);
-    let offset = novarocks_constant_contract::ConstantValue::from_i64(
+    let offset = novarocks_constant_types::ConstantValue::from_i64(
         Arc::new(ty.try_to_field("original.window.offset").unwrap()),
         ty,
         1,
@@ -870,10 +869,10 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
         )
         .unwrap();
     let binding = novarocks_expression_types::BoundFunction::from_exact_signature(
-        novarocks_type_contract::FunctionId::try_new("fixture/window/row-number").unwrap(),
-        novarocks_type_contract::FunctionOverloadId::try_new("fixture/window/exact").unwrap(),
+        novarocks_scalar_types::FunctionId::try_new("fixture/window/row-number").unwrap(),
+        novarocks_scalar_types::FunctionOverloadId::try_new("fixture/window/exact").unwrap(),
         FunctionKind::Window,
-        novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::default()),
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::default()),
         result,
     );
     let properties = builder.node_output_properties(input).unwrap().clone();

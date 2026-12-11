@@ -19,7 +19,7 @@
 //! already admitted Task close cuts. This metadata grants no work or exit.
 
 use crate::task_port::TaskPendingNotice;
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 use std::{
     collections::BTreeMap,
     sync::{

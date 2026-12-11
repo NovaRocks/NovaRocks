@@ -26,13 +26,13 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
+use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_spi::connector::{
     CatalogCredentialBinding, CatalogHandle, CatalogNonSecretProperty, CatalogProperties,
     CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
     MAX_CATALOG_NON_SECRET_PROPERTIES, canonical_catalog_credential_binding_bytes,
     canonicalize_catalog_credential_bindings,
 };
-use novarocks_types::CoordinatorProcessId;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -447,7 +447,7 @@ impl CatalogDesiredStateSnapshot {
                 .config()
                 .instance_id()
                 .as_str()
-                .eq_ignore_ascii_case(novarocks_types::naming::SYSTEM_CATALOG)
+                .eq_ignore_ascii_case(novarocks_catalog_types::naming::SYSTEM_CATALOG)
             {
                 return Err(untrustworthy_enumeration(
                     mode,
@@ -763,7 +763,7 @@ mod tests {
 
     #[tokio::test]
     async fn development_desired_state_projects_its_own_versions_and_restarts_empty() {
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let source = CatalogDesiredStateSource::development_memory(coordinator);
         let desired = source.development_authority().unwrap();
         let name = ConnectorInstanceId::parse("warehouse").unwrap();
@@ -787,8 +787,9 @@ mod tests {
         let located = source.locate(&name).unwrap().unwrap();
         assert_eq!(located.identity(), entry.desired().identity());
 
-        let restarted =
-            CatalogDesiredStateSource::development_memory(CoordinatorProcessId::new_v7());
+        let restarted = CatalogDesiredStateSource::development_memory(
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+        );
         assert!(restarted.enumerate().unwrap().is_empty());
     }
 

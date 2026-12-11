@@ -19,7 +19,7 @@ mod optimize;
 
 use super::super::property_evaluation::DdlPropertyConstantError;
 use super::*;
-use novarocks_constant_contract::ConstantValue;
+use novarocks_constant_types::ConstantValue;
 use novarocks_sql::compiler::{RequiredConstantTarget, SqlCompileControl};
 use novarocks_sql_parser::parser::parse_expression;
 

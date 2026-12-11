@@ -33,7 +33,7 @@ use test_support::*;
 #[test]
 fn variant_instance_shuffle_spreads_only_complete_grouping_occurrences() {
     use crate::exec::pipeline::driver_step::DriverTurn;
-    use novarocks_type_contract::PartitionHashAlgorithm;
+    use novarocks_scalar_types::PartitionHashAlgorithm;
     use novarocks_value_arrays::decode::ValueConversionContext;
     let (array, ty) = crate::exec::hash_table::partition_keys::variant_partition_fixture();
     let source = crate::exec::chunk::typed_fixture::columns(
@@ -94,7 +94,7 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         input: DataStreamSinkFactoryInput::try_new(
             1,
             DataStreamPartitionType::Unpartitioned,
-            novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+            novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
             Vec::new(),
             Vec::new(),
         )
@@ -112,7 +112,7 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         pending_payloads_per_dest: Vec::new(),
         max_transmit_batched_bytes: 1,
         max_unit_payload_bytes:
-            novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+            novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
         finished: AtomicBool::new(false),
         aborting: AtomicBool::new(false),
         finishing: AtomicBool::new(false),
@@ -157,12 +157,12 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
 
 fn frozen_test_output(schema: &ChunkSchema) -> novarocks_local_program::StaticLayout {
     struct Control;
-    impl novarocks_type_contract::PureCompileControl for Control {
+    impl novarocks_scalar_types::PureCompileControl for Control {
         fn checkpoint(
             &self,
-            _: novarocks_type_contract::CompilePhase,
+            _: novarocks_scalar_types::CompilePhase,
             _: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             Ok(())
         }
     }
@@ -226,7 +226,7 @@ fn typed_int64_chunk(rows: usize) -> Chunk {
 }
 
 fn typed_int64_chunk_from(start: i64, rows: usize) -> Chunk {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
     let pure = ValueTypeStorageLifetime::pure();
@@ -501,7 +501,7 @@ fn zero_column_chunk_with_rows(row_count: usize) -> Chunk {
     let schema = Arc::new(
         ChunkSchema::try_new_typed(
             Vec::new(),
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap(),
     );
@@ -868,7 +868,7 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
         let input = DataStreamSinkFactoryInput::try_new(
             1,
             DataStreamPartitionType::Unpartitioned,
-            novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+            novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
             Vec::new(),
             vec![target],
         )
@@ -1141,7 +1141,7 @@ fn multicast_measurement_counts_only_published_nonempty_payloads() {
     gate_destinations(&mut op, vec![destination.clone()]);
     prepare_test_operator(&fixture, &mut op);
     let measurements = crate::runtime::task_measurements::TaskExecutionMeasurements::default();
-    let node = novarocks_execution_contract::PlanNodeId::new(23).unwrap();
+    let node = novarocks_execution_types::PlanNodeId::new(23).unwrap();
     measurements.bind_multicast_sink(node);
     op.multicast_branch = true;
     op.multicast_measurement = measurements.multicast_measurement();
@@ -1924,7 +1924,7 @@ fn hash_partition_accepts_binary_arrays() {
     let batch = arrow::array::RecordBatch::try_new(schema, vec![array.clone()]).unwrap();
     let chunk_schema = crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
         batch.schema().as_ref(),
-        &[novarocks_types::SlotId::new(1)],
+        &[novarocks_local_program::SlotId::new(1)],
     )
     .unwrap();
     let chunk = Chunk::new_with_chunk_schema(batch, chunk_schema);
@@ -2241,7 +2241,7 @@ fn encoded_multirow_over_the_unit_bound_is_split_in_order_without_consuming_a_se
 fn nested_dictionary_sender_chunk(rows: usize, values_per_row: usize) -> Chunk {
     use arrow::array::ListArray;
     use arrow::buffer::OffsetBuffer;
-    use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 
     let keys = Int32Array::from_iter_values(
         (0..rows).flat_map(|row| std::iter::repeat_n((row % 2) as i32, values_per_row)),
@@ -2424,7 +2424,7 @@ mod typed_sender_header_tests {
     use crate::runtime::task::ExecutionFailureCause;
     use arrow::array::{LargeBinaryArray, ListArray};
     use arrow::buffer::{OffsetBuffer, ScalarBuffer};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TypedValueBinding, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -2859,7 +2859,7 @@ mod conditional_compiled_selection {
         PropertyProofProjectionLimits, ResultField, ResultPort, ResultValueDomain,
         StagePlacementPolicy, ValueId, ValueOrigin,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
         SemanticParameters,
     };
@@ -2944,7 +2944,7 @@ mod conditional_compiled_selection {
             .unwrap();
         let key = builder.operator(
             output,
-            novarocks_type_contract::OperatorFunction::Add,
+            novarocks_scalar_types::OperatorFunction::Add,
             [left, right],
         );
         let applies = builder
@@ -3290,7 +3290,7 @@ fn routing_batch(
     } else {
         (
             vec![Arc::new(arrow::array::Int64Array::from(values)) as ArrayRef],
-            vec![novarocks_type_contract::FunctionValueType::new(
+            vec![novarocks_scalar_types::FunctionValueType::new(
                 DataType::Int64,
                 true,
             )],
@@ -3443,7 +3443,7 @@ fn hierarchical_network_uses_frozen_instance_domain_and_keeps_ordinary_mapping()
 
 #[test]
 fn ordinary_v2_network_colocates_reordered_maps_without_changing_v1() {
-    use novarocks_type_contract::PartitionHashAlgorithm;
+    use novarocks_scalar_types::PartitionHashAlgorithm;
 
     let fixture = Fixture::new();
     let (source, ty) = crate::exec::chunk::typed_fixture::reordered_map_keys();
@@ -3513,7 +3513,7 @@ fn network_partition_scope_preserves_the_exact_originating_stop() {
 #[test]
 fn async_send_failure_remains_visible_while_task_conclusion_owner_is_deferred() {
     use crate::runtime::task_control::test_support::DeferredOwner;
-    use novarocks_execution_contract::{TaskConclusionPort, TaskFailurePhase};
+    use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
     use novarocks_failure_types::FailureProjection;
     let owner = DeferredOwner::new();
     let state = Arc::new(RuntimeErrorState::for_task(Arc::new(
@@ -3561,7 +3561,7 @@ fn required_withdrawal_cannot_skip_parked_payload_or_end_even_after_earlier_poll
     let fixture = Fixture::new();
     for pending in [false, true] {
         let mut sink = make_test_operator(&fixture);
-        sink.input.delivery = novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain;
+        sink.input.delivery = novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain;
         let destination = TaskDestination::new(
             UniqueId::new(701, 702),
             RuntimeEndpoint::new("127.0.0.1", 9030).unwrap(),

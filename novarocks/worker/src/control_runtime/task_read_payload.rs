@@ -20,7 +20,7 @@
 
 use super::{dynamic_filters::TaskDynamicFilterLoan, request_endpoint::RequestNotice};
 use novarocks_control_runtime::exit_custody::ExitObligation;
-use novarocks_execution_contract::{DomainVersion, task_execution::domain::CodecOwnedContent};
+use novarocks_execution_types::{DomainVersion, task_execution::domain::CodecOwnedContent};
 use novarocks_worker_decisions::creation::PayloadId;
 use std::sync::{Arc, Mutex};
 

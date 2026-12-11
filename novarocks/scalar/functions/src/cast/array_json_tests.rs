@@ -81,7 +81,7 @@ fn is_parse(result: Result<Option<String>, LeafError>) {
 #[test]
 fn json_leaf_profile_requires_authored_domains_and_successful_null_declarations() {
     use super::super::{CastPrepareError, PreparedCastRecipe};
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
     let json = |nullable| {
         FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
@@ -403,12 +403,12 @@ fn every_observation_refusal_keeps_original_outer_source_without_a_later_footer(
     }
 }
 
-impl novarocks_type_contract::PureCompileControl for Control {
+impl novarocks_scalar_types::PureCompileControl for Control {
     fn checkpoint(
         &self,
-        _phase: novarocks_type_contract::CompilePhase,
+        _phase: novarocks_scalar_types::CompilePhase,
         _units: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }
@@ -416,7 +416,7 @@ impl novarocks_type_contract::PureCompileControl for Control {
 fn selected_json_structure_body(
     inputs: Vec<Option<&str>>,
     target: &FunctionValueType,
-    mode: novarocks_type_contract::TrinoCastMode,
+    mode: novarocks_scalar_types::TrinoCastMode,
 ) -> (arrow_array::ArrayRef, Box<[crate::RowDataError]>) {
     let host: std::sync::Arc<dyn crate::AggregateStateAllocator> =
         std::sync::Arc::new(crate::source_custody_direct_tests::Host::default());
@@ -426,7 +426,7 @@ fn selected_json_structure_body(
 fn selected_json_structure_body_in(
     inputs: Vec<Option<&str>>,
     target: &FunctionValueType,
-    mode: novarocks_type_contract::TrinoCastMode,
+    mode: novarocks_scalar_types::TrinoCastMode,
     host: &std::sync::Arc<dyn crate::AggregateStateAllocator>,
 ) -> (arrow_array::ArrayRef, Box<[crate::RowDataError]>) {
     use crate::{EvaluatedArgument, PreparedCastRecipe, Selection};
@@ -468,7 +468,7 @@ fn selected_json_structure_body_in(
 fn json_structure_array_cast_preserves_neighbor_rows_and_wraps_the_conversion_error() {
     use crate::{DataFailureReason, builtin::signature::declared_list};
     use arrow_array::{Array, Int32Array, ListArray};
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
 
     let integer = FunctionValueType::new(DataType::Int32, true);
     let inner = declared_list(&integer, true).unwrap();
@@ -510,7 +510,7 @@ fn json_structure_array_cast_preserves_neighbor_rows_and_wraps_the_conversion_er
 fn json_structure_row_cast_preserves_members_and_distinguishes_json_null() {
     use crate::builtin::signature::declared_struct;
     use arrow_array::{Array, Int32Array, LargeBinaryArray, StructArray};
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
 
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
@@ -586,7 +586,7 @@ fn json_structure_check_map_keys_after_conversion_and_reject_unsupported_leaf_ty
         builtin::signature::{declared_list, declared_map},
     };
     use arrow_array::{Array, Int32Array, MapArray, StringArray};
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
 
     let integer = FunctionValueType::new(DataType::Int32, false);
     let varchar = FunctionValueType::new(DataType::Utf8, true);
@@ -639,7 +639,7 @@ fn json_structure_map_cast_builds_view_keys_with_original_nominal_values_and_dup
         source_custody_direct_tests::Host,
     };
     use arrow_array::{Array, LargeBinaryArray, MapArray, StringViewArray};
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
     use std::sync::Arc;
 
     let host = Arc::new(Host::default());
@@ -717,7 +717,7 @@ fn json_structure_row_cast_builds_view_fields_and_retires_failed_row_output() {
         source_custody_direct_tests::Host,
     };
     use arrow_array::{Array, Int32Array, StringViewArray, StructArray};
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
     use std::sync::Arc;
 
     let host = Arc::new(Host::default());

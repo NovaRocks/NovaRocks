@@ -153,7 +153,7 @@ fn prepared<'a>(
 
 #[test]
 fn nested_temporal_grouping_keeps_the_first_observed_zone_through_compaction() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
         TimeZoneKey, ValueField, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
@@ -261,7 +261,7 @@ fn nested_temporal_grouping_keeps_the_first_observed_zone_through_compaction() {
 #[test]
 fn nested_compact_temporal_key_uses_one_frame_for_comparison_and_output() {
     use arrow::array::{BinaryArray, TimestampMicrosecondArray};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TemporalPrecision, TemporalType, ValueField, ValueKind, ValueLayout, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -618,7 +618,7 @@ fn content_bytes_are_carrier_independent_and_json_stays_original_bytes() {
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         false,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     let array: ArrayRef = Arc::new(json_array(&[
@@ -931,7 +931,7 @@ fn content_json_classes_keep_original_bytes_in_storage_and_export() {
     let ty = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         false,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     let documents = json_array(&[Some(r#"{"a":1,"b":2}"#), Some(r#"{"b":2,"a":1}"#)]);

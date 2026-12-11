@@ -35,11 +35,11 @@ pub(crate) use novarocks_arrow_batch_codec::record_geometry::{
 };
 #[cfg(test)]
 use novarocks_arrow_ipc_frame::VerifierOptions;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 #[cfg(test)]
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 #[cfg(test)]
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 fn shape(message: &'static str) -> TypeCodecError {
     TypeCodecError::InvalidShape(message)
 }

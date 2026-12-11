@@ -45,7 +45,7 @@ pub(super) fn validate_profile(
     if !matches!(array.data_type(), DataType::List(_))
         || start.data_type() != &DataType::Int64
         || length.data_type() != &DataType::Int64
-        || !novarocks_type_contract::arrow_data_types_exact_observed(
+        || !novarocks_scalar_types::arrow_data_types_exact_observed(
             array.data_type(),
             contract.result_type().data_type(),
             &mut observe,

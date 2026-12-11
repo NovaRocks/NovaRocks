@@ -17,7 +17,7 @@
 
 use std::{collections::BTreeSet, fmt};
 
-use novarocks_type_contract::{OperatorFunction, PureCompileControl};
+use novarocks_scalar_types::{OperatorFunction, PureCompileControl};
 
 use crate::{
     FunctionId, FunctionKind, FunctionOverloadId, FunctionSpecializationFailure,
@@ -141,7 +141,7 @@ mod tests {
             ScopedExpressionEffects,
         };
         use arrow_schema::DataType;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CallProofScope, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
             ExpressionEffectContext, ExpressionUseId, SemanticParameters,
         };

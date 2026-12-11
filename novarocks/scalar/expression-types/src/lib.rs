@@ -38,8 +38,8 @@ macro_rules! numeric_id {
 numeric_id!(ExprId);
 numeric_id!(ValueId);
 
-use novarocks_constant_contract::ConstantReference;
-pub use novarocks_type_contract::FunctionValueType as ValueType;
+use novarocks_constant_types::ConstantReference;
+pub use novarocks_scalar_types::FunctionValueType as ValueType;
 mod definitions;
 pub use definitions::*;
 mod request;

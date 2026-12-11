@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 
 use arrow::datatypes::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, EvaluationDemand, PureCompileControl,
     control_argument_semantics,
 };

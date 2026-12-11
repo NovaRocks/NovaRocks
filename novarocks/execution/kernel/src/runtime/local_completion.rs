@@ -35,7 +35,7 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcceptedTaskConclusion, AdmittedFinisher, AdmittedWorkParts, CompletionWorkCapability,
     SettledContinuation, SettlementCapability, SettlementPermit,
     failure::{FailureClass, FailureFact},

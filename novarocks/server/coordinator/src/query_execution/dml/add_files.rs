@@ -101,7 +101,7 @@ impl AddFilesFailure {
     pub(crate) fn into_service(self) -> novarocks_query::session_error::QueryServiceError {
         let control = self
             .interrupted
-            .then(|| novarocks_type_contract::CompileControlError::Source(self.cause.clone()));
+            .then(|| novarocks_scalar_types::CompileControlError::Source(self.cause.clone()));
         novarocks_query::session_error::QueryServiceError::from_failure_cause(self.cause)
             .with_compile_control(control)
     }

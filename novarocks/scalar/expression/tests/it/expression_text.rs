@@ -38,7 +38,7 @@ use novarocks_expression::{
 };
 use novarocks_expression_types::{ExprKind, ValueId};
 use novarocks_functions::{DataFailureReason, largeint};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AssignmentCommonTypeError, DecimalOverflowPolicy, FunctionValueType, SemanticParameterId,
     SemanticParameterValue, SemanticParameters, TemporalPrecision, TemporalType, ValueLogicalType,
 };
@@ -521,7 +521,7 @@ fn literal_types_and_cast_parameters_follow_the_checked_unit() {
     assert!(typed.unit().definitions().iter().any(|definition| matches!(
         definition.kind,
         ExprKind::Cast {
-            cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+            cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
             ..
         }
     )));
@@ -1356,7 +1356,7 @@ fn input_constant_policy_reports_the_original_row_and_column() {
     );
     assert!(matches!(
         result.consistency,
-        Consistency::NotApplicable(Inapplicability::InputConstant { row: 1, column, cause: novarocks_constant_contract::ConstantError::Limit(_) })
+        Consistency::NotApplicable(Inapplicability::InputConstant { row: 1, column, cause: novarocks_constant_types::ConstantError::Limit(_) })
         if column == "x"
     ));
 }
@@ -1812,7 +1812,7 @@ fn nested_string_dictionary_is_adapted_at_the_demanded_slot_under_lambda_short_c
     };
     use novarocks_expression_types::RootOrdinal;
     use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
     let functions = fixture();
     let parameters = parameters();

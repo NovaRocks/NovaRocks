@@ -29,7 +29,7 @@ use crate::{
 };
 use arrow_array::ArrowNativeTypeOp;
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArithmeticOperator, DecimalOverflowPolicy, FunctionValueType, PureCompileControl,
     ValueLogicalType,
 };
@@ -48,9 +48,9 @@ impl FloatArithmetic {
         policy: DecimalOverflowPolicy,
         allow: bool,
         target: &mut impl FnMut(
-            &mut novarocks_type_contract::CompileCheckpoints<'_>,
+            &mut novarocks_scalar_types::CompileCheckpoints<'_>,
         ) -> Result<FunctionValueType, ArithmeticCreationFailure<H>>,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<Option<Self>, ArithmeticCreationFailure<H>> {
         let successful = |ty: &FunctionValueType| {
@@ -168,12 +168,12 @@ mod tests;
 /// two original cast recipes; no input arrays, factory or program are retained.
 pub(super) fn canonical_target_with_factory<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     factory: &F,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<FunctionValueType, ArithmeticCreationFailure<H>> {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueConstructionFailure, ValueConstructionRequest, ValueSchemaCreationScope,
         ValueSchemaScopeBeginFailure,
     };

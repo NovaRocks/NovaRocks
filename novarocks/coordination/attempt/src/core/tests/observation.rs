@@ -31,7 +31,7 @@ use crate::{
 use novarocks_coordination_types::{
     AttemptComputationCut, SelectedTaskTermination, StatusObservation,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CreateTaskReceipt, ExchangeDeliveryRequirement, LeaseReceipt, OperationKind, OperationOutcome,
     ParticipationReceipt, ParticipationState, SafeDetail, TaskConvergenceReceipt,
     TaskConvergenceVersion, TaskExecutionCounters, TaskFailure, TaskFailurePhase,
@@ -1056,7 +1056,7 @@ fn covered_exhaustion_preserves_healthy_sibling_phases_and_deadlines() {
         },
     };
     use novarocks_coordination_types::AttemptFailureClass;
-    use novarocks_execution_contract::ParticipationRef;
+    use novarocks_execution_types::ParticipationRef;
 
     #[derive(Clone, Copy)]
     enum HealthyPhase {

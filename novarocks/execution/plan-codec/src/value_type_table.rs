@@ -24,7 +24,7 @@
 use std::{alloc::Layout, fmt};
 
 use novarocks_proto::value_type as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ControlResourceError, ExecutionValueTypeError,
     ValueTypeRef, ValueTypeStorageLifetime,
 };
@@ -199,7 +199,7 @@ pub fn decode_logical_type_table_observed<H>(
 /// graph and total grammar bounds are validated by the same decode body.
 pub fn decode_logical_type_table_with_factory_in<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     definitions: &[wire::LogicalTypeDefinition],
     limits: LogicalTypeTableLimits,
@@ -229,7 +229,7 @@ pub fn decode_logical_type_table_with_factory_in<
 /// without charging a second host or resetting complete-operation limits.
 pub(crate) fn decode_logical_type_table_with_factory_observed_in<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     definitions: &[wire::LogicalTypeDefinition],
     limits: LogicalTypeTableLimits,

@@ -17,7 +17,7 @@
 use super::*;
 use crate::physical_type_v2::{TypeProjectionLimits, decode_type_table, encode_type_table_sources};
 use arrow::datatypes::{DataType, Field};
-use novarocks_type_contract::{CompilePhase, OrderedComparisonAlgorithm, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, OrderedComparisonAlgorithm, PureCompileControl};
 use std::{alloc::Layout, sync::Mutex};
 const B: usize = 1 << 20;
 

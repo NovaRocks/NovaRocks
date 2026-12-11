@@ -65,7 +65,7 @@ fn environment<'a>(
         settings,
         crate::functions::test_function_catalog_snapshot(),
         novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         control,
     )
 }

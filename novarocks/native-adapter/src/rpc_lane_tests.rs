@@ -589,7 +589,7 @@ fn coordinator_trust() -> Arc<RpcTrust> {
     let trust = crate::worker_test_support::test_backend_rpc_trust();
     trust
         .bind_process_identity(RpcProcessIdentity::Coordinator(
-            novarocks_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
         ))
         .unwrap();
     trust
@@ -810,7 +810,8 @@ async fn every_coordinator_dial_takes_admission_and_refusal_opens_no_socket() {
     )
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = novarocks_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
+    let endpoint =
+        novarocks_cluster_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
     let connector = coordinator_lane_connector(
         novarocks_rpc_trust::RpcEndpointConnector::plaintext(endpoint),
         admission.clone(),

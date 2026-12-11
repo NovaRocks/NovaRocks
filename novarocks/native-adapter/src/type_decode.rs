@@ -21,7 +21,7 @@
 //! No fragment tree, original-request actor, or function catalog is retained here.
 
 use crate::type_construction::{TypeConstruction, TypeConstructionError, TypeFactory};
-use novarocks_execution_contract::failure::{FailureFact, FailureProjection, SharedFailureCause};
+use novarocks_execution_types::failure::{FailureFact, FailureProjection, SharedFailureCause};
 use novarocks_functions::FunctionValueType;
 use novarocks_plan_codec::{
     execution_type_table::{
@@ -33,7 +33,7 @@ use novarocks_plan_codec::{
 };
 use novarocks_proto::{common, plan};
 use novarocks_proto_codec::{FieldPath, ProtocolError};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use std::{alloc::Layout, error::Error, fmt};
 
 /// Exact protocol, creator, or field-scoped domain cause, independent of any fragment-tree decoder.
@@ -103,15 +103,15 @@ impl From<TypeConstructionError> for TypeDecodeError {
         Self::Construction(cause)
     }
 }
-impl From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for TypeDecodeError
 {
-    fn from(cause: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(cause: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         TypeConstructionError::Resource(cause).into()
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for TypeDecodeError {
-    fn from(cause: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for TypeDecodeError {
+    fn from(cause: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::from_domain(FieldPath::root("type"), cause)
     }
 }
@@ -234,8 +234,8 @@ impl TypeTableDecoder<'_, '_, '_> {
     }
     pub(crate) fn bindings_match(
         &mut self,
-        actual: &novarocks_type_contract::TypedValueBinding,
-        expected: &novarocks_type_contract::TypedValueBinding,
+        actual: &novarocks_scalar_types::TypedValueBinding,
+        expected: &novarocks_scalar_types::TypedValueBinding,
         ignore_root_nullability: bool,
     ) -> Result<bool, TypeDecodeError> {
         if !ignore_root_nullability {
@@ -273,7 +273,7 @@ impl TypeTableDecoder<'_, '_, '_> {
 mod tests {
     use super::*;
     use novarocks_execution::runtime::mem_tracker::MemTracker;
-    use novarocks_type_contract::{CompileControlError, PureCompileControl};
+    use novarocks_scalar_types::{CompileControlError, PureCompileControl};
     use std::sync::{
         Mutex,
         atomic::{AtomicBool, Ordering},
@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn intrinsic_value_and_membership_conversions_keep_the_original_domain_and_path() {
         use novarocks_local_program::FilterMembershipSchemaError;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ValueTypeError, owned_resources::layout::LayoutResourceError,
         };
         for original in [
@@ -362,7 +362,7 @@ mod tests {
 
     #[test]
     fn type_table_codec_causes_keep_the_whole_author_fact_and_original_source_chain() {
-        use novarocks_type_contract::ExecutionValueTypeError;
+        use novarocks_scalar_types::ExecutionValueTypeError;
         for original in [
             LogicalTypeCodecError::InvalidShape("memory exhausted unsupported cancelled"),
             LogicalTypeCodecError::ResourceSource("original source model"),
@@ -383,7 +383,7 @@ mod tests {
 
     #[test]
     fn protocol_and_host_construction_project_the_original_facts_without_text_classification() {
-        use novarocks_execution_contract::failure::FailureClass;
+        use novarocks_execution_types::failure::FailureClass;
         use novarocks_proto_codec::ProtocolErrorKind;
         let protocol = ProtocolError::new(
             FieldPath::root("type"),

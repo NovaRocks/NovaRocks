@@ -154,7 +154,7 @@ impl<K: Eq + Hash, V> ScopedMap<K, V> {
                 .and_then(|n| n.checked_add(1))
                 .ok_or(KernelFailure::ResourceExhausted)?;
             let facts =
-                novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<K, V>(
+                novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<K, V>(
                     capacity,
                 )
                 .map_err(|cause| internal(&cause.to_string()))?;
@@ -658,8 +658,8 @@ pub(super) fn take_rows(
     };
     let mut layout = |layout: Layout| record(layout.size());
     let mut opaque = record;
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut layout,
         &mut opaque,
     );

@@ -5,7 +5,7 @@
 use std::{fmt, sync::Arc};
 
 use ed25519_dalek::{SigningKey, pkcs8::EncodePrivateKey};
-use novarocks_types::RpcEndpoint;
+use novarocks_cluster_types::RpcEndpoint;
 use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose, PKCS_ED25519};
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
@@ -328,8 +328,8 @@ mod tests {
 
     use bytes::Bytes;
     use http::Request;
+    use novarocks_cluster_types::RpcEndpoint;
     use novarocks_secret::SecretValue;
-    use novarocks_types::RpcEndpoint;
     use rcgen::generate_simple_self_signed;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},

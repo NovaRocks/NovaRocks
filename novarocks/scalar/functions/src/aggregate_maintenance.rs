@@ -28,7 +28,7 @@ use crate::{
 };
 use arrow_array::ArrayRef;
 use arrow_schema::DataType;
-use novarocks_type_contract::{DecimalOverflowPolicy, PureCompileControl, TemporalType};
+use novarocks_scalar_types::{DecimalOverflowPolicy, PureCompileControl, TemporalType};
 use std::{fmt, sync::Arc};
 
 mod extrema;

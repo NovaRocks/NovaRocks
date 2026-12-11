@@ -18,14 +18,14 @@
 // Included in rule::tests to reuse its actual logical-plan and catalogue authors.
 fn output_type_rollup_fixture(
     count: bool,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> (Memo, MExpr, MvRewriteCandidate, OutputColumn) {
     output_type_rollup_fixture_with_shape(count, policy, false, false)
 }
 
 fn output_type_rollup_fixture_with_shape(
     count: bool,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
     grouped: bool,
     count_expression: bool,
 ) -> (Memo, MExpr, MvRewriteCandidate, OutputColumn) {
@@ -33,7 +33,7 @@ fn output_type_rollup_fixture_with_shape(
         AggregateCall {
             name: "count".to_string(),
             distinct: false,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             output_column_id: out.column_id,
             source: crate::binding::AggregateArgumentSource::uncertified(
                 vec![col_ref(arg)],
@@ -155,8 +155,8 @@ fn output_type_rollup_fixture_with_shape(
 #[test]
 fn count_rollup_internal_sum_uses_selected_nullable_type_and_exact_visible_count() {
     for policy in [
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-        novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
     ] {
         let (mut memo, expr, candidate, published) = output_type_rollup_fixture(true, policy);
         assert!(
@@ -228,7 +228,7 @@ fn count_rollup_internal_sum_uses_selected_nullable_type_and_exact_visible_count
 fn sum_rollup_without_coalesce_keeps_exact_selected_result_and_original_id() {
     let (mut memo, expr, candidate, published) = output_type_rollup_fixture(
         false,
-        novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+        novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
     );
     let alts = MvRewriteRule::new(vec![candidate])
         .apply(&expr, &mut memo, crate::optimizer::test_optimizer_control())
@@ -259,7 +259,7 @@ fn rollup_refuses_target_storage_and_query_published_type_drift() {
     for wrong_type in [DataType::UInt64, DataType::Float64] {
         let (mut memo, expr, mut candidate, _) = output_type_rollup_fixture(
             true,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         candidate.target_table.columns[1].data_type = wrong_type;
         assert!(
@@ -271,7 +271,7 @@ fn rollup_refuses_target_storage_and_query_published_type_drift() {
     }
     let (mut memo, expr, mut candidate, _) = output_type_rollup_fixture(
         true,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     );
     candidate.target_table.columns[1].nullable = true;
     assert!(
@@ -285,7 +285,7 @@ fn rollup_refuses_target_storage_and_query_published_type_drift() {
     // lies about nullability; retaining its id must not authorize the rewrite.
     let (mut memo, mut expr, candidate, _) = output_type_rollup_fixture(
         false,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     );
     let Operator::LogicalAggregate(aggregate) = &mut expr.op else {
         panic!("aggregate fixture")
@@ -309,15 +309,15 @@ fn rollup_refuses_target_storage_and_query_published_type_drift() {
 
 #[derive(Default)]
 struct OutputTypeTrace {
-    trace: Mutex<Vec<(novarocks_type_contract::CompilePhase, u32)>>,
-    refuse: Option<(usize, novarocks_type_contract::CompileControlError)>,
+    trace: Mutex<Vec<(novarocks_scalar_types::CompilePhase, u32)>>,
+    refuse: Option<(usize, novarocks_scalar_types::CompileControlError)>,
 }
-impl novarocks_type_contract::PureCompileControl for OutputTypeTrace {
+impl novarocks_scalar_types::PureCompileControl for OutputTypeTrace {
     fn checkpoint(
         &self,
-        phase: novarocks_type_contract::CompilePhase,
+        phase: novarocks_scalar_types::CompilePhase,
         units: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         assert!(units <= 256);
         let mut trace = self.trace.lock().unwrap();
         trace.push((phase, units));
@@ -333,11 +333,11 @@ impl novarocks_type_contract::PureCompileControl for OutputTypeTrace {
 #[test]
 fn count_rollup_every_original_control_callback_refuses_without_later_observation() {
     use crate::compiler::SqlCompileError;
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
     for wrong_target in [false, true] {
         let (mut memo, expr, mut candidate, _) = output_type_rollup_fixture(
             true,
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
         );
         candidate.target_table.columns[1].nullable = wrong_target;
         let baseline = OutputTypeTrace::default();
@@ -362,7 +362,7 @@ fn count_rollup_every_original_control_callback_refuses_without_later_observatio
             ] {
                 let (mut memo, expr, mut candidate, _) = output_type_rollup_fixture(
                     true,
-                    novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                    novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
                 );
                 candidate.target_table.columns[1].nullable = wrong_target;
                 let control = OutputTypeTrace {
@@ -385,8 +385,8 @@ fn count_rollup_every_original_control_callback_refuses_without_later_observatio
 fn grouped_count_star_and_expression_rollups_preserve_exact_nonnull_outputs() {
     for count_expression in [false, true] {
         for policy in [
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
         ] {
             let (mut memo, expr, candidate, published) =
                 output_type_rollup_fixture_with_shape(true, policy, true, count_expression);

@@ -69,10 +69,8 @@ impl ConnectorInstanceId {
 
     /// Normalize a decoded SQL name for a string-based name resolver.
     pub fn normalize_sql_name(value: &str) -> Result<String, ConnectorIdentityError> {
-        if value.is_empty() {
-            return Err(ConnectorIdentityError::InvalidInstanceId);
-        }
-        Ok(value.to_lowercase())
+        novarocks_catalog_types::naming::normalize_catalog_name(value)
+            .map_err(|_| ConnectorIdentityError::InvalidInstanceId)
     }
 
     /// Deployment files and RPC wire ingress carry the exact canonical name.

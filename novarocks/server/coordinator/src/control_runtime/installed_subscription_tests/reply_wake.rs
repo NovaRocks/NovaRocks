@@ -27,11 +27,12 @@ use crate::fixtures::recipe::{
 use crate::query_execution::internal_consumer::profile::{
     ProfileComputationOutput, profile_computation_consumer,
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::actor_turn::ActorTurnError;
 use novarocks_control_runtime_core::history::HistoryFact;
 use novarocks_coordination_types::SelectedTaskTermination;
-use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason};
-use novarocks_execution_contract::{TaskFailure, TaskFailurePhase, TerminationDetail};
+use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason};
+use novarocks_execution_types::{TaskFailure, TaskFailurePhase, TerminationDetail};
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::api::{
     ExecutionOutputObligation, QueryExecutionError, WorkerProcessObservation,
@@ -80,7 +81,7 @@ impl WorkerProcessObservationPort for OriginalPeers {
     fn observe_process_at_endpoint(
         &self,
         process: WorkerProcessId,
-        endpoint: &novarocks_execution_contract::RuntimeEndpoint,
+        endpoint: &novarocks_execution_types::RuntimeEndpoint,
     ) -> Result<WorkerProcessObservation, WorkerTopologyError> {
         let original = self
             .0
@@ -180,7 +181,7 @@ fn original_task_failure() -> TaskFailure {
             FailureClass::Data,
             FailureReason::new(NonZeroU16::MAX, NonZeroU16::MIN),
         ),
-        novarocks_execution_contract::SafeDetail::new(
+        novarocks_execution_types::SafeDetail::new(
             "original Task failure before ordinary reply wake",
         )
         .unwrap(),
@@ -236,12 +237,12 @@ async fn run() {
         .peer
         .as_ref()
         .unwrap()
-        .bounded_root_descriptor(WorkerProcessId::new_v7());
+        .bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let sibling_descriptor = storage
         .sibling_peer
         .as_ref()
         .unwrap()
-        .bounded_root_descriptor(WorkerProcessId::new_v7());
+        .bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     assert_ne!(descriptor.process_id(), sibling_descriptor.process_id());
     assert_ne!(descriptor.endpoint(), sibling_descriptor.endpoint());
     let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
@@ -262,7 +263,7 @@ async fn run() {
                     Duration::from_secs(5),
                 ),
             ),
-            namespace: novarocks_types::identity::QueryProcessNamespace::new(712),
+            namespace: novarocks_execution_types::QueryProcessNamespace::new(712),
             observation_budget: None,
             process_observation: Arc::new(OriginalPeers([
                 descriptor.clone(),

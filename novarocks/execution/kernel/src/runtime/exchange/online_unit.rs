@@ -26,7 +26,7 @@ use novarocks_arrow_batch_codec::{
     BatchRecipe, CodecError, DecodeKind, NominalBinaryCellObserver, NominalBinaryValue,
     RecipeField, RepresentationPolicy, UnitObserver, visit_nominal_binary_cells,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, NumberRef, ValueSchemaCreation,
     ValueTypeStorageLifetime, dictionary_value_layout,
 };
@@ -92,10 +92,10 @@ fn codec_error(
         CodecError::Carrier(error) => {
             ExchangeFailure::Execution(novarocks_functions::KernelFailure::from(error).into())
         }
-        CodecError::Construction(novarocks_type_contract::ControlResourceError::Control(error)) => {
+        CodecError::Construction(novarocks_scalar_types::ControlResourceError::Control(error)) => {
             error.into()
         }
-        CodecError::Construction(novarocks_type_contract::ControlResourceError::SourceModel(
+        CodecError::Construction(novarocks_scalar_types::ControlResourceError::SourceModel(
             detail,
         )) => ConstructionFailure::InvalidSource(detail.into()).into(),
     }
@@ -134,9 +134,9 @@ fn construction_error(
         IpcConstructionError::Shape(error) => error.into(),
         IpcConstructionError::Geometry(IpcGeometryError::Overflow)
         | IpcConstructionError::HashMap(
-            novarocks_type_contract::owned_resources::hashmap::HashMapResourceError::Arithmetic(_),
+            novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError::Arithmetic(_),
         ) => {
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic.into()
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic.into()
         }
         IpcConstructionError::Geometry(IpcGeometryError::SourceModel) => {
             ConstructionFailure::InvalidSource(
@@ -145,7 +145,7 @@ fn construction_error(
             .into()
         }
         IpcConstructionError::HashMap(
-            novarocks_type_contract::owned_resources::hashmap::HashMapResourceError::SourceModel(
+            novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError::SourceModel(
                 detail,
             ),
         ) => ConstructionFailure::InvalidSource(detail.into()).into(),
@@ -175,9 +175,9 @@ impl GeometryWork for GeometryObserver<'_> {
     }
     fn validate_root(&mut self, field: &arrow::datatypes::Field) -> Result<(), Self::Error> {
         observe_work(self.0)?;
-        novarocks_type_contract::validate_arrow_layout_structure_with_profile_observed(
+        novarocks_scalar_types::validate_arrow_layout_structure_with_profile_observed(
             field.data_type(),
-            novarocks_type_contract::ArrowTypeProfile::Value,
+            novarocks_scalar_types::ArrowTypeProfile::Value,
             |_| observe_work(self.0),
         )?;
         Ok(())
@@ -392,7 +392,7 @@ impl UnitObserver for UnitConstruction<'_> {
     ) -> Result<(), Self::Error> {
         self.temporary.request(
             Layout::array::<&arrow::datatypes::Field>(schema.fields().len()).map_err(|_| {
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
             })?,
         )?;
         let fields = schema
@@ -423,7 +423,7 @@ impl UnitObserver for UnitConstruction<'_> {
         if let DecodeKind::Dictionary { id } = kind
             && !dictionaries.contains_key(&id)
         {
-            let bytes = novarocks_type_contract::owned_resources::hashmap::next_insert_allocation_upper_bound_observed::<i64, ArrayRef, ExchangeFailure>(
+            let bytes = novarocks_scalar_types::owned_resources::hashmap::next_insert_allocation_upper_bound_observed::<i64, ArrayRef, ExchangeFailure>(
                 dictionaries.len(), dictionaries.capacity(), || observe_work(self.temporary),
             )?;
             if bytes != 0 {
@@ -478,7 +478,7 @@ pub(crate) fn prepare_recipe(
         output_columns.len()
     };
     observer.before_allocation(Layout::array::<usize>(count).map_err(|_| {
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
     })?)?;
     let mut indices = Vec::with_capacity(count);
     if output_columns.is_empty() {
@@ -497,7 +497,7 @@ pub(crate) fn prepare_recipe(
         }
     }
     observer.before_allocation(Layout::array::<FunctionValueType>(count).map_err(|_| {
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
     })?)?;
     let mut values = Vec::with_capacity(count);
     for index in &indices {
@@ -508,7 +508,7 @@ pub(crate) fn prepare_recipe(
     }
     let arrow_schema = schema.arrow_schema_ref();
     observer.before_allocation(Layout::array::<RecipeField<'_>>(count).map_err(|_| {
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
     })?)?;
     let mut fields = Vec::with_capacity(count);
     for (index, value_type) in indices.iter().zip(&values) {
@@ -522,7 +522,7 @@ pub(crate) fn prepare_recipe(
             field,
             value_type,
             representation,
-            nullability: novarocks_type_contract::CarrierNullabilityPolicy::Permissive,
+            nullability: novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
         });
     }
     let value = BatchRecipe::try_new(&fields, &mut observer)
@@ -530,11 +530,9 @@ pub(crate) fn prepare_recipe(
     let storage = owner
         .storage_lifetime()
         .retaining_observed(&schema.storage_lifetime(), |layout| owner.request(layout))?;
-    owner.request(
-        novarocks_type_contract::owned_resources::layout::arc_layout(
-            Layout::new::<ExchangeRecipe>(),
-        )?,
-    )?;
+    owner.request(novarocks_scalar_types::owned_resources::layout::arc_layout(
+        Layout::new::<ExchangeRecipe>(),
+    )?)?;
     Ok(Arc::new(ExchangeRecipe {
         value,
         storage,
@@ -666,7 +664,7 @@ fn decode_chunk(
         .retaining_observed(&recipe.storage, |layout| retained.request(layout))?;
     // Adopt decoder-produced storage and original aliases before publication.
     output.request(Layout::array::<ArrayRef>(batch.num_columns()).map_err(|_| {
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
     })?)?;
     let mut columns = Vec::with_capacity(batch.num_columns());
     for array in batch.columns() {
@@ -685,7 +683,7 @@ fn decode_chunk(
     .map_err(|source| failure::arrow(failure::ArrowOperation::Construct, source))?;
     output.request(
         Layout::array::<SlotId>(expected.slots().len()).map_err(|_| {
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
         })?,
     )?;
     let wire = ExchangeWireMeta {

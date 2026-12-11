@@ -20,10 +20,10 @@
 //! taken from the exact inbound cut, never from a legacy node ID.
 
 use crate::{assert_rows::reserve_vec, lowering::FragmentCompileError};
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{CompiledExchangeInput, ProgramNodeKind, StaticLayout};
 use novarocks_physical_plan::{Distribution, FragmentPackage, NodeKind, PhysicalNode};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
-use novarocks_types::SlotId;
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 pub(crate) struct LoweredExchangeSource {
     pub kind: ProgramNodeKind,
@@ -36,7 +36,7 @@ pub(crate) fn lower_exchange_source_with_creation<H>(
     node: &PhysicalNode,
     slots: &[SlotId],
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredExchangeSource, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = lower_core_with_creation(package, node, slots, &mut work, creation);
@@ -48,7 +48,7 @@ fn lower_core_with_creation<H>(
     node: &PhysicalNode,
     slots: &[SlotId],
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredExchangeSource, crate::FragmentCreationError<H>> {
     let NodeKind::ExchangeSource { edge, imports } = &node.kind else {
         return Err((FragmentCompileError::Invalid("ExchangeSource kind differs")).into());
@@ -155,7 +155,7 @@ fn lower_core_with_creation<H>(
                 .max()
                 .unwrap_or_default()
                 .checked_add(1)
-                .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+                .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
             Some((*destination, SlotId::new(next)))
         }
         _ => {

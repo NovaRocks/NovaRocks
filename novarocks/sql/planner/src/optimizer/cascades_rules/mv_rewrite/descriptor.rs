@@ -156,7 +156,7 @@ impl SpjgDescriptor {
     pub(crate) fn from_opt_expr(
         expr: &OptExpr,
         arena: &mut ScalarArena,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<SpjgDescriptor, crate::compiler::SqlCompileError> {
         // Accepted normal form, peeled top-down:
         //   [Project] -> [Aggregate] -> [Project] -> [Filter]* -> Scan
@@ -326,7 +326,7 @@ impl SpjgDescriptor {
     pub(crate) fn from_memo(
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Option<(SpjgDescriptor, MatchedShape)>, crate::compiler::SqlCompileError> {
         // Peel an optional top aggregate.
         let (aggregate, mut node) = match &expr.op {
@@ -486,7 +486,7 @@ fn apply_top_project(
     arena: &mut ScalarArena,
     project: Option<&ProjectOp>,
     inputs: Vec<SpjgOutput>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<SpjgOutput>, crate::compiler::SqlCompileError> {
     let Some(p) = project else {
         return Ok(inputs);
@@ -567,7 +567,7 @@ fn substitute_aggregate(
     arena: &mut ScalarArena,
     call: &ScalarAggregateSpec,
     defs: &HashMap<ColumnId, ScalarId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarAggregateSpec>, crate::compiler::SqlCompileError> {
     if !call.source.order_by().is_empty() {
         return Ok(None);
@@ -592,7 +592,7 @@ fn substitute_sort_key(
     arena: &mut ScalarArena,
     key: &SortKey,
     defs: &HashMap<ColumnId, ScalarId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<SortKey, crate::compiler::SqlCompileError> {
     Ok(SortKey {
         expr: substitute_scalar(arena, key.expr, defs, control)?,
@@ -901,7 +901,7 @@ pub(crate) fn substitute_scalar(
     arena: &mut ScalarArena,
     expr: ScalarId,
     defs: &HashMap<ColumnId, ScalarId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     if let ScalarNode::ColumnRef(column_id) = arena.node(expr)
         && let Some(replacement) = defs.get(column_id)
@@ -1111,7 +1111,7 @@ fn scalar_children(node: &ScalarNode) -> Vec<ScalarId> {
 pub(crate) fn column_ref(
     arena: &mut ScalarArena,
     c: &OutputColumn,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     arena.remember_project_output_display(c.column_id, None, c.name.clone());
     arena.intern_observed(
@@ -1131,13 +1131,13 @@ mod tests {
     use crate::planner::payload::{AggregateCall, PlanFilterNode, PlanScanNode, PlanSortNode};
     use crate::planner::table::{ScanSource, TableDef};
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     fn col(id: u32, name: &str) -> OutputColumn {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }
@@ -1157,7 +1157,7 @@ mod tests {
     fn int_lit(v: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -1166,7 +1166,7 @@ mod tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -1268,23 +1268,23 @@ mod tests {
         // two ColumnRefs avoid depending on the ScalarNode::Literal payload type).
         let a_ref = arena.intern(
             ScalarNode::ColumnRef(ColumnId(1)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let b_ref = arena.intern(
             ScalarNode::ColumnRef(ColumnId(2)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let eq = arena.test_intern_operator(
             BinOp::Eq,
             a_ref,
             b_ref,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let gt = arena.test_intern_operator(
             BinOp::Gt,
             a_ref,
             b_ref,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let cond = arena.intern(
             ScalarNode::BooleanConnective {
@@ -1292,7 +1292,7 @@ mod tests {
                 left: eq,
                 right: gt,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
         );
 
         let left_columns = HashSet::from([ColumnId(1)]);
@@ -1323,17 +1323,17 @@ mod tests {
         let mut arena = ScalarArena::new();
         let a_ref = arena.intern(
             ScalarNode::ColumnRef(ColumnId(1)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let c_ref = arena.intern(
             ScalarNode::ColumnRef(ColumnId(3)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let cond = arena.test_intern_operator(
             BinOp::Eq,
             c_ref,
             a_ref,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
 
         let left_columns = HashSet::from([ColumnId(1), ColumnId(2)]);
@@ -1353,17 +1353,17 @@ mod tests {
         let mut arena = ScalarArena::new();
         let a_ref = arena.intern(
             ScalarNode::ColumnRef(ColumnId(1)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let b_ref = arena.intern(
             ScalarNode::ColumnRef(ColumnId(2)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let cond = arena.test_intern_operator(
             BinOp::Eq,
             a_ref,
             b_ref,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
 
         let left_columns = HashSet::from([ColumnId(1), ColumnId(2)]);
@@ -1611,7 +1611,7 @@ mod tests {
                 aggregates: vec![AggregateCall {
                     name: "sum".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -1728,7 +1728,7 @@ mod tests {
                     crate::common::BooleanOp::And,
                     guard(1),
                     guard(2),
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 ),
                 scan,
             ),
@@ -1883,7 +1883,7 @@ mod tests {
                 aggregates: vec![AggregateCall {
                     name: "sum".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -1958,7 +1958,7 @@ mod tests {
             &[AggregateCall {
                 name: "sum".to_string(),
                 distinct: false,
-                result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
                 output_column_id: sum_out.column_id,
                 source: crate::binding::AggregateArgumentSource::uncertified(
                     vec![col_ref(&v)],
@@ -2104,7 +2104,7 @@ mod tests {
     #[test]
     fn aggregate_mv_substitution_ordinary_and_control_refusal_leave_original_revision() {
         use crate::compiler::SqlFunctionCatalog;
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Refuse {
             cause: CompileControlError,
@@ -2157,7 +2157,7 @@ mod tests {
                         crate::optimizer::BindingAuthority(()),
                     ),
                     selected,
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 ),
             ),
         };

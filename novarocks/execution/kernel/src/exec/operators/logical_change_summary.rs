@@ -43,7 +43,7 @@ use crate::{
     },
 };
 use arrow::array::{Array, ArrayRef, FixedSizeBinaryArray, Int64Array};
-use novarocks_execution_contract::ExchangeSource;
+use novarocks_execution_types::ExchangeSource;
 use novarocks_local_program::StaticLayout;
 use novarocks_result_types::{
     DeleteVerificationCounts, LogicalChangeCounts, SummaryKind, SummaryMergeError, SummaryValue,
@@ -345,7 +345,7 @@ impl TaskSummaryState {
         let bytes = contributors
             .checked_add(std::mem::size_of::<Reduction>())
             .ok_or(ConstructionFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             ))?;
         let accounting =
             TrackedBytes::try_new(bytes, tracker).map_err(ExecutionFailure::from_domain)?;
@@ -646,12 +646,12 @@ pub(crate) fn summary_chunk(
     factory: &dyn InputConstructionFactory,
 ) -> ExecutionResult<Chunk> {
     use novarocks_functions::selected_copy;
-    use novarocks_type_contract::ValueSchemaCreation;
+    use novarocks_scalar_types::ValueSchemaCreation;
     let owner = factory.begin_typed_construction(schema)?;
     owner.request(
         Layout::array::<ArrayRef>(value.kind().fields().len()).map_err(|_| {
             ConstructionFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?,
     )?;
@@ -746,8 +746,8 @@ impl SummarySourceIndex {
         if expected.is_empty() {
             return Err(summary_failure(SummaryFailure::Source(kind)));
         }
-        let bytes = Layout::array::<ExchangeSource>(expected.len()).map_err(|_| ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?.size()
-            .checked_add(std::mem::size_of::<Self>()).ok_or(ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?;
+        let bytes = Layout::array::<ExchangeSource>(expected.len()).map_err(|_| ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?.size()
+            .checked_add(std::mem::size_of::<Self>()).ok_or(ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?;
         let accounting =
             TrackedBytes::try_new(bytes, tracker).map_err(ExecutionFailure::from_domain)?;
         let mut sorted = Vec::with_capacity(expected.len());
@@ -1113,8 +1113,9 @@ pub(crate) mod tests {
         runtime_state::RuntimeState,
     };
     use arrow::datatypes::DataType;
-    use novarocks_execution_contract::ExchangeStreamIdentity;
-    use novarocks_types::{SlotId, UniqueId};
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::ExchangeStreamIdentity;
+    use novarocks_local_program::SlotId;
     pub(crate) fn summary_layout() -> StaticLayout {
         summary_layout_for(SummaryKind::WriteCounts)
     }
@@ -1144,7 +1145,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             &types
                 .into_iter()
-                .map(|ty| novarocks_type_contract::FunctionValueType::new(ty, false))
+                .map(|ty| novarocks_scalar_types::FunctionValueType::new(ty, false))
                 .collect::<Vec<_>>(),
         )
     }
@@ -1173,7 +1174,7 @@ pub(crate) mod tests {
         pub(crate) fn task_state(state: &RuntimeState) -> Arc<RuntimeState> {
             let owner = crate::runtime::task_control::test_support::Owner::new();
             let control = Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
-                Arc::new(owner.view(novarocks_execution_contract::TaskFailurePhase::Execution)),
+                Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution)),
             ));
             let runtime = state
                 .execution_runtime()
@@ -1225,22 +1226,22 @@ pub(crate) mod tests {
                 .unwrap();
             let streams: Vec<_> = (0..sources)
                 .map(|i| {
-                    let source = novarocks_execution_contract::TaskIdentity::new(
+                    let source = novarocks_execution_types::TaskIdentity::new(
                         target.query_execution_id(),
-                        novarocks_types::identity::StageId::new(99).unwrap(),
-                        novarocks_types::identity::TaskId::new(u32::try_from(i + 1).unwrap())
+                        novarocks_execution_types::StageId::new(99).unwrap(),
+                        novarocks_execution_types::TaskId::new(u32::try_from(i + 1).unwrap())
                             .unwrap(),
                         target.worker_process_id(),
                     );
                     ExchangeStreamIdentity::try_new(
-                        novarocks_execution_contract::ExchangeSource::new(
+                        novarocks_execution_types::ExchangeSource::new(
                             source,
                             UniqueId::new(946803, 946804 + i as i64),
                             u32::try_from(i).unwrap(),
                         ),
                         target,
                         UniqueId::new(key.task_key_hi, key.task_key_lo),
-                        novarocks_execution_contract::FragmentNodeId::new(key.node_id),
+                        novarocks_execution_types::FragmentNodeId::new(key.node_id),
                     )
                     .unwrap()
                 })
@@ -1250,7 +1251,7 @@ pub(crate) mod tests {
                     key,
                     streams.clone(),
                     state.error_state(),
-                    novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
+                    novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
                         as u64,
                     None,
                 )
@@ -1363,7 +1364,7 @@ pub(crate) mod tests {
             layout.slots().to_vec(),
             StaticStreamContract {
                 role: ProgramOutputRole::Summary(kind),
-                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain,
                 routing: StaticStreamRouting::Ordinary,
             },
         )
@@ -1885,7 +1886,7 @@ pub(crate) mod tests {
                 .iter()
                 .all(|fact| matches!(
                     fact.disposition,
-                    novarocks_execution_contract::ExchangeCloseDisposition::Consumed { .. }
+                    novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
                 ))
         );
     }
@@ -1984,7 +1985,7 @@ pub(crate) mod tests {
                 .iter()
                 .all(|f| matches!(
                     f.disposition,
-                    novarocks_execution_contract::ExchangeCloseDisposition::Consumed { .. }
+                    novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
                 ))
         );
     }

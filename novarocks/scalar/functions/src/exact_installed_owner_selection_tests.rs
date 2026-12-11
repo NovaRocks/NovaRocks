@@ -17,7 +17,7 @@
 
 use super::*;
 use arrow_array::{Int32Array, Int64Array, StringArray};
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::{collections::HashMap, sync::Mutex};
 
 const CAUSES: [CompileControlError; 3] = [

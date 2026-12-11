@@ -38,15 +38,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{QueryLifecycleStatementObservation, TestClusterOwner};
-use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence;
-use novarocks_execution_contract::{MaxWait, OperationKind};
+use novarocks_cluster_types::RpcEndpoint;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitSequence;
+use novarocks_execution_types::{MaxWait, OperationKind};
 use novarocks_proto::{common, novarocks as proto};
 use novarocks_rpc_trust::RpcEndpointConnector;
 use novarocks_test_trino_client::{
     CancelHandle, PendingStatement, StatementFailure, StatementResult, TrinoError, TrinoValue,
 };
-use novarocks_types::RpcEndpoint;
-use novarocks_types::identity::{CoordinatorProcessId, WorkerProcessId};
 
 use crate::actors::sql::SqlSession;
 use crate::actors::trino_protocol::{HeldHttpResponse, TrinoClient as RawTrinoClient};
@@ -220,7 +220,7 @@ impl<'a> CumulativeExchange<'a> {
         let endpoint = context.handle().rpc_be_endpoint(receiver.index)?;
         let physical_edge = 1;
         let edge =
-            novarocks_execution_contract::task_execution::domain::ExchangeEdgeId::from_physical_ordinal(physical_edge)
+            novarocks_execution_types::task_execution::domain::ExchangeEdgeId::from_physical_ordinal(physical_edge)
                 .context("project the cumulative physical exchange edge")?
                 .get();
         Ok(Self {
@@ -609,13 +609,13 @@ fn cumulative_subscription(
 
 #[derive(Default, Debug, Eq, PartialEq)]
 struct CumulativeTaskObservation {
-    status: Option<novarocks_execution_contract::TaskState>,
+    status: Option<novarocks_execution_types::TaskState>,
     stopped_version: Option<u64>,
 }
 
 impl CumulativeTaskObservation {
     fn ready(&self, require_stop: bool) -> bool {
-        use novarocks_execution_contract::TaskState;
+        use novarocks_execution_types::TaskState;
         if require_stop {
             self.stopped_version.is_some()
                 && matches!(self.status, Some(TaskState::Finished | TaskState::Canceled))
@@ -726,7 +726,7 @@ async fn read_cumulative_tasks(
                     let event =
                         decode_revision_status_event(&frame, FieldPath::root("cumulative_stream"))?;
                     let task_index =
-                        |task: novarocks_execution_contract::TaskIdentity| -> Result<u32> {
+                        |task: novarocks_execution_types::TaskIdentity| -> Result<u32> {
                             task.verify_participation(participation)?;
                             let id = task.task_id().get();
                             ensure!(
@@ -737,7 +737,7 @@ async fn read_cumulative_tasks(
                         };
                     match event.fact {
                         CoveredStatusStreamFact::Status(value) => {
-                            use novarocks_execution_contract::TaskState;
+                            use novarocks_execution_types::TaskState;
                             ensure!(
                                 !matches!(value.state(), TaskState::Failed | TaskState::Aborted),
                                 "cumulative Task reached an unexpected terminal state: {value:?}"
@@ -948,7 +948,7 @@ impl Scenario for CumulativeTaskCreation {
                 receiver_facts
                     .values()
                     .all(|task| task.status
-                        == Some(novarocks_execution_contract::TaskState::Finished)),
+                        == Some(novarocks_execution_types::TaskState::Finished)),
                 "a cumulative exchange receiver stopped without successful EOF"
             );
             context.action(format!(
@@ -1275,12 +1275,16 @@ impl Scenario for FrozenReplayAndMembership {
 
         // Another scope never reads this identity's receipt.
         let mut foreign_coordinator = first.clone();
-        foreign_coordinator.participation =
-            session.participation_under(CoordinatorProcessId::new_v7(), 1);
+        foreign_coordinator.participation = session.participation_under(
+            CoordinatorProcessId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid CoordinatorProcessId"),
+            1,
+        );
         let mut next_attempt = first.clone();
         next_attempt.participation = session.participation_under(session.coordinator, 2);
         let mut foreign_backend = first.clone();
-        let stranger = WorkerProcessId::new_v7();
+        let stranger = WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7())
+            .expect("fresh UUIDv7 is a valid WorkerProcessId");
         foreign_backend.backend_override = Some(stranger);
         let mut scope_outcomes = Vec::new();
         for (label, mut request) in [
@@ -1419,7 +1423,11 @@ impl RawBackendSession {
             lo: ((u64::from(std::process::id()) << 32)
                 | NEXT_SESSION.fetch_add(1, Ordering::Relaxed)) as i64,
         };
-        (query_id, CoordinatorProcessId::new_v7())
+        (
+            query_id,
+            CoordinatorProcessId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid CoordinatorProcessId"),
+        )
     }
 
     /// Use the request identities fixed by this direct consumer before role launch.
@@ -1778,7 +1786,7 @@ pub(super) fn compiled_fragment(
     use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
     use novarocks_functions::{ConstantPool, FunctionValueType};
     use novarocks_physical_plan::*;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand,
         PureCompileControl, SemanticParameters,
     };
@@ -3271,8 +3279,8 @@ pub(super) fn await_installed(
 #[derive(Debug)]
 struct ExchangeProbeResponse {
     outcome: Result<
-        novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts,
-        novarocks_execution_contract::failure::FailureFact,
+        novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts,
+        novarocks_execution_types::failure::FailureFact,
     >,
     wire_bytes: usize,
 }
@@ -3317,7 +3325,7 @@ fn exchange_probe(
             .lo,
         destination_node_id: inbound.destination_node_id,
     };
-    use novarocks_execution_contract::ordered_retained_stream::exchange::{
+    use novarocks_execution_types::ordered_retained_stream::exchange::{
         ExchangeBatchRange, ExchangeEnd, ExchangeUnitRange,
     };
     use novarocks_task_codec::exchange_unit_codec as codec;

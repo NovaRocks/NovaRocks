@@ -106,7 +106,7 @@ struct Plan {
     sites: Vec<ProgramRootRef>,
     groups: usize,
     permutation: Vec<usize>,
-    rank_types: Vec<novarocks_type_contract::FunctionValueType>,
+    rank_types: Vec<novarocks_scalar_types::FunctionValueType>,
     fields: Vec<SortField>,
     limit: usize,
     calls: Vec<CallPlan>,
@@ -180,7 +180,7 @@ impl CompiledGroupedTopNProcessorFactory {
                 ));
             }
             let normalized =
-                if ty.logical_type() == novarocks_type_contract::ValueLogicalType::LargeInt {
+                if ty.logical_type() == novarocks_scalar_types::ValueLogicalType::LargeInt {
                     DataType::Decimal128(38, 0)
                 } else {
                     ty.data_type().clone()
@@ -555,7 +555,7 @@ impl CompiledGroupedTopNProcessor {
         keys.resize_with(self.plan.groups, || None);
         for (rank, array) in decoded.into_iter().enumerate() {
             let array = if self.plan.rank_types[rank].logical_type()
-                == novarocks_type_contract::ValueLogicalType::LargeInt
+                == novarocks_scalar_types::ValueLogicalType::LargeInt
             {
                 let decimal = array
                     .as_any()
@@ -568,7 +568,7 @@ impl CompiledGroupedTopNProcessor {
                 } else {
                     Some(decimal.value(0))
                 }];
-                novarocks_types::largeint::array_from_i128_observed(&value, &mut |_| {
+                novarocks_functions::largeint::array_from_i128_observed(&value, &mut |_| {
                     self.control.checkpoint(0)
                 })?
             } else {

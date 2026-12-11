@@ -760,7 +760,7 @@ pub fn validate_covered_event_participation(
 #[derive(Clone, Debug)]
 pub struct AckTerminationDiagnostic {
     pub participation: ParticipationRef,
-    pub cause: novarocks_execution_contract::task_execution::status::AbortCause,
+    pub cause: novarocks_execution_types::task_execution::status::AbortCause,
     pub release: bool,
 }
 pub struct AckPayloadProjection {
@@ -833,7 +833,7 @@ fn project_acknowledgement_with(
     header: &ReceiptHeader,
     decode: impl FnOnce() -> Result<AckPayloadProjection, String>,
 ) -> AcknowledgementProjection {
-    if let novarocks_execution_contract::operation::OperationResult::DomainFailure {
+    if let novarocks_execution_types::operation::OperationResult::DomainFailure {
         outcome,
         failure,
     } = header.result()

@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::compiler::SqlCompileError;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use crate::optimizer::memo::{GroupId, MExpr, Memo};
 use crate::optimizer::operator::Operator;
@@ -86,7 +86,7 @@ pub(crate) fn opt_expr_to_memo(
 mod control_tests {
     use super::*;
     use crate::optimizer::operator::{CTEProduceOp, UnionOp, ValuesOp};
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
     use std::sync::{Arc, Mutex};
 
     struct Control {

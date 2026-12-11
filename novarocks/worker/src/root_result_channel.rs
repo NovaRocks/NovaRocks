@@ -36,13 +36,13 @@ use novarocks_execution::runtime::task::io::{
     ResultWriteAdmission, ResultWriteCredit, RootFailureObservation, RootProducerState,
     RootResultWriteSpec,
 };
-use novarocks_execution_contract::ordered_retained_stream::{
+use novarocks_execution_types::ordered_retained_stream::{
     OfferOutcome, OrderedRetainedStream, RetainedItemKind, RetainedStreamItem,
     RetainedStreamSnapshot, RetainedStreamWindow, StreamError,
 };
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
-use novarocks_execution_contract::root_lifetime::{RootResultLifetime, RootRetentionClose};
-use novarocks_execution_contract::root_result::{
+use novarocks_execution_types::result_support::ResultSupportGeometry;
+use novarocks_execution_types::root_lifetime::{RootResultLifetime, RootRetentionClose};
+use novarocks_execution_types::root_result::{
     RootReadOutcome, RootResultData, RootResultEnd, RootResultRead, RootResultReply,
 };
 use novarocks_memory::{LaneShards, MemoryScope, WorkBackingCredit};
@@ -143,12 +143,12 @@ pub enum RootChannelError {
     Closed,
     Capacity(RootCapacityRefusal),
     MetadataTooSmall { requested: usize, minimum: usize },
-    Backing(novarocks_execution_contract::failure::SharedFailureCause),
+    Backing(novarocks_execution_types::failure::SharedFailureCause),
     Observable(novarocks_execution::runtime::observable::ObservableCapacityError),
     Execution(novarocks_execution::runtime::task::ExecutionFailure),
     Contract(novarocks_result_types::RootContractError),
-    Record(novarocks_execution_contract::root_result::RootResultError),
-    Lifetime(novarocks_execution_contract::root_lifetime::RootLifetimeError),
+    Record(novarocks_execution_types::root_result::RootResultError),
+    Lifetime(novarocks_execution_types::root_lifetime::RootLifetimeError),
     ForeignBuilder,
     SendGeometry,
     Funding(crate::result_buffer::ResultReservationError),
@@ -176,10 +176,10 @@ impl std::fmt::Display for RootProducerFailure {
     }
 }
 impl std::error::Error for RootProducerFailure {}
-impl novarocks_execution_contract::failure::FailureProjection for RootProducerFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for RootProducerFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         match self {
             Self::RowCount {
                 committed,
@@ -209,7 +209,7 @@ pub enum ParticipationRootRoute {
     Preparing,
     UnknownRoot,
     Mismatch,
-    Busy(novarocks_execution_contract::failure::ResourceFacts),
+    Busy(novarocks_execution_types::failure::ResourceFacts),
     Refused(RootChannelError),
 }
 impl std::fmt::Display for RootChannelError {
@@ -236,10 +236,10 @@ impl std::error::Error for RootChannelError {
         }
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for RootChannelError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for RootChannelError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         let (class, reason) = match self {
             Self::Funding(cause) => return cause.failure_fact(),
             Self::Stream(cause) => return cause.failure_fact(),
@@ -288,49 +288,49 @@ impl RootChannelError {
 
     fn reserve_backing(
         operation: &'static str,
-        dimension: novarocks_execution_contract::failure::ResourceDimension,
+        dimension: novarocks_execution_types::failure::ResourceDimension,
         requested: usize,
         source: std::collections::TryReserveError,
     ) -> Self {
-        Self::Backing(
-            novarocks_execution_contract::failure::SharedFailureCause::new(RootBackingRefusal {
+        Self::Backing(novarocks_execution_types::failure::SharedFailureCause::new(
+            RootBackingRefusal {
                 operation,
                 dimension,
                 requested,
                 source,
-            }),
-        )
+            },
+        ))
     }
 }
 /// A refusal of this root's fixed metadata/position or actual backing coverage.
 /// It grants no allocation authority and makes no physical allocation claim.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RootCapacityRefusal(novarocks_execution_contract::failure::ResourceFacts);
+pub struct RootCapacityRefusal(novarocks_execution_types::failure::ResourceFacts);
 impl RootCapacityRefusal {
-    pub const fn resource_facts(&self) -> novarocks_execution_contract::failure::ResourceFacts {
+    pub const fn resource_facts(&self) -> novarocks_execution_types::failure::ResourceFacts {
         self.0
     }
     fn bytes(requested: Option<usize>, limit: Option<usize>, committed: Option<usize>) -> Self {
         Self::facts(
-            novarocks_execution_contract::failure::ResourceDimension::Bytes,
+            novarocks_execution_types::failure::ResourceDimension::Bytes,
             requested,
             limit,
             committed,
-            Some(novarocks_execution_contract::failure::ResourceScope::Task),
+            Some(novarocks_execution_types::failure::ResourceScope::Task),
         )
     }
     fn positions(limit: usize, committed: usize) -> Self {
         Self::facts(
-            novarocks_execution_contract::failure::ResourceDimension::Positions,
+            novarocks_execution_types::failure::ResourceDimension::Positions,
             Some(1),
             Some(limit),
             Some(committed),
-            Some(novarocks_execution_contract::failure::ResourceScope::Task),
+            Some(novarocks_execution_types::failure::ResourceScope::Task),
         )
     }
     fn unavailable(requested: usize) -> Self {
         Self::facts(
-            novarocks_execution_contract::failure::ResourceDimension::Bytes,
+            novarocks_execution_types::failure::ResourceDimension::Bytes,
             Some(requested),
             None,
             None,
@@ -338,13 +338,13 @@ impl RootCapacityRefusal {
         )
     }
     fn facts(
-        dimension: novarocks_execution_contract::failure::ResourceDimension,
+        dimension: novarocks_execution_types::failure::ResourceDimension,
         requested: Option<usize>,
         limit: Option<usize>,
         committed: Option<usize>,
-        scope: Option<novarocks_execution_contract::failure::ResourceScope>,
+        scope: Option<novarocks_execution_types::failure::ResourceScope>,
     ) -> Self {
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         Self(ResourceFacts {
             dimension,
             request_scope: Some(ResourceScope::Request),
@@ -367,9 +367,9 @@ impl std::fmt::Display for RootCapacityRefusal {
     }
 }
 impl std::error::Error for RootCapacityRefusal {}
-impl novarocks_execution_contract::failure::FailureProjection for RootCapacityRefusal {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for RootCapacityRefusal {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         FailureFact::new(
             FailureClass::Resource,
             crate::failure_reason::WorkerFailureReason::RootCapacity.reason(),
@@ -380,7 +380,7 @@ impl novarocks_execution_contract::failure::FailureProjection for RootCapacityRe
 #[derive(Debug)]
 struct RootBackingRefusal {
     operation: &'static str,
-    dimension: novarocks_execution_contract::failure::ResourceDimension,
+    dimension: novarocks_execution_types::failure::ResourceDimension,
     requested: usize,
     source: std::collections::TryReserveError,
 }
@@ -398,9 +398,9 @@ impl std::error::Error for RootBackingRefusal {
         Some(&self.source)
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for RootBackingRefusal {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for RootBackingRefusal {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         FailureFact::new(
             FailureClass::Resource,
             crate::failure_reason::WorkerFailureReason::RootBackingReservation.reason(),
@@ -617,7 +617,7 @@ impl RootReservationPositions {
 }
 
 struct PhysicalOwners {
-    task: novarocks_execution_contract::TaskIdentity,
+    task: novarocks_execution_types::TaskIdentity,
     health: Arc<ExecutionHealth>,
     notification: Mutex<RootWritableNotification>,
     metadata_notification_held: AtomicBool,
@@ -769,11 +769,11 @@ impl PhysicalOwners {
 
     fn report_metadata_fault(&self, invariant: bool) {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+        use novarocks_execution_types::failure::{FailureClass, FailureFact};
         self.health.report_unresolved(
             ExecutionExitOrigin::Task {
                 identity: self.task,
-                phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                phase: novarocks_execution_types::TaskFailurePhase::Execution,
             },
             FailureFact::new(
                 if invariant {
@@ -1065,7 +1065,7 @@ pub struct RootPhysicalExitObservation {
     original: Arc<PhysicalOwners>,
 }
 impl RootPhysicalExitObservation {
-    pub fn identity(&self) -> novarocks_execution_contract::TaskIdentity {
+    pub fn identity(&self) -> novarocks_execution_types::TaskIdentity {
         self.original.task
     }
     pub fn belongs_to(&self, channel: &RootResultChannel) -> bool {
@@ -1110,7 +1110,7 @@ impl RootResultChannel {
         2
     }
 
-    fn credit_control_backing_bytes(task: novarocks_execution_contract::TaskIdentity) -> usize {
+    fn credit_control_backing_bytes(task: novarocks_execution_types::TaskIdentity) -> usize {
         let geometry = ResultSupportGeometry::V1;
         let positions = Self::retained_reservation_positions();
         let segments = (geometry.root_active_segment_positions
@@ -1158,7 +1158,7 @@ impl RootResultChannel {
     }
 
     fn core_metadata_layout(
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) -> Result<RootCoreMetadataLayout, RootChannelError> {
         use std::alloc::Layout;
         let fixed =
@@ -1208,7 +1208,7 @@ impl RootResultChannel {
             Self::bytes_owner_metadata_bytes(),
             // The first failure retains one bounded neutral diagnostic, never
             // its original source. Its text backing belongs to this root.
-            novarocks_execution_contract::status::SAFE_DETAIL_MAX_BYTES,
+            novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES,
         ];
         let owned_bytes = parts.into_iter().try_fold(0usize, |sum, part| {
             sum.checked_add(part).ok_or_else(overflow)
@@ -1344,7 +1344,7 @@ impl RootResultChannel {
                 .map_err(|source| {
                     RootChannelError::reserve_backing(
                         "payload queue",
-                        novarocks_execution_contract::failure::ResourceDimension::Items,
+                        novarocks_execution_types::failure::ResourceDimension::Items,
                         RootProfileV1::DATA_POSITIONS,
                         source,
                     )
@@ -1705,7 +1705,7 @@ impl RootResultChannel {
             return Err(RootChannelError::Closed);
         }
         let Some(total) = state.output_rows.checked_add(rows) else {
-            use novarocks_execution_contract::failure::FailureProjection;
+            use novarocks_execution_types::failure::FailureProjection;
             let failure = RootProducerFailure::RowCount {
                 committed: state.output_rows,
                 requested: rows,
@@ -1715,7 +1715,7 @@ impl RootResultChannel {
             // lock; retained channel metadata never owns an error occurrence.
             state.failed = Some(RootFailureObservation::new(
                 failure.failure_fact(),
-                novarocks_execution_contract::status::SafeDetail::truncating(
+                novarocks_execution_types::status::SafeDetail::truncating(
                     "root output row count exceeds its u64 carrier",
                 ),
             ));
@@ -1764,7 +1764,7 @@ impl RootResultChannel {
             backing.try_reserve_exact(capacity).map_err(|source| {
                 RootChannelError::reserve_backing(
                     "segment",
-                    novarocks_execution_contract::failure::ResourceDimension::Bytes,
+                    novarocks_execution_types::failure::ResourceDimension::Bytes,
                     capacity,
                     source,
                 )
@@ -2359,11 +2359,11 @@ impl RootProducerExit {
             && state.lifetime.allows_read()
             && state.failed.is_none()
         {
-            use novarocks_execution_contract::failure::FailureProjection;
+            use novarocks_execution_types::failure::FailureProjection;
             let cause = RootProducerFailure::ExitedWithoutEnd;
             state.failed = Some(RootFailureObservation::new(
                 cause.failure_fact(),
-                novarocks_execution_contract::status::SafeDetail::truncating(
+                novarocks_execution_types::status::SafeDetail::truncating(
                     "root producer exited without publishing End",
                 ),
             ));
@@ -2517,11 +2517,11 @@ impl RootResultDelivery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::TaskIdentity;
+    use novarocks_execution_types::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_result_types::{
         FrozenRootOutput, InternalResultDomain, RootOutputContract, RootProfileId,
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::num::NonZeroUsize;
     use std::time::Duration;
 
@@ -2734,7 +2734,7 @@ mod tests {
 
     #[test]
     fn closed_channel_is_a_stop_observation_not_an_originating_task_failure() {
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureEvidence, FailureProjection,
         };
         let error = RootChannelError::Closed;
@@ -2843,7 +2843,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     fn channel(output: FrozenRootOutput) -> (Arc<RootResultChannel>, Arc<ResultRetainedBudget>) {
@@ -3295,7 +3295,7 @@ mod tests {
                 fault.origin(),
                 ExecutionExitOrigin::Task {
                     identity: channel.spec.task,
-                    phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                    phase: novarocks_execution_types::TaskFailurePhase::Execution,
                 }
             );
             assert_eq!(fault.fact().reason().code(), 163);
@@ -3345,7 +3345,7 @@ mod tests {
         let RootProducerState::Failed(observed) = channel.producer_state() else {
             panic!("metadata cannot replace the domain failure");
         };
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         assert_eq!(original.failure_fact(), observed.fact());
         assert_eq!(
             channel
@@ -3405,7 +3405,7 @@ mod tests {
                 backing.try_reserve_exact(usize::MAX).map_err(|source| {
                     RootChannelError::reserve_backing(
                         "allocation failure fixture",
-                        novarocks_execution_contract::failure::ResourceDimension::Bytes,
+                        novarocks_execution_types::failure::ResourceDimension::Bytes,
                         usize::MAX,
                         source,
                     )
@@ -3413,7 +3413,7 @@ mod tests {
             })
             .err()
             .expect("real SDK backing request must refuse");
-        use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+        use novarocks_execution_types::failure::{FailureClass, FailureProjection};
         let fact = cause.failure_fact();
         assert_eq!(fact.class(), FailureClass::Resource);
         assert_eq!(fact.reason().code(), 38);
@@ -3566,7 +3566,7 @@ mod tests {
             .try_reserve_metadata(minimum)
             .err()
             .expect("all fixed metadata positions are held");
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureProjection, ResourceDimension,
         };
         let fact = cause.failure_fact();
@@ -3790,8 +3790,8 @@ mod tests {
         assert!(matches!(
             refusal,
             Err(RootChannelError::Execution(error))
-                if novarocks_execution_contract::failure::FailureProjection::failure_fact(&error)
-                    .reason() == novarocks_execution_contract::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+                if novarocks_execution_types::failure::FailureProjection::failure_fact(&error)
+                    .reason() == novarocks_execution_types::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
         ));
         assert!(scope.check_limit().is_err());
         let admitted = channel.begin_read(&read(&channel, None, 1)).unwrap();
@@ -3919,7 +3919,7 @@ mod tests {
 
     #[test]
     fn governed_root_resource_refusal_leaves_the_original_credit_unpublished() {
-        use novarocks_execution_contract::failure::{FailureProjection, ResourceScope};
+        use novarocks_execution_types::failure::{FailureProjection, ResourceScope};
 
         let geometry = ResultSupportGeometry::V1;
         let fixed = geometry.root_fixed_schema_cursor_driver_capacity_bytes;
@@ -3943,7 +3943,7 @@ mod tests {
 
     #[test]
     fn governed_root_retained_growth_refuses_finishing_and_end_before_visibility() {
-        use novarocks_execution_contract::failure::{FailureProjection, ResourceScope};
+        use novarocks_execution_types::failure::{FailureProjection, ResourceScope};
         use std::alloc::{GlobalAlloc, Layout, System};
 
         let fixed = ResultSupportGeometry::V1.root_fixed_schema_cursor_driver_capacity_bytes;
@@ -4007,8 +4007,8 @@ mod tests {
         assert!(matches!(
             holder.try_grow(1),
             Err(RootChannelError::Execution(error))
-                if novarocks_execution_contract::failure::FailureProjection::failure_fact(&error)
-                    .reason() == novarocks_execution_contract::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+                if novarocks_execution_types::failure::FailureProjection::failure_fact(&error)
+                    .reason() == novarocks_execution_types::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
         ));
         assert_eq!(
             binding.memory_scope().unwrap().accounted_bytes(),
@@ -4257,7 +4257,7 @@ mod tests {
         let (overflow, _) = super::tests::channel(FrozenRootOutput::CountOnly);
         overflow.note_rows(u64::MAX).unwrap();
         assert!(
-            matches!(overflow.note_rows(1), Err(RootChannelError::Execution(ref cause)) if novarocks_execution_contract::failure::FailureProjection::failure_fact(cause).reason().code() == 10)
+            matches!(overflow.note_rows(1), Err(RootChannelError::Execution(ref cause)) if novarocks_execution_types::failure::FailureProjection::failure_fact(cause).reason().code() == 10)
         );
         overflow.request_finish().unwrap();
         assert_eq!(overflow.publish_end(), Err(RootChannelError::Producer));
@@ -4288,7 +4288,7 @@ mod tests {
         let original = producer
             .finish_encoder()
             .expect("the actual missing-End source");
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         assert_eq!(original.failure_fact().reason().code(), 11);
         assert!(matches!(
             channel.producer_state(),
@@ -4342,7 +4342,7 @@ mod tests {
             builder.output()[0] = b'x';
             channel.note_rows(u64::MAX).unwrap();
             assert!(
-                matches!(channel.note_rows(1), Err(RootChannelError::Execution(ref cause)) if novarocks_execution_contract::failure::FailureProjection::failure_fact(cause).reason().code() == 10)
+                matches!(channel.note_rows(1), Err(RootChannelError::Execution(ref cause)) if novarocks_execution_types::failure::FailureProjection::failure_fact(cause).reason().code() == 10)
             );
             channel.request_finish().unwrap();
             assert_eq!(
@@ -4420,14 +4420,14 @@ mod tests {
     }
     #[test]
     fn producer_failure_retains_exact_count_cause_across_the_actual_exit() {
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureProjection, RepresentationBoundary, domain,
         };
         let (root, _) = channel(FrozenRootOutput::CountOnly);
         let producer = root.start_producer().unwrap();
         root.note_rows(u64::MAX).unwrap();
         assert!(
-            matches!(root.note_rows(1), Err(RootChannelError::Execution(ref cause)) if novarocks_execution_contract::failure::FailureProjection::failure_fact(cause).reason().code() == 10)
+            matches!(root.note_rows(1), Err(RootChannelError::Execution(ref cause)) if novarocks_execution_types::failure::FailureProjection::failure_fact(cause).reason().code() == 10)
         );
         let RootProducerState::Failed(original) = root.producer_state() else {
             panic!("actual counter refusal is visible before producer exit")
@@ -4462,10 +4462,10 @@ mod tests {
 
     #[test]
     fn retained_root_metadata_does_not_hold_the_originating_failure_occurrence() {
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         #[derive(Debug)]
         struct SourceExit(Arc<AtomicUsize>);
-        impl novarocks_execution_contract::SourceRetentionCapability for SourceExit {}
+        impl novarocks_execution_types::SourceRetentionCapability for SourceExit {}
         impl Drop for SourceExit {
             fn drop(&mut self) {
                 self.0.fetch_add(1, Ordering::SeqCst);
@@ -4522,7 +4522,7 @@ mod tests {
             assert!(state.failed.is_none(), "token loss is not a producer exit");
             assert_eq!(
                 state.lifetime.validate_task_retirement(),
-                Err(novarocks_execution_contract::root_lifetime::RootLifetimeError::ParticipationNotHolding)
+                Err(novarocks_execution_types::root_lifetime::RootLifetimeError::ParticipationNotHolding)
             );
             drop(state);
             let snapshot = root.try_ownership_snapshot().unwrap().unwrap();

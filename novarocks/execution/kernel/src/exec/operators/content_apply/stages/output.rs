@@ -39,7 +39,7 @@ use novarocks_functions::{
     },
 };
 use novarocks_result_types::SummaryValue;
-use novarocks_type_contract::ValueSchemaCreation;
+use novarocks_scalar_types::ValueSchemaCreation;
 use novarocks_value_arrays::hydrate::{
     HydrateEvent, HydrateOptions, HydratePlan, HydrateProjection,
 };

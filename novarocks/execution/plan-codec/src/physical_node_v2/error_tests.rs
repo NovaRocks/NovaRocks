@@ -16,8 +16,8 @@
 // under the License.
 
 use super::*;
-use novarocks_constant_contract::ConstantError;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_constant_types::ConstantError;
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::sync::Mutex;
 
 struct Control(Mutex<Vec<u32>>);
@@ -93,7 +93,7 @@ fn ordinary_dependency_errors_retain_typed_details_and_completed_work() {
             "missing scalar expression",
         )),
         NodeCodecError::from(p::ConstantReferenceError::Table(
-            novarocks_constant_contract::ConstantTableError::MissingPool(p::ConstantPoolId::new(
+            novarocks_constant_types::ConstantTableError::MissingPool(p::ConstantPoolId::new(
                 u32::MAX,
             )),
         )),
@@ -124,7 +124,7 @@ fn ordinary_dependency_errors_retain_typed_details_and_completed_work() {
                 assert_eq!(message, "missing scalar expression")
             }
             NodeCodecError::Constant(p::ConstantReferenceError::Table(
-                novarocks_constant_contract::ConstantTableError::MissingPool(id),
+                novarocks_constant_types::ConstantTableError::MissingPool(id),
             )) => {
                 assert_eq!(id.get(), u32::MAX)
             }

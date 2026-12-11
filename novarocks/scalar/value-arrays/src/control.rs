@@ -96,7 +96,7 @@ pub(crate) fn shared_slice_owner<T, E>(
     count: usize,
     observe: &mut StructureObserver<'_, E>,
 ) -> Result<(), crate::ValueFailure<E>> {
-    use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+    use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
     let payload = std::alloc::Layout::array::<T>(count)
         .map_err(|_| crate::ValueError::Layout(LayoutResourceError::Arithmetic))?;
     let layout = arc_layout(payload).map_err(crate::ValueError::Layout)?;

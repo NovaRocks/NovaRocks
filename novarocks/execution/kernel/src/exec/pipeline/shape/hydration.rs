@@ -182,7 +182,7 @@ impl<K: InputEncodingPolicy + TransformKernel> InputPreparation<K> for HydrateIn
 /// policy neither reads columns nor repeats the producer's pre-pull admission.
 pub(crate) struct RootInputPreparation;
 pub(crate) struct RootInputTarget {
-    pub task: novarocks_execution_contract::TaskIdentity,
+    pub task: novarocks_execution_types::TaskIdentity,
 }
 impl InputPreparation<RootInputTarget> for RootInputPreparation {
     fn admission(

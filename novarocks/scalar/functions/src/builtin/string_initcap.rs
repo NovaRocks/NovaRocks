@@ -32,7 +32,7 @@ use arrow_array::Array;
 use arrow_array::{ArrayRef, StringArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::{alloc::Layout, sync::Arc};
 

@@ -40,10 +40,11 @@ use crate::runtime::{
     runtime_state::RuntimeState,
     task::ExecutionResult,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_local_program::SlotId;
 use novarocks_memory::{
     AttemptMemoryLimit, ExternalRef, MemoryConsumer, attribution::AttributingAllocator,
 };
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, SlotId};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr::NonNull;
 use std::sync::Arc;

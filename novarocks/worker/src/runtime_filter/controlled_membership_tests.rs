@@ -351,7 +351,7 @@ fn membership_controlled_query_long_validation_comparison_and_null_preserve_firs
 
 #[test]
 fn temporal_membership_preserves_instant_equality_and_picosecond_boundaries() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
         TimeZoneKey, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };

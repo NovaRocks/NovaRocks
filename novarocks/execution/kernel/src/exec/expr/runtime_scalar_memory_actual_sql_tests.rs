@@ -34,10 +34,7 @@ use arrow::{
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 use novarocks_memory::{AccountKind, ExternalRef};
 
-use novarocks_types::{
-    QueryId,
-    identity::{AttemptId, QueryExecutionId},
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::sync::Arc;
 
 #[test]
@@ -93,11 +90,11 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
         let binding =
             QueryMemoryBinding::try_new(execution, runtime.memory_authority().clone(), account)
                 .unwrap();
-        let task = novarocks_execution_contract::TaskIdentity::new(
+        let task = novarocks_execution_types::TaskIdentity::new(
             execution,
-            novarocks_types::identity::StageId::new(1).unwrap(),
-            novarocks_types::identity::TaskId::new(1).unwrap(),
-            novarocks_types::identity::WorkerProcessId::new_v7(),
+            novarocks_execution_types::StageId::new(1).unwrap(),
+            novarocks_execution_types::TaskId::new(1).unwrap(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let state = crate::runtime::task::runtime_state::build_runtime_state(
             crate::runtime::task::runtime_state::RuntimeStateInputs {

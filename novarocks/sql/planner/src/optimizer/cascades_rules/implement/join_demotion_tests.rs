@@ -50,7 +50,7 @@ fn col_typed(name: &str, data_type: DataType) -> TypedExpr {
             qualifier: None,
             column: name.into(),
         },
-        value_type: novarocks_type_contract::FunctionValueType::new(data_type, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(data_type, false),
     }
 }
 
@@ -73,7 +73,7 @@ fn mk_typed_scan_group(memo: &mut Memo, columns: &[(&str, DataType)]) -> usize {
         .map(|(name, data_type)| OutputColumn {
             column_id: test_col_id(name),
             name: (*name).into(),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type.clone(), false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type.clone(), false),
             is_internal: false,
         })
         .collect();
@@ -114,7 +114,7 @@ fn bin(
         op,
         left,
         right,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
 }
 
@@ -408,7 +408,7 @@ fn assert_complex_pair_demotes_when_scalar_hash_key_remains(comparison: BinOp) {
     let right_group = mk_scan_group(&mut memo, &["b_id", "b_arr"]);
     let scalar_eq = bin(col("a_id"), BinOp::Eq, col("b_id"));
     use novarocks_functions::{FunctionArgument, FunctionBindingRequest};
-    use novarocks_type_contract::OperatorFunction;
+    use novarocks_scalar_types::OperatorFunction;
 
     // Composite comparison is authored by the installed operator. The raw
     // binary comparison primitive does not support this value domain.
@@ -440,7 +440,7 @@ fn assert_complex_pair_demotes_when_scalar_hash_key_remains(comparison: BinOp) {
     let complex_eq = crate::common::binary_operator::typed_call(
         crate::binding::SqlFunctionBinding::from_test(
             resolved,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         ),
         operands.into(),
     );
@@ -524,7 +524,7 @@ fn bind_call(name: &str, args: Vec<TypedExpr>) -> TypedExpr {
             volatility: resolved.semantics.volatility,
             binding: crate::binding::SqlFunctionBinding::from_test(
                 resolved,
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             ),
             name: name.into(),
             args: args.into(),
@@ -536,7 +536,7 @@ fn bind_call(name: &str, args: Vec<TypedExpr>) -> TypedExpr {
 fn int(value: i64) -> TypedExpr {
     TypedExpr {
         kind: ExprKind::Literal(crate::analysis::LiteralValue::Int(value)),
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
     }
 }
 
@@ -697,7 +697,7 @@ fn independently_evaluated_rand_terms_keep_the_original_join_condition() {
     let random = bind_call("rand", Vec::new());
     let bound = TypedExpr {
         kind: ExprKind::Literal(crate::analysis::LiteralValue::Float(0.5)),
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Float64, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false),
     };
     let random_filter = bin(random, BinOp::Lt, bound);
     let equality = bin(col("a_id"), BinOp::Eq, col("b_id"));

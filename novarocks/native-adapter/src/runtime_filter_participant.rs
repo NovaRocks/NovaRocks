@@ -28,12 +28,12 @@ use std::sync::Condvar;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
     RuntimeFilterChannelId, RuntimeFilterContractViolation, RuntimeFilterContractViolationKind,
     RuntimeFilterSessionRef,
 };
 use novarocks_proto_codec::lifecycle::{QueryExecutionId, QueryTerminationReason};
-use novarocks_types::UniqueId;
 
 use crate::{
     WorkerDataRuntime,
@@ -1047,7 +1047,7 @@ fn violation(
 fn outbound_domain_violation<E>(source: E) -> RuntimeFilterContractViolation
 where
     E: std::error::Error
-        + novarocks_execution_contract::failure::FailureProjection
+        + novarocks_execution_types::failure::FailureProjection
         + Send
         + Sync
         + 'static,
@@ -1081,8 +1081,8 @@ mod tests {
         RuntimeFilterSubscriptionRequest, SharedRuntimeFilterFinalDomainCompletion,
         SnapshotAcquireOutcome, UnavailableReason, contribution,
     };
+    use novarocks_execution_types::QueryId;
     use novarocks_proto_codec::lifecycle::AttemptId;
-    use novarocks_types::QueryId;
 
     use super::*;
     use crate::runtime_filter_transport::{
@@ -1731,7 +1731,7 @@ mod tests {
             source_endpoint.clone(),
             target_endpoint.clone(),
             BackendRoutePeer::Remote {
-                worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
+                worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
                 participant_id: 2,
                 endpoint: endpoint(9072),
             },
@@ -1746,7 +1746,7 @@ mod tests {
             source_endpoint,
             target_endpoint,
             BackendRoutePeer::Remote {
-                worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
+                worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
                 participant_id: 1,
                 endpoint: endpoint(9071),
             },
@@ -1977,7 +1977,7 @@ mod tests {
             source_endpoint,
             target_endpoint,
             BackendRoutePeer::Remote {
-                worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
+                worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
                 participant_id: 1,
                 endpoint: endpoint(9071),
             },
@@ -2196,7 +2196,7 @@ mod tests {
             source_endpoint,
             target_endpoint,
             BackendRoutePeer::Remote {
-                worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
+                worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
                 participant_id: 1,
                 endpoint: endpoint(9071),
             },

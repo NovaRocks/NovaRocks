@@ -24,8 +24,8 @@ use crate::api::WorkerTopologySnapshot;
 use crate::cancellation::QueryCancellationView;
 use crate::request_session::RequestSessionContext;
 use crate::sql::session::registry::SessionPropertyInputs;
+use novarocks_cluster_types::ClusterRole;
 use novarocks_sql::compiler::{SessionOptimizerSettings, SqlFoldDependencyObserver};
-use novarocks_types::ClusterRole;
 use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError, WorkScope};
 
 /// All inputs accepted at the coordinator statement-admission boundary.
@@ -412,7 +412,7 @@ impl QueryResultCapacityBinding {
     /// Pure geometry of the actual per-binding activity allocation. This
     /// constructs no binding, waiter, result alias or resource authority.
     pub fn fixed_backing_layout() -> Result<std::alloc::Layout, WorkError> {
-        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
             ResultCapacityActivity,
         >())
         .map_err(|_| WorkError::ArithmeticOverflow)
@@ -1072,10 +1072,9 @@ impl<'a> QueryPreparationContext<'a> {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AdmissionEpochCapability, RuntimeEndpoint, WorkerProcessDescriptor,
     };
-    use novarocks_types::WorkerProcessId;
 
     use super::*;
     use crate::api::LiveWorkerTarget;
@@ -1268,7 +1267,7 @@ mod tests {
                 LiveWorkerTarget::new(
                     backend_idx,
                     WorkerProcessDescriptor::try_new(
-                        WorkerProcessId::new_v7(),
+                        novarocks_cluster_types::testkit::worker_process_id(),
                         RuntimeEndpoint::new(
                             "127.0.0.1",
                             9030 + i32::try_from(backend_idx).expect("fixture backend index"),
@@ -1278,16 +1277,11 @@ mod tests {
                             .expect("valid control endpoint"),
                         "test-deployment",
                         "test-build",
-                        novarocks_execution_contract::membership::NodeVersion::try_new(
-                            "novarocks-test",
-                        )
-                        .unwrap(),
+                        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
                         4096,
                         Some(
-                            novarocks_execution_contract::InstallationNodeId::try_new(
-                                "worker-test",
-                            )
-                            .unwrap(),
+                            novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
+                                .unwrap(),
                         ),
                     )
                     .expect("valid test descriptor"),
@@ -1309,19 +1303,16 @@ mod tests {
             vec![LiveWorkerTarget::new(
                 7,
                 WorkerProcessDescriptor::try_new(
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                     RuntimeEndpoint::new("127.0.0.1", 9030).expect("valid loopback endpoint"),
                     RuntimeEndpoint::new("control.test.invalid", 19061)
                         .expect("valid control endpoint"),
                     "test-deployment",
                     "test-build",
-                    novarocks_execution_contract::membership::NodeVersion::try_new(
-                        "novarocks-test",
-                    )
-                    .unwrap(),
+                    novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
                     4096,
                     Some(
-                        novarocks_execution_contract::InstallationNodeId::try_new("worker-test")
+                        novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
                             .unwrap(),
                     ),
                 )

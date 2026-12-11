@@ -407,9 +407,9 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
         task_context::TaskContext,
     };
     use crate::runtime::query_memory::QueryMemoryBinding;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_functions::KernelFailure;
     use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
     use std::{num::NonZeroU64, sync::mpsc};
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]

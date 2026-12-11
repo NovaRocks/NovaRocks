@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::{CompilePhase, FunctionValueType, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, FunctionValueType, PureCompileControl};
 use std::sync::Mutex;
 
 const CAUSES: [CompileControlError; 3] = [

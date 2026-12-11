@@ -813,7 +813,7 @@ mod tests {
     fn current_temporal_write_input_keeps_the_provider_authored_carrier() {
         use crate::iceberg::spec::{NestedField, PrimitiveType, Type};
         use arrow::datatypes::TimeUnit;
-        use novarocks_type_contract::{TemporalPrecision, TemporalType};
+        use novarocks_scalar_types::{TemporalPrecision, TemporalType};
 
         let iceberg_schema = crate::iceberg::spec::Schema::builder()
             .with_fields(vec![

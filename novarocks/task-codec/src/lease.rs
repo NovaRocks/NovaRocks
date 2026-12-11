@@ -19,7 +19,7 @@
 
 use std::time::Duration;
 
-use novarocks_execution_contract::task_execution::lease::{
+use novarocks_execution_types::task_execution::lease::{
     LeaseReceipt, LeaseSequence, LeaseValidFor,
 };
 use novarocks_proto::novarocks;

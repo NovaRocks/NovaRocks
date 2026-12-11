@@ -19,7 +19,7 @@
 
 use arrow_buffer::i256;
 use arrow_schema::DataType;
-use novarocks_type_contract::ArithmeticOperator;
+use novarocks_scalar_types::ArithmeticOperator;
 
 use crate::DataFailureReason;
 

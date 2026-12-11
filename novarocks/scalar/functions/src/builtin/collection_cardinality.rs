@@ -26,7 +26,7 @@ use crate::{
 };
 use arrow_array::{Array, ListArray, MapArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 
 struct CollectionOffsets<'a> {
     offsets: &'a [i32],

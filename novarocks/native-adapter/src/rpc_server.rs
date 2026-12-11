@@ -36,7 +36,7 @@ use axum::Router;
 use hyper::server::conn::http2;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
+use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_proto_codec::rpc::{RpcEndpointDomain, RpcMethod};
 use novarocks_rpc_trust::{RpcIncomingAdapter, RpcServerAdmission, RpcTrust};
 use tokio::net::TcpListener as TokioTcpListener;
@@ -66,6 +66,9 @@ pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Durati
 
 /// How long to wait after a failed `accept` before trying again, so a full
 /// descriptor table cannot turn this loop into a spin.
+// Deep SQL planning and fragment building need more than the platform default stack.
+const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
+
 const ACCEPT_ERROR_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// How many `accept` calls may fail in a row before the listener is reported
@@ -291,7 +294,7 @@ impl RpcListener {
         }
         let descriptor_capacity =
             crate::rpc_fd_capacity::verify_rpc_file_descriptor_capacity_for_role(
-                novarocks_types::ClusterRole::Worker,
+                novarocks_cluster_types::ClusterRole::Worker,
             )
             .map_err(|error| format!("verify {role_label} RPC descriptor capacity: {error}"))?;
         tracing::info!(
@@ -348,7 +351,7 @@ impl RpcListener {
                             _ => ingress_config.worker_threads,
                         })
                         .max_blocking_threads(max_blocking_threads)
-                        .thread_stack_size(novarocks_types::WORKER_STACK_SIZE_BYTES)
+                        .thread_stack_size(WORKER_STACK_SIZE_BYTES)
                         .on_thread_start(|| {
                             novarocks_memory::attribution::roles::enter_registered_thread_role(
                                 "rpc",

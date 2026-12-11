@@ -154,7 +154,7 @@ fn view_structure_bytes(event: ValueStructure) -> Result<usize, KernelFailure> {
         ByteLayout::LargeBinary => Layout::new::<LargeBinaryArray>(),
         ByteLayout::BinaryView => Layout::new::<BinaryViewArray>(),
     };
-    let array = novarocks_type_contract::owned_resources::layout::arc_layout(payload)
+    let array = novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
         .map_err(|_| KernelFailure::ResourceExhausted)?;
     array
         .size()

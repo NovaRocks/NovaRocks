@@ -20,7 +20,7 @@ use novarocks_coordination_types::{
     AttemptRootFailure, AttemptRootProjection, ExecutionFailure, ExecutionFailureInput,
     ExecutionFailureSite, QueryFailureReason, SelectedTaskTermination,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CancelReason, SafeDetail, TaskFailure, TerminationDetail, failure::FailureProjection,
 };
 
@@ -181,8 +181,8 @@ fn authoritative_attempt_failure_latched_before_seal_refusal_keeps_original_task
     let (mut f, token) = running_end();
     let producer = TaskIdentity::new(
         activation(1).execution(),
-        novarocks_types::StageId::new(2).unwrap(),
-        novarocks_types::TaskId::new(1).unwrap(),
+        novarocks_execution_types::StageId::new(2).unwrap(),
+        novarocks_execution_types::TaskId::new(1).unwrap(),
         root(1).worker_process_id(),
     );
     let selected = SelectedTaskTermination::new(
@@ -231,7 +231,7 @@ fn foreign_root_observation_cannot_advance_the_registered_root_or_request_succes
         activation(1).execution(),
         root(1).stage_id(),
         root(1).task_id(),
-        novarocks_types::WorkerProcessId::try_from_bytes(
+        novarocks_cluster_types::WorkerProcessId::try_from_bytes(
             OperationIds::new(IdSeed::new(9000, 10)).issue().to_bytes(),
         )
         .unwrap(),

@@ -38,6 +38,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arrow::array::{Array, Int64Array};
+use novarocks_cluster_types::UniqueId;
 use novarocks_connector_contract::PureProviderProgramCatalog;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::{
@@ -53,8 +54,7 @@ use novarocks_physical_plan::{
     ResultField, ResultPort, RowMultiplicity, SortDirection, SortExpr, TopNPhase, TopNSequenceId,
     ValueId, ValueOrigin, extract_fragment_packages,
 };
-use novarocks_type_contract::EvaluationDemand;
-use novarocks_types::UniqueId;
+use novarocks_scalar_types::EvaluationDemand;
 
 use super::aggregate_fixture::PreparedUnitRecording;
 use super::family_fixture::{FixtureControl, cell, constant_policy, int64, values};
@@ -614,7 +614,7 @@ impl ExchangeFrameTransmitter for RecordingTransmitter {
     }
     fn exchange_backlog_fits(
         &self,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
         backlog: &crate::runtime::task::io::exchange_unit::ExchangeBacklog,
     ) -> bool {
         self.unit.exchange_backlog_fits(stream, backlog)
@@ -669,12 +669,12 @@ impl ExchangeFrameTransmitter for RecordingTransmitter {
     fn watch_unit_facts(
         &self,
         destination: RuntimeEndpoint,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
         wake: crate::runtime::task::io::exchange_unit::ExchangeGrantWake,
     ) -> Result<(), novarocks_failure_types::FailureFact> {
         self.unit.watch_unit_facts(destination, stream, wake)
     }
-    fn forget_unit_facts(&self, stream: novarocks_execution_contract::ExchangeStreamIdentity) {
+    fn forget_unit_facts(&self, stream: novarocks_execution_types::ExchangeStreamIdentity) {
         self.unit.forget_unit_facts(stream)
     }
     fn schedule_unit_retry(

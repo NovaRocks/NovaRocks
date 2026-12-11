@@ -41,6 +41,7 @@ use novarocks_mv::persistence::{
     exact_revision::persist_exact_connector_revision,
     identity::{FieldIdentity, ObjectIdentity},
 };
+use novarocks_scalar_types::CanonicalFactWriter;
 use novarocks_spi::connector::{
     ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorIcebergViewVersion,
     ConnectorMvSourceName, ConnectorReadSelector, ConnectorRequestContext, ConnectorTableObjectId,
@@ -51,7 +52,6 @@ use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::mv::{
     SqlMvCreatePersistenceFacts, SqlMvPersistenceRelationOccurrenceFacts, SqlMvReadSelection,
 };
-use novarocks_type_contract::CanonicalFactWriter;
 use std::collections::BTreeMap;
 
 pub(crate) type MvDirectOutputSources = BTreeMap<
@@ -95,7 +95,7 @@ pub(crate) fn view_binding_dependency(
 /// The public version selected for the exact storage binding in this statement.
 #[derive(Clone)]
 pub(crate) struct MvNestedViewObservation {
-    pub(crate) public_identity: novarocks_types::naming::TableIdentity,
+    pub(crate) public_identity: novarocks_catalog_types::naming::TableIdentity,
     pub(crate) version: ConnectorIcebergViewVersion,
     pub(crate) storage_object: ConnectorTableObjectId,
     pub(crate) snapshot: Option<i64>,
@@ -413,7 +413,7 @@ pub(crate) fn observe_mv_view_binding(
 }
 
 fn view_source_name(
-    identity: &novarocks_types::naming::TableIdentity,
+    identity: &novarocks_catalog_types::naming::TableIdentity,
     uuid: [u8; 16],
 ) -> ConnectorMvSourceName {
     ConnectorMvSourceName {
@@ -712,7 +712,7 @@ mod tests {
             Arc::new(arrow::datatypes::Schema::new(vec![
                 arrow::datatypes::Field::new("id", arrow::datatypes::DataType::Int64, false),
             ])),
-            vec![novarocks_type_contract::FunctionValueType::new(
+            vec![novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             )],

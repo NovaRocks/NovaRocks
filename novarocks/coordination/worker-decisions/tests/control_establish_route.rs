@@ -20,17 +20,16 @@
 //! Pure Root request routing only. The admission stub records exact policy
 //! calls; these tests prove no Work, I/O, source exit or Backend publication.
 
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, AdmissionTicketId, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, LeaseValidFor, OperationOutcome, ParticipationRef, ParticipationState,
     TaskOperationId,
 };
-use novarocks_types::identity::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_worker_decisions::{
     admission::AdmissionTicketConfig,
     control::{
@@ -262,7 +261,7 @@ impl Fixture {
                     outcome: Ok(outcome),
                     acknowledgement: Some(novarocks_worker_decisions::participation::ParticipationAcknowledgement {
                         outcome,
-                        receipt: std::sync::Arc::new(novarocks_execution_contract::ParticipationReceipt::new(
+                        receipt: std::sync::Arc::new(novarocks_execution_types::ParticipationReceipt::new(
                             participation(1), state,
                         ).with_lease(novarocks_worker_decisions::lease::InstalledLease::install_initial(
                             semantics().initial_lease_valid_for, novarocks_worker_decisions::lease::LeaseBounds::DEFAULT, at(0),
@@ -326,8 +325,8 @@ fn assert_establishment_acknowledgement(
     assert_eq!(ack.receipt.state(), state);
     assert_eq!(
         ack.receipt.lease(),
-        Some(novarocks_execution_contract::LeaseReceipt::new(
-            novarocks_execution_contract::LeaseSequence::INITIAL,
+        Some(novarocks_execution_types::LeaseReceipt::new(
+            novarocks_execution_types::LeaseSequence::INITIAL,
             semantics().initial_lease_valid_for,
             Duration::from_secs(30),
         ))
@@ -652,7 +651,7 @@ fn routed_waiters_share_the_original_r_inventory_and_overflow_is_owner_failure()
 
 #[test]
 fn a_routed_domain_failure_keeps_its_exact_token_body_and_original_decision_time() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         OperationDomainFailure, SafeDetail,
         failure::{FailureClass, FailureFact, FailureReason, domain},
         operation::DomainFailureOutcome,
@@ -746,10 +745,10 @@ fn foreign_process_rpc_requests_are_fenced_before_admission_or_context_lookup() 
             .matches(RequestResult::Outcome(OperationOutcome::IdentityMismatch))
     );
     assert!(establish.effects.is_empty());
-    let task = novarocks_execution_contract::TaskIdentity::new(
+    let task = novarocks_execution_types::TaskIdentity::new(
         foreign.query_execution_id(),
-        novarocks_types::StageId::new(1).unwrap(),
-        novarocks_types::TaskId::new(1).unwrap(),
+        novarocks_execution_types::StageId::new(1).unwrap(),
+        novarocks_execution_types::TaskId::new(1).unwrap(),
         foreign.worker_process_id(),
     );
     let create = f

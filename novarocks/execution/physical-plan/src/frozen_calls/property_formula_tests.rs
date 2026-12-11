@@ -293,16 +293,16 @@ fn table_source(
             function: BoundTableFunction {
                 function_id: selected.function_id,
                 overload: selected.overload,
-                argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     if scalar_input {
                         Box::from([FunctionArgumentType::Value(input_type.clone())])
                     } else {
                         Box::default()
                     },
                 ),
-                result_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from(
-                    [integer()],
-                )),
+                result_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
+                    integer(),
+                ])),
                 legacy_metadata: selected.legacy_metadata,
             },
             arguments,
@@ -353,8 +353,8 @@ fn table_source(
     let fragment = fragment
         .with_call_requests_observed(vec![(site, request)], &Control::default())
         .unwrap();
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(1),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(1),
     );
     let fragment = fragment
         .with_calls_observed(
@@ -366,7 +366,7 @@ fn table_source(
                     FunctionKind::Table,
                     CallProofScope::Relation(context.identity),
                 ),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             }],
             &Control::default(),
         )

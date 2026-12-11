@@ -266,7 +266,7 @@ mod validation_error_tests {
                 let expression = builder.root_definition(
                     project,
                     expression,
-                    novarocks_type_contract::EvaluationDemand::Value,
+                    novarocks_scalar_types::EvaluationDemand::Value,
                     crate::RootScope::Port(0),
                 );
                 (expression, *input_value)
@@ -333,9 +333,9 @@ mod validation_error_tests {
             .zip(destination_keys.iter().copied())
             .collect::<Vec<_>>();
         let scheme = crate::HashPartitionScheme {
-            space: novarocks_type_contract::PartitionSpaceId::try_new([17; 32]).unwrap(),
+            space: novarocks_scalar_types::PartitionSpaceId::try_new([17; 32]).unwrap(),
             count: crate::PartitionCountParameter {
-                id: novarocks_type_contract::PartitionCountParameterId::try_new([18; 32]).unwrap(),
+                id: novarocks_scalar_types::PartitionCountParameterId::try_new([18; 32]).unwrap(),
                 admissible: crate::PartitionCountDomain {
                     min: 1,
                     max: 4096,
@@ -383,17 +383,17 @@ mod validation_error_tests {
                     argument_evaluation: crate::FunctionArgumentEvaluation::Eager,
                     failure_behavior: crate::FunctionFailureBehavior::Propagate,
                     intrinsic_row_error:
-                        novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated,
+                        novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated,
                 }),
                 function_id: crate::FunctionId::try_new("builtin/test_sum/v1").unwrap(),
                 overload: crate::FunctionOverloadId::try_new("i64").unwrap(),
                 kind: crate::FunctionKind::Aggregate,
-                argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
-                    Box::from([crate::FunctionArgumentType::Value(ValueType::new(
+                argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from(
+                    [crate::FunctionArgumentType::Value(ValueType::new(
                         DataType::Int64,
                         false,
-                    ))]),
-                ),
+                    ))],
+                )),
                 result_type: ValueType::new(DataType::Int64, false),
             },
             phase: AggregatePhase::Partial { sequence },
@@ -401,7 +401,7 @@ mod validation_error_tests {
             merge_state: Some(crate::AggregateMergeBinding {
                 state_interpretation: None,
                 state_argument_contract:
-                    novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                    novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                 intermediate_type: ValueType::new(DataType::Binary, false),
                 state_format: crate::AggregateStateFormatId::try_new("test_sum/state-v1").unwrap(),
             }),
@@ -508,7 +508,7 @@ mod validation_error_tests {
             let expression = builder.root_definition(
                 project,
                 expression,
-                novarocks_type_contract::EvaluationDemand::Value,
+                novarocks_scalar_types::EvaluationDemand::Value,
                 crate::RootScope::Port(0),
             );
             builder

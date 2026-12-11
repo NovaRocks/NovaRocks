@@ -17,12 +17,12 @@
 
 //! Pure declaration lookup. Snapshot data belongs to the statement CPU source.
 use super::*;
+use novarocks_catalog_types::naming::{DEFAULT_CATALOG, SYSTEM_CATALOG};
 use novarocks_query::system_tables::SystemTableLookup;
 use novarocks_sql::compiler::{
     CatalogLookupTarget, CatalogRelationFact, CatalogRelationNeed, SqlCompileError,
 };
 use novarocks_sql::system_table::{SystemTableBinding, SystemTableLookupError};
-use novarocks_types::naming::{DEFAULT_CATALOG, SYSTEM_CATALOG};
 
 impl CatalogServiceMaterializer<'_> {
     pub(super) fn system_relation_fact(

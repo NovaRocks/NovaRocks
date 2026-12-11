@@ -33,7 +33,7 @@ use crate::value_type_table::{
 };
 use arrow::datatypes::{DataType, Field, UnionMode};
 use novarocks_proto::{physical_type_v2 as wire, plan, value_type as logical_wire};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArrowTypeProfile, CompileCheckpoints, CompileControlError, FunctionValueType, ValueTypeVisit,
     validate_arrow_carrier_parameters_observed,
     validate_arrow_layout_structure_with_profile_observed,
@@ -692,7 +692,7 @@ fn validate_associated_field<H>(
             Error::InvalidShape("execution field differs from its explicit value binding").into(),
         );
     }
-    if !novarocks_type_contract::arrow_data_types_exact_borrowed_with_profile_observed::<Error>(
+    if !novarocks_scalar_types::arrow_data_types_exact_borrowed_with_profile_observed::<Error>(
         field.data_type(),
         value.data_type(),
         ArrowTypeProfile::CanonicalValue,
@@ -1261,7 +1261,7 @@ pub(super) fn encode_source_fields_with_creator<H>(
     fields: &[(u32, &Arc<Field>)],
     source: usize,
     limits: PackageTypeProjectionLimits,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<wire::SourceFieldTable, HostError<H>> {
     let mut previous = 0usize;

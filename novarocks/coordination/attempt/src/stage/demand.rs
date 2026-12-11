@@ -20,8 +20,8 @@
 //! changes neither restart the proof nor append an unbounded change journal.
 
 use crate::{capacity::StepContext, error::TaskExecutionError, graph::TaskGraph};
-use novarocks_execution_contract::StageRef;
-use novarocks_types::{QueryExecutionId, StageId};
+use novarocks_execution_types::StageRef;
+use novarocks_execution_types::{QueryExecutionId, StageId};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -252,9 +252,10 @@ pub(crate) mod tests {
         config::DispatchLane,
         start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef},
     };
-    use novarocks_execution_contract::descriptor::FragmentNodeId;
-    use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeEdgeId, TaskIdentity};
-    use novarocks_types::{TaskId, UniqueId, WorkerProcessId};
+    use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+    use novarocks_execution_types::TaskId;
+    use novarocks_execution_types::descriptor::FragmentNodeId;
+    use novarocks_execution_types::{ExchangeDeliveryRequirement, ExchangeEdgeId, TaskIdentity};
     use std::num::NonZeroU64;
     struct Turn(usize);
     impl StepContext for Turn {

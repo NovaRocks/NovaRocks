@@ -26,7 +26,7 @@ use crate::{
     ConnectorErrorKind, ConnectorWriteBinding, ConnectorWriteInputRef, ConnectorWriteInputShape,
     PureProviderCompileError, WriteSchemaVisit, WriterOwnedResourceFacts,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{error::Error, fmt, sync::Arc};
@@ -38,9 +38,9 @@ pub struct ConnectorWriteRecipeDraft {
     binding: ConnectorWriteBinding,
     payload: ConnectorEncodedPayload,
     input: Arc<ConnectorWriteInputShape>,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     charged_bytes: usize,
-    original_metadata_namespace: Option<novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
+    original_metadata_namespace: Option<novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
 }
 
 impl std::fmt::Debug for ConnectorWriteRecipeDraft {
@@ -121,7 +121,7 @@ impl ConnectorWriteRecipeDraft {
     /// Numeric admission remains separate from this genuine factory.
     pub fn try_new_from_borrowed_input_with_factory_in<
         H,
-        F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+        F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
     >(
         binding: &ConnectorWriteBinding,
         payload: &ConnectorEncodedPayload,
@@ -151,7 +151,7 @@ impl ConnectorWriteRecipeDraft {
         observer.array::<u8>(payload.payload().len(), 1)?;
         observer.arc::<ConnectorWriteInputShape>()?;
         if observer.source_invoice().is_some() && !payload.payload().is_empty() {
-            let shared = novarocks_type_contract::owned_resources::layout::bytes_shared_upper()
+            let shared = novarocks_scalar_types::owned_resources::layout::bytes_shared_upper()
                 .map_err(|_| observer.arithmetic())?;
             observer.array::<u8>(shared, 1)?;
         }
@@ -205,8 +205,8 @@ impl ConnectorWriteRecipeDraft {
                                     64
                                 } else {
                                     let key_bytes =
-                                        novarocks_type_contract::NR_LOGICAL_TYPE_KEY.len();
-                                    novarocks_type_contract::owned_resources::hashmap::string_operations_work_upper_bound(
+                                        novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.len();
+                                    novarocks_scalar_types::owned_resources::hashmap::string_operations_work_upper_bound(
                                     source, 1, key_bytes, key_bytes,
                                 ).map_err(|error| observer.hash_error(error))?
                                 };
@@ -287,7 +287,7 @@ impl ConnectorWriteRecipeDraft {
         }
         observer.flush()?;
         if !copied_payload.is_empty() {
-            let shared = novarocks_type_contract::owned_resources::layout::bytes_shared_upper()
+            let shared = novarocks_scalar_types::owned_resources::layout::bytes_shared_upper()
                 .map_err(|_| observer.arithmetic())?;
             observer.prefunded_request(
                 std::alloc::Layout::array::<u8>(shared).map_err(|_| observer.arithmetic())?,
@@ -300,10 +300,11 @@ impl ConnectorWriteRecipeDraft {
         );
         observer.step()?;
         observer.flush()?;
-        let request = novarocks_type_contract::owned_resources::layout::arc_layout(
-            std::alloc::Layout::new::<ConnectorWriteInputShape>(),
-        )
-        .map_err(|_| observer.arithmetic())?;
+        let request =
+            novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+                ConnectorWriteInputShape,
+            >())
+            .map_err(|_| observer.arithmetic())?;
         observer.prefunded_request(request, 1)?;
         let input = Arc::new(input);
         observer.step()?;
@@ -326,7 +327,7 @@ impl ConnectorWriteRecipeDraft {
     pub fn input(&self) -> &ConnectorWriteInputShape {
         &self.input
     }
-    pub fn original_metadata_namespace(&self) -> Option<&novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace>{
+    pub fn original_metadata_namespace(&self) -> Option<&novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace>{
         self.original_metadata_namespace.as_ref()
     }
 
@@ -435,10 +436,10 @@ impl ConnectorWriteRecipe {
 
 enum WriteFieldValidationFailure<E> {
     Caller(E),
-    Value(novarocks_type_contract::ValueTypeError),
+    Value(novarocks_scalar_types::ValueTypeError),
 }
-impl<E> From<novarocks_type_contract::ValueTypeError> for WriteFieldValidationFailure<E> {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl<E> From<novarocks_scalar_types::ValueTypeError> for WriteFieldValidationFailure<E> {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Value(error)
     }
 }
@@ -532,7 +533,7 @@ mod tests {
                     6 => {
                         fields[0] = fields[0]
                             .clone()
-                            .with_storage_type(novarocks_type_contract::FunctionValueType::new(
+                            .with_storage_type(novarocks_scalar_types::FunctionValueType::new(
                                 DataType::FixedSizeBinary(8),
                                 false,
                             ))
@@ -589,14 +590,14 @@ mod tests {
     }
     #[test]
     fn pure_writer_seal_rejects_changed_storage_with_identical_input_bytes() {
-        let value = novarocks_type_contract::FunctionValueType::new(DataType::Binary, false);
+        let value = novarocks_scalar_types::FunctionValueType::new(DataType::Binary, false);
         let field = ConnectorWriteFieldBinding::try_new_typed(
             ConnectorWriteFieldToken::from_bytes([7; 32]),
             Field::new("fixed", DataType::Binary, false),
             value,
         )
         .unwrap()
-        .with_storage_type(novarocks_type_contract::FunctionValueType::new(
+        .with_storage_type(novarocks_scalar_types::FunctionValueType::new(
             DataType::FixedSizeBinary(4),
             false,
         ))
@@ -619,9 +620,9 @@ mod tests {
             fields: vec![field(1)],
         });
         let source_field = Field::new("payload", DataType::FixedSizeBinary(4), false);
-        let input_type = novarocks_type_contract::FunctionValueType::new(DataType::Binary, false);
+        let input_type = novarocks_scalar_types::FunctionValueType::new(DataType::Binary, false);
         let storage_type =
-            novarocks_type_contract::FunctionValueType::new(DataType::FixedSizeBinary(4), false);
+            novarocks_scalar_types::FunctionValueType::new(DataType::FixedSizeBinary(4), false);
         let fields = [crate::ConnectorWriteFieldRef::new_typed_with_storage(
             ConnectorWriteFieldToken::from_bytes([9; 32]),
             &source_field,

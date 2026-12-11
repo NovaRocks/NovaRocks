@@ -33,7 +33,7 @@ use novarocks_physical_plan::{
     AnnotationSubject, CteRootOccurrences, Edge, EdgeId, Fragment, FragmentId, PlanAnnotation,
     wait_graph::{CteWaitCandidate, CteWaitPriority, CycleWitness},
 };
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 
 const RETAINED_CTE_ANNOTATION: &str = "cte.retained_output";
 
@@ -316,7 +316,7 @@ impl<'a> RetainedCteChoices<'a> {
 mod tests {
     use super::*;
     use novarocks_physical_plan::{NodeId, wait_graph::OperatorRef};
-    use novarocks_type_contract::CompilePhase;
+    use novarocks_scalar_types::CompilePhase;
 
     fn candidate(edge: u32, producer: u32) -> CteWaitCandidate {
         CteWaitCandidate {

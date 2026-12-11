@@ -30,7 +30,7 @@ use novarocks_functions::{
     AggregateBindingSelection, AggregateMaintenanceContract, FunctionArgument, FunctionResultType,
     PersistentAggregateContract, ResolvedFunctionBinding,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateArgumentContract, CanonicalFactWriter, DecimalOverflowPolicy,
     FunctionArgumentType, FunctionValueType, PartitionHashAlgorithm, ValueTypeRef,
 };
@@ -424,7 +424,7 @@ pub struct SqlMvPersistenceAggregateFacts {
     output_ordinal: Option<u32>,
     function_identity: String,
     semantic_contract: PersistentAggregateContract,
-    signature: novarocks_type_contract::FunctionArgumentTypes,
+    signature: novarocks_scalar_types::FunctionArgumentTypes,
     logical_argument_count: usize,
     result_type: FunctionValueType,
     selection: AggregateBindingSelection,
@@ -453,11 +453,11 @@ impl SqlMvPersistenceAggregateFacts {
         &self.semantic_contract
     }
 
-    pub fn function_id(&self) -> &novarocks_type_contract::FunctionId {
+    pub fn function_id(&self) -> &novarocks_scalar_types::FunctionId {
         &self.semantic_contract.function
     }
 
-    pub fn overload_id(&self) -> &novarocks_type_contract::FunctionOverloadId {
+    pub fn overload_id(&self) -> &novarocks_scalar_types::FunctionOverloadId {
         &self.semantic_contract.overload
     }
 
@@ -948,10 +948,10 @@ fn write_group_expression_identity(
             identity.u32(3);
             identity.u32(match cast_mode {
                 None => 0,
-                Some(novarocks_type_contract::TrinoCastMode::Explicit) => 1,
-                Some(novarocks_type_contract::TrinoCastMode::Try) => 2,
-                Some(novarocks_type_contract::TrinoCastMode::Implicit) => 3,
-                Some(novarocks_type_contract::TrinoCastMode::StoreAssignment) => 4,
+                Some(novarocks_scalar_types::TrinoCastMode::Explicit) => 1,
+                Some(novarocks_scalar_types::TrinoCastMode::Try) => 2,
+                Some(novarocks_scalar_types::TrinoCastMode::Implicit) => 3,
+                Some(novarocks_scalar_types::TrinoCastMode::StoreAssignment) => 4,
             });
             identity.boolean(*decimal_overflow_policy == DecimalOverflowPolicy::ReportError);
             write_group_expression_identity(expr, binding, identity)?;
@@ -2403,7 +2403,7 @@ mod tests {
         ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
     };
     use crate::planning::mv::SqlResolvedMvRefreshInput;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     struct TestCatalog(DataType, bool);
 

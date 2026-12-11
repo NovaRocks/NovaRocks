@@ -509,13 +509,13 @@ mod key_index_tests {
         let uuid = FunctionValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
             true,
-            novarocks_type_contract::ValueLogicalType::Uuid,
+            novarocks_scalar_types::ValueLogicalType::Uuid,
         )
         .unwrap();
         let largeint = FunctionValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
             true,
-            novarocks_type_contract::ValueLogicalType::LargeInt,
+            novarocks_scalar_types::ValueLogicalType::LargeInt,
         )
         .unwrap();
         assert_eq!(uuid.data_type(), largeint.data_type());

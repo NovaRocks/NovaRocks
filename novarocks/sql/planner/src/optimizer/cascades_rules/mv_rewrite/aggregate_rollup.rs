@@ -25,7 +25,7 @@ use crate::column_id::ColumnId;
 use crate::compiler::SqlCompileError;
 use crate::optimizer::operator::ScalarAggregateSpec;
 use crate::optimizer::scalar::{ScalarArena, ScalarId};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use super::column_mapping::{
     NormArgumentOrder, NormExpr, NormIndex, NormSortKey, norm_contains, normalize,
@@ -283,7 +283,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }
@@ -321,7 +321,7 @@ mod tests {
         AggregateCall {
             name: name.to_string(),
             distinct,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             output_column_id,
             source: crate::binding::AggregateArgumentSource::uncertified(
                 args,

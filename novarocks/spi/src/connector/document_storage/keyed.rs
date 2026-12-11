@@ -1194,7 +1194,7 @@ mod tests {
     fn invalid_keyed_read_delegates_the_actual_connector_fact() {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         let connector = ConnectorError::compile_interruption(
-            novarocks_type_contract::CompileControlError::Cancelled,
+            novarocks_scalar_types::CompileControlError::Cancelled,
         );
         let original = std::error::Error::source(&connector)
             .and_then(|source| source.downcast_ref::<SharedFailureCause>())

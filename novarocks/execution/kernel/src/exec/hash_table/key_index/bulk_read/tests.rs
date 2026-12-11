@@ -795,7 +795,7 @@ fn readonly_refusal_foreign_hash_invalid_ranges_and_output_failure_do_not_poison
         .probe(&prepared, Some(&hashes), owner.as_ref(), &Control)
         .unwrap();
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let refusing = RefusingOwner(owner.as_ref(), cause.clone());

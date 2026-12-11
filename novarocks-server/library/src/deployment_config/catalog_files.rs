@@ -22,12 +22,12 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
+use novarocks_catalog_types::naming;
+#[cfg(test)]
+use novarocks_cluster_types::ClusterRole;
 #[cfg(test)]
 use novarocks_connector_contract::CatalogManagementMode;
 use novarocks_connector_contract::ConnectorInstanceId;
-#[cfg(test)]
-use novarocks_types::ClusterRole;
-use novarocks_types::naming;
 #[cfg(test)]
 use serde::Deserialize;
 

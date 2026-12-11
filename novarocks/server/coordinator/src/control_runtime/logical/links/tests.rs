@@ -39,7 +39,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputEnvelope,
     scope::WorkAdmission,
 };
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
     task::Wake,

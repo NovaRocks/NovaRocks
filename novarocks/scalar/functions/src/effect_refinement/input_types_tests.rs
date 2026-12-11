@@ -21,7 +21,7 @@ use crate::{
     FunctionResultType, FunctionValueType,
 };
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
     ExpressionUseId, FunctionFailureBehavior, FunctionInstanceState, FunctionIntrinsicRowError,
     FunctionNullBehavior, FunctionVolatility, MAX_UNOBSERVED_COMPILE_WORK, ObservableEffects,
@@ -144,7 +144,7 @@ impl Fixture {
                 .collect(),
             selected: FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new("fixture/input-types/selected").unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     arguments
                         .iter()
                         .map(FunctionArgument::argument_type)
@@ -306,7 +306,7 @@ fn argument_kind_and_lambda_arity_cannot_reach_owner() {
         &mut body_fixture.selected.argument_types,
         0,
         FunctionArgumentType::Lambda {
-            parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+            parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                 Box::new([]),
             ),
             result_type: ty(DataType::Boolean, true),
@@ -512,23 +512,23 @@ fn actual_source_work_entry_256_and_gate_finish_keep_original_control_before_own
 
 // Publish a new immutable test declaration after changing one selected fact.
 fn replace_selected_argument_fixture(
-    arguments: &mut novarocks_type_contract::FunctionArgumentTypes,
+    arguments: &mut novarocks_scalar_types::FunctionArgumentTypes,
     ordinal: usize,
     argument: FunctionArgumentType,
 ) {
     let mut revised = arguments.as_slice().to_vec();
     revised[ordinal] = argument;
     *arguments =
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(revised.into_boxed_slice());
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(revised.into_boxed_slice());
 }
 
 #[test]
 fn materialized_actual_type_precedes_owner_and_keeps_required_to_nullable_admission() {
-    use novarocks_type_contract::{RelationCallId, RelationEffectContext};
+    use novarocks_scalar_types::{RelationCallId, RelationEffectContext};
     let mut fixture = Fixture::new(vec![value(ty(DataType::Int64, true))]);
     fixture.selected.aggregate = Some(crate::AggregateBindingSelection {
         state_argument_contract:
-            novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+            novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
         intermediate_type: ty(DataType::Int64, true),
         state_format: crate::AggregateStateFormatIdentity::try_new(
             "fixture/input-types/materialized-state",

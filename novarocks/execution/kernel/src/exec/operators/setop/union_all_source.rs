@@ -144,7 +144,7 @@ mod tests {
 
     use super::*;
     use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     fn one_row_chunk() -> Chunk {
         let field = Field::new("v", DataType::Int32, false);
@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn zero_growth_union_end_checks_task_memory_before_declaring_normal_exhaustion() {
         use crate::exec::pipeline::driver_step::{DriverStep, DriverTurn};
-        use novarocks_execution_contract::failure::{FailureProjection, memory_reason};
+        use novarocks_execution_types::failure::{FailureProjection, memory_reason};
         use novarocks_memory::attribution::AttributingAllocator;
         use novarocks_memory::{
             AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,

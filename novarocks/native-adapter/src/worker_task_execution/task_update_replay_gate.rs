@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use novarocks_execution::connector::SplitQueues;
 use novarocks_execution::connector::scan_queue::TestSplitConsumptionGate;
-use novarocks_execution_contract::{TaskDomainUpdate, TaskIdentity, TaskOperationId, UpdateTask};
+use novarocks_execution_types::{TaskDomainUpdate, TaskIdentity, TaskOperationId, UpdateTask};
 use novarocks_failpoint::scope::{ControlCancellation, ProcessBinding};
 use novarocks_spi::connector::ConnectorStopView;
 use novarocks_worker::TestTaskUpdateConsumptionReservation;
@@ -80,9 +80,9 @@ impl std::error::Error for ReplayReservationFailure {
         }
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for ReplayReservationFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for ReplayReservationFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let code = match self {
             Self::InstalledTaskRequired(_) => 9630,
             Self::ControlsRequired => 9631,
@@ -377,16 +377,16 @@ mod tests {
     use crate::test_controls::tests::{
         Controlled, bind_fixture, controlled, controlled_replay, end_fixture, task,
     };
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::connector::{
         ScheduledSplitFacts, SplitPoll, SplitQueueConfig, SplitQueueKey, SplitQueueRegistry,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         CodecOwnedContent, ContentFingerprint, PlanNodeId, SplitAssignmentIntent, SplitOffer,
         SplitSequence,
     };
     use novarocks_failpoint::QueryLifecycleFaultKind;
     use novarocks_spi::connector::ConnectorStopOwner;
-    use novarocks_types::UniqueId;
 
     #[derive(Debug)]
     struct Content;
@@ -413,7 +413,7 @@ mod tests {
     }
     fn request(fixture: &Controlled) -> UpdateTask {
         UpdateTask::try_new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             task(fixture, 2),
             vec![TaskDomainUpdate::SplitAssignment(
                 SplitAssignmentIntent::new(
@@ -464,7 +464,7 @@ mod tests {
         let error = crate::task_protocol_fault::task_update_terminal_ack_dropped(
             &fixture.controls,
             request.identity(),
-            novarocks_execution_contract::OperationOutcome::Accepted,
+            novarocks_execution_types::OperationOutcome::Accepted,
             true,
             || reservation.activate(),
         )
@@ -518,7 +518,13 @@ mod tests {
                 .is_none(),
             "retry must not reserve a second gate"
         );
-        gate.observe_duplicate(request.identity(), TaskOperationId::new_v7(), 0, 1, 3);
+        gate.observe_duplicate(
+            request.identity(),
+            novarocks_execution_types::testkit::task_operation_id(),
+            0,
+            1,
+            3,
+        );
         gate.observe_duplicate(
             task(&fixture, 3),
             request.envelope().operation_id(),
@@ -584,7 +590,7 @@ mod tests {
         crate::task_protocol_fault::task_update_terminal_ack_dropped(
             &fixture.controls,
             request.identity(),
-            novarocks_execution_contract::OperationOutcome::InvalidStateOrRequest,
+            novarocks_execution_types::OperationOutcome::InvalidStateOrRequest,
             true,
             || reservation.activate(),
         )
@@ -798,7 +804,7 @@ mod tests {
         let error = crate::task_protocol_fault::task_update_terminal_ack_dropped(
             &fixture.controls,
             request.identity(),
-            novarocks_execution_contract::OperationOutcome::Accepted,
+            novarocks_execution_types::OperationOutcome::Accepted,
             true,
             || {
                 reservation.activate()?;
@@ -837,7 +843,7 @@ mod tests {
             crate::task_protocol_fault::task_update_terminal_ack_dropped(
                 &fixture.controls,
                 request.identity(),
-                novarocks_execution_contract::OperationOutcome::Accepted,
+                novarocks_execution_types::OperationOutcome::Accepted,
                 true,
                 || {
                     // This is the ingress's unreserved ordinary-fault branch.

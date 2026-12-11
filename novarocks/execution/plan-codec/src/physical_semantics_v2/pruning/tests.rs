@@ -19,7 +19,7 @@ use super::*;
 use novarocks_expression_types::RootOrdinal;
 use novarocks_physical_plan::PredicateSourceSite;
 use novarocks_proto::physical_control_v2 as control_wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, EvaluationRegionId,
     ExpressionEffectContext,
 };

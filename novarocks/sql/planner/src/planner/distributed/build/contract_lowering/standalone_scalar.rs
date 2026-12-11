@@ -27,7 +27,7 @@ pub(crate) struct StandaloneScalarEmission {
     constants: novarocks_physical_plan::ConstantPools,
     parameters: SemanticParameters,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
-    policy: novarocks_constant_contract::ConstantValidation,
+    policy: novarocks_constant_types::ConstantValidation,
     brand: StandaloneSourceBrand,
     journal: SqlLogicalSourceJournal,
 }
@@ -47,10 +47,10 @@ impl StandaloneScalarEmission {
     pub(crate) fn function_catalog(&self) -> &Arc<dyn crate::compiler::SqlFunctionCatalog> {
         &self.functions
     }
-    pub(crate) fn constant_policy(&self) -> novarocks_constant_contract::ConstantValidation {
+    pub(crate) fn constant_policy(&self) -> novarocks_constant_types::ConstantValidation {
         self.policy
     }
-    pub(crate) fn value_type(&self) -> &novarocks_type_contract::FunctionValueType {
+    pub(crate) fn value_type(&self) -> &novarocks_scalar_types::FunctionValueType {
         let root = self
             .unit
             .root(self.root)
@@ -86,13 +86,13 @@ struct StandaloneDraft {
     lambda_scope: Vec<LoweringLambdaScope>,
     journal: SqlLogicalSourceJournal,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
-    policy: novarocks_constant_contract::ConstantValidation,
+    policy: novarocks_constant_types::ConstantValidation,
     parameters: BTreeMap<SemanticParameterId, SemanticParameterValue>,
 }
 impl StandaloneDraft {
     fn new(
         functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
-        policy: novarocks_constant_contract::ConstantValidation,
+        policy: novarocks_constant_types::ConstantValidation,
     ) -> Self {
         Self {
             brand: StandaloneSourceBrand::new(),
@@ -176,7 +176,7 @@ pub(crate) fn lower_required_constant_unit(
     expression: &TypedExpr,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    policy: novarocks_constant_contract::ConstantValidation,
+    policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<StandaloneScalarEmission, ContractLoweringError> {
     lower_standalone_scalar_unit(
@@ -194,7 +194,7 @@ pub(crate) fn lower_standalone_scalar_unit(
     inputs: &[(ColumnId, ValueId, ValueType)],
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    policy: novarocks_constant_contract::ConstantValidation,
+    policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<StandaloneScalarEmission, ContractLoweringError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
@@ -220,7 +220,7 @@ pub(crate) fn lower_standalone_scalar_unit(
     };
     let root = source.emission(control, &mut work).root_definition(
         definition,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         scope,
     )?;
     let result = (|| {

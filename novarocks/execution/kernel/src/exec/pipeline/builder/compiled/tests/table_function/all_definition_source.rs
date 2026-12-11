@@ -34,8 +34,8 @@ use novarocks_plan_codec::physical_type_v2::{
     PackageTypeProjectionLimits, TypeProjectionLimits, decode_type_table,
     encode_borrowed_type_table_writer_sources_in,
 };
-use novarocks_type_contract::ControlShape;
-use novarocks_type_contract::{CompileControlError, PureCompileControl, ValueLogicalType};
+use novarocks_scalar_types::ControlShape;
+use novarocks_scalar_types::{CompileControlError, PureCompileControl, ValueLogicalType};
 
 struct SourceFixture {
     fragment: crate::exec::operators::family_fixture::constant_sources::Fragment,
@@ -817,11 +817,11 @@ fn all_definition_source_borrowed_type_encoder_keeps_nested_provider_and_nominal
     .unwrap();
     assert_eq!(decoded.value_type(5).unwrap(), &physical);
     assert_eq!(decoded.value_type(900).unwrap(), &nominal);
-    assert!(novarocks_type_contract::arrow_fields_exact(
+    assert!(novarocks_scalar_types::arrow_fields_exact(
         &root,
         decoded.field(17).unwrap()
     ));
-    assert!(novarocks_type_contract::arrow_fields_exact(
+    assert!(novarocks_scalar_types::arrow_fields_exact(
         &dictionary,
         decoded.field(9).unwrap()
     ));

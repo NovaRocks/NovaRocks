@@ -56,7 +56,7 @@ impl Rule for InnerJoinEquivalencePredicateRule {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -83,7 +83,7 @@ impl Rule for InnerJoinEquivalencePredicateRule {
         &self,
         binding: &Binding,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -231,10 +231,10 @@ fn has_literal_equality_in_side(
     join_literals: &[(ColumnId, ScalarId)],
     column_id: ColumnId,
     literal: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<bool, crate::compiler::SqlCompileError> {
     use crate::compiler::SqlCompileError;
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     let result = (|| {
         // Preserve join-literal order and its first-match short circuit.
@@ -299,7 +299,7 @@ fn add_filter_group(
     memo: &mut Memo,
     child_group: GroupId,
     predicates: Vec<ScalarId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<GroupId, crate::compiler::SqlCompileError> {
     let predicate = combine_with_and(&mut memo.scalars, predicates, control)?
         .expect("filter group needs at least one predicate");
@@ -333,7 +333,7 @@ fn apply_inner(
     left_group: GroupId,
     right_group: GroupId,
     memo: &mut Memo,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
     if join
         .condition
@@ -444,7 +444,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -453,14 +453,14 @@ mod tests {
     fn col(memo: &mut Memo, id: u32) -> ScalarId {
         memo.scalars.intern(
             ScalarNode::ColumnRef(ColumnId(id)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )
     }
 
     fn lit(memo: &mut Memo, value: i64) -> ScalarId {
         memo.scalars.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Int(value))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )
     }
 
@@ -474,7 +474,7 @@ mod tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -795,7 +795,7 @@ mod tests {
 
     fn materialized_text(memo: &mut Memo, values: Vec<&str>, ordinal: u32) -> ScalarId {
         use arrow::array::{Array, StringArray};
-        let ty = novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false);
+        let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false);
         let value = novarocks_functions::ConstantPool::try_new(
             std::sync::Arc::new(arrow::datatypes::Field::new(
                 "selected",
@@ -805,7 +805,7 @@ mod tests {
             ty.clone(),
             StringArray::from(values).to_data(),
             crate::constant::test_constant_policy(),
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             crate::optimizer::test_optimizer_control(),
         )
         .unwrap()
@@ -823,7 +823,7 @@ mod tests {
     fn text_scan(memo: &mut Memo, id: u32, predicates: Vec<ScalarId>) -> GroupId {
         let group = scan_group_with_predicates(memo, id, "key", predicates);
         let mut column = output(id, "key");
-        column.value_type = novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false);
+        column.value_type = novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false);
         let Operator::LogicalScan(scan) = &mut memo.groups[group].logical_exprs[0].op else {
             unreachable!()
         };
@@ -836,7 +836,7 @@ mod tests {
         memo.scalars
             .intern_observed(
                 ScalarNode::ColumnRef(ColumnId::new_for_test(id)),
-                novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
                 crate::optimizer::test_optimizer_control(),
             )
             .unwrap()
@@ -868,7 +868,7 @@ mod tests {
         // Ordered join matches take precedence over any side collection.
         let syntax = memo.scalars.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::String("same".into()))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         );
         assert!(
             !has_literal_equality_in_side(
@@ -897,7 +897,7 @@ mod tests {
     #[test]
     fn actual_equivalence_cv_comparison_preserves_every_original_control_prefix_without_new_predicates()
      {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         struct Control {
             trace: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
             refuse: Option<usize>,

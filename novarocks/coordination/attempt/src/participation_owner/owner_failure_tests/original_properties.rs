@@ -19,7 +19,7 @@
 
 use super::*;
 use crate::input::{AckPayload, OperationReply, OperationReplyResult};
-use novarocks_execution_contract::{AdmissionTicketId, ParticipationAdmissionTicketReceipt};
+use novarocks_execution_types::{AdmissionTicketId, ParticipationAdmissionTicketReceipt};
 
 #[test]
 fn release_is_withheld_while_the_third_create_remains_unresolved() {
@@ -62,7 +62,7 @@ fn release_is_withheld_while_the_third_create_remains_unresolved() {
                     operation_id: release.envelope().operation_id(),
                     kind: OperationKind::ReleaseParticipation,
                     result: OperationReplyResult::Worker(
-                        novarocks_execution_contract::operation::OperationResult::Verdict {
+                        novarocks_execution_types::operation::OperationResult::Verdict {
                             outcome: OperationOutcome::ReplyCapacityExceeded,
                             detail: None,
                             acknowledgement: None,
@@ -100,7 +100,7 @@ fn original_initial_establish_rejection_keeps_its_participation_operation_and_ou
                 operation_id: request.envelope().operation_id(),
                 kind: OperationKind::AcquireParticipationAdmissionTicket,
                 result: OperationReplyResult::Worker(
-                    novarocks_execution_contract::operation::OperationResult::Verdict {
+                    novarocks_execution_types::operation::OperationResult::Verdict {
                         outcome: OperationOutcome::Accepted,
                         detail: None,
                         acknowledgement: Some(AckPayload::AdmissionTicket(ticket)),
@@ -126,7 +126,7 @@ fn original_initial_establish_rejection_keeps_its_participation_operation_and_ou
             operation_id: establish.operation_id(),
             kind: OperationKind::UpdateParticipation,
             result: OperationReplyResult::Worker(
-                novarocks_execution_contract::operation::OperationResult::Verdict {
+                novarocks_execution_types::operation::OperationResult::Verdict {
                     outcome: OperationOutcome::InvalidStateOrRequest,
                     detail: None,
                     acknowledgement: None,

@@ -26,6 +26,7 @@ publish = false
 workspace = true
 
 [dependencies]
+novarocks-cluster-types.workspace = true
 novarocks-transport-io.workspace = true
 anyhow.workspace = true
 arrow-array.workspace = true
@@ -41,10 +42,10 @@ novarocks-fs.workspace = true
 novarocks-functions.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-plan-codec.workspace = true
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 novarocks-failpoint.workspace = true
 novarocks-execution.workspace = true
-novarocks-execution-contract.workspace = true
+novarocks-execution-types.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-task-codec.workspace = true
 novarocks-test-functional-catalog.workspace = true
@@ -56,7 +57,6 @@ novarocks-rpc-trust.workspace = true
 novarocks-proto.workspace = true
 novarocks-secret.workspace = true
 novarocks-spi.workspace = true
-novarocks-types.workspace = true
 parquet.workspace = true
 prost.workspace = true
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }
@@ -67,7 +67,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
 toml.workspace = true
 tonic = { workspace = true, features = ["transport"] }
-uuid.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 
 [package.metadata.novarocks.test]
 runtime-inputs = [

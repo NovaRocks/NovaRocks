@@ -57,7 +57,7 @@ use arrow_array::types::Int32Type;
 use arrow_array::{Array, ArrayRef, DictionaryArray};
 use arrow_data::ArrayData;
 use arrow_schema::{DataType, Field, FieldRef};
-use novarocks_type_contract::{ArrowTypeDepth, ArrowTypeProfile};
+use novarocks_scalar_types::{ArrowTypeDepth, ArrowTypeProfile};
 use std::alloc::Layout;
 
 /// Original private immutable Buffer-owner bound, pinned by Execution's
@@ -101,7 +101,7 @@ fn array<T, E: From<ArrayProjectionFailure>>(
 }
 fn arc<T, E: From<ArrayProjectionFailure>>(request: &mut Request<'_, E>) -> Result<(), E> {
     request(
-        novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<T>())
+        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<T>())
             .map_err(|error| E::from(ArrayProjectionFailure::Layout(error)))?,
     )
 }
@@ -211,7 +211,7 @@ fn type_bound<E: From<ArrayProjectionFailure>>(
         // and distinguishing its opaque growth from the final public Arc.
         work(mul(fields.len(), 3)?)?;
         let requests =
-            novarocks_type_contract::owned_resources::arrow_union::from_iterator_requests(
+            novarocks_scalar_types::owned_resources::arrow_union::from_iterator_requests(
                 fields.len(),
             )
             .map_err(|source| E::from(ArrayProjectionFailure::UnionFields(source)))?;
@@ -564,7 +564,7 @@ mod actual_depth_geometry_tests {
 
     #[test]
     fn actual_geometry_follows_separate_encoding_occurrences_past_logical_depth() {
-        let encoded_nodes = novarocks_type_contract::MAX_VALUE_TYPE_DEPTH - 1;
+        let encoded_nodes = novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH - 1;
         let mut ty = DataType::Int32;
         for _ in 0..encoded_nodes {
             ty = DataType::List(Arc::new(Field::new(

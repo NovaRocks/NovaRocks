@@ -15,8 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::column_value_type::ColumnValueType;
 use crate::optimizer::rewrite::context::RewriteContext;
-use novarocks_types::schema::ColumnDef;
+use novarocks_catalog_types::schema::ColumnDef;
 
 use super::annotation::ImvExtension;
 
@@ -34,7 +35,7 @@ pub(super) fn is_target_file_metadata(name: &str) -> bool {
 
 pub(crate) fn nullable_file_metadata_value(
     field: &ColumnDef,
-) -> Result<novarocks_type_contract::FunctionValueType, String> {
+) -> Result<novarocks_scalar_types::FunctionValueType, String> {
     field
         .declared_value_type()
         .map_err(|error| error.to_string())?

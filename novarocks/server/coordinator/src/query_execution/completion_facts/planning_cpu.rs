@@ -344,7 +344,9 @@ enum PlanningCpuOutput {
         Result<Vec<novarocks_sql::compiler::TableSequenceArgumentFact>, SqlCompileError>,
     ),
     TableChangesArguments(Result<novarocks_sql::compiler::TableChangesSelectors, SqlCompileError>),
-    TableChangesDescription(Result<Vec<novarocks_types::schema::ColumnDef>, SqlCompileError>),
+    TableChangesDescription(
+        Result<Vec<novarocks_catalog_types::schema::ColumnDef>, SqlCompileError>,
+    ),
     TableChangesPreparation(Box<Result<TableChangesPreparation, SqlCompileError>>),
     AnalyzeColumns(
         Result<
@@ -807,7 +809,7 @@ impl From<PlanningSubmissionFailure> for novarocks_query::session_error::QuerySe
 
 impl From<PlanningSubmissionFailure> for novarocks_query::system_tables::SystemTableError {
     fn from(error: PlanningSubmissionFailure) -> Self {
-        crate::system_tables::control_error(novarocks_type_contract::CompileControlError::Source(
+        crate::system_tables::control_error(novarocks_scalar_types::CompileControlError::Source(
             error.0,
         ))
     }
@@ -1280,7 +1282,7 @@ impl CoordinatorPlanningCpuSource {
         }
         if driver.closing || driver.job.is_some() {
             return Ok(Err(crate::system_tables::control_error(
-                novarocks_type_contract::CompileControlError::Source(
+                novarocks_scalar_types::CompileControlError::Source(
                     novarocks_failure_types::SharedFailureCause::new(
                         novarocks_workload_control::WorkError::Conflict,
                     ),
@@ -1304,7 +1306,7 @@ impl CoordinatorPlanningCpuSource {
             Ok(window) => window,
             Err(error) => {
                 return Ok(Err(crate::system_tables::control_error(
-                    novarocks_type_contract::CompileControlError::Source(
+                    novarocks_scalar_types::CompileControlError::Source(
                         novarocks_failure_types::SharedFailureCause::new(error),
                     ),
                 )));
@@ -1338,7 +1340,7 @@ impl CoordinatorPlanningCpuSource {
         }
         if driver.closing || driver.job.is_some() {
             return Ok(Err(crate::system_tables::control_error(
-                novarocks_type_contract::CompileControlError::Source(
+                novarocks_scalar_types::CompileControlError::Source(
                     novarocks_failure_types::SharedFailureCause::new(
                         novarocks_workload_control::WorkError::Conflict,
                     ),
@@ -1421,7 +1423,7 @@ impl CoordinatorPlanningCpuSource {
         &self,
         input: super::table_changes::TableChangesDescriptionInput,
     ) -> Result<
-        Result<Vec<novarocks_types::schema::ColumnDef>, SqlCompileError>,
+        Result<Vec<novarocks_catalog_types::schema::ColumnDef>, SqlCompileError>,
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::TableChangesDescription(Box::new(input)));
@@ -1833,7 +1835,7 @@ mod client_render_error_tests {
             novarocks_physical_plan::ValueType::try_with_logical_type(
                 arrow::datatypes::DataType::FixedSizeBinary(16),
                 true,
-                novarocks_type_contract::ValueLogicalType::LargeInt,
+                novarocks_scalar_types::ValueLogicalType::LargeInt,
             )
             .unwrap(),
         );
@@ -1956,7 +1958,7 @@ mod map64_planning_worker_tests {
         assert_eq!(result.fields.len(), 1);
         let value = &result.fields[0].ty;
         use arrow::datatypes::{DataType, Field};
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ArrowTypeProfile, MAX_CANONICAL_ARROW_TYPE_PATH_DEPTH, MAX_VALUE_TYPE_DEPTH,
             ValueTypeError, validate_arrow_layout_structure_observed,
             visit_arrow_layout_nodes_observed,

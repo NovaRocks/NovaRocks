@@ -90,9 +90,9 @@ impl OuterFailureProjection for SinkCompileError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SlotId;
     use crate::StaticStreamBranch;
-    use novarocks_execution_contract::DataStreamPartitionType;
-    use novarocks_types::SlotId;
+    use novarocks_execution_types::DataStreamPartitionType;
 
     #[test]
     fn actual_sink_shape_and_support_limit_keep_distinct_facts() {
@@ -103,7 +103,7 @@ mod tests {
             vec![SlotId::new(7), SlotId::new(7)],
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
             },
         )
@@ -117,7 +117,7 @@ mod tests {
             vec![SlotId::new(7); crate::sink::MAX_STATIC_SINK_COLUMNS + 1],
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
             },
         )
@@ -139,21 +139,21 @@ mod tests {
     #[test]
     fn compile_wrappers_forward_original_control_without_a_static_reason() {
         for source in [
-            novarocks_type_contract::CompileControlError::Cancelled,
-            novarocks_type_contract::CompileControlError::DeadlineExceeded,
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::Cancelled,
+            novarocks_scalar_types::CompileControlError::DeadlineExceeded,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
         ] {
             assert_eq!(
                 SinkCompileError::Control(source.clone()).failure_fact(),
                 source.failure_fact()
             );
-            struct Stop(novarocks_type_contract::CompileControlError);
-            impl novarocks_type_contract::PureCompileControl for Stop {
+            struct Stop(novarocks_scalar_types::CompileControlError);
+            impl novarocks_scalar_types::PureCompileControl for Stop {
                 fn checkpoint(
                     &self,
-                    _: novarocks_type_contract::CompilePhase,
+                    _: novarocks_scalar_types::CompilePhase,
                     _: u32,
-                ) -> Result<(), novarocks_type_contract::CompileControlError> {
+                ) -> Result<(), novarocks_scalar_types::CompileControlError> {
                     Err(self.0.clone())
                 }
             }
@@ -735,7 +735,7 @@ impl FailureProjection for ProgramCompileError {
 #[cfg(test)]
 mod compiled_owner_tests {
     use super::*;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, ExecutionValueTypeError, owned_resources::layout::LayoutResourceError,
     };
     use std::error::Error;

@@ -23,7 +23,7 @@ use super::support::*;
 use arrow_schema::{DataType, Field};
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureFact, FailureProjection};
-use novarocks_type_contract::*;
+use novarocks_scalar_types::*;
 use std::{
     alloc::Layout,
     collections::BTreeMap,
@@ -267,7 +267,7 @@ fn temporal_input() -> (BoundExprSetBuilder, Vec<ExprPort>) {
                 None,
                 integer(false),
                 ExprKind::Cast {
-                    cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                    cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                     expr: normal,
                     target: DataType::Int64,
                 },
@@ -576,7 +576,7 @@ fn candidate_group_members_use_the_original_request_creator_and_storage_hold() {
         ]),
     };
     let layout = Layout::array::<FunctionCandidate>(63).unwrap();
-    let pools = novarocks_constant_contract::ConstantPools::empty();
+    let pools = novarocks_constant_types::ConstantPools::empty();
     let control = Control::good();
     for refusal in [None, Some(1)] {
         let events = Arc::new(Mutex::new(Vec::new()));

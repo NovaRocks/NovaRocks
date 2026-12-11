@@ -61,11 +61,12 @@ use crate::exec::chunk::type_compatibility::{check_exact, retag_column};
 use crate::exec::chunk::{Chunk, ChunkSchemaRef};
 use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::observable::Observable;
-use novarocks_execution_contract::{
+use novarocks_cluster_types::UniqueId;
+use novarocks_cluster_types::format_uuid;
+use novarocks_execution_types::{
     ExchangeCloseDisposition, ExchangeSource, ExchangeStreamClose, ExchangeStreamIdentity,
 };
-use novarocks_types::format_uuid;
-use novarocks_types::{SlotId, UniqueId};
+use novarocks_local_program::SlotId;
 use tracing::debug;
 
 pub(crate) mod online_unit;
@@ -1205,16 +1206,14 @@ struct BorrowedExchangePayload<'a> {
     wire_meta: Option<BorrowedExchangeWireMeta<'a>>,
     arrow_payload: &'a [u8],
 }
-impl From<novarocks_type_contract::owned_resources::hashmap::HashMapResourceError>
+impl From<novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError>
     for ExchangeFailure
 {
-    fn from(
-        error: novarocks_type_contract::owned_resources::hashmap::HashMapResourceError,
-    ) -> Self {
-        use novarocks_type_contract::owned_resources::hashmap::HashMapResourceError;
+    fn from(error: novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError) -> Self {
+        use novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError;
         match error {
             HashMapResourceError::Arithmetic(_) => {
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
                     .into()
             }
             HashMapResourceError::SourceModel(detail) => Self::Execution(
@@ -1539,19 +1538,19 @@ enum ExchangeHeaderCreation<'a> {
     Runtime(&'a dyn crate::exec::pipeline::operator::InputConstructionOwner),
     RuntimeWithSource {
         owner: &'a dyn crate::exec::pipeline::operator::InputConstructionOwner,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     },
     #[cfg(test)]
     PureInspection,
 }
 impl ExchangeHeaderCreation<'_> {
-    fn storage(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    fn storage(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         match self {
             #[cfg(test)]
             Self::Runtime(owner) => owner.storage_lifetime(),
             Self::RuntimeWithSource { storage, .. } => storage.clone(),
             #[cfg(test)]
-            Self::PureInspection => novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            Self::PureInspection => novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         }
     }
     fn request(&self, layout: std::alloc::Layout) -> Result<(), ExchangeFailure> {
@@ -1644,12 +1643,12 @@ fn materialize_chunk_for_wire_meta(
             .all(|id| expected_chunk_schema.slot(*id).is_some());
     creation.request(
         std::alloc::Layout::array::<crate::exec::chunk::ChunkSlotSchema>(count).map_err(|_| {
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
         })?,
     )?;
     let mut slots = Vec::with_capacity(count);
     creation.request(std::alloc::Layout::array::<ArrayRef>(count).map_err(|_| {
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
     })?)?;
     let mut columns = Vec::with_capacity(count);
     let source_schema = batch.schema();
@@ -1674,11 +1673,11 @@ fn materialize_chunk_for_wire_meta(
             },
         )?;
         let nullability = if carrier_contract == DecodeCarrierContract::Exchange {
-            novarocks_type_contract::CarrierNullabilityPolicy::Permissive
+            novarocks_scalar_types::CarrierNullabilityPolicy::Permissive
         } else {
-            novarocks_type_contract::CarrierNullabilityPolicy::Exact
+            novarocks_scalar_types::CarrierNullabilityPolicy::Exact
         };
-        if !novarocks_type_contract::value_layout_matches_carrier_with_nullability_observed(
+        if !novarocks_scalar_types::value_layout_matches_carrier_with_nullability_observed(
             expected_slot.typed_binding().layout(),
             source.data_type(),
             nullability,
@@ -1758,11 +1757,9 @@ fn materialize_chunk_for_wire_meta(
             |layout| creation.request(layout),
             |units| creation.work(units),
         )?;
-        creation.request(
-            novarocks_type_contract::owned_resources::layout::arc_layout(
-                std::alloc::Layout::new::<crate::exec::chunk::ChunkSchema>(),
-            )?,
-        )?;
+        creation.request(novarocks_scalar_types::owned_resources::layout::arc_layout(
+            std::alloc::Layout::new::<crate::exec::chunk::ChunkSchema>(),
+        )?)?;
         Arc::new(schema)
     };
     Chunk::try_new_typed_with_columns_owned_observed(
@@ -1783,7 +1780,7 @@ fn build_zero_column_marker_batch_with_creation(
     control: &dyn novarocks_functions::KernelEvaluationControl,
 ) -> crate::runtime::task::ExecutionResult<RecordBatch> {
     use crate::exec::pipeline::operator::ConstructionFailure;
-    use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+    use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
     fn checked_arc(layout: std::alloc::Layout) -> Result<std::alloc::Layout, ConstructionFailure> {
         arc_layout(layout).map_err(ConstructionFailure::from)
     }
@@ -1823,10 +1820,10 @@ fn build_zero_column_marker_batch_for_schema_with_creation(
     control: &dyn novarocks_functions::KernelEvaluationControl,
 ) -> crate::runtime::task::ExecutionResult<RecordBatch> {
     use crate::exec::pipeline::operator::ConstructionFailure;
-    use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+    use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
     let mut request = |layout| owner.request(layout);
     let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
         owner.storage_lifetime(),
         &mut request,
         &mut opaque,
@@ -1920,7 +1917,7 @@ fn encode_typed_arrow_ipc_chunks_to<W: std::io::Write>(
     }
     let mut request = |layout| owner.request(layout);
     let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
         owner.storage_lifetime(),
         &mut request,
         &mut opaque,
@@ -1932,10 +1929,10 @@ fn encode_typed_arrow_ipc_chunks_to<W: std::io::Write>(
             IpcConstructionError::Creator(cause) => cause.into(),
             IpcConstructionError::Control(cause) => cause.into(),
             IpcConstructionError::Geometry(IpcGeometryError::Overflow)
-                | IpcConstructionError::HashMap(novarocks_type_contract::owned_resources::hashmap::HashMapResourceError::Arithmetic(_)) => ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic).into(),
+                | IpcConstructionError::HashMap(novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError::Arithmetic(_)) => ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic).into(),
             IpcConstructionError::Geometry(IpcGeometryError::SourceModel) => ConstructionFailure::InvalidSource("exchange IPC schema writer source model is unsupported".into()).into(),
             IpcConstructionError::Shape(cause) => ConstructionFailure::InvalidSource(format!("exchange IPC schema carrier structure is invalid: {cause:?}")).into(),
-            IpcConstructionError::HashMap(novarocks_type_contract::owned_resources::hashmap::HashMapResourceError::SourceModel(detail)) => ConstructionFailure::InvalidSource(detail.into()).into(),
+            IpcConstructionError::HashMap(novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError::SourceModel(detail)) => ConstructionFailure::InvalidSource(detail.into()).into(),
         }
     };
     let schema_facts =
@@ -1984,7 +1981,7 @@ fn encode_typed_arrow_ipc_chunks_to<W: std::io::Write>(
                         )));
                     }
                 }
-                owner.request(std::alloc::Layout::array::<ArrayRef>(chunk.columns().len()).map_err(|_| ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
+                owner.request(std::alloc::Layout::array::<ArrayRef>(chunk.columns().len()).map_err(|_| ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
                 let mut columns = Vec::with_capacity(chunk.columns().len());
                 columns.extend(chunk.columns().iter().cloned());
                 let options =
@@ -2341,7 +2338,7 @@ mod typed_receiver_header_tests {
     use crate::exec::pipeline::operator::{ConstructionFailure, InputConstructionFactory};
     use arrow::array::{DictionaryArray, Int32Array, LargeBinaryArray, StringArray};
     use arrow::datatypes::{Field, Int32Type};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TypedValueBinding, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -2557,7 +2554,7 @@ mod typed_receiver_header_tests {
 mod bounded_root_header_tests {
     use super::*;
     use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TypedValueBinding, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime,
     };

@@ -22,12 +22,12 @@ use arrow::{
 };
 use novarocks_failure_types::FailureClass;
 use novarocks_functions::EngineFunctionCatalog;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql::compiler::{
     RequiredConstantInput, RequiredConstantRequest, RequiredConstantTarget, SqlCapturedCatalog,
     SqlCapturedCatalogPreparation, SqlCompileControl, SqlFunctionCatalog,
     prepare_required_constant,
 };
-use novarocks_type_contract::FunctionValueType;
 use novarocks_workload_control::{
     ResourceConfig, ResultCapacityConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig,
     WorkloadControl,
@@ -386,7 +386,7 @@ fn required_real_primitive_capability_refusal_is_not_constant_eligibility() {
         CastOperation::Carrier,
         &source_type,
         &target_type,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         false,
         None,
         &control,
@@ -453,7 +453,7 @@ impl Fixture {
 
 #[test]
 fn required_array_constants_use_core_syntax_and_the_original_interpreter() {
-    use novarocks_type_contract::ValueKind;
+    use novarocks_scalar_types::ValueKind;
     let fixture = Fixture::new();
     let control = SqlCompileControl::unbounded();
     for (sql, expected) in [
@@ -515,7 +515,7 @@ fn required_materialized_array_identity_keeps_full_field_type_pool_and_ordinal()
         array::{ListArray, StringArray},
         buffer::OffsetBuffer,
     };
-    use novarocks_type_contract::ValueKind;
+    use novarocks_scalar_types::ValueKind;
     use std::collections::HashMap;
     let fixture = Fixture::new();
     let control = SqlCompileControl::unbounded();
@@ -652,7 +652,7 @@ fn required_unknown_array_conversion_keeps_input_source_without_retagging_its_po
         array::{ListArray, NullArray},
         buffer::OffsetBuffer,
     };
-    use novarocks_type_contract::ValueKind;
+    use novarocks_scalar_types::ValueKind;
     use std::collections::HashMap;
     let fixture = Fixture::new();
     let control = SqlCompileControl::unbounded();

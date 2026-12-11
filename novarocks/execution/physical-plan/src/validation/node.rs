@@ -1034,7 +1034,7 @@ pub(crate) fn validate_node_semantics(
                             "hash join key match relation does not admit its frozen type or NULL mode",
                         ));
                     }
-                    if key.match_relation == novarocks_type_contract::JoinKeyMatch::JsonCanonical
+                    if key.match_relation == novarocks_scalar_types::JoinKeyMatch::JsonCanonical
                         && (condition.is_null_aware()
                             || [left, right].into_iter().zip(&mut json_key_positions).any(
                                 |(root, positions)| {
@@ -1072,7 +1072,7 @@ pub(crate) fn validate_node_semantics(
                     .map(|key| crate::join_key_source_value(fragment, node.id, key.right))
                     .collect::<Option<Vec<_>>>();
                 let has_variant_key = keys.iter().any(|key| {
-                    key.match_relation == novarocks_type_contract::JoinKeyMatch::VariantV1
+                    key.match_relation == novarocks_scalar_types::JoinKeyMatch::VariantV1
                 });
                 let compatible = match (
                     distribution,
@@ -1102,7 +1102,7 @@ pub(crate) fn validate_node_semantics(
                     ) => {
                         let algorithm = left_scheme.definition.algorithm;
                         let signed = if has_variant_key {
-                            algorithm == novarocks_type_contract::PartitionHashAlgorithm::VariantV1
+                            algorithm == novarocks_scalar_types::PartitionHashAlgorithm::VariantV1
                         } else {
                             !algorithm.is_variant()
                         };
@@ -2152,7 +2152,7 @@ pub(crate) fn validate_node_semantics(
             output_key,
             algorithm,
         } => {
-            use novarocks_type_contract::PartitionHashAlgorithm;
+            use novarocks_scalar_types::PartitionHashAlgorithm;
             let input = node.inputs.first().and_then(|id| fragment.nodes().get(id));
             let keys = key_inputs.iter().map(|key| fragment.values().get(key));
             let valid = input.is_some_and(|input| {
@@ -3228,7 +3228,7 @@ pub(crate) fn unpivot_collection_binding_matches(
     constant: &crate::UnpivotConstant,
     value: &crate::ValueType,
 ) -> bool {
-    use novarocks_type_contract::ValueKind;
+    use novarocks_scalar_types::ValueKind;
     unpivot_collection_carrier_matches(constant, value.data_type())
         && match constant {
             crate::UnpivotConstant::Int32List(_) => {
@@ -3662,7 +3662,7 @@ fn validate_aggregate_contract(
         .map(|call| call.binding.phase.produces_final_result());
     for call in calls {
         if call.binding.function.function_id.as_str()
-            == novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_ID
+            == novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_ID
             && (group_by.is_empty()
                 || call.filter_root.is_some()
                 || call.distinct
@@ -3671,7 +3671,7 @@ fn validate_aggregate_contract(
                 if fragment.root_expression(node.id, *tuple).is_some_and(|input| {
                     input.kind.input_value().is_some()
                         && matches!(input.ty.value_type().kind(),
-                            novarocks_type_contract::ValueKind::Struct(fields)
+                            novarocks_scalar_types::ValueKind::Struct(fields)
                                 if fields.len() == group_by.len())
                         && (!call.binding.phase.consumes_logical_arguments() || !input.ty.nullable())
                 })))

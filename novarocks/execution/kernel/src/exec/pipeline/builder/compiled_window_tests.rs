@@ -27,7 +27,7 @@ use std::{cmp::Ordering, num::NonZeroU32, sync::Arc};
 use arrow::array::{Array, ArrayRef, Float64Array, Int64Array};
 use arrow::record_batch::RecordBatch;
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
-use novarocks_type_contract::{WindowBound, WindowFrameUnits};
+use novarocks_scalar_types::{WindowBound, WindowFrameUnits};
 
 use super::family_fixture::try_run;
 use super::window_fixture::{Arg, Call, Key, Shape, compile, installed_catalog, package};
@@ -1156,7 +1156,7 @@ fn compiled_window_owned_partition_subdivides_true_by_arrival_batches() {
 
 fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, Chunk) {
     use novarocks_functions::FunctionKind;
-    use novarocks_type_contract::OperatorFunction;
+    use novarocks_scalar_types::OperatorFunction;
     let shape = Shape {
         partition: vec![P],
         order: vec![key(O, true, false)],
@@ -1428,7 +1428,7 @@ fn compiled_window_retains_only_selected_view_bodies_across_one_partition() {
     use arrow::array::{StringViewArray, StringViewBuilder};
     use arrow::buffer::Buffer;
     use arrow::datatypes::DataType;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let shape = Shape {
         partition: vec![P],

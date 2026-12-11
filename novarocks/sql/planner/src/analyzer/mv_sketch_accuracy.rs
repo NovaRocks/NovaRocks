@@ -22,8 +22,8 @@ use novarocks_functions::{
     CastRowResult, CompileKernelControl, EvaluatedArgument, FunctionArgument,
     FunctionBindingRequest, KernelFailure, PreparedCastRecipe, PureCallLifecycle,
 };
+use novarocks_scalar_types::{CompilePhase, TrinoCastMode, ValueLogicalType};
 use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::{CompilePhase, TrinoCastMode, ValueLogicalType};
 
 use super::AnalyzerContext;
 use crate::{

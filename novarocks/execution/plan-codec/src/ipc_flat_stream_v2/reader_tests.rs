@@ -30,8 +30,8 @@ use arrow::{
 };
 use arrow_buffer::IntervalMonthDayNano;
 use flatbuffers::FlatBufferBuilder;
-use novarocks_constant_contract::{ConstantError, ConstantPolicy, ConstantPool};
-use novarocks_type_contract::{
+use novarocks_constant_types::{ConstantError, ConstantPolicy, ConstantPool};
+use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, NR_LOGICAL_TYPE_KEY, ValueLogicalType,
 };
 use std::{
@@ -133,7 +133,7 @@ fn retained(input: &Vec<u8>, field: &Field) -> usize {
     input.capacity()
         + 4096
         + field.name().len()
-        + novarocks_type_contract::owned_resources::arrow_metadata::retained_backing_upper_bound(
+        + novarocks_scalar_types::owned_resources::arrow_metadata::retained_backing_upper_bound(
             field.metadata().len(),
         )
         .unwrap()

@@ -94,7 +94,7 @@ fn semantics() -> FunctionSemantics {
         volatility: FunctionVolatility::Immutable,
         argument_evaluation: FunctionArgumentEvaluation::Eager,
         failure_behavior: FunctionFailureBehavior::Propagate,
-        intrinsic_row_error: novarocks_type_contract::FunctionIntrinsicRowError::NoRowError,
+        intrinsic_row_error: novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError,
     }
 }
 
@@ -116,7 +116,7 @@ fn declaration(
     if matches!(kind, FunctionKind::Aggregate | FunctionKind::Window) {
         for overload in &mut overloads {
             overload.semantics.intrinsic_row_error =
-                novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated;
+                novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated;
         }
     }
     FunctionBindingDeclaration::try_new(
@@ -137,7 +137,7 @@ impl FunctionBindingResolver for EchoResolver {
     fn resolve(
         &self,
         request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         self.resolutions.fetch_add(1, Ordering::Relaxed);
         let [FunctionArgument::Value { value_type, .. }] = request.arguments else {
@@ -145,7 +145,7 @@ impl FunctionBindingResolver for EchoResolver {
         };
         Ok(FunctionBindingSelection {
             overload: identity("test/echo/T/v1"),
-            argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+            argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                 vec![FunctionArgumentType::Value(value_type.clone())].into_boxed_slice(),
             ),
             result_type: FunctionResultType::Scalar(value_type.clone()),
@@ -157,7 +157,7 @@ impl FunctionBindingResolver for EchoResolver {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         self.validations.fetch_add(1, Ordering::Relaxed);
         let [FunctionArgument::Value { value_type, .. }] = request.arguments else {
@@ -344,7 +344,7 @@ impl NamedStructResolver {
         let field = Field::new(name, field_type.data_type().clone(), field_type.nullable());
         Ok(FunctionBindingSelection {
             overload: identity("test/named-struct/T/v1"),
-            argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+            argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                 request
                     .arguments
                     .iter()
@@ -365,7 +365,7 @@ impl FunctionBindingResolver for NamedStructResolver {
     fn resolve(
         &self,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         Self::selection(request, control)
     }
@@ -374,7 +374,7 @@ impl FunctionBindingResolver for NamedStructResolver {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         if selected != &Self::selection(request, control)? {
             return Err(invalid(
@@ -466,7 +466,7 @@ fn catalog_digest_covers_explicit_binding_contract_and_ignores_registration_orde
             6 => changed.overloads[0].result_pattern = "U".into(),
             7 => {
                 changed.overloads[0].semantics.intrinsic_row_error =
-                    novarocks_type_contract::FunctionIntrinsicRowError::MayRaise
+                    novarocks_scalar_types::FunctionIntrinsicRowError::MayRaise
             }
             _ => unreachable!(),
         }
@@ -492,7 +492,7 @@ fn declarations_reject_duplicate_identity_ambiguous_patterns_and_wrong_state_kin
     let mut aggregate = first;
     aggregate.aggregate = Some(AggregateBindingDeclaration {
         state_argument_contract:
-            novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+            novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
         intermediate_pattern: "binary".into(),
         state_format: AggregateStateFormatIdentity::try_new("state/v1").unwrap(),
     });
@@ -607,14 +607,14 @@ impl FunctionBindingResolver for AggregateResolver {
     fn resolve(
         &self,
         request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         if request.logical_argument_count != 1 || request.arguments.is_empty() {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
         Ok(FunctionBindingSelection {
             overload: identity("test/aggregate/T/v1"),
-            argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+            argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                 request
                     .arguments
                     .iter()
@@ -625,7 +625,7 @@ impl FunctionBindingResolver for AggregateResolver {
             result_type: FunctionResultType::Scalar(value_type(DataType::Int64, true)),
             aggregate: Some(AggregateBindingSelection {
                 state_argument_contract:
-                    novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                    novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                 intermediate_type: value_type(DataType::Binary, false),
                 state_format: AggregateStateFormatIdentity::try_new("state/v1").unwrap(),
             }),
@@ -636,7 +636,7 @@ impl FunctionBindingResolver for AggregateResolver {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         if request.logical_argument_count != 1
             || selected
@@ -658,7 +658,7 @@ fn aggregate_binding_preserves_state_format_intermediate_nullability_and_logical
     let mut overload = overload("test/aggregate/T/v1", "(T; order_by...)");
     overload.aggregate = Some(AggregateBindingDeclaration {
         state_argument_contract:
-            novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+            novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
         intermediate_pattern: "binary not null".into(),
         state_format: AggregateStateFormatIdentity::try_new("state/v1").unwrap(),
     });
@@ -784,7 +784,7 @@ fn selected_overload_semantics_are_exact_with_conservative_name_metadata() {
     let mut volatile = overload("test/volatile/v1", "(Int64)");
     volatile.semantics.volatility = FunctionVolatility::Volatile;
     volatile.semantics.intrinsic_row_error =
-        novarocks_type_contract::FunctionIntrinsicRowError::MayRaise;
+        novarocks_scalar_types::FunctionIntrinsicRowError::MayRaise;
     volatile.semantics.argument_evaluation = FunctionArgumentEvaluation::ShortCircuit;
     for (chosen, data_type) in [(&stable, DataType::Int32), (&volatile, DataType::Int64)] {
         let declaration = declaration(FunctionKind::Scalar, vec![stable.clone(), volatile.clone()]);
@@ -792,7 +792,7 @@ fn selected_overload_semantics_are_exact_with_conservative_name_metadata() {
         let ty = value_type(data_type.clone(), false);
         let selection = FunctionBindingSelection {
             overload: chosen.identity.clone(),
-            argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+            argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                 Box::from([FunctionArgumentType::Value(ty.clone())]),
             ),
             result_type: FunctionResultType::Scalar(ty),
@@ -839,7 +839,7 @@ impl FunctionBindingResolver for FixedResolver {
     fn resolve(
         &self,
         _request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         Ok(self.0.clone())
     }
@@ -848,7 +848,7 @@ impl FunctionBindingResolver for FixedResolver {
         &self,
         selected: &FunctionBindingSelection,
         _request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         if selected != &self.0 {
             return Err(invalid("selected fixed signature differs"));
@@ -862,7 +862,7 @@ fn worker_validation_requires_explicitly_coerced_argument_types() {
     let target = value_type(DataType::Int32, false);
     let selected = FunctionBindingSelection {
         overload: identity("test/echo/T/v1"),
-        argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+        argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
             vec![FunctionArgumentType::Value(target.clone())].into_boxed_slice(),
         ),
         result_type: FunctionResultType::Scalar(target),
@@ -902,7 +902,7 @@ fn higher_order_catalog(arguments: &[FunctionArgument]) -> EngineFunctionCatalog
     );
     let selected = FunctionBindingSelection {
         overload: identity("test/array-map/T-U/v1"),
-        argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+        argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
             arguments
                 .iter()
                 .map(FunctionArgument::argument_type)
@@ -927,7 +927,7 @@ fn higher_order_catalog(arguments: &[FunctionArgument]) -> EngineFunctionCatalog
 fn higher_order_arguments() -> [FunctionArgument; 2] {
     [
         FunctionArgument::Lambda {
-            parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+            parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                 vec![value_type(DataType::Int64, true)].into_boxed_slice(),
             ),
             result_type: value_type(DataType::Utf8, false),
@@ -1046,7 +1046,7 @@ fn higher_order_binding_freezes_lambda_arity_parameter_types_and_result_type() {
         let mut changed = arguments.clone();
         let changed_arity = parameters.len() != 1;
         changed[0] = FunctionArgument::Lambda {
-            parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+            parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                 parameters.into_boxed_slice(),
             ),
             result_type: result,
@@ -1101,7 +1101,7 @@ fn undeclared_selected_overload_is_rejected_during_resolution() {
     let target = value_type(DataType::Int64, false);
     let selected = FunctionBindingSelection {
         overload: identity("test/undeclared/v1"),
-        argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+        argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
             vec![FunctionArgumentType::Value(target.clone())].into_boxed_slice(),
         ),
         result_type: FunctionResultType::Scalar(target),
@@ -1133,14 +1133,14 @@ fn table_and_window_bindings_have_distinct_result_shapes() {
     for kind in [FunctionKind::Table, FunctionKind::Window] {
         let result_type = if kind == FunctionKind::Table {
             FunctionResultType::Relation(
-                novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(relation.clone()),
+                novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(relation.clone()),
             )
         } else {
             FunctionResultType::Scalar(scalar.clone())
         };
         let selected = FunctionBindingSelection {
             overload: identity("test/result/v1"),
-            argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+            argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                 Box::default(),
             ),
             result_type,
@@ -1161,7 +1161,7 @@ fn table_and_window_bindings_have_distinct_result_shapes() {
             FunctionResultType::Scalar(scalar.clone())
         } else {
             FunctionResultType::Relation(
-                novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(relation.clone()),
+                novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(relation.clone()),
             )
         };
         assert!(
@@ -1185,7 +1185,7 @@ fn table_and_window_bindings_have_distinct_result_shapes() {
 
 #[test]
 fn intrinsic_row_error_is_independent_of_catching_and_closed_by_function_kind() {
-    use novarocks_type_contract::FunctionIntrinsicRowError as Own;
+    use novarocks_scalar_types::FunctionIntrinsicRowError as Own;
     for kind in [
         FunctionKind::Scalar,
         FunctionKind::Table,
@@ -1200,7 +1200,7 @@ fn intrinsic_row_error_is_independent_of_catching_and_closed_by_function_kind() 
             if kind == FunctionKind::Aggregate {
                 selected.aggregate = Some(AggregateBindingDeclaration {
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     intermediate_pattern: "binary".into(),
                     state_format: AggregateStateFormatIdentity::try_new("test/intrinsic/state-v1")
                         .unwrap(),
@@ -1244,7 +1244,7 @@ fn intrinsic_row_error_is_independent_of_catching_and_closed_by_function_kind() 
 
 #[test]
 fn frozen_bindings_refuse_root_and_nested_logical_identity_drift() {
-    use novarocks_type_contract::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
+    use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
     let declaration = declaration(
         FunctionKind::Scalar,
         vec![overload("test/echo/T/v1", "(T)")],
@@ -1270,7 +1270,7 @@ fn frozen_bindings_refuse_root_and_nested_logical_identity_drift() {
         .unwrap();
     let mut forged = bound.clone();
     forged.selected.argument_types =
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::from([
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::from([
             FunctionArgumentType::Value(FunctionValueType::new(DataType::LargeBinary, false)),
         ]));
     assert!(
@@ -1315,7 +1315,7 @@ fn frozen_bindings_refuse_root_and_nested_logical_identity_drift() {
         .unwrap();
     let mut forged_nested = nested_bound.clone();
     forged_nested.selected.argument_types =
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::from([
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::from([
             FunctionArgumentType::Value(FunctionValueType::new(
                 nested_json.data_type().clone(),
                 false,
@@ -1610,11 +1610,11 @@ fn argument_observed_comparison_keeps_full_lambda_and_nominal_types() {
     let largeint = FunctionValueType::try_with_logical_type(
         DataType::FixedSizeBinary(16),
         true,
-        novarocks_type_contract::ValueLogicalType::LargeInt,
+        novarocks_scalar_types::ValueLogicalType::LargeInt,
     )
     .unwrap();
     let lambda = |ty: FunctionValueType| FunctionArgument::Lambda {
-        parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+        parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
             vec![ty.clone()].into_boxed_slice(),
         ),
         result_type: ty,
@@ -1783,7 +1783,7 @@ fn c16_p1_scalar_invocation_data_survives_original_resolution_and_frozen_validat
     assert_eq!(bound.admitted_execution_abi, None);
     assert_eq!(
         bound.semantics.intrinsic_row_error,
-        novarocks_type_contract::FunctionIntrinsicRowError::NoRowError
+        novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
     );
     catalog
         .validate_bound(&bound, request(&arguments), crate::binding_test_control())
@@ -1827,12 +1827,12 @@ fn c16_p1_scalar_invocation_data_survives_original_resolution_and_frozen_validat
 
 // Publish a new immutable test declaration after changing one selected fact.
 fn replace_selected_argument_fixture(
-    arguments: &mut novarocks_type_contract::FunctionArgumentTypes,
+    arguments: &mut novarocks_scalar_types::FunctionArgumentTypes,
     ordinal: usize,
     argument: FunctionArgumentType,
 ) {
     let mut revised = arguments.as_slice().to_vec();
     revised[ordinal] = argument;
     *arguments =
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(revised.into_boxed_slice());
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(revised.into_boxed_slice());
 }

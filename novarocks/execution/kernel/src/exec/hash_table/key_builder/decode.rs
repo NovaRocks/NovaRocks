@@ -42,7 +42,7 @@ use novarocks_functions::{
         preflight_fixed_binary_constructor_extent,
     },
 };
-use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
 use novarocks_value_arrays::{
     ByteLayout, ValueError, ValueFailure, ValueViolation,
     build::{ValueBuilder, WriteFailure},

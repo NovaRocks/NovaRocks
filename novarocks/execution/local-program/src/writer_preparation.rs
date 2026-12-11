@@ -17,12 +17,12 @@
 
 //! Independently held immutable writer preparation; no live runtime capability.
 
+use crate::SlotId;
 use novarocks_functions::{AggregateKernelPhase, PreparedAggregateHandle};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ValueTypeStorageLifetime,
     owned_resources::layout::{LayoutResourceError, arc_layout},
 };
-use novarocks_types::SlotId;
 use std::{alloc::Layout, fmt, sync::Arc};
 
 /// One exact prepared immutable writer call. It lends no mutable state,

@@ -25,7 +25,7 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use novarocks_type_contract::{TemporalType, TemporalValue};
+use novarocks_scalar_types::{TemporalType, TemporalValue};
 
 use crate::{ConnectorError, ConnectorErrorKind};
 

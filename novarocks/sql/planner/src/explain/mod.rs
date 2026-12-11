@@ -53,7 +53,7 @@ fn runtime_filter_purpose(filter: &novarocks_physical_plan::RuntimeFilter) -> &'
 pub(crate) fn explain_plan_checked(
     plan: &LogicalPlanNode,
     level: ExplainLevel,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<String>, crate::compiler::SqlCompileError> {
     logical::render_observed(
         plan,
@@ -86,7 +86,7 @@ pub(crate) enum PlanNodeExplainStage {
 fn format_shared_plan_node_header(
     kind: &crate::planner::logical::LogicalPlanKind,
     stage: PlanNodeExplainStage,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<String>, crate::compiler::SqlCompileError> {
     use crate::planner::logical::LogicalPlanKind;
     match kind {
@@ -122,7 +122,7 @@ fn format_shared_plan_node_header(
 #[cfg(test)]
 fn format_expr(
     expr: &crate::analysis::TypedExpr,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<String, crate::compiler::SqlCompileError> {
     let diagnostic = completed::RenderDiagnostic::new(control);
     let mut output = completed::ExplainRenderOutput::new_observed(
@@ -143,7 +143,7 @@ fn format_expr(
 #[cfg(test)]
 fn format_project_item(
     item: &crate::analysis::ProjectItem,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<String, crate::compiler::SqlCompileError> {
     let diagnostic = completed::RenderDiagnostic::new(control);
     let mut output = completed::ExplainRenderOutput::new_observed(
@@ -186,7 +186,7 @@ mod tests {
     use crate::planner::table::{
         ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, TableDef,
     };
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     fn empty_values_for_test() -> LogicalPlanNode {
         LogicalPlanNode::new(
@@ -203,7 +203,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
 
             is_internal: false,
         }
@@ -314,14 +314,14 @@ mod tests {
                 qualifier: qualifier.map(str::to_string),
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
     fn int_literal(value: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(value)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -368,7 +368,7 @@ mod tests {
                         qualifier: None,
                         column: "sq".to_string(),
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -376,7 +376,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: ColumnId(5),
                     name: "sq".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -503,7 +503,7 @@ mod tests {
             BinOp::Gt,
             column_expr(1, Some("t"), "k"),
             int_literal(10),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let filter = LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode { predicate }),
@@ -584,7 +584,7 @@ mod tests {
             BinOp::Eq,
             TypedExpr {
                 kind: ExprKind::Literal(LiteralValue::Int(10)),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             },
             TypedExpr {
                 kind: ExprKind::ColumnRef {
@@ -592,9 +592,9 @@ mod tests {
                     qualifier: Some("r".to_string()),
                     column: "rk".to_string(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             },
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
 
         assert_eq!(
@@ -612,7 +612,7 @@ mod tests {
                     qualifier: Some("a".to_string()),
                     column: "k".to_string(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             },
             output_name: "k".to_string(),
             output_column_id: ColumnId(1),
@@ -633,7 +633,7 @@ mod tests {
                     qualifier: None,
                     column: "id".to_string(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             },
             output_name: "alias_id".to_string(),
             output_column_id: ColumnId(1),
@@ -666,7 +666,7 @@ mod tests {
             |item: &ProjectItem| super::format_project_item(item, &control).unwrap();
         let typed = |kind| TypedExpr {
             kind,
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         };
         let expression = typed(ExprKind::Case {
             ieee_float_equality: false,
@@ -746,7 +746,7 @@ mod tests {
                 LogicalPlanKind::Filter(PlanFilterNode {
                     predicate: TypedExpr {
                         kind: ExprKind::Literal(literal),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Utf8,
                             false,
                         ),
@@ -760,7 +760,7 @@ mod tests {
         let many = LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
                 predicate: crate::common::binary_operator::test_predicate(
-                    novarocks_type_contract::OperatorFunction::InList,
+                    novarocks_scalar_types::OperatorFunction::InList,
                     std::iter::once(column_expr(1, None, "k"))
                         .chain((0..1024).map(int_literal))
                         .collect(),
@@ -841,7 +841,7 @@ mod tests {
         for _ in 0..64 {
             expr = TypedExpr {
                 kind: ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(expr)),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             };
         }
         let too_deep = LogicalPlanNode::new(

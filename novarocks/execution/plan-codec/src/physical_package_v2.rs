@@ -24,7 +24,7 @@ use crate::resource_preflight_v2::{
     FragmentDecodeResourceModel, ResourceCursorStatus, ResourceModelError,
 };
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, PureCompileControl};
 use prost::Message;
 use std::fmt;
 

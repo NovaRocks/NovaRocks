@@ -175,7 +175,7 @@ mod tests {
     use crate::optimizer::scalar::ScalarArena;
     use crate::planner::table::TableDef;
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     fn test_col_id(name: &str) -> ColumnId {
         match name {
@@ -188,7 +188,7 @@ mod tests {
 
     fn col_with_id(name: &str, column_id: ColumnId) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             kind: ExprKind::ColumnRef {
                 column_id,
@@ -204,7 +204,7 @@ mod tests {
 
     fn int_lit(v: i64) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             kind: ExprKind::Literal(LiteralValue::Int(v)),
         }
@@ -215,13 +215,13 @@ mod tests {
             BinOp::Eq,
             a,
             b,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
     fn and(a: TypedExpr, b: TypedExpr) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             kind: ExprKind::BooleanConnective {
                 left: novarocks_sql_parser::ast::AstBox::new(a),
@@ -233,7 +233,7 @@ mod tests {
 
     fn is_not_null(e: TypedExpr) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             kind: ExprKind::IsNull {
                 expr: novarocks_sql_parser::ast::AstBox::new(e),
@@ -273,7 +273,7 @@ mod tests {
                 .map(|n| OutputColumn {
                     column_id: test_col_id(n),
                     name: (*n).into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -546,7 +546,7 @@ mod tests {
                 distinct: false,
                 binding: crate::binding::SqlFunctionBinding::from_test(
                     binding,
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 ),
                 volatility,
             },
@@ -572,7 +572,7 @@ mod tests {
                 BinOp::Div,
                 int_lit(12),
                 col("a"),
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             ),
             int_lit(4),
         );
@@ -683,7 +683,7 @@ mod tests {
 
     #[test]
     fn necessary_term_cannot_cross_whole_invocation_data() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         let mut arena = ScalarArena::new();
         let mut scan = scan_opt(&mut arena, &["a", "doc"]);
         let doc_type = FunctionValueType::try_with_logical_type(

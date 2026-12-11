@@ -24,7 +24,7 @@ use crate::{
     },
 };
 use bytes::Bytes;
-use novarocks_execution_contract::status::TaskExecutionCounters;
+use novarocks_execution_types::status::TaskExecutionCounters;
 use novarocks_query::query_control::{
     StatementExecutionSnapshot, StatementOutputStageGraph, StatementStageSnapshot,
 };

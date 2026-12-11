@@ -52,7 +52,7 @@ pub struct RelationField {
 /// of its own column against a checked non-NULL constant.
 pub fn supports_provider_scan_comparison(ty: &ValueType) -> bool {
     use arrow_schema::{DataType, TimeUnit};
-    use novarocks_type_contract::{TemporalType, ValueKind, ValueLogicalType};
+    use novarocks_scalar_types::{TemporalType, ValueKind, ValueLogicalType};
 
     match ty.value_type().kind() {
         ValueKind::Temporal(temporal) => {

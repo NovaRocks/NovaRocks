@@ -17,7 +17,7 @@
 
 //! Necessary-filter properties at the real typed derivation boundary.
 use super::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
 
@@ -42,7 +42,7 @@ fn cast(arena: &mut ScalarArena, child: ScalarId, target: DataType) -> ScalarId 
             cast_mode: None,
             child,
             target,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         },
         ty,
     )
@@ -64,7 +64,7 @@ fn binary(
         op,
         left,
         right,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
 }
 fn between(
@@ -154,7 +154,7 @@ fn envelope_axes(
         assert_eq!(actual_target, target);
         assert_eq!(
             *decimal_overflow_policy,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull
         );
         assert_eq!(arena.data_type(*base), source);
         assert_eq!(arena.data_type(child), target);

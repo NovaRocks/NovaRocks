@@ -26,7 +26,7 @@ use crate::{
     },
 };
 use join_delta_source::{SqlMvPrivateAggregateSourceWindow, mark_original_occurrence};
-use novarocks_type_contract::CompilePhase;
+use novarocks_scalar_types::CompilePhase;
 
 pub fn private_aggregate_fan_in_incremental_available(
     query: &ast::Query,

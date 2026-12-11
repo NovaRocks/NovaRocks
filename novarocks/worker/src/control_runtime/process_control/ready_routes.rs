@@ -19,7 +19,7 @@
 //! existing pure fair queue stores a unit marker, never Work or an RPC owner.
 
 use novarocks_control_runtime_core::fair_queue::{FairQueueError, FairWorkQueue};
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use std::num::NonZeroUsize;
 
 pub(super) struct ReadyRoutes {

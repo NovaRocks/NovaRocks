@@ -25,11 +25,11 @@ use novarocks_connector_contract::{
     ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft, MAX_CONNECTOR_WRITER_HANDLE_BYTES,
     PureProviderCompileError,
 };
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use novarocks_spi::connector::{
     ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext,
     ConnectorDecodeLedger, ConnectorFieldPath,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use super::codec::IcebergWriteValueCodec;
 use super::domain::{IcebergWriteBranch, IcebergWriterHandle};

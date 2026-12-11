@@ -23,7 +23,7 @@ use crate::optimizer::scalar::ScalarNode;
 use arrow::array::{ArrayRef, Int64Array};
 use arrow::datatypes::{DataType, Field};
 use novarocks_functions::{ConstantPool, ConstantValue, FunctionResultType};
-use novarocks_type_contract::{CompileControlError, DecimalOverflowPolicy, FunctionValueType};
+use novarocks_scalar_types::{CompileControlError, DecimalOverflowPolicy, FunctionValueType};
 use std::sync::{Arc, Mutex};
 
 struct Control {
@@ -256,7 +256,7 @@ fn predicate(arena: &mut ScalarArena, number: i64, ordinal: u32, unused: i64) ->
         BinOp::Ne,
         column,
         value,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
 }
 struct ResidualFixture {

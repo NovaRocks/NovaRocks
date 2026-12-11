@@ -23,7 +23,7 @@
 use super::*;
 use arrow_array::{Int8Array, Int16Array};
 use novarocks_local_program::{StaticValuesBacking, StaticValuesCell};
-use novarocks_type_contract::EvaluationDemand;
+use novarocks_scalar_types::EvaluationDemand;
 
 #[derive(Clone, Copy)]
 enum Cell {
@@ -141,7 +141,7 @@ fn cast_package_with_cells(
                         ExprKind::Cast {
                             expr: constant,
                             target: types[column].data_type().clone(),
-                            cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                            cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                         },
                     )
                     .unwrap(),

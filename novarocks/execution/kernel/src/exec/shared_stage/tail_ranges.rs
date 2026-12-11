@@ -30,7 +30,7 @@ use crate::{
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use novarocks_functions::KernelEvaluationControl;
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{num::NonZeroUsize, ops::Range, sync::Arc};
 
 pub(crate) struct TailRanges<A> {

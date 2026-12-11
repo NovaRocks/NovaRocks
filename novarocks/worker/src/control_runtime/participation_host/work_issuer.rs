@@ -40,7 +40,7 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ParticipationRef,
     failure::{FailureClass, FailureFact, FailureProjection, SharedFailureCause},
 };

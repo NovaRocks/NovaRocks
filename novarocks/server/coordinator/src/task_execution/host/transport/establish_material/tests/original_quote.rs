@@ -19,7 +19,7 @@
 //! This is a material/quote component; it grants no Backend work or exit proof.
 
 use super::*;
-use novarocks_execution_contract::{AdmissionTicketId, LeaseValidFor};
+use novarocks_execution_types::{AdmissionTicketId, LeaseValidFor};
 use novarocks_proto::novarocks::{QueryOptions, RuntimeFilterContribution};
 use novarocks_task_codec::domain::stored_message;
 use std::time::Duration;
@@ -72,7 +72,7 @@ fn original_establish_quote_counts_nonempty_query_options_and_all_original_field
     let quote = quotes[&participation];
     assert_eq!(quote.queued_bytes, expected);
     assert_ne!(quote.queued_bytes, expected - option_bytes);
-    let operation_id = TaskOperationId::new_v7();
+    let operation_id = novarocks_execution_types::testkit::task_operation_id();
     let intent = OperationIntent::EstablishParticipation {
         envelope: OperationEnvelope::with_default_wait(
             operation_id,

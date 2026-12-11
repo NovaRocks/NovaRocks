@@ -1115,9 +1115,9 @@ fn advance(
     Ok(turn)
 }
 
-impl novarocks_execution_contract::failure::FailureProjection for WriteCommitCodecError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for WriteCommitCodecError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let (class, code) = match self {
             Self::Schema => (FailureClass::Invariant, 200),
             Self::Kind => (FailureClass::Data, 201),

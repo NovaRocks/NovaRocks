@@ -22,16 +22,16 @@ use novarocks_proto_codec::lifecycle::QueryOptions;
 #[test]
 fn typed_task_and_root_fetch_failures_preserve_engine_identity_without_text_inference() {
     use novarocks_failure_types::FailureProjection;
-    let backend = novarocks_types::WorkerProcessId::new_v7();
-    let query = novarocks_types::QueryExecutionId::new(
-        novarocks_types::QueryId::new(31, 32),
-        novarocks_types::AttemptId::new(1).unwrap(),
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let query = novarocks_execution_types::QueryExecutionId::new(
+        novarocks_execution_types::QueryId::new(31, 32),
+        novarocks_execution_types::AttemptId::new(1).unwrap(),
     )
     .unwrap();
-    let identity = novarocks_execution_contract::TaskIdentity::new(
+    let identity = novarocks_execution_types::TaskIdentity::new(
         query,
-        novarocks_types::StageId::new(1).unwrap(),
-        novarocks_types::TaskId::new(1).unwrap(),
+        novarocks_execution_types::StageId::new(1).unwrap(),
+        novarocks_execution_types::TaskId::new(1).unwrap(),
         backend,
     );
     for original in [
@@ -43,11 +43,11 @@ fn typed_task_and_root_fetch_failures_preserve_engine_identity_without_text_infe
         let fact = original.failure_fact();
         let selected = novarocks_coordination_types::SelectedTaskTermination::new(
             identity,
-            novarocks_execution_contract::TerminationDetail::Failed(
-                novarocks_execution_contract::TaskFailure::new_in_phase(
+            novarocks_execution_types::TerminationDetail::Failed(
+                novarocks_execution_types::TaskFailure::new_in_phase(
                     fact,
-                    novarocks_execution_contract::SafeDetail::truncating("FULL OUTER hash join"),
-                    novarocks_execution_contract::TaskFailurePhase::Preparation,
+                    novarocks_execution_types::SafeDetail::truncating("FULL OUTER hash join"),
+                    novarocks_execution_types::TaskFailurePhase::Preparation,
                 ),
             ),
         );
@@ -66,8 +66,8 @@ fn typed_task_and_root_fetch_failures_preserve_engine_identity_without_text_infe
 #[test]
 fn completion_missing_pure_implementation_preserves_only_its_sql_descriptor() {
     use novarocks_functions::{FunctionBindingError, FunctionOverloadId};
+    use novarocks_scalar_types::CompileControlError;
     use novarocks_sql::{analyze_error::AnalyzeError, compiler::SqlCompileError};
-    use novarocks_type_contract::CompileControlError;
 
     let compile = SqlCompileError::from(FunctionBindingError::UnavailableImplementation(
         FunctionOverloadId::try_new("fixture/completion/missing-pure").unwrap(),

@@ -81,7 +81,7 @@ pub(crate) fn enumerate_orders(
     graph: &MultiJoinGraph,
     caps: ReorderCaps,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<JoinTree>, crate::compiler::SqlCompileError> {
     let n = graph.atom_count();
     if n < 2 {
@@ -273,7 +273,7 @@ fn left_deep(
     functions: &dyn crate::compiler::SqlFunctionCatalog,
     graph: &MultiJoinGraph,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<JoinTree>, crate::compiler::SqlCompileError> {
     let n = graph.atom_count();
     if !(2..=MAX_MASK_ATOMS).contains(&n) {
@@ -360,7 +360,7 @@ fn dp(
     functions: &dyn crate::compiler::SqlFunctionCatalog,
     graph: &MultiJoinGraph,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<JoinTree>, crate::compiler::SqlCompileError> {
     let n = graph.atom_count();
     if !(2..=MAX_DP_ATOMS).contains(&n) {
@@ -409,7 +409,7 @@ fn try_partition(
     left: u32,
     right: u32,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<Cell>, crate::compiler::SqlCompileError> {
     let parts = connecting_condition_scalars(functions, graph, left, right, arena, control)?;
     if parts.is_empty() {
@@ -440,7 +440,7 @@ fn greedy_topk(
     graph: &MultiJoinGraph,
     k: usize,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<JoinTree>, crate::compiler::SqlCompileError> {
     let n = graph.atom_count();
     if !(2..=MAX_MASK_ATOMS).contains(&n) || graph.predicates.is_empty() || k == 0 {
@@ -577,7 +577,7 @@ fn connecting_condition_scalars(
     left_mask: u32,
     right_mask: u32,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<ScalarId>, crate::compiler::SqlCompileError> {
     let mut parts: Vec<ScalarId> = Vec::new();
     let mut class_covered = vec![false; graph.equi_classes.len()];
@@ -608,9 +608,9 @@ fn connecting_condition_scalars(
             parts.push(crate::optimizer::scalar::intern_scalar_operator(
                 functions,
                 arena,
-                novarocks_type_contract::OperatorFunction::Equal,
+                novarocks_scalar_types::OperatorFunction::Equal,
                 [left_col, right_col],
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 control,
             )?);
         }
@@ -702,7 +702,7 @@ fn bounded_predicate_complexity(v: f64) -> f64 {
 fn combine_and_scalar(
     arena: &mut ScalarArena,
     mut exprs: Vec<ScalarId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     assert!(!exprs.is_empty());
     let mut result = exprs.pop().unwrap();
@@ -714,7 +714,7 @@ fn combine_and_scalar(
                 left,
                 right: result,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, nullable),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, nullable),
             control,
         )?;
     }
@@ -817,7 +817,7 @@ mod tests {
                 qualifier: None,
                 column: format!("c{id}"),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -829,7 +829,7 @@ mod tests {
             BinOp::Eq,
             l,
             r,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 

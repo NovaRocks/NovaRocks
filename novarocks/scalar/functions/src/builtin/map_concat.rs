@@ -24,7 +24,7 @@ use arrow_array::{Array, ArrayRef, MapArray, StructArray};
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
 use arrow_data::transform::MutableArrayData;
 use arrow_schema::DataType;
-use novarocks_type_contract::KeyComparison;
+use novarocks_scalar_types::KeyComparison;
 use novarocks_value_arrays::{
     ValueFailure,
     hash_eq::{BoundKeyArray, KeyRows, PreparedKeyOperations},

@@ -6,14 +6,16 @@
 
 use crate::lifecycle::QueryControlEndpoint;
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_execution_contract::membership::{InstallationNodeId, NodeVersion};
-use novarocks_execution_contract::{
+use novarocks_cluster_types::{InstallationNodeId, NodeVersion};
+use novarocks_cluster_types::{
+    WorkerProcessId as DomainWorkerProcessId, WorkerProcessIdentityError,
+};
+use novarocks_execution_types::{
     CATALOG_MANIFEST_ROOT_BYTES, CatalogManagementMode, CatalogManifestCommitment,
     CatalogManifestRoot, RuntimeEndpoint,
     WorkerProcessDescriptor as ContractWorkerProcessDescriptor,
 };
 use novarocks_proto::{catalog, novarocks};
-use novarocks_types::{WorkerProcessId as DomainWorkerProcessId, WorkerProcessIdentityError};
 
 /// Validated generated backend process identity.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,7 +47,7 @@ impl WorkerProcessId {
 }
 
 /// Transport-neutral backend state validated from a generated representation.
-pub use novarocks_execution_contract::WorkerReportedState;
+pub use novarocks_execution_types::WorkerReportedState;
 
 /// Validated generated backend process descriptor.
 #[derive(Clone, Debug, PartialEq)]
@@ -431,7 +433,7 @@ fn prefix_path(prefix: FieldPath, error: ProtocolError) -> ProtocolError {
 }
 
 fn encode_bounded_root_support(
-    value: &novarocks_execution_contract::result_support::BoundedRootSupport,
+    value: &novarocks_execution_types::result_support::BoundedRootSupport,
 ) -> novarocks::BoundedRootSupport {
     novarocks::BoundedRootSupport {
         control_endpoint: Some(
@@ -450,7 +452,7 @@ fn encode_bounded_root_support(
 fn decode_bounded_root_support(
     value: &novarocks::BoundedRootSupport,
     path: FieldPath,
-) -> Result<novarocks_execution_contract::result_support::BoundedRootSupport, ProtocolError> {
+) -> Result<novarocks_execution_types::result_support::BoundedRootSupport, ProtocolError> {
     let profile =
         crate::root_result::decode_profile(value.profile_id, path.clone().field("profile_id"))?;
     let geometry = value.geometry.as_ref().ok_or_else(|| {
@@ -461,7 +463,7 @@ fn decode_bounded_root_support(
     })?;
     if geometry
         != &encode_support_geometry(
-            novarocks_execution_contract::result_support::ResultSupportGeometry::V1,
+            novarocks_execution_types::result_support::ResultSupportGeometry::V1,
         )
     {
         return Err(invalid(
@@ -478,10 +480,10 @@ fn decode_bounded_root_support(
         })?)?;
     let control = RuntimeEndpoint::new(control.host(), i32::from(control.port()))
         .map_err(|error| invalid(path.field("control_endpoint"), error.to_string()))?;
-    Ok(novarocks_execution_contract::result_support::BoundedRootSupport::new(control, profile))
+    Ok(novarocks_execution_types::result_support::BoundedRootSupport::new(control, profile))
 }
 fn encode_support_geometry(
-    value: novarocks_execution_contract::result_support::ResultSupportGeometry,
+    value: novarocks_execution_types::result_support::ResultSupportGeometry,
 ) -> novarocks::ResultSupportGeometry {
     novarocks::ResultSupportGeometry {
         coordinator_client_compute_positions: value.coordinator_client_compute_positions,
@@ -585,16 +587,15 @@ fn encode_support_geometry(
 mod tests {
     use super::{WorkerProcessDescriptor, WorkerProcessId};
     use crate::lifecycle::QueryControlEndpoint;
-    use novarocks_execution_contract::membership::{InstallationNodeId, NodeVersion};
-    use novarocks_execution_contract::{
+    use novarocks_cluster_types::{InstallationNodeId, NodeVersion};
+    use novarocks_execution_types::{
         CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
     };
     use novarocks_proto::{catalog, novarocks};
-    use novarocks_types::WorkerProcessId as DomainWorkerProcessId;
 
     fn descriptor() -> WorkerProcessDescriptor {
         WorkerProcessDescriptor::new(
-            DomainWorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             QueryControlEndpoint::new("be-0.internal", 9090).expect("endpoint"),
             QueryControlEndpoint::new("be-0.internal", 9091).expect("control endpoint"),
             "warehouse-a",
@@ -618,7 +619,7 @@ mod tests {
         );
         assert!(
             WorkerProcessId::parse(
-                WorkerProcessId::from_domain(DomainWorkerProcessId::new_v7())
+                WorkerProcessId::from_domain(novarocks_cluster_types::testkit::worker_process_id())
                     .as_proto()
                     .clone()
             )
@@ -859,7 +860,7 @@ mod tests {
 
     #[test]
     fn bounded_root_support_is_preserved_in_membership_and_requires_exact_geometry() {
-        use novarocks_execution_contract::{RuntimeEndpoint, result_support::BoundedRootSupport};
+        use novarocks_execution_types::{RuntimeEndpoint, result_support::BoundedRootSupport};
         use novarocks_result_types::RootProfileId;
 
         let legacy = descriptor().to_contract().unwrap();

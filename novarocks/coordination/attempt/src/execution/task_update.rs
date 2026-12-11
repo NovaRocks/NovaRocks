@@ -26,7 +26,7 @@ use crate::{
     intent::TaskOperationQueueRequest,
     remote_task::RemoteTask,
 };
-use novarocks_execution_contract::{TaskIdentity, TaskOperationId};
+use novarocks_execution_types::{TaskIdentity, TaskOperationId};
 use std::ops::Bound::{Excluded, Unbounded};
 
 #[expect(
@@ -224,9 +224,9 @@ impl QueryTaskExecution {
         let identity = self.task_input_cleanup.pop_first()?;
         let mut task = self.task_by_identity(identity).expect("original Task");
         let normal = task.normally_stood_down()
-            || task.status().is_some_and(
-                novarocks_execution_contract::TaskStatus::is_success_compatible_terminal,
-            );
+            || task
+                .status()
+                .is_some_and(novarocks_execution_types::TaskStatus::is_success_compatible_terminal);
         let preparation = task.take_withdrawn_preparation();
         let body = if preparation.is_some() {
             None

@@ -20,7 +20,7 @@
 use super::signature::{Signature, TypeSpec};
 use crate::{FunctionBindingError, FunctionId, FunctionValueType};
 use arrow_schema::DataType;
-use novarocks_type_contract::{CompileCheckpoints, ValueKind, ValueLogicalType};
+use novarocks_scalar_types::{CompileCheckpoints, ValueKind, ValueLogicalType};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JsonEncoding {
@@ -295,10 +295,10 @@ pub(crate) fn valid_scalar(value: &FunctionValueType) -> bool {
                     | DataType::Date32
             ) | ValueKind::Nominal(ValueLogicalType::Number)
                 | ValueKind::Temporal(
-                    novarocks_type_contract::TemporalType::Time(_)
-                        | novarocks_type_contract::TemporalType::TimeWithTimeZone(_)
-                        | novarocks_type_contract::TemporalType::Timestamp(_)
-                        | novarocks_type_contract::TemporalType::TimestampWithTimeZone(_)
+                    novarocks_scalar_types::TemporalType::Time(_)
+                        | novarocks_scalar_types::TemporalType::TimeWithTimeZone(_)
+                        | novarocks_scalar_types::TemporalType::Timestamp(_)
+                        | novarocks_scalar_types::TemporalType::TimestampWithTimeZone(_)
                 )
         )
         || matches!(value.data_type(), DataType::Decimal128(precision, scale)
@@ -323,13 +323,13 @@ pub(crate) fn read_scalar<'a>(
 /// the actual Arrow carrier from the original source.
 pub(crate) fn read_scalar_value_type<'a>(
     array: &'a dyn arrow_array::Array,
-    value_type: &novarocks_type_contract::ValueTypeRef,
+    value_type: &novarocks_scalar_types::ValueTypeRef,
     row: usize,
 ) -> Result<Option<crate::json_value::Scalar<'a>>, crate::KernelFailure> {
     use crate::json_value::Scalar;
     use crate::kernel_control::internal;
     use arrow_array::*;
-    use novarocks_type_contract::TemporalValue;
+    use novarocks_scalar_types::TemporalValue;
 
     if row >= array.len() {
         return Err(internal(

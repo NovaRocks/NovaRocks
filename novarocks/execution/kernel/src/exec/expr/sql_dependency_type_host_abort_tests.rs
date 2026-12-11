@@ -24,7 +24,7 @@ use novarocks_plan_codec::{
         encode_borrowed_type_table_writer_sources_with_host_in,
     },
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
     ValueLogicalType,
 };

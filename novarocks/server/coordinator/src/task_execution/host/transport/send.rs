@@ -43,7 +43,7 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::Generation;
 use novarocks_coordination_types::MonotonicClock;
-use novarocks_execution_contract::OperationOutcome;
+use novarocks_execution_types::OperationOutcome;
 use novarocks_workload_control::joint_admission::{RpcAsyncActionAuthority, RpcAsyncActionQuote};
 use std::{any::Any, sync::Arc};
 
@@ -52,7 +52,7 @@ use std::{any::Any, sync::Arc};
 /// original_quote describes this actual factory/layout plus complete original
 /// request/reply backing; it is not inferred from encoded byte estimates.
 pub(crate) struct BoundSend {
-    pub(crate) backend: novarocks_types::WorkerProcessId,
+    pub(crate) backend: novarocks_cluster_types::WorkerProcessId,
     pub(crate) control_progress: bool,
     pub(crate) scope_generation: Generation,
     pub(crate) ledger: RuntimeLedger,
@@ -355,7 +355,7 @@ struct PreparationInput {
     parent: novarocks_control_runtime_core::identity::ReservationId,
     scope_generation: Generation,
     layout: RpcTransportCapacity,
-    backend: novarocks_types::WorkerProcessId,
+    backend: novarocks_cluster_types::WorkerProcessId,
     lane: TransportCapacityLane,
     encoding_bytes: usize,
     method: novarocks_proto_codec::rpc::RpcMethod,

@@ -24,7 +24,7 @@
 use crate::allocation_exit_v2::reserve_exit;
 use novarocks_physical_plan as physical;
 use novarocks_proto::{physical_control_v2::Empty, physical_package_v2 as wire};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     BucketLayoutAlgorithm, CompileCheckpoints, CompileControlError, CompilePhase,
     PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId, PureCompileControl,
 };

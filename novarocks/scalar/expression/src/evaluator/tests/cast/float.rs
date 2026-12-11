@@ -21,7 +21,7 @@ use crate::testkit::PassThroughCallHost;
 use crate::testkit::numeric_fixtures::{compiled_cast, float_batch};
 use novarocks_failure_types::{FailureProjection, kernel_reason};
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 fn edge_pair(source: &DataType, target: &DataType) -> ([f64; 4], [Option<i64>; 4]) {
     match (source, target) {

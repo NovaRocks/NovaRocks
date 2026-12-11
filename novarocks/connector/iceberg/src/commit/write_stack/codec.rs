@@ -2076,7 +2076,7 @@ mod tests {
 
     #[test]
     fn write_codec_bridge_keeps_pure_compile_control_cause() {
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         for cause in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,
@@ -2711,13 +2711,13 @@ mod tests {
     }
 
     struct ProjectionControl {
-        failure: novarocks_type_contract::CompileControlError,
+        failure: novarocks_scalar_types::CompileControlError,
         at_units: u32,
         calls: std::sync::Mutex<Vec<u32>>,
         refused: std::sync::atomic::AtomicBool,
     }
     impl ProjectionControl {
-        fn new(failure: novarocks_type_contract::CompileControlError, at_units: u32) -> Self {
+        fn new(failure: novarocks_scalar_types::CompileControlError, at_units: u32) -> Self {
             Self {
                 failure,
                 at_units,
@@ -2726,15 +2726,15 @@ mod tests {
             }
         }
     }
-    impl novarocks_type_contract::PureCompileControl for ProjectionControl {
+    impl novarocks_scalar_types::PureCompileControl for ProjectionControl {
         fn checkpoint(
             &self,
-            phase: novarocks_type_contract::CompilePhase,
+            phase: novarocks_scalar_types::CompilePhase,
             units: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             assert_eq!(
                 phase,
-                novarocks_type_contract::CompilePhase::ProviderValidation
+                novarocks_scalar_types::CompilePhase::ProviderValidation
             );
             assert!(
                 !self.refused.load(std::sync::atomic::Ordering::SeqCst),
@@ -2749,8 +2749,8 @@ mod tests {
             Ok(())
         }
     }
-    fn projection_control_causes() -> [novarocks_type_contract::CompileControlError; 3] {
-        use novarocks_type_contract::CompileControlError;
+    fn projection_control_causes() -> [novarocks_scalar_types::CompileControlError; 3] {
+        use novarocks_scalar_types::CompileControlError;
         [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,

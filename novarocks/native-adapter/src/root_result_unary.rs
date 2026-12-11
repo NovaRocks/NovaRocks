@@ -30,9 +30,7 @@ use std::task::{Context, Poll};
 
 use bytes::{Buf, BufMut, Bytes};
 use hyper::body::{Body, Frame, SizeHint};
-use novarocks_execution_contract::root_result::{
-    RootReadOutcome, RootReadResponse, RootResultReply,
-};
+use novarocks_execution_types::root_result::{RootReadOutcome, RootReadResponse, RootResultReply};
 use novarocks_proto::novarocks as wire;
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::resource_preflight::{

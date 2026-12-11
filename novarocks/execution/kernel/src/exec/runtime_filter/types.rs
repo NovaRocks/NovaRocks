@@ -20,7 +20,7 @@
 
 use arrow::datatypes::{DataType, TimeUnit};
 
-use novarocks_types::largeint;
+use novarocks_functions::largeint;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RuntimeFilterType {

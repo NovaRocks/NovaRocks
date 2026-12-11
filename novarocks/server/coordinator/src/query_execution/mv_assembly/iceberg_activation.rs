@@ -26,6 +26,7 @@ use novarocks_spi::connector::{
     ConnectorManagedPublicationEmptyInputDisposition, ConnectorManagedPublicationTechnique,
     ConnectorRequestContext, ConnectorWrite, ConnectorWriteInputRequest,
 };
+use novarocks_sql::column_value_type::ColumnValueType;
 
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::query_execution::kernels::QueryPreparationKernel;
@@ -346,7 +347,7 @@ fn prepare_metadata_only_document_write_request(
 ///
 pub(crate) fn target_file_metadata(
     target: &novarocks_spi::connector::ConnectorTableMetadata,
-) -> Result<[novarocks_types::schema::ColumnDef; 2], String> {
+) -> Result<[novarocks_catalog_types::schema::ColumnDef; 2], String> {
     let execution = target.execution_schema();
     let fields = execution.schema().fields();
     let start = fields
@@ -375,7 +376,7 @@ pub(crate) fn target_file_metadata(
             .bindings()
             .get(ordinal)
             .ok_or("MV target lost a file metadata type")?;
-        novarocks_types::schema::ColumnDef::from_value_type(
+        novarocks_catalog_types::schema::ColumnDef::from_value_type(
             field.name().clone(),
             declared.clone(),
             None,
@@ -412,7 +413,7 @@ pub(super) fn incremental_publication_write_input(
         return Err("MV incremental write has no target write fields".to_string());
     }
     let field = |name: &str, data_type: arrow::datatypes::DataType, nullable: bool| {
-        let declared = novarocks_type_contract::FunctionValueType::new(data_type.clone(), nullable);
+        let declared = novarocks_scalar_types::FunctionValueType::new(data_type.clone(), nullable);
         ConnectorWriteFieldRequest::try_new_typed(
             arrow::datatypes::Field::new(name, data_type, nullable),
             declared,
@@ -693,7 +694,7 @@ mod tests {
             .map(|(name, data_type, nullable)| {
                 novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
                     Field::new(name, data_type.clone(), nullable),
-                    novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+                    novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
                 )
                 .expect("explicit target declaration")
             })

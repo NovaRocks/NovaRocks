@@ -44,14 +44,14 @@ use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, SchemaRef, TimeUn
 use bytes::Bytes;
 use novarocks_connector_contract::PureProviderCompileError;
 use novarocks_fs::{FileReadContext, FileReadRange};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, FunctionValueType, ValueLogicalType, ValueTypeError,
+};
 use novarocks_spi::connector::read_stack::{
     ConnectorReadSchemaCreation, ConnectorTurn, OwnedConnectorPageStream, PageSourceMetrics,
     SourcePage,
 };
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, FunctionValueType, ValueLogicalType, ValueTypeError,
-};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::iceberg::spec::{
@@ -463,7 +463,7 @@ pub(crate) fn system_column_field_for_compile(
                 )
                 .into());
             }
-            let same = novarocks_type_contract::arrow_data_types_exact_observed::<SystemMirrorError>(
+            let same = novarocks_scalar_types::arrow_data_types_exact_observed::<SystemMirrorError>(
                 expected.data_type(),
                 field.data_type(),
                 || work.step().map_err(SystemMirrorError::Control),
@@ -658,7 +658,7 @@ fn with_pure_declaration<T>(
     let mut request = |_| Ok(());
     let mut work = |_| Ok(());
     let mut creation = ConnectorReadSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut work,
     );
@@ -2400,12 +2400,12 @@ pub(crate) fn validate_system_column_value(
 
 fn system_value(
     layout: &DataType,
-    value: &novarocks_type_contract::ValueTypeRef,
+    value: &novarocks_scalar_types::ValueTypeRef,
     declaration: &Type,
     root_domain: ValueLogicalType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), PureProviderCompileError<ConnectorError>> {
-    use novarocks_type_contract::ValueKind;
+    use novarocks_scalar_types::ValueKind;
     work.step()?;
     let domain = match declaration {
         Type::Primitive(PrimitiveType::Uuid) => ValueLogicalType::Uuid,
@@ -2420,7 +2420,7 @@ fn system_value(
         return Err(invalid("system nominal declaration differs from its source author").into());
     }
     let child = |field: &Field,
-                 value: &novarocks_type_contract::ValueTypeRef,
+                 value: &novarocks_scalar_types::ValueTypeRef,
                  declaration: &NestedField,
                  work: &mut CompileCheckpoints<'_>|
      -> Result<(), PureProviderCompileError<ConnectorError>> {
@@ -2448,7 +2448,7 @@ fn system_value(
         }
         (layout, ValueKind::Scalar(scalar), Type::Primitive(_)) => {
             let same =
-                novarocks_type_contract::arrow_data_types_exact_observed::<SystemMirrorError>(
+                novarocks_scalar_types::arrow_data_types_exact_observed::<SystemMirrorError>(
                     layout,
                     scalar,
                     || work.step().map_err(SystemMirrorError::Control),

@@ -42,7 +42,7 @@ fn dictionary_reuse_proof_tracks_all_changing_arguments_and_original_guards() {
     };
     use arrow::datatypes::DataType;
     use novarocks_expression_types::{RootOrdinal, ValueId};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionValueType,
         SemanticParameters,
     };

@@ -45,7 +45,7 @@ impl std::fmt::Debug for ExchangeBinding {
 #[derive(Clone, Debug, Default)]
 pub struct ExchangeBindings {
     bindings: BTreeMap<i32, ExchangeBinding>,
-    summary_rosters: BTreeMap<i32, Arc<[novarocks_execution_contract::ExchangeSource]>>,
+    summary_rosters: BTreeMap<i32, Arc<[novarocks_execution_types::ExchangeSource]>>,
 }
 
 impl ExchangeBindings {
@@ -63,7 +63,7 @@ impl ExchangeBindings {
     pub(crate) fn set_summary_roster(
         &mut self,
         node_id: i32,
-        roster: Arc<[novarocks_execution_contract::ExchangeSource]>,
+        roster: Arc<[novarocks_execution_types::ExchangeSource]>,
     ) {
         self.summary_rosters.insert(node_id, roster);
     }
@@ -71,7 +71,7 @@ impl ExchangeBindings {
     pub(crate) fn summary_roster(
         &self,
         node_id: i32,
-    ) -> Option<Arc<[novarocks_execution_contract::ExchangeSource]>> {
+    ) -> Option<Arc<[novarocks_execution_types::ExchangeSource]>> {
         self.summary_rosters.get(&node_id).cloned()
     }
 }

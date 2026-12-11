@@ -23,7 +23,7 @@ use crate::{
     physical_binding_v2::BindingCodecError, physical_semantics_v2::SemanticsCodecError,
     physical_type_v2::TypeCodecError, physical_value_v2::ValueCodecError,
 };
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 use std::fmt;
 
 mod kind;
@@ -53,9 +53,9 @@ pub use read::{
     decode_expression_definitions, decode_expression_definitions_in,
 };
 
-fn encode_trino_cast_mode(mode: novarocks_type_contract::TrinoCastMode) -> Option<i32> {
+fn encode_trino_cast_mode(mode: novarocks_scalar_types::TrinoCastMode) -> Option<i32> {
     use novarocks_proto::physical_package_v2::TrinoCastMode as Wire;
-    use novarocks_type_contract::TrinoCastMode as Mode;
+    use novarocks_scalar_types::TrinoCastMode as Mode;
     Some(match mode {
         Mode::Explicit => Wire::Explicit,
         Mode::Try => Wire::Try,
@@ -66,9 +66,9 @@ fn encode_trino_cast_mode(mode: novarocks_type_contract::TrinoCastMode) -> Optio
 
 fn decode_trino_cast_mode(
     mode: Option<i32>,
-) -> Result<novarocks_type_contract::TrinoCastMode, ExpressionCodecError> {
+) -> Result<novarocks_scalar_types::TrinoCastMode, ExpressionCodecError> {
     use novarocks_proto::physical_package_v2::TrinoCastMode as Wire;
-    use novarocks_type_contract::TrinoCastMode as Mode;
+    use novarocks_scalar_types::TrinoCastMode as Mode;
     match mode.and_then(|value| Wire::try_from(value).ok()) {
         Some(Wire::Explicit) => Ok(Mode::Explicit),
         Some(Wire::Try) => Ok(Mode::Try),
@@ -91,7 +91,7 @@ pub enum ExpressionCodecError {
     Constant(novarocks_physical_plan::ConstantReferenceError),
     Unit(novarocks_expression_types::UnitError),
     ConstructedUnit(novarocks_expression_types::ConstructedUnitError),
-    UnitResource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    UnitResource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
 }
 impl fmt::Display for ExpressionCodecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -173,7 +173,7 @@ impl From<ValueCodecError> for ExpressionCodecError {
 }
 impl From<novarocks_physical_plan::ConstantReferenceError> for ExpressionCodecError {
     fn from(value: novarocks_physical_plan::ConstantReferenceError) -> Self {
-        use novarocks_constant_contract::ConstantError;
+        use novarocks_constant_types::ConstantError;
         use novarocks_physical_plan::ConstantReferenceError;
         match value {
             ConstantReferenceError::Control(error)
@@ -199,8 +199,8 @@ struct PreparedExpressionIds<'a> {
 #[cfg(test)]
 mod error_tests;
 
-impl From<novarocks_constant_contract::ConstantTableError> for ExpressionCodecError {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+impl From<novarocks_constant_types::ConstantTableError> for ExpressionCodecError {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(novarocks_physical_plan::ConstantReferenceError::from(error))
     }
 }

@@ -21,7 +21,7 @@ use super::{
     mem_tracker::MemTracker,
     query_memory::{QueryMemoryBinding, QueryMemoryBindingError},
 };
-use novarocks_types::QueryExecutionId;
+use novarocks_execution_types::QueryExecutionId;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -127,8 +127,8 @@ impl Drop for ParticipationTaskGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-    use novarocks_types::{AttemptId, QueryId};
 
     fn context() -> Arc<ParticipationResources> {
         let manager = LocalMemoryManager::for_worker(1 << 24, 1 << 23, 1 << 23).unwrap();

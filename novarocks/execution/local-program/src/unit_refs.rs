@@ -42,11 +42,11 @@ impl ProgramRootRef {
 pub(crate) fn root_type(
     units: &[Arc<CompiledExprSet>],
     reference: ProgramRootRef,
-) -> Option<&novarocks_type_contract::FunctionValueType> {
+) -> Option<&novarocks_scalar_types::FunctionValueType> {
     let unit = units.get(reference.unit.index())?;
     let root = unit.root(reference.root)?;
     match unit.types().get(root.definition.index())? {
-        novarocks_type_contract::FunctionArgumentType::Value(ty) => Some(ty),
+        novarocks_scalar_types::FunctionArgumentType::Value(ty) => Some(ty),
         _ => None,
     }
 }
@@ -54,7 +54,7 @@ pub(crate) fn root_type(
 pub(crate) fn root_has_demand(
     units: &[Arc<CompiledExprSet>],
     reference: ProgramRootRef,
-    demand: novarocks_type_contract::EvaluationDemand,
+    demand: novarocks_scalar_types::EvaluationDemand,
 ) -> bool {
     units
         .get(reference.unit.index())

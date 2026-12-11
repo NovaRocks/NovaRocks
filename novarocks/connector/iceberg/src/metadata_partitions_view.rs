@@ -182,7 +182,7 @@ fn shared_text(
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<Arc<str>, Failure> {
     let payload = Layout::array::<u8>(source.len()).map_err(|_| extent())?;
-    let layout = novarocks_type_contract::owned_resources::layout::arc_layout(payload)
+    let layout = novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
         .map_err(|_| extent())?;
     creation.request(layout)?;
     creation.work(source.len())?;
@@ -342,7 +342,7 @@ mod tests {
     use crate::metadata_batch_reader::{
         MetadataTableType, metadata_output_execution_schema, metadata_table_output_columns,
     };
-    use novarocks_type_contract::{ValueKind, ValueLogicalType, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueLogicalType, ValueTypeStorageLifetime};
     use std::collections::HashMap;
 
     #[test]

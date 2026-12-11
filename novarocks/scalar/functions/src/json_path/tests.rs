@@ -24,7 +24,7 @@ use novarocks_function_types::json_path::{
     JsonPathMode, JsonPathNode, JsonPathNodeId, JsonPathOutput, JsonPathPolicy,
     JsonPathQueryBehavior, JsonPathRegexFlags, JsonPathStep, JsonPathSubscript, JsonPathWrapper,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, ValueLogicalType, ValueTypeStorageLifetime,
 };
 use std::{alloc::Layout, cell::Cell, ptr::NonNull, sync::Arc};
@@ -32,7 +32,7 @@ use std::{alloc::Layout, cell::Cell, ptr::NonNull, sync::Arc};
 #[test]
 fn returning_temporal_observes_cancel_inside_text() {
     use crate::KernelEvaluationControl;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TemporalPrecision, TemporalType, ValueKind, ValueLayout, ValueTypeRef,
     };
 

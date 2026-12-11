@@ -288,7 +288,7 @@ impl BitmapOutputTally {
     pub fn append(&mut self, bytes: usize) -> Result<(), crate::KernelFailure> {
         self.total = self.total.checked_add(bytes as u128).ok_or_else(|| {
             crate::KernelFailure::from_domain(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?;
         self.largest = self.largest.max(bytes as u128);

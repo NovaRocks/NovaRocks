@@ -30,7 +30,7 @@ use crate::optimizer::rewrite::phase::RewritePhase;
 use crate::optimizer::rewrite::result::RewriteResult;
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 use crate::optimizer::scalar::ScalarNode;
-use novarocks_type_contract::PureCompileControl;
+use novarocks_scalar_types::PureCompileControl;
 
 pub(crate) struct PruneValuesColumns;
 
@@ -104,7 +104,7 @@ impl LogicalRewriteRule for PruneValuesColumns {
                                 || {
                                     ctx.control_view()
                                         .checkpoint(
-                                            novarocks_type_contract::CompilePhase::Validate,
+                                            novarocks_scalar_types::CompilePhase::Validate,
                                             1,
                                         )
                                         .map_err(crate::compiler::SqlCompileError::from)
@@ -210,14 +210,14 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: format!("c{id}"),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
             is_internal: false,
         }
     }
     fn literal(arena: &mut ScalarArena, text: &str) -> ScalarId {
         arena.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::String(text.into()))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         )
     }
     fn context(arena: ScalarArena) -> RewriteContext<'static> {
@@ -314,10 +314,9 @@ mod tests {
                 cast_mode: None,
                 child: a,
                 target: DataType::Int64,
-                decimal_overflow_policy:
-                    novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let mut ctx = context(arena);
         let mut input = values(vec![vec![a, a, bad_cast], vec![a, b, bad_cast]], &[2]);
@@ -325,7 +324,7 @@ mod tests {
             unreachable!()
         };
         source.columns[2].value_type =
-            novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 DataType::Int64,
                 source.columns[2].value_type.nullable(),
                 source.columns[2].value_type.logical_type(),

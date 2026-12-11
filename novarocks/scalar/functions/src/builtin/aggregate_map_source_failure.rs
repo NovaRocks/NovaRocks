@@ -26,7 +26,7 @@ use std::{fmt, num::NonZeroU16};
 enum MapAggregateFailure {
     Contract(BoundedDetail),
     Constructor(ArrowError),
-    UnsupportedKey(novarocks_type_contract::UnsupportedKeyType),
+    UnsupportedKey(novarocks_scalar_types::UnsupportedKeyType),
 }
 impl fmt::Display for MapAggregateFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -71,7 +71,7 @@ pub(super) fn constructor(source: ArrowError) -> KernelFailure {
     KernelFailure::from_domain(MapAggregateFailure::Constructor(source))
 }
 
-pub(super) fn key_type(cause: novarocks_type_contract::UnsupportedKeyType) -> KernelFailure {
+pub(super) fn key_type(cause: novarocks_scalar_types::UnsupportedKeyType) -> KernelFailure {
     KernelFailure::from_domain(MapAggregateFailure::UnsupportedKey(cause))
 }
 

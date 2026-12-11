@@ -614,7 +614,7 @@ async fn executor_exit_without_required_result_marks_invariant_failure_and_drain
     let error = f.failure.error();
     assert_eq!(
         error.execution_failure().unwrap().fact().class(),
-        novarocks_execution_contract::failure::FailureClass::Invariant
+        novarocks_execution_types::failure::FailureClass::Invariant
     );
     assert_eq!(
         f.count(|e| matches!(

@@ -38,8 +38,8 @@ use novarocks_spi::connector::{
     StorageAccessRequest,
 };
 
-use novarocks_type_contract::CanonicalFactWriter;
-use novarocks_types::ClusterRole;
+use novarocks_cluster_types::ClusterRole;
+use novarocks_scalar_types::CanonicalFactWriter;
 use sha2::{Digest, Sha256};
 
 use crate::catalog_config::{IcebergS3Deployment, IcebergS3DeploymentAuthority};

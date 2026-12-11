@@ -129,7 +129,7 @@ fn work_error(error: WorkError) -> QueryServiceError {
     QueryServiceError::from_execution_failure(
         novarocks_query::execution_error::ExecutionFailureInput::new(
             error.failure_fact(),
-            novarocks_execution_contract::SafeDetail::truncating(
+            novarocks_execution_types::SafeDetail::truncating(
                 "statistics read original workload refused progress",
             ),
             novarocks_query::execution_error::ExecutionFailureSite::Coordinator,
@@ -171,7 +171,7 @@ impl StatisticsReadService {
         let fail = |e: WorkError| {
             application::StatisticsApplicationError::from_connector_error(
                 ConnectorError::compile_interruption(
-                    novarocks_type_contract::CompileControlError::Source(
+                    novarocks_scalar_types::CompileControlError::Source(
                         novarocks_failure_types::SharedFailureCause::new(e),
                     ),
                 ),
@@ -184,7 +184,7 @@ impl StatisticsReadService {
             .catalog_snapshot()
             .map_err(application::StatisticsApplicationError::new)?;
         if views
-            .get(&novarocks_types::naming::TableIdentity::new(
+            .get(&novarocks_catalog_types::naming::TableIdentity::new(
                 &target.catalog,
                 &target.namespace,
                 &target.table,

@@ -606,7 +606,7 @@ impl ParticipationHostRecord {
     #[cfg(test)]
     pub(crate) fn set_status_handoff_hold_for_test(
         &mut self,
-        task: Option<novarocks_execution_contract::TaskIdentity>,
+        task: Option<novarocks_execution_types::TaskIdentity>,
     ) {
         let held = &mut self.resources.pending_host_jobs.hold_status_for_test;
         if let Some(task) = task {

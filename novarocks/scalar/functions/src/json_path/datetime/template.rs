@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use allocator_api2::vec::Vec as HostVec;
 #[cfg(test)]
-use novarocks_type_contract::FunctionValueType;
-use novarocks_type_contract::{CompileCheckpoints, TemporalPrecision, TemporalType};
+use novarocks_scalar_types::FunctionValueType;
+use novarocks_scalar_types::{CompileCheckpoints, TemporalPrecision, TemporalType};
 
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::aggregate_scalar::ScalarStateAllocator;

@@ -27,7 +27,7 @@ use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_control::invalid;
 use crate::*;
 use arrow_array::ArrayRef;
-use novarocks_type_contract::PureCompileControl;
+use novarocks_scalar_types::PureCompileControl;
 use std::sync::Arc;
 
 #[derive(Debug)]

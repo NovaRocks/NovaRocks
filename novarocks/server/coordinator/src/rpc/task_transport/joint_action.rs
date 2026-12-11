@@ -107,21 +107,21 @@ impl CloneBackingVisitor for CloneInvoice {
 }
 fn stored<T: GeneratedCloneBacking + prost::Message + Default + 'static>(
     invoice: &mut CloneInvoice,
-    content: &dyn novarocks_execution_contract::domain::CodecOwnedContent,
+    content: &dyn novarocks_execution_types::domain::CodecOwnedContent,
 ) -> Result<(), WorkError> {
     invoice.visit(stored_message::<T>(content).ok_or(WorkError::Conflict)?)
 }
 
 fn catalog_binding(
     invoice: &mut CloneInvoice,
-    content: &dyn novarocks_execution_contract::domain::CodecOwnedContent,
+    content: &dyn novarocks_execution_types::domain::CodecOwnedContent,
 ) -> Result<(), WorkError> {
     stored::<novarocks_proto::catalog::ParticipationCatalogAssignment>(invoice, content)
 }
 
 fn credential(
     invoice: &mut CloneInvoice,
-    material: &dyn novarocks_execution_contract::domain::ConfidentialContent,
+    material: &dyn novarocks_execution_types::domain::ConfidentialContent,
 ) -> Result<(), WorkError> {
     let material = stored_credential(material).ok_or(WorkError::Conflict)?;
     invoice.array::<proto::CredentialLeaseDescriptor>(material.descriptors().len())?;

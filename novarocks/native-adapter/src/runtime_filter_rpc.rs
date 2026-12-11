@@ -20,22 +20,22 @@
 use prost::Message;
 use std::sync::Arc;
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
     CanonicalContributionBytes, PartitionId, RuntimeFilterBindingId, RuntimeFilterChannelId,
 };
+#[cfg(novarocks_dev_controls)]
+use novarocks_execution_types::QueryId;
 use novarocks_proto as proto;
 #[cfg(novarocks_dev_controls)]
 use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
-#[cfg(novarocks_dev_controls)]
-use novarocks_types::QueryId;
-use novarocks_types::UniqueId;
 
 use novarocks_worker::runtime_filter::domain::{
     BackendAcceptStatus, BackendEnvelopeKind, BackendIngressResult, BackendParticipantIdentity,
     BackendProducerOpenMetadata, BackendRouteEdgeId, BackendTransportSequence,
 };
 
-use novarocks_execution_contract::failure::{
+use novarocks_execution_types::failure::{
     FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause, domain,
 };
 
@@ -1020,11 +1020,11 @@ mod tests {
 
     use tonic::Code;
 
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime_filter::{
         PartitionId, RuntimeFilterBindingId as BindingId, RuntimeFilterChannelId as ChannelId,
     };
     use novarocks_proto as proto;
-    use novarocks_types::UniqueId;
 
     use novarocks_worker::runtime_filter::domain::{
         BackendAcceptStatus as RuntimeFilterAcceptStatus,

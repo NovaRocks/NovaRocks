@@ -20,7 +20,7 @@ use super::support::request as original_request;
 use super::support::*;
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_type_contract::*;
+use novarocks_scalar_types::*;
 
 fn original_signature(
     name: &str,
@@ -310,7 +310,7 @@ fn scalar_claim_cannot_borrow_another_guarded_occurrences_proof() {
             },
         )
         .unwrap();
-    let value = novarocks_constant_contract::ConstantValue::from_boolean(
+    let value = novarocks_constant_types::ConstantValue::from_boolean(
         std::sync::Arc::new(boolean(true).try_to_field("fixture").unwrap()),
         boolean(true),
         false,
@@ -319,9 +319,9 @@ fn scalar_claim_cannot_borrow_another_guarded_occurrences_proof() {
         &control,
     )
     .unwrap();
-    let mut pools = novarocks_constant_contract::ConstantPools::empty();
-    let pool = novarocks_constant_contract::ConstantPoolId::new(1);
-    let reference = novarocks_constant_contract::ConstantReference {
+    let mut pools = novarocks_constant_types::ConstantPools::empty();
+    let pool = novarocks_constant_types::ConstantPoolId::new(1);
+    let reference = novarocks_constant_types::ConstantReference {
         pool,
         ordinal: value.ordinal(),
     };

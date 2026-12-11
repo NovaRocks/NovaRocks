@@ -19,11 +19,11 @@
 
 use std::sync::Arc;
 
-use novarocks_execution_contract::{CatalogManifest, WorkerProcessDescriptor};
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::{CatalogManifest, WorkerProcessDescriptor};
 use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::{ProtocolErrorKind, catalog_manifest::CatalogManifestPageRequest};
 use novarocks_rpc_trust::{AuthenticatedRpcCaller, RpcProcessIdentity};
-use novarocks_types::WorkerProcessId;
 use tonic::{Request, Status};
 
 #[derive(Clone)]

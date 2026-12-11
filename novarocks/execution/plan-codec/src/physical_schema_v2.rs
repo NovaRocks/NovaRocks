@@ -30,15 +30,15 @@ use crate::{
     physical_type_v2::{DecodedTypeTable, EncodedTypeTable, TypeCodecError},
 };
 use arrow::datatypes::{Field, Fields, Schema};
-use novarocks_type_contract::owned_resources::metadata_materialization::{
+use novarocks_scalar_types::owned_resources::metadata_materialization::{
     MaterializedFieldNamespace, MaterializedMetadataMap, MaterializedSchema,
 };
-use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
 mod creator;
 mod scopes;
 pub use creator::prepare_schemas_decode_with_creator_in;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 pub use scopes::decode_schemas_with_factory_in;
@@ -51,10 +51,10 @@ pub enum SchemaCodecError {
     Binding(BindingCodecError),
     Node(NodeCodecError),
     SourceModel(&'static str),
-    ConstructionResource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    ConstructionResource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
     InvalidShape(&'static str),
-    SourceCustody(novarocks_constant_contract::ConstantError),
-    SourceMetadata(novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError),
+    SourceCustody(novarocks_constant_types::ConstantError),
+    SourceMetadata(novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError),
 }
 impl fmt::Display for SchemaCodecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -431,7 +431,7 @@ impl EncodedSchemas<'_, '_, '_> {
         id: u32,
         ordinal: usize,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Option<&novarocks_type_contract::FunctionValueType>, Error> {
+    ) -> Result<Option<&novarocks_scalar_types::FunctionValueType>, Error> {
         shape_equal(
             std::ptr::eq(work.control(), self.control),
             work,
@@ -592,7 +592,7 @@ impl DecodedSchemas<'_, '_> {
         id: u32,
         ordinal: usize,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Option<&novarocks_type_contract::FunctionValueType>, Error> {
+    ) -> Result<Option<&novarocks_scalar_types::FunctionValueType>, Error> {
         shape_equal(
             std::ptr::eq(work.control(), self.control),
             work,
@@ -815,10 +815,10 @@ impl<H> From<BindingCodecError> for ProjectionFailure<SchemaCodecError, H> {
         Self::Codec(error.into())
     }
 }
-impl<H> From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl<H> From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for ProjectionFailure<SchemaCodecError, H>
 {
-    fn from(error: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::Codec(SchemaCodecError::ConstructionResource(error))
     }
 }

@@ -23,7 +23,7 @@ use novarocks_functions::{
     FunctionBindingError, FunctionSpecializationFailure,
 };
 use novarocks_local_program::LocalProgram;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ValueSchemaCreation, ValueSchemaCreationFactory, ValueSchemaCreationScope,
     ValueSchemaScopeBeginFailure, ValueTypeStorageHold, ValueTypeStorageLifetime,
 };
@@ -167,7 +167,7 @@ impl Factory {
     fn make(&self) -> Result<Scope, FirstH> {
         let id = self.observations.next_scope.fetch_add(1, Ordering::SeqCst);
         let layout =
-            novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<Hold>())
+            novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<Hold>())
                 .unwrap();
         // The real test holder Arc is quoted before allocation; quotes are
         // conservative operations, not physical allocator receipts or grants.
@@ -205,7 +205,7 @@ impl ValueSchemaCreationFactory<FirstH> for Factory {
         observe: &mut dyn FnMut(Layout) -> Result<(), O>,
     ) -> Result<Scope, ValueSchemaScopeBeginFailure<O, FirstH>> {
         let layout =
-            novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<Hold>())
+            novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<Hold>())
                 .unwrap();
         observe(layout).map_err(ValueSchemaScopeBeginFailure::Observer)?;
         self.make().map_err(ValueSchemaScopeBeginFailure::Creator)
@@ -255,7 +255,7 @@ fn with_actual_call<R>(
     body: impl FnOnce(
         CallEffectInput<'_>,
         Arc<novarocks_functions::FunctionBindingSelection>,
-        &novarocks_type_contract::CallEffects,
+        &novarocks_scalar_types::CallEffects,
     ) -> R,
 ) -> R {
     let project = program
@@ -297,7 +297,7 @@ fn with_actual_call<R>(
     assert_eq!(request.request().logical_argument_count, 0);
     assert_eq!(function.function_id, *contract.function_id());
     assert_eq!(
-        novarocks_type_contract::CallEffectContext::from(frozen.context),
+        novarocks_scalar_types::CallEffectContext::from(frozen.context),
         contract.context()
     );
     let selected = contract.selected_owner().clone();
@@ -319,7 +319,7 @@ fn preparation(
     functions: &PureEngineFunctionCatalog,
     input: CallEffectInput<'_>,
     selected: Arc<novarocks_functions::FunctionBindingSelection>,
-    effects: &novarocks_type_contract::CallEffects,
+    effects: &novarocks_scalar_types::CallEffects,
     scope: &mut Scope,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_functions::PureCallSpecialization, CheckedCallPreparationFailure<FirstH>> {
@@ -671,13 +671,13 @@ fn nonempty_original_request() -> novarocks_expression_types::PhysicalCallReques
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         true,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     let uuid = FunctionValueType::try_with_logical_type(
         DataType::FixedSizeBinary(16),
         false,
-        novarocks_type_contract::ValueLogicalType::Uuid,
+        novarocks_scalar_types::ValueLogicalType::Uuid,
     )
     .unwrap();
     novarocks_expression_types::PhysicalCallRequest {
@@ -688,7 +688,7 @@ fn nonempty_original_request() -> novarocks_expression_types::PhysicalCallReques
                 constant: None,
             },
             A::Lambda {
-                parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                     vec![uuid].into_boxed_slice(),
                 ),
                 result_type: json.clone(),
@@ -746,7 +746,7 @@ fn assert_materialized_source(
     assert_eq!(actual, expected);
     assert_eq!(
         actual.logical_type(),
-        novarocks_type_contract::ValueLogicalType::Json
+        novarocks_scalar_types::ValueLogicalType::Json
     );
     assert!(
         actual
@@ -780,7 +780,7 @@ fn assert_materialized_source(
     ));
     assert_eq!(
         actual[0].logical_type(),
-        novarocks_type_contract::ValueLogicalType::Uuid
+        novarocks_scalar_types::ValueLogicalType::Uuid
     );
     assert_eq!(actual_result, expected_result);
     assert!(
@@ -973,7 +973,7 @@ fn original_request_header_gates_and_pending_control_precede_lazy_scope_creation
                 else {
                     unreachable!()
                 };
-                *parameter_types = novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                *parameter_types = novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                     vec![
                         parameter_types[0].clone();
                         novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS + 1

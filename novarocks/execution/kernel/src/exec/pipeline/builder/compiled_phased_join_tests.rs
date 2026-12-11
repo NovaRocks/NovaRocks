@@ -565,7 +565,7 @@ fn empty_build_in_drain_fragment_waits_for_probe_eos() {
 fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
     use crate::exec::operators::ExchangeSourceFactory;
     use crate::runtime::task::io::ExchangeReceiverKey;
-    use novarocks_execution_contract::{ExchangeCloseDisposition, ExchangeStreamClose};
+    use novarocks_execution_types::{ExchangeCloseDisposition, ExchangeStreamClose};
 
     for spec in [
         Spec::hash(JoinKind::Inner, false),

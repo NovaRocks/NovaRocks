@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 use crate::analysis::*;
 use crate::column_id::{ColumnId, ColumnRefFactory};

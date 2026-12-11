@@ -23,7 +23,7 @@ use crate::physical_type_v2::{EncodedTypeTable, TypeCodecError};
 use novarocks_expression_types::BoundFunction;
 use novarocks_physical_plan::BoundTableFunction;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::fmt;
@@ -61,7 +61,7 @@ pub(crate) use signature_copy::{
 pub enum BindingCodecError {
     Control(CompileControlError),
     Type(TypeCodecError),
-    Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
     InvalidShape(&'static str),
 }
 impl From<CompileControlError> for BindingCodecError {
@@ -426,10 +426,10 @@ mod tests;
 #[path = "physical_binding_v2/owner_tests.rs"]
 mod owner_tests;
 
-impl<H> From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl<H> From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for crate::host_projection_v2::ProjectionFailure<BindingCodecError, H>
 {
-    fn from(error: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::Codec(BindingCodecError::Resource(error))
     }
 }

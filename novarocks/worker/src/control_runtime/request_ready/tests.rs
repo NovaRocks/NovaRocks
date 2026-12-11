@@ -35,10 +35,8 @@ use novarocks_control_runtime_core::{
     identity::{ActorId, Generation, ScopedWorkRef},
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::ParticipationRef;
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
+use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_worker_decisions::{
     lease::LeaseBounds,
     participation::{ParticipationConfig, ParticipationCore},
@@ -94,8 +92,8 @@ impl Fixture {
             let identity = ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(8101, 8102), AttemptId::new(1).unwrap())
                     .unwrap(),
-                CoordinatorProcessId::new_v7(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             );
             let core = ParticipationCore::new(
                 identity,

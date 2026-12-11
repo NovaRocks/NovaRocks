@@ -27,7 +27,7 @@ use crate::{
     FunctionBindingRequest, FunctionBindingSelection, FunctionOverloadId, FunctionResultType,
     ResolvedAggregateSignature,
 };
-use novarocks_type_contract::{CompileCheckpoints, PureCompileControl, ValueSchemaCreationScope};
+use novarocks_scalar_types::{CompileCheckpoints, PureCompileControl, ValueSchemaCreationScope};
 
 impl ParametricAggregateBindingResolver {
     pub(crate) fn argument_types(
@@ -152,7 +152,7 @@ impl ParametricAggregateBindingResolver {
                 },
             };
             let exact =
-                novarocks_type_contract::arrow_data_types_exact_observed(actual, returned, || {
+                novarocks_scalar_types::arrow_data_types_exact_observed(actual, returned, || {
                     work.step().map_err(FunctionBindingError::from)
                 })?;
             if !exact {
@@ -259,7 +259,7 @@ impl ParametricAggregateBindingResolver {
             c.value(
                 carrier,
                 nullable,
-                novarocks_type_contract::ValueLogicalType::Physical,
+                novarocks_scalar_types::ValueLogicalType::Physical,
             )
         })?;
         let intermediate_type = with_binding_creation(borrow_creator(&mut creation), work, |c| {
@@ -267,7 +267,7 @@ impl ParametricAggregateBindingResolver {
             c.value(
                 carrier,
                 nullable,
-                novarocks_type_contract::ValueLogicalType::Physical,
+                novarocks_scalar_types::ValueLogicalType::Physical,
             )
         })?;
         Ok(FunctionBindingSelection {
@@ -300,7 +300,7 @@ impl AggregateUpdateSignatureRecipe<'_> {
         self,
     ) -> Result<ResolvedAggregateSignature, crate::FunctionResolutionError> {
         let mut construction = super::scalar_construction::ScalarConstruction::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
         );
         materialize_signature::<std::convert::Infallible>(self, &mut construction).map_err(
@@ -369,7 +369,7 @@ fn materialize_scoped_signature<H>(
     with_binding_creation(Some(creation), work, |construction| {
         materialize_signature(recipe, construction).map_err(|error| match error {
             super::scalar_construction::OwnerFailure::Binding(error) => {
-                novarocks_type_contract::ValueConstructionFailure::Observer(error.into())
+                novarocks_scalar_types::ValueConstructionFailure::Observer(error.into())
             }
             super::scalar_construction::OwnerFailure::Construction(error) => error,
         })
@@ -380,7 +380,7 @@ fn materialize_scoped_signature<H>(
 mod clone_tests {
     use super::*;
     use arrow_schema::DataType;
-    use novarocks_type_contract::{CompileControlError, CompilePhase, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, ValueTypeStorageLifetime};
     use std::{
         alloc::Layout,
         sync::{Arc, Mutex},
@@ -396,7 +396,7 @@ mod clone_tests {
         }
     }
     struct Storage;
-    impl novarocks_type_contract::ValueTypeStorageHold for Storage {}
+    impl novarocks_scalar_types::ValueTypeStorageHold for Storage {}
     struct Scope {
         requests: Vec<Layout>,
         refuse: Option<usize>,

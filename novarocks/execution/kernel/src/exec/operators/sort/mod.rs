@@ -43,14 +43,14 @@ use arrow::record_batch::RecordBatch;
 use arrow_buffer::Buffer;
 #[cfg(test)]
 use arrow_buffer::OffsetBuffer;
-use novarocks_type_contract::{NUMBER_ORDER_KEY_WIDTH, NumberRef, ValueLogicalType};
+use novarocks_scalar_types::{NUMBER_ORDER_KEY_WIDTH, NumberRef, ValueLogicalType};
 use novarocks_value_arrays::{
     ValueError, ValueFailure, ValueViolation, decode::PreparedTemporalArray,
     reachability::ReachableRows,
 };
 use std::sync::Arc;
 
-use novarocks_types::largeint;
+use novarocks_functions::largeint;
 
 mod key_failure;
 mod operation_failure;
@@ -206,23 +206,23 @@ pub(crate) enum SortKeyConstruction<'a> {
 }
 
 enum SortKeyTypeCheckFailure<E> {
-    Declaration(novarocks_type_contract::ExecutionValueTypeError),
+    Declaration(novarocks_scalar_types::ExecutionValueTypeError),
     Observer(E),
 }
-impl<E> From<novarocks_type_contract::ExecutionValueTypeError> for SortKeyTypeCheckFailure<E> {
-    fn from(error: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl<E> From<novarocks_scalar_types::ExecutionValueTypeError> for SortKeyTypeCheckFailure<E> {
+    fn from(error: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::Declaration(error)
     }
 }
 
 #[derive(Clone, Copy)]
 enum SortKeyDeclaration<'a> {
-    Value(&'a novarocks_type_contract::ValueTypeRef),
+    Value(&'a novarocks_scalar_types::ValueTypeRef),
     // Map entries are a physical Struct wrapper, not an independently authored
     // semantic Struct. Borrow the two real anonymous Map roles directly.
     MapEntries(
-        &'a novarocks_type_contract::ValueTypeRef,
-        &'a novarocks_type_contract::ValueTypeRef,
+        &'a novarocks_scalar_types::ValueTypeRef,
+        &'a novarocks_scalar_types::ValueTypeRef,
     ),
     #[cfg(test)]
     LegacyExpansion,
@@ -244,7 +244,7 @@ impl<'a> SortKeyDeclaration<'a> {
     fn map_entries(self) -> Result<Self, SortKeyFailure> {
         match self {
             Self::Value(value) => match value.kind() {
-                novarocks_type_contract::ValueKind::Map { key, value } => {
+                novarocks_scalar_types::ValueKind::Map { key, value } => {
                     Ok(Self::MapEntries(key, value))
                 }
                 _ => Err(SortKeyFailure::MapDeclaration),
@@ -257,7 +257,7 @@ impl<'a> SortKeyDeclaration<'a> {
     fn is_largeint(self, _carrier: &DataType) -> bool {
         match self {
             Self::Value(value) => {
-                value.domain() == Some(novarocks_type_contract::ValueLogicalType::LargeInt)
+                value.domain() == Some(novarocks_scalar_types::ValueLogicalType::LargeInt)
             }
             Self::MapEntries(..) => false,
             #[cfg(test)]
@@ -271,12 +271,12 @@ impl<'a> SortKeyDeclaration<'a> {
 /// here; their allocator/accounting is not replaced by this header observer.
 pub(crate) fn normalize_sort_key_array_observed<E: From<SortKeyFailure>>(
     values: &ArrayRef,
-    declared: Option<&novarocks_type_contract::ValueTypeRef>,
+    declared: Option<&novarocks_scalar_types::ValueTypeRef>,
     nan_first: Option<bool>,
     observe: &mut impl FnMut(SortKeyConstruction<'_>) -> Result<(), E>,
 ) -> Result<ArrayRef, E> {
     let declared = declared.ok_or_else(|| E::from(SortKeyFailure::MissingDeclaration))?;
-    novarocks_type_contract::validate_value_layout_observed::<SortKeyTypeCheckFailure<E>>(
+    novarocks_scalar_types::validate_value_layout_observed::<SortKeyTypeCheckFailure<E>>(
         declared,
         values.data_type(),
         |units| {
@@ -674,7 +674,7 @@ fn normalize_sort_key_array_body<E: From<SortKeyFailure>>(
 
 fn normalize_temporal_sort_key<E: From<SortKeyFailure>>(
     values: &ArrayRef,
-    declaration: novarocks_type_contract::TemporalType,
+    declaration: novarocks_scalar_types::TemporalType,
     nullable: bool,
     reachable: &ReachableRows<'_>,
     observe: &mut impl FnMut(SortKeyConstruction<'_>) -> Result<(), E>,
@@ -781,10 +781,10 @@ pub(crate) fn append_stable_row_index_sort_column_observed(
     observe(StableIndexConstruction::BufferAdoption)?;
     observe(StableIndexConstruction::ArrayHeader)?;
     let row_ids = UInt64Array::from_iter_values((0..num_rows).map(|idx| idx as u64));
-    let growth = novarocks_type_contract::owned_resources::vec::push_growth(sort_columns)
+    let growth = novarocks_scalar_types::owned_resources::vec::push_growth(sort_columns)
         .map_err(|cause| match cause {
-            novarocks_type_contract::ControlResourceError::Control(cause) => crate::exec::pipeline::operator::ConstructionFailure::Control(cause),
-            novarocks_type_contract::ControlResourceError::SourceModel(_) => crate::exec::pipeline::operator::ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel),
+            novarocks_scalar_types::ControlResourceError::Control(cause) => crate::exec::pipeline::operator::ConstructionFailure::Control(cause),
+            novarocks_scalar_types::ControlResourceError::SourceModel(_) => crate::exec::pipeline::operator::ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel),
         })?;
     if let Some(layout) = growth.requested_backing {
         observe(StableIndexConstruction::ColumnGrowth(layout))?;
@@ -805,12 +805,12 @@ mod tests {
     use crate::exec::chunk::ChunkSchema;
     use arrow::array::{Int32Builder, ListBuilder, StringArray};
     use arrow::compute::lexsort_to_indices;
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     #[test]
     fn compact_temporal_sort_reuses_the_validated_original_buffer() {
         use arrow::array::TimestampMicrosecondArray;
-        use novarocks_type_contract::{TemporalPrecision, TemporalType};
+        use novarocks_scalar_types::{TemporalPrecision, TemporalType};
         let values: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![
             Some(-1000),
             None,
@@ -948,17 +948,17 @@ mod tests {
                 .unwrap(),
         )
     }
-    fn semantic(kind: novarocks_type_contract::ValueKind) -> novarocks_type_contract::ValueTypeRef {
-        novarocks_type_contract::ValueTypeRef::try_new(
+    fn semantic(kind: novarocks_scalar_types::ValueKind) -> novarocks_scalar_types::ValueTypeRef {
+        novarocks_scalar_types::ValueTypeRef::try_new(
             kind,
             false,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap()
     }
     fn normalize_declared(
         values: &ArrayRef,
-        ty: &novarocks_type_contract::ValueTypeRef,
+        ty: &novarocks_scalar_types::ValueTypeRef,
     ) -> ArrayRef {
         normalize_sort_key_array_observed::<SortKeyFailure>(values, Some(ty), None, &mut |_| Ok(()))
             .unwrap()
@@ -979,7 +979,7 @@ mod tests {
     }
     #[test]
     fn declared_number_sort_uses_numeric_order_with_nan_last() {
-        use novarocks_type_contract::{Number, ValueKind};
+        use novarocks_scalar_types::{Number, ValueKind};
 
         let data = ["NaN", "-2", "1.00", "Infinity", "-10", "-Infinity", "0"];
         let numbers = data.map(|value| value.parse::<Number>().unwrap());
@@ -990,10 +990,10 @@ mod tests {
                 .chain([None])
                 .collect::<Vec<_>>(),
         )) as ArrayRef;
-        let declared = novarocks_type_contract::ValueTypeRef::try_new(
+        let declared = novarocks_scalar_types::ValueTypeRef::try_new(
             ValueKind::Nominal(ValueLogicalType::Number),
             true,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         let keys = normalize_sort_key_array_observed::<SortKeyFailure>(
@@ -1008,7 +1008,7 @@ mod tests {
 
     #[test]
     fn typed_sort_fixed16_plain_and_uuid_remain_bytes_while_largeint_is_signed() {
-        use novarocks_type_contract::{ValueKind, ValueLogicalType};
+        use novarocks_scalar_types::{ValueKind, ValueLogicalType};
         let array = fixed16_values();
         for kind in [
             ValueKind::Scalar(DataType::FixedSizeBinary(16)),
@@ -1026,7 +1026,7 @@ mod tests {
     }
     #[test]
     fn typed_sort_nested_struct_list_and_map_borrow_actual_semantic_children() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ValueField, ValueKind, ValueLogicalType, ValueTypeStorageLifetime,
         };
         let storage = ValueTypeStorageLifetime::pure();
@@ -1110,7 +1110,7 @@ mod tests {
     }
     #[test]
     fn typed_sort_missing_declaration_and_original_observer_refusal_have_no_tail() {
-        use novarocks_type_contract::{ValueKind, ValueLogicalType};
+        use novarocks_scalar_types::{ValueKind, ValueLogicalType};
         #[derive(Debug)]
         enum Failure {
             Declaration(SortKeyFailure),
@@ -1167,7 +1167,7 @@ mod tests {
     }
     #[test]
     fn typed_sort_large_and_fixed_lists_keep_uuid_bytes_and_normalize_declared_largeint() {
-        use novarocks_type_contract::{ValueKind, ValueLogicalType};
+        use novarocks_scalar_types::{ValueKind, ValueLogicalType};
         for (domain, expected) in [
             (ValueLogicalType::LargeInt, vec![0, 1, 2]),
             (ValueLogicalType::Uuid, vec![1, 2, 0]),

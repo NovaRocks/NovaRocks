@@ -36,7 +36,7 @@ use novarocks_connector_contract::{
 };
 use novarocks_physical_plan as p;
 use novarocks_proto::{physical_control_v2::Empty, physical_package_v2 as wire};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, FunctionValueType};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, FunctionValueType};
 use std::mem::size_of;
 pub type CutsCodecError = NodeCodecError;
 #[derive(Clone, Copy, Debug)]
@@ -2170,17 +2170,17 @@ mod summary_contract_tests {
             p::FragmentOutputPort::Summary(p::SummaryKind::DeleteVerification)
         );
         struct Control;
-        impl novarocks_type_contract::PureCompileControl for Control {
+        impl novarocks_scalar_types::PureCompileControl for Control {
             fn checkpoint(
                 &self,
-                _: novarocks_type_contract::CompilePhase,
+                _: novarocks_scalar_types::CompilePhase,
                 _: u32,
             ) -> Result<(), CompileControlError> {
                 Ok(())
             }
         }
         let mut work =
-            CompileCheckpoints::try_new(&Control, novarocks_type_contract::CompilePhase::Decode)
+            CompileCheckpoints::try_new(&Control, novarocks_scalar_types::CompilePhase::Decode)
                 .unwrap();
         assert!(
             decode_summary(

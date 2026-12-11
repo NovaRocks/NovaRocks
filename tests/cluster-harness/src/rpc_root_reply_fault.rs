@@ -22,7 +22,8 @@ use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use h2::{RecvStream, SendStream, client, server};
 use http::{HeaderMap, Request, Response};
-use novarocks_execution_contract::{
+use novarocks_cluster_types::CoordinatorProcessId;
+use novarocks_execution_types::{
     identity::TaskIdentity,
     root_result::{RootReadOutcome, RootReadResponse, RootResultRead},
 };
@@ -34,7 +35,6 @@ use novarocks_result_types::{
 use novarocks_rpc_trust::{RpcCallerSubject, RpcProcessIdentity, RpcServerAdmission};
 use novarocks_task_codec::operation::decode_revision_status_subscription;
 use novarocks_task_codec::root_result::{decode_read, decode_response};
-use novarocks_types::CoordinatorProcessId;
 use prost::Message;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -137,7 +137,7 @@ impl RootReplyFaultBounds {
             "exchange_replay":"hold-original-containing-custody-batch-until-real-idempotent-replay-response",
             "exchange_rebuild":"hold-same-stream-unit-before-forward-until-new-generation-complete-snapshot-and-positive-grant",
             "exchange_successor":"observe-next-sequence-without-mutation-in-existing-attempt-positions",
-            "exchange_decoded_message_bytes":novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+            "exchange_decoded_message_bytes":novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
             "connection_capacity":"original-shared-position-before-accept-pressure-idle-graceful-retirement",
             "idle_connection":"all-app-children-joined-no-h2-streams-last-connection-byte-alias-exited",
             "idle_grace":"continue-inflight-rpcs-original-position-until-transport-and-children-and-alias-exit-no-new-timer",
@@ -4353,11 +4353,11 @@ async fn inject_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::root_result::{RootReadOutcome, RootResultReply};
+    use novarocks_execution_types::root_result::{RootReadOutcome, RootResultReply};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_rpc_trust::{DeploymentId, RpcTransportMode, RpcTrust, ValidatedSharedSecret};
     use novarocks_secret::SecretValue;
     use novarocks_task_codec::root_result::encode_reply;
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::num::NonZeroU64;
 
     #[test]
@@ -4561,7 +4561,7 @@ mod tests {
     #[test]
     fn full_identity_is_required_for_non_target_classification() {
         let request = expected();
-        let caller = CoordinatorProcessId::new_v7();
+        let caller = novarocks_cluster_types::testkit::coordinator_process_id();
         let different = expected();
         let mut state = State::default();
         assert_eq!(
@@ -4660,9 +4660,9 @@ mod tests {
     }
 
     fn status_request(core: &Arc<Core>) -> Result<(Request<()>, Bytes, CoordinatorProcessId)> {
-        use novarocks_execution_contract::identity::ParticipationRef;
+        use novarocks_execution_types::identity::ParticipationRef;
         use novarocks_task_codec::identity::encode_participation_ref;
-        let caller = CoordinatorProcessId::new_v7();
+        let caller = novarocks_cluster_types::testkit::coordinator_process_id();
         let trust = RpcTrust::new(
             DeploymentId::parse("root-actor-component")?,
             ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))?,
@@ -4705,7 +4705,13 @@ mod tests {
             Some(caller)
         );
         validate_covered_status(&body, caller)?;
-        assert!(validate_covered_status(&body, CoordinatorProcessId::new_v7()).is_err());
+        assert!(
+            validate_covered_status(
+                &body,
+                novarocks_cluster_types::testkit::coordinator_process_id()
+            )
+            .is_err()
+        );
         request.headers_mut().remove("authorization");
         assert!(authenticated_normal_coordinator(&request, &core).is_none());
         let (mut request, _, _) = status_request(&core)?;
@@ -5135,7 +5141,7 @@ mod tests {
                 execution,
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             RootProfileId::V1,
             RootOutputKind::ClientRows,
@@ -5308,7 +5314,7 @@ mod tests {
     #[tokio::test]
     async fn actual_deferred_forwarding_keeps_wire_and_deadline_without_arming_or_ack() -> Result<()>
     {
-        use novarocks_execution_contract::root_result::{RootReadDeferral, RootReadDeferred};
+        use novarocks_execution_types::root_result::{RootReadDeferral, RootReadDeferred};
         assert_actual_transparent_response(
             |expected| {
                 Ok(novarocks_task_codec::root_result::encode_response(
@@ -5327,7 +5333,7 @@ mod tests {
     #[tokio::test]
     async fn actual_refused_forwarding_keeps_wire_and_deadline_without_arming_or_ack() -> Result<()>
     {
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             SafeDetail,
             failure::{FailureClass, FailureFact, FailureReason},
             root_result::RootReadRefusal,
@@ -5467,7 +5473,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), async {
             let fixture_core = core();
             let expected = expected();
-            let caller = CoordinatorProcessId::new_v7();
+            let caller = novarocks_cluster_types::testkit::coordinator_process_id();
             let data_body = if matches!(case, OriginalHoldCase::SendDeadline | OriginalHoldCase::StopSending | OriginalHoldCase::ConnectionClose
                 | OriginalHoldCase::ExpectedConnectionClose | OriginalHoldCase::ExpectedConnectionCloseBeforeRelease
                 | OriginalHoldCase::UnconfirmedConnectionClose | OriginalHoldCase::DeclaredCancelThenConnectionClose
@@ -5481,10 +5487,10 @@ mod tests {
                 root_task: expected.root_task(), profile: expected.profile(), kind: expected.kind(),
                 accepted_consumed: 0,
                 outcome: RootReadOutcome::Data(
-                    novarocks_execution_contract::root_result::RootResultData::try_new(
+                    novarocks_execution_types::root_result::RootResultData::try_new(
                         expected.kind(), NonZeroU64::new(1).unwrap(),
                         data_body,
-                        Some(novarocks_execution_contract::root_result::RootResultEnd {
+                        Some(novarocks_execution_types::root_result::RootResultEnd {
                             sequence: NonZeroU64::new(2).unwrap(), output_rows: 1,
                         }),
                     )?,
@@ -5630,7 +5636,7 @@ mod tests {
                     let decoded = wire::FetchRootResultResponse::decode(single_message(&bytes)?)?;
                     ensure!(matches!(decode_response(decoded, &expected, 0,
                         FieldPath::root("component_not_ready"))?, RootReadResponse::Reply(
-                            novarocks_execution_contract::root_result::RootResultReply {
+                            novarocks_execution_types::root_result::RootResultReply {
                                 outcome: RootReadOutcome::NotReady, .. })), "NotReady was changed");
                     drop(bytes); drop(body); drop(send);
                     ensure!(c.observation().original_hold.is_none() && c.observation().claimed == 0
@@ -5660,7 +5666,7 @@ mod tests {
                 }
                 let mut wrong = Vec::new();
                 let mut key = held.identity.clone(); key.root = self::expected().root_task(); wrong.push(key);
-                let mut key = held.identity.clone(); key.caller = CoordinatorProcessId::new_v7(); wrong.push(key);
+                let mut key = held.identity.clone(); key.caller = novarocks_cluster_types::testkit::coordinator_process_id(); wrong.push(key);
                 let mut key = held.identity.clone(); key.backend_index += 1; wrong.push(key);
                 let mut key = held.identity.clone(); key.connection_id += 1; wrong.push(key);
                 let mut key = held.identity.clone(); key.downstream_stream += 2; wrong.push(key);

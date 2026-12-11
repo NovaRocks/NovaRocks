@@ -37,10 +37,10 @@ pub mod size;
 use std::any::Any;
 use std::collections::BTreeSet;
 
-use novarocks_execution_contract::task_execution::creation::{CreationContent, FrozenBytes};
-use novarocks_execution_contract::task_execution::descriptor::TaskDescriptor;
-use novarocks_execution_contract::task_execution::identity::ParticipationRef;
-use novarocks_execution_contract::task_execution::operation::{
+use novarocks_execution_types::task_execution::creation::{CreationContent, FrozenBytes};
+use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
+use novarocks_execution_types::task_execution::identity::ParticipationRef;
+use novarocks_execution_types::task_execution::operation::{
     MaxWait, OperationEnvelope, OperationKind,
 };
 use novarocks_proto::novarocks;
@@ -79,9 +79,9 @@ impl std::error::Error for AssignmentRestorationError {
         Some(&self.0)
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for AssignmentRestorationError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for AssignmentRestorationError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         // Protocol codes 1000..1009 belong to retained task-carrier restoration.
         FailureFact::new(
             FailureClass::Invariant,
@@ -320,13 +320,11 @@ fn message_field_len(tag: u32, len: usize) -> usize {
 mod tests {
     use super::*;
     use crate::operation::encode_create_task;
-    use novarocks_execution_contract::task_execution::descriptor::ExchangeTopology;
-    use novarocks_execution_contract::task_execution::identity::{TaskIdentity, TaskOperationId};
-    use novarocks_execution_contract::task_execution::operation::OperationKind;
-    use novarocks_types::UniqueId;
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-    };
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::task_execution::descriptor::ExchangeTopology;
+    use novarocks_execution_types::task_execution::identity::TaskIdentity;
+    use novarocks_execution_types::task_execution::operation::OperationKind;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use prost::bytes::Bytes;
     use std::num::NonZeroUsize;
 
@@ -339,7 +337,7 @@ mod tests {
                 execution,
                 StageId::new(1).expect("nonzero"),
                 TaskId::new(1).expect("nonzero"),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             UniqueId::new(1, 1),
             NonZeroUsize::new(2).expect("nonzero"),
@@ -484,7 +482,7 @@ mod tests {
     #[test]
     fn the_priced_create_length_is_the_encoded_operation_length() {
         let envelope = OperationEnvelope::with_default_wait(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationKind::CreateTask,
         );
         for (fragment, metadata) in [(0, 0), (1, 1), (127, 128), (16_384, 3), (70_000, 200_000)] {
@@ -507,7 +505,7 @@ mod tests {
 #[cfg(test)]
 mod restoration_failure_tests {
     use super::*;
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     use std::error::Error;
     #[test]
     fn restoration_keeps_sdk_source_without_relabeling_it_as_input_or_capacity() {

@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use novarocks_types::{RpcEndpoint, WorkerProcessId};
+use novarocks_cluster_types::RpcEndpoint;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -119,7 +119,7 @@ async fn full_live_lane_refusal_destroys_actual_io_before_returning_original_pos
     let listener = bounded(TcpListener::bind("127.0.0.1:0")).await.unwrap();
     let endpoint = RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
     let key = InlineRpcChannelIdentity::from_parts(
-        Some(WorkerProcessId::new_v7()),
+        Some(novarocks_cluster_types::testkit::worker_process_id()),
         &endpoint,
         RpcMethod::TransmitRuntimeFilterEnvelope,
     )

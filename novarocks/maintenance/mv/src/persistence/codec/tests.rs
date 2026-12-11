@@ -623,7 +623,7 @@ fn keyed_aggregate_publication_checks_state_format() {
         FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionValueType,
         PersistentAggregateContract, builtin::catalogue::builtin_engine_function_catalog,
     };
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
     struct Control;
     impl PureCompileControl for Control {

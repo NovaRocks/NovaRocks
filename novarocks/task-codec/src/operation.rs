@@ -24,25 +24,25 @@
 
 pub mod wire_size;
 
-use novarocks_execution_contract::operation::{
+use novarocks_execution_types::operation::{
     DomainFailureOutcome, OperationDomainFailure, OperationResult,
 };
 use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use novarocks_execution_contract::CatalogManagementMode;
-use novarocks_execution_contract::task_execution::creation::{FrozenBytes, TaskCreationInput};
-use novarocks_execution_contract::task_execution::descriptor::TaskDescriptor;
-use novarocks_execution_contract::task_execution::domain::{
+use novarocks_execution_types::CatalogManagementMode;
+use novarocks_execution_types::task_execution::creation::{FrozenBytes, TaskCreationInput};
+use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
+use novarocks_execution_types::task_execution::domain::{
     CodecOwnedContent, CredentialDomainId, CredentialEpoch, DomainProgression, DomainVersion,
     EdgeOpenVersion, ExchangeEdgeId,
 };
-use novarocks_execution_contract::task_execution::identity::{
+use novarocks_execution_types::task_execution::identity::{
     AdmissionTicketId, ParticipationRef, TaskIdentity, TaskOperationId,
 };
-use novarocks_execution_contract::task_execution::lease::LeaseValidFor;
-use novarocks_execution_contract::task_execution::operation::{
+use novarocks_execution_types::task_execution::lease::LeaseValidFor;
+use novarocks_execution_types::task_execution::operation::{
     AbortParticipation, AcquireParticipationAdmissionTicket, AdvanceParticipationDomain,
     CancelTask, CreateTask, CreateTaskReceipt, EstablishParticipation, FetchTaskDynamicFilters,
     GetFinalTaskInfo, MaxWait, OperationEnvelope, OperationKind, OperationOutcome,
@@ -50,12 +50,12 @@ use novarocks_execution_contract::task_execution::operation::{
     QuiesceParticipation, QuiesceParticipationReceipt, ReleaseOutcome, ReleaseParticipation,
     RenewParticipationLease, TaskDomainReceipt, UpdateParticipation, UpdateTask, UpdateTaskReceipt,
 };
-use novarocks_execution_contract::task_execution::participation_convergence::ParticipationConvergenceReceipt;
-use novarocks_execution_contract::task_execution::status::TaskStatus;
-use novarocks_execution_contract::task_execution::task_convergence::{
+use novarocks_execution_types::task_execution::participation_convergence::ParticipationConvergenceReceipt;
+use novarocks_execution_types::task_execution::status::TaskStatus;
+use novarocks_execution_types::task_execution::task_convergence::{
     FinalTaskInfoKey, TaskConvergenceReceipt, TaskConvergenceVersion,
 };
-use novarocks_execution_contract::task_execution::transition::ParticipationState;
+use novarocks_execution_types::task_execution::transition::ParticipationState;
 use novarocks_proto::{catalog, novarocks};
 use prost::Message;
 
@@ -76,7 +76,7 @@ pub const ESTABLISH_FILTER_DOMAIN_TAG: &[u8] =
 pub const ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG: &[u8] =
     b"novarocks.task_execution.establish.query_options.v1";
 
-pub use novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
+pub use novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
 
 use crate::identity::{
     decode_admission_ticket_id, decode_participation_ref, decode_task_identity,
@@ -252,7 +252,7 @@ pub enum DecodedUpdateParticipation {
     RenewLease {
         participation: ParticipationRef,
         envelope: OperationEnvelope,
-        sequence: novarocks_execution_contract::task_execution::lease::LeaseSequence,
+        sequence: novarocks_execution_types::task_execution::lease::LeaseSequence,
         valid_for: LeaseValidFor,
     },
 }
@@ -1038,7 +1038,7 @@ pub fn decode_ordinary_operation_batch_with_skip(
 }
 
 fn is_small_control(operation: &DecodedOperation) -> bool {
-    use novarocks_execution_contract::operation::OperationShape as S;
+    use novarocks_execution_types::operation::OperationShape as S;
     let (shape, only_close) = match operation {
         DecodedOperation::AcquireParticipationAdmissionTicket(_) => {
             (S::AcquireParticipationAdmissionTicket, false)
@@ -1330,7 +1330,7 @@ impl ReceiptHeader {
     pub const fn outcome(&self) -> OperationOutcome {
         self.result.outcome()
     }
-    pub const fn detail(&self) -> Option<&novarocks_execution_contract::SafeDetail> {
+    pub const fn detail(&self) -> Option<&novarocks_execution_types::SafeDetail> {
         self.result.detail()
     }
     pub const fn result(&self) -> &OperationResult<std::convert::Infallible> {
@@ -1389,7 +1389,7 @@ pub fn decode_receipt_header(
                 p.clone().field("safe_detail"),
             )?;
             if let Some(field) = &verdict.safe_field_path
-                && field.len() > novarocks_execution_contract::status::SAFE_FIELD_PATH_MAX_BYTES
+                && field.len() > novarocks_execution_types::status::SAFE_FIELD_PATH_MAX_BYTES
             {
                 return Err(out_of_range(
                     p.field("safe_field_path"),
@@ -1538,7 +1538,7 @@ pub fn encode_get_final_task_info(key: FinalTaskInfoKey) -> novarocks::GetFinalT
 /// Only the accepted epoch is reported: no credential material, and no digest
 /// of any, ever appears in a receipt.
 pub fn encode_credential_receipt(
-    domain_id: novarocks_execution_contract::task_execution::domain::CredentialDomainId,
+    domain_id: novarocks_execution_types::task_execution::domain::CredentialDomainId,
     epoch: CredentialEpoch,
 ) -> novarocks::ParticipationCredentialReceipt {
     novarocks::ParticipationCredentialReceipt {
@@ -1675,7 +1675,7 @@ pub struct DecodedReleaseAck {
     pub state: ParticipationState,
     /// Why the participation was terminated, when a release answered on one that was
     /// terminated instead of released.
-    pub termination_cause: Option<novarocks_execution_contract::task_execution::status::AbortCause>,
+    pub termination_cause: Option<novarocks_execution_types::task_execution::status::AbortCause>,
     /// The backend's sealed runtime-filter observation. Absent means the
     /// release held no participant to seal.
     pub runtime_filter: Option<QueryTerminalProfileContributionTelemetry>,
@@ -1751,14 +1751,14 @@ pub fn decode_release_ack_owned(
 
 /// Encodes a cancel reason back onto the wire, for a receipt or a status.
 pub fn encode_cancel_reason_field(
-    value: novarocks_execution_contract::task_execution::status::CancelReason,
+    value: novarocks_execution_types::task_execution::status::CancelReason,
 ) -> i32 {
     encode_cancel_reason(value)
 }
 
 /// Encodes an abort cause back onto the wire.
 pub fn encode_abort_cause_field(
-    value: novarocks_execution_contract::task_execution::status::AbortCause,
+    value: novarocks_execution_types::task_execution::status::AbortCause,
 ) -> i32 {
     encode_abort_cause(value)
 }
@@ -2301,7 +2301,7 @@ pub fn decode_participation_domain_receipt(
 pub fn encode_task_domain_receipt(
     value: &TaskDomainReceipt,
 ) -> Option<novarocks::TaskDomainReceipt> {
-    use novarocks_execution_contract::task_execution::operation::TaskDomainReceipt as Receipt;
+    use novarocks_execution_types::task_execution::operation::TaskDomainReceipt as Receipt;
     let progression = encode_accepted_progression(match value {
         Receipt::SplitAssignment { progression, .. }
         | Receipt::TaskDynamicFilter { progression, .. }
@@ -2357,7 +2357,7 @@ pub fn encode_task_domain_receipt(
 pub fn encode_participation_domain_receipt(
     value: &ParticipationDomainReceipt,
 ) -> Option<novarocks::ParticipationDomainReceipt> {
-    use novarocks_execution_contract::task_execution::operation::ParticipationDomainReceipt as Receipt;
+    use novarocks_execution_types::task_execution::operation::ParticipationDomainReceipt as Receipt;
     let progression = encode_accepted_progression(match value {
         Receipt::CatalogBinding { progression, .. }
         | Receipt::SharedDynamicFilter { progression, .. }
@@ -2573,7 +2573,7 @@ pub fn decode_participation_ack(
 ) -> Result<
     (
         ParticipationReceipt,
-        Option<novarocks_execution_contract::task_execution::status::AbortCause>,
+        Option<novarocks_execution_types::task_execution::status::AbortCause>,
     ),
     ProtocolError,
 > {
@@ -2626,8 +2626,8 @@ pub fn decode_participation_ack(
 /// Returns `None` when the receipt reports the one state that has no wire
 /// representation.
 pub fn encode_participation_ack(
-    value: &novarocks_execution_contract::task_execution::operation::ParticipationReceipt,
-    termination_cause: Option<novarocks_execution_contract::task_execution::status::AbortCause>,
+    value: &novarocks_execution_types::task_execution::operation::ParticipationReceipt,
+    termination_cause: Option<novarocks_execution_types::task_execution::status::AbortCause>,
 ) -> Option<novarocks::ParticipationAck> {
     Some(novarocks::ParticipationAck {
         participation: Some(encode_participation_ref(value.participation())),
@@ -2703,7 +2703,7 @@ pub fn encode_reply_capacity_refusal(
 
 /// Encodes one status stream event.
 pub fn encode_status_event(
-    value: &novarocks_execution_contract::task_execution::status::TaskStatus,
+    value: &novarocks_execution_types::task_execution::status::TaskStatus,
 ) -> novarocks::TaskStatusStreamEvent {
     novarocks::TaskStatusStreamEvent {
         event: Some(novarocks::task_status_stream_event::Event::TaskStatus(
@@ -2715,7 +2715,7 @@ pub fn encode_status_event(
 
 /// Encodes one worker participation convergence event.
 pub fn encode_participation_convergence_event(
-    value: novarocks_execution_contract::task_execution::participation_convergence::ParticipationConvergenceReceipt,
+    value: novarocks_execution_types::task_execution::participation_convergence::ParticipationConvergenceReceipt,
 ) -> novarocks::TaskStatusStreamEvent {
     novarocks::TaskStatusStreamEvent {
         event: Some(
@@ -2981,15 +2981,16 @@ pub fn encode_revision_status_event(
 
 #[cfg(test)]
 fn observation_test_identity() -> (ParticipationRef, TaskIdentity) {
-    use novarocks_types::identity::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
     let execution =
         QueryExecutionId::new(QueryId::new(13, 14), AttemptId::new(1).unwrap()).unwrap();
-    let backend = WorkerProcessId::new_v7();
-    let participation = ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let participation = ParticipationRef::new(
+        execution,
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        backend,
+    );
     let task = TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),

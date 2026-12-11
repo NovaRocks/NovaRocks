@@ -18,7 +18,7 @@
 use super::*;
 use crate::execution_error::ExecutionFailurePresentation;
 use novarocks_coordination_types::{ExecutionFailureSite, QueryFailureReason};
-use novarocks_execution_contract::failure::FailureProjection;
+use novarocks_execution_types::failure::FailureProjection;
 
 #[tokio::test]
 async fn count_only_consumer_refuses_client_rows_frontier_before_any_read_or_ack() {

@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use arrow::datatypes::DataType;
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_sql::compiler::{
     CatalogRelationFact, CatalogRelationNeed, SqlCompilation, SqlCompileControl, SqlCompileError,
     SqlCompileIntent, SqlCompileProgress, SqlCompileProgressError, SqlCompiler, SqlFactBatch,
@@ -27,7 +28,6 @@ use novarocks_sql::system_table::{
     SystemTableLookupError,
 };
 use novarocks_sql_testkit::parse_query;
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
 
 fn declarations(need: &CatalogRelationNeed) -> Arc<SystemTableDeclaration> {
     Arc::new(SystemTableDeclaration {

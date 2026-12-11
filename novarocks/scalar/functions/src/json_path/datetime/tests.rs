@@ -19,7 +19,7 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PICOS_PER_SECOND, PureCompileControl, StatementStartUtc,
     TemporalPrecision, TimeZoneKey,
 };

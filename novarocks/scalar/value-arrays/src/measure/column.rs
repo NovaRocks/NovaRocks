@@ -114,7 +114,7 @@ impl Column {
         work: &mut Work<'_, E>,
         depth: usize,
     ) -> Result<Self, ValueFailure<E>> {
-        if depth >= novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+        if depth >= novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
             return Err(ValueError::Invariant(ValueViolation::Depth).into());
         }
         work(1).map_err(ValueFailure::Caller)?;

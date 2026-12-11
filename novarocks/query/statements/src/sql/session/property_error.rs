@@ -36,9 +36,9 @@ pub fn session_property_error(error: SessionPropertyError) -> QueryServiceError 
             SessionAdmitError::CatalogNotFound.without_location(error.to_string()),
         ),
         SessionPropertyError::Source(error) => error,
-        SessionPropertyError::Constant(novarocks_constant_contract::ConstantError::Control(
-            error,
-        )) => QueryServiceError::from_compile_control(error),
+        SessionPropertyError::Constant(novarocks_constant_types::ConstantError::Control(error)) => {
+            QueryServiceError::from_compile_control(error)
+        }
         SessionPropertyError::Constant(error) => {
             QueryServiceError::from_failure_cause(SharedFailureCause::new(error))
         }

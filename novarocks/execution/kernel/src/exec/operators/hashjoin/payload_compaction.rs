@@ -29,7 +29,7 @@ use crate::{
 use novarocks_value_arrays::storage::OwnerFacts;
 
 struct PayloadCreator {
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 pub(super) fn retain_payload(
     source: &Chunk,

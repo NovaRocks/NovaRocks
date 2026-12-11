@@ -22,7 +22,7 @@ use crate::{FragmentCompileError, compile_fragment};
 use arrow_array::LargeBinaryArray;
 use novarocks_local_program::{LocalSortMode, PartitionRank, ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{NullOrdering, SortDirection, SortExpr, SortMode, TopNPhase};
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 
 pub(super) fn package(
     source: &ConstantPool,
@@ -310,7 +310,7 @@ fn global_sort_downstream_project_filter_limit_keep_original_ordered_source() {
             &DataType::LargeBinary
         );
     }
-    assert!(program.units().iter().flat_map(|unit|unit.types().iter()).any(|ty| matches!(ty,novarocks_type_contract::FunctionArgumentType::Value(ty) if ty.logical_type()==ValueLogicalType::Json && ty.nullable())));
+    assert!(program.units().iter().flat_map(|unit|unit.types().iter()).any(|ty| matches!(ty,novarocks_scalar_types::FunctionArgumentType::Value(ty) if ty.logical_type()==ValueLogicalType::Json && ty.nullable())));
 }
 #[test]
 fn partition_topn_sort_preserves_keys_limit_ranking_and_root_bindings() {

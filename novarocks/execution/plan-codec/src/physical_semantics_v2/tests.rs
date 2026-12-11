@@ -21,7 +21,7 @@ use novarocks_physical_plan::{
     FragmentPackageInput, FragmentSink, NodeId, NodeKind, OutputPort, PhysicalNode,
     PhysicalProperties, PipelineDopDomain, PlanVersionId, RowMultiplicity,
 };
-use novarocks_type_contract::{SemanticParameterId, SemanticParameterValue};
+use novarocks_scalar_types::{SemanticParameterId, SemanticParameterValue};
 use std::{collections::BTreeMap, sync::Mutex};
 
 #[derive(Default)]
@@ -31,7 +31,7 @@ struct Control {
 }
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
         let mut observed = self.observations.lock().unwrap();
         let ordinal = observed.iter().filter(|(seen, _)| *seen == phase).count();
         observed.push((phase, units));
@@ -175,7 +175,7 @@ fn decoded_semantic_parts_require_actual_package_parameter_closure() {
     assert_eq!(
         parameters.get(SemanticParameterId::new(u32::MAX)),
         Some(&SemanticParameterValue::StatementStartUtc(
-            novarocks_type_contract::StatementStartUtc::try_new(0, 0).unwrap()
+            novarocks_scalar_types::StatementStartUtc::try_new(0, 0).unwrap()
         ))
     );
     assert!(matches!(
@@ -287,7 +287,7 @@ fn nested_owner_control_failures_keep_the_original_semantics_codec_category() {
         for projected in [
             SemanticsCodecError::from(FrozenCallError::Control(error.clone())),
             SemanticsCodecError::from(ControlCodecError::Flow(
-                novarocks_type_contract::ExpressionControlFlowError::Control(error.clone()),
+                novarocks_scalar_types::ExpressionControlFlowError::Control(error.clone()),
             )),
             SemanticsCodecError::from(FrozenPruningError::Structure(
                 PruningStructureError::Source(PredicateSourceError::Control(error.clone())),

@@ -22,19 +22,19 @@ use crate::exec::pipeline::operator::input_construction::{
 };
 use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
 use arrow::record_batch::RecordBatch;
+use novarocks_local_program::SlotId;
 use novarocks_local_program::StaticLayout;
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
-use novarocks_types::SlotId;
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use std::sync::Arc;
 
 struct DeclarationControl;
 
-impl novarocks_type_contract::PureCompileControl for DeclarationControl {
+impl novarocks_scalar_types::PureCompileControl for DeclarationControl {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }

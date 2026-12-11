@@ -16,7 +16,7 @@
 // under the License.
 
 use arrow::datatypes::DataType;
-use novarocks_type_contract::{ValueField, ValueKind, ValueTypeRef};
+use novarocks_scalar_types::{ValueField, ValueKind, ValueTypeRef};
 
 use super::{
     Failure, LogicalTypeRoot, LogicalTypeTableLimits,

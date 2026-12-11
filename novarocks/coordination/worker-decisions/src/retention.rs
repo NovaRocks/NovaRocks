@@ -18,7 +18,7 @@
 //! Neutral facts retained after the original execution custody retires.
 use crate::lease::MonotonicInstant;
 use crate::participation::{ParticipationReplyBody, RequestResult};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     FinalTaskInfo, FinalTaskInfoKey, OperationOutcome, TaskConvergenceVersion,
 };
 use std::sync::Arc;
@@ -55,10 +55,9 @@ impl FrozenFinalTaskInfo {
 pub struct DecidedTask {
     pub(crate) custody_payload: crate::creation::PayloadId,
     pub(crate) custody_epoch: novarocks_control_runtime_core::identity::Generation,
-    pub(crate) status: novarocks_execution_contract::TaskStatus,
-    pub(crate) output: novarocks_execution_contract::TaskOutputFacts,
-    pub(crate) initial_domains:
-        std::sync::Arc<Vec<novarocks_execution_contract::TaskDomainReceipt>>,
+    pub(crate) status: novarocks_execution_types::TaskStatus,
+    pub(crate) output: novarocks_execution_types::TaskOutputFacts,
+    pub(crate) initial_domains: std::sync::Arc<Vec<novarocks_execution_types::TaskDomainReceipt>>,
     pub(crate) final_info: Option<FrozenFinalTaskInfo>,
     pub(crate) diagnostics: crate::proposal_summary::Diagnostics,
     pub(crate) convergence: crate::convergence::TaskConvergenceSnapshot,
@@ -67,7 +66,7 @@ pub struct DecidedTask {
 impl DecidedTask {
     pub(crate) fn compose_status(
         &self,
-    ) -> Result<novarocks_execution_contract::TaskStatus, crate::participation::CoreError> {
+    ) -> Result<novarocks_execution_types::TaskStatus, crate::participation::CoreError> {
         let status = crate::task::compose_status(
             self.status.identity(),
             self.status.version().get(),
@@ -84,12 +83,10 @@ impl DecidedTask {
             None => status,
         })
     }
-    pub fn status(&self) -> &novarocks_execution_contract::TaskStatus {
+    pub fn status(&self) -> &novarocks_execution_types::TaskStatus {
         &self.status
     }
-    pub fn final_info(
-        &self,
-    ) -> Option<&std::sync::Arc<novarocks_execution_contract::FinalTaskInfo>> {
+    pub fn final_info(&self) -> Option<&std::sync::Arc<novarocks_execution_types::FinalTaskInfo>> {
         self.final_info
             .as_ref()
             .and_then(|frozen| frozen.info.as_ref())

@@ -20,7 +20,7 @@
 
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CompileCheckpoints, CompilePhase, ExpressionEffects,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -204,7 +204,7 @@ impl PureKernelAbi {
                     && base.observable_effects == ObservableEffects::NONE
                     && base.null_behavior == FunctionNullBehavior::ControlDefined
                     && if base.argument_control == ArgumentControl::JsonPath {
-                        use novarocks_type_contract::SemanticParameterKey;
+                        use novarocks_scalar_types::SemanticParameterKey;
                         base.value_stability == FunctionVolatility::Stable
                             && *base.environment_dependencies
                                 == [
@@ -304,7 +304,7 @@ impl PureOverloadDeclaration<'_> {
             logical_argument_count,
             control,
         )?;
-        novarocks_type_contract::validate_selected_argument_control(
+        novarocks_scalar_types::validate_selected_argument_control(
             self.effects.argument_control,
             actual,
         )
@@ -455,8 +455,8 @@ impl PureOverloadDeclaration<'_> {
     pub fn admit_frozen_environment_observed(
         &self,
         selected: &FunctionBindingSelection,
-        environment: &[novarocks_type_contract::SemanticParameterRef],
-        parameters: &novarocks_type_contract::SemanticParameters,
+        environment: &[novarocks_scalar_types::SemanticParameterRef],
+        parameters: &novarocks_scalar_types::SemanticParameters,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
@@ -630,8 +630,8 @@ pub trait PureFunctionMetadataOwner:
     fn admit_frozen_environment_observed(
         &self,
         selected: &FunctionBindingSelection,
-        environment: &[novarocks_type_contract::SemanticParameterRef],
-        _parameters: &novarocks_type_contract::SemanticParameters,
+        environment: &[novarocks_scalar_types::SemanticParameterRef],
+        _parameters: &novarocks_scalar_types::SemanticParameters,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
@@ -3050,7 +3050,7 @@ impl PureEngineFunctionCatalog {
         selected: Arc<FunctionBindingSelection>,
         frozen: &CallEffects,
         options: PureCallPreparation,
-        creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         control: &dyn PureCompileControl,
     ) -> Result<PureCallSpecialization, CheckedCallPreparationFailure<H>> {
         prepare_selected_with_creation(
@@ -3220,7 +3220,7 @@ fn prepare_selected_with_creation<H>(
     frozen: Option<&CallEffects>,
     options: PureCallPreparation,
     control: &dyn PureCompileControl,
-    mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<PureCallSpecialization, CheckedCallPreparationFailure<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
     let result: Result<PureCallSpecialization, CheckedCallPreparationFailure<H>> = (|| {
@@ -3338,8 +3338,8 @@ impl<H> From<FunctionSpecializationFailure> for CheckedCallPreparationFailure<H>
         Self::Preparation(crate::CheckedOwnerFailure::Original(error))
     }
 }
-impl<H> From<novarocks_type_contract::CompileControlError> for CheckedCallPreparationFailure<H> {
-    fn from(error: novarocks_type_contract::CompileControlError) -> Self {
+impl<H> From<novarocks_scalar_types::CompileControlError> for CheckedCallPreparationFailure<H> {
+    fn from(error: novarocks_scalar_types::CompileControlError) -> Self {
         FunctionSpecializationFailure::Control(error).into()
     }
 }
@@ -3350,7 +3350,7 @@ impl EngineFunctionCatalog {
         selected: Arc<FunctionBindingSelection>,
         frozen: Option<&CallEffects>,
         options: PureCallPreparation,
-        creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         control: &dyn PureCompileControl,
     ) -> Result<PureCallSpecialization, CheckedCallPreparationFailure<H>> {
         prepare_selected_with_creation(

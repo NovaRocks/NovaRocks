@@ -35,7 +35,7 @@ use novarocks_functions::{
     ScalarEvaluationInstance, ScopedExpressionEffects, SelectedValues, Selection,
     builtin::catalogue::build_builtin_engine_function_catalog,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionValueType,
     PureCompileControl, SemanticParameters,

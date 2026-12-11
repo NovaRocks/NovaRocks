@@ -25,7 +25,7 @@ use novarocks_local_compiler::LocalCompileOptions;
 use novarocks_local_program::{
     KernelAbiVersion, LocalProgram, ProgramNodeId, ProgramNodeKind, ProgramRootRef,
 };
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::{num::NonZeroUsize, sync::Arc};
 
 mod frame;

@@ -29,12 +29,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use novarocks_execution_contract::task_execution::identity::{
+use novarocks_execution_types::task_execution::identity::{
     AdmissionTicketId, ParticipationRef, TaskIdentity, TaskOperationId,
 };
-use novarocks_execution_contract::task_execution::operation::OperationKind;
-use novarocks_execution_contract::task_execution::operation::OperationOutcome;
-use novarocks_execution_contract::task_execution::status::{SafeDetail, TaskFailureCategory};
+use novarocks_execution_types::task_execution::operation::OperationKind;
+use novarocks_execution_types::task_execution::operation::OperationOutcome;
+use novarocks_execution_types::task_execution::status::{SafeDetail, TaskFailureCategory};
 use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::TransportBudget;
@@ -499,7 +499,7 @@ async fn apply_decoded_operations(
             (now >= operation_deadline).then(|| {
                 encode_receipt(
                     id,
-                    novarocks_execution_contract::operation::OperationResult::Verdict {
+                    novarocks_execution_types::operation::OperationResult::Verdict {
                         outcome: OperationOutcome::OperationTimedOut,
                         detail: Some(SafeDetail::truncating(
                             "operation exceeded its original ingress deadline",
@@ -606,7 +606,7 @@ pub fn encode_operation_receipt<T>(
     receipt: &OperationReceipt<T>,
     encode_ack: impl FnOnce(&T) -> Option<TaskOperationReceiptAck>,
 ) -> Result<proto::TaskOperationReceipt, tonic::Status> {
-    use novarocks_execution_contract::operation::OperationResult;
+    use novarocks_execution_types::operation::OperationResult;
     let result = match receipt.result() {
         OperationResult::Verdict {
             outcome,
@@ -713,10 +713,11 @@ mod tests {
 
     use super::proto;
     use crate::worker_node_projection::{encode_frame, observation_projection};
-    use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
-    use novarocks_execution_contract::task_execution::operation::QuiesceParticipationReceipt;
-    use novarocks_execution_contract::task_execution::status::TaskStatus;
-    use novarocks_execution_contract::task_execution::transition::ParticipationState;
+    use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+    use novarocks_execution_types::task_execution::operation::QuiesceParticipationReceipt;
+    use novarocks_execution_types::task_execution::status::TaskStatus;
+    use novarocks_execution_types::task_execution::transition::ParticipationState;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_proto_codec::FieldPath;
     use novarocks_task_codec::operation::{
         CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
@@ -725,10 +726,6 @@ mod tests {
         encode_revision_status_event, encode_revision_status_subscription,
     };
     use novarocks_task_codec::resource_preflight::check_root_result_reply;
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
-    };
     use novarocks_worker_decisions::observation::{
         CoveredObservationFact, CoveredObservationFrame, ObservationSource, SubscriptionId,
     };
@@ -748,7 +745,7 @@ mod tests {
                     .unwrap(),
                     StageId::new(u32::MAX).unwrap(),
                     TaskId::new(u32::MAX).unwrap(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
             )),
             profile_id: novarocks_result_types::RootProfileId::V1.get(),
@@ -840,9 +837,12 @@ mod tests {
             AttemptId::new(1).expect("nonzero attempt"),
         )
         .expect("nonzero query");
-        let backend = WorkerProcessId::new_v7();
-        let participation =
-            ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
+        let participation = ParticipationRef::new(
+            execution,
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            backend,
+        );
         let identity = |task| {
             TaskIdentity::new(
                 execution,

@@ -24,7 +24,7 @@ use arrow_array::{
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{Field, Fields};
 use novarocks_failure_types::RepresentationBoundary;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
 };
 use std::{convert::Infallible, sync::Arc};

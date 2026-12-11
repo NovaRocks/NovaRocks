@@ -75,8 +75,8 @@ impl QueryCatalogService {
 mod current_tests {
     use std::sync::{Arc, RwLock};
 
-    use novarocks_types::naming::DEFAULT_DATABASE;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::naming::DEFAULT_DATABASE;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     use super::super::registry::CatalogRegistry;
     use super::QueryCatalogService;

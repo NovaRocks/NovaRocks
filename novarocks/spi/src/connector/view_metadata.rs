@@ -270,7 +270,7 @@ impl ConnectorViewMetadataValue {
         .into_iter()
         .fold(0usize, usize::saturating_add);
         let bytes = definition.columns.iter().try_fold(bytes, |bytes, column| {
-            novarocks_type_contract::owned_resources::type_representation::function_value_type_retained_bytes(
+            novarocks_scalar_types::owned_resources::type_representation::function_value_type_retained_bytes(
                 &column.value_type,
             ).and_then(|value| bytes.checked_add(value))
         }).ok_or_else(|| ConnectorError::new(ConnectorErrorKind::ResourceExhausted,
@@ -640,7 +640,7 @@ mod tests {
             default_namespace: Arc::from("db"),
             columns: vec![crate::connector::ConnectorViewColumn {
                 name: "c".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     true,
                 ),
@@ -781,7 +781,7 @@ mod tests {
 mod declaration_tests {
     use super::*;
     use arrow::datatypes::{DataType, Field};
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     fn metadata(
         definition: ConnectorViewDefinition,

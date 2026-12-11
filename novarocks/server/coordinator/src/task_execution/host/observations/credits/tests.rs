@@ -23,9 +23,7 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{
     num::NonZeroU64,
     sync::atomic::{AtomicUsize, Ordering},
@@ -36,8 +34,8 @@ fn stream() -> StreamKey {
     StreamKey {
         participation: ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(2, 3), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ),
         generation: NonZeroU64::new(1).unwrap(),
     }

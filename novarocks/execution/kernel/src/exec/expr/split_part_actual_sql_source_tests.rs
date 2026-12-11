@@ -23,7 +23,7 @@ use novarocks_expression_types::ExprKind;
 use novarocks_physical_plan::FunctionArgumentType;
 use novarocks_physical_plan::StaticFunctionArgument;
 
-use novarocks_type_contract::{CharacterKind, ValueKind, ValueLogicalType};
+use novarocks_scalar_types::{CharacterKind, ValueKind, ValueLogicalType};
 const SQL: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../tests/sql/correctness/project/sql/project_string_int_argument_semantics.sql"

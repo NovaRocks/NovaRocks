@@ -19,7 +19,7 @@
 //! with the original consumer and visibility owners.
 
 use novarocks_coordination_types::AttemptActivationIdentity;
-use novarocks_types::QueryId;
+use novarocks_execution_types::QueryId;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DeliveryPhase {

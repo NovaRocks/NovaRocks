@@ -30,14 +30,14 @@ use crate::{
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{alloc::Layout, sync::Arc};
 
 pub(crate) type ContractFailure = fn(&'static str) -> ExecutionFailure;
 
 pub(crate) fn arithmetic() -> ExecutionFailure {
     ConstructionFailure::from(
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
     )
     .into()
 }
@@ -64,7 +64,7 @@ pub(crate) fn funded_shared<T>(
     value: T,
 ) -> ExecutionResult<Arc<T>> {
     owner.request(
-        novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<T>())
+        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<T>())
             .map_err(ConstructionFailure::from)?,
     )?;
     Ok(Arc::new(value))
@@ -87,12 +87,12 @@ fn reserve_push_owned<T>(
     work: &BulkWork<'_>,
 ) -> ExecutionResult<()> {
     let growth =
-        novarocks_type_contract::owned_resources::vec::push_growth(values).map_err(|cause| {
+        novarocks_scalar_types::owned_resources::vec::push_growth(values).map_err(|cause| {
             match cause {
-                novarocks_type_contract::ControlResourceError::Control(cause) => {
+                novarocks_scalar_types::ControlResourceError::Control(cause) => {
                     ConstructionFailure::Control(cause)
                 }
-                novarocks_type_contract::ControlResourceError::SourceModel(cause) => {
+                novarocks_scalar_types::ControlResourceError::SourceModel(cause) => {
                     ConstructionFailure::InvalidSource(cause.to_owned())
                 }
             }

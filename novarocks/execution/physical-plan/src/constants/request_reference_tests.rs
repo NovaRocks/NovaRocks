@@ -20,9 +20,9 @@ use super::*;
 use crate::tests::unit_fixture::DefinitionFixture;
 use arrow_array::{Array, Int64Array, new_null_array};
 use arrow_schema::{DataType, Field};
-use novarocks_constant_contract::ConstantPolicy;
+use novarocks_constant_types::ConstantPolicy;
 use novarocks_function_types::FunctionArgument;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, FunctionArgumentEvaluation, FunctionFailureBehavior, FunctionId,
     FunctionIntrinsicRowError, FunctionKind, FunctionOverloadId, FunctionVolatility,
     PureCompileControl,
@@ -131,7 +131,7 @@ fn request_fragment(
         function_id: FunctionId::try_new("test/request-source").unwrap(),
         overload: FunctionOverloadId::try_new("test/request-source/structural/v1").unwrap(),
         kind: FunctionKind::Scalar,
-        argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+        argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
             refs.iter()
                 .map(|_| crate::FunctionArgumentType::Value(ty.clone()))
                 .collect::<Vec<_>>()
@@ -159,7 +159,7 @@ fn request_fragment(
     let call_root = builder.root_definition(
         owner,
         call,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let output = builder
@@ -180,7 +180,7 @@ fn request_fragment(
         let expression = builder.root_definition(
             owner,
             expression,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         let value = builder
@@ -222,7 +222,7 @@ fn request_fragment(
     unit.definition_control(
         call,
         novarocks_expression_types::DefinitionControl {
-            shape: novarocks_type_contract::ControlShape::Eager,
+            shape: novarocks_scalar_types::ControlShape::Eager,
             temporal_sources: None,
         },
     )
@@ -237,7 +237,7 @@ fn request_fragment(
         .iter()
         .filter(|(_, invocation)| invocation.definition == call)
         .map(|(&id, invocation)| {
-            use novarocks_type_contract::*;
+            use novarocks_scalar_types::*;
             (
                 id,
                 novarocks_expression_types::ExpressionCallClaim {
@@ -418,9 +418,7 @@ fn request_reference_missing_pool_out_of_bounds_and_full_type_refuse_without_rea
         (
             reference(7, 1),
             ConstantReferenceError::Table(
-                novarocks_constant_contract::ConstantTableError::MissingPool(ConstantPoolId::new(
-                    7,
-                )),
+                novarocks_constant_types::ConstantTableError::MissingPool(ConstantPoolId::new(7)),
             ),
         ),
         (
@@ -445,13 +443,13 @@ fn request_reference_missing_pool_out_of_bounds_and_full_type_refuse_without_rea
     assert_eq!(
         project(&wrong, &pools, &Control::default()).unwrap_err(),
         ConstantReferenceError::Table(
-            novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(reference(0, 1))
+            novarocks_constant_types::ConstantTableError::SourceTypeMismatch(reference(0, 1))
         )
     );
     assert_eq!(
         closed(&wrong, &pools, &Control::default()).unwrap_err(),
         ConstantReferenceError::Table(
-            novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(reference(0, 1))
+            novarocks_constant_types::ConstantTableError::SourceTypeMismatch(reference(0, 1))
         )
     );
 }
@@ -485,7 +483,7 @@ fn request_nested_named_semantics_are_checked_against_the_real_admitted_pool() {
     assert_eq!(
         project(&wrong, &pools, &Control::default()).unwrap_err(),
         ConstantReferenceError::Table(
-            novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(reference(0, 1))
+            novarocks_constant_types::ConstantTableError::SourceTypeMismatch(reference(0, 1))
         )
     );
 }
@@ -517,7 +515,7 @@ fn request_reference_projection_and_validation_preserve_every_actual_small_contr
         None,
     );
     let expected = Err(ConstantReferenceError::Table(
-        novarocks_constant_contract::ConstantTableError::MissingPool(ConstantPoolId::new(9)),
+        novarocks_constant_types::ConstantTableError::MissingPool(ConstantPoolId::new(9)),
     ));
     let trace = every_prefix(
         |control| project(&bad, &pools, control).map(|_| ()),

@@ -595,9 +595,9 @@ fn advance(
     Ok(turn)
 }
 
-impl novarocks_execution_contract::failure::FailureProjection for StatisticsCodecError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for StatisticsCodecError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let (class, code) = match self {
             Self::Schema => (FailureClass::Invariant, 100),
             Self::NullValue => (FailureClass::Data, 101),

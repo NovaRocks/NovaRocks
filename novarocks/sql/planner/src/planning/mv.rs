@@ -31,12 +31,12 @@ mod join_amplification;
 pub use join_amplification::{
     SqlMvContentJoinKey, SqlMvContentJoinSource, estimate_content_join_amplification,
 };
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
+};
 use novarocks_sql_parser::{
     ast::{self as ast, Expr, ObjectName, Query, Select, SelectItem, SetExpr},
     printer,
-};
-use novarocks_type_contract::{
-    CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
 };
 
 pub use super::mv_aggregate_layout::{
@@ -60,7 +60,7 @@ pub fn materialized_view_grace_period(
     literal: &ast::Literal,
 ) -> Result<std::time::Duration, AnalyzeError> {
     use crate::analyze_error::AnalyzeErrorKind;
-    use novarocks_type_contract::TemporalValue;
+    use novarocks_scalar_types::TemporalValue;
 
     let ast::LiteralKind::Interval(interval) = &literal.kind else {
         return Err(AnalyzeError::type_mismatch(
@@ -116,10 +116,8 @@ pub(crate) fn validate_persistable_output(
 /// catalog summaries do not author any node of the complete execution type.
 /// Existing immutable type admission bounds this borrowed recursion; there is
 /// no additional scalar capability limit or FE allocation quota here.
-pub(crate) fn has_private_persistence_domain(
-    value: &novarocks_type_contract::ValueTypeRef,
-) -> bool {
-    use novarocks_type_contract::{ValueKind, ValueLogicalType};
+pub(crate) fn has_private_persistence_domain(value: &novarocks_scalar_types::ValueTypeRef) -> bool {
+    use novarocks_scalar_types::{ValueKind, ValueLogicalType};
     if matches!(
         value.kind(),
         ValueKind::Nominal(ValueLogicalType::Object | ValueLogicalType::Percentile)
@@ -312,7 +310,7 @@ mod refresh_property_facade_tests {
         ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
     };
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     fn parse_query(sql: &str) -> Query {
         let query = &novarocks_sql_parser::parser::parse_query(sql).expect("parse query");
@@ -331,7 +329,7 @@ mod refresh_property_facade_tests {
             let planner = TableDef {
                 name: table.to_string(),
                 columns: if table == "logical_domains" {
-                    use novarocks_types::schema::SqlType;
+                    use novarocks_catalog_types::schema::SqlType;
                     [
                         ("doc", DataType::LargeBinary, Some(SqlType::Json)),
                         (
@@ -501,8 +499,8 @@ mod refresh_property_facade_tests {
     #[test]
     fn m07_mv_persistence_checks_complete_declared_domain_and_actual_nested_markers() {
         use arrow::datatypes::Field;
-        use novarocks_types::logical::{LogicalType, field_with_logical_type};
-        use novarocks_types::schema::SqlType;
+        use novarocks_catalog_types::schema::SqlType;
+        use novarocks_scalar_types::arrow_logical_type::{LogicalType, field_with_logical_type};
         use std::sync::Arc;
 
         let list = |field| DataType::List(Arc::new(field));
@@ -672,7 +670,7 @@ mod refresh_property_facade_tests {
 
     #[test]
     fn mv_output_facade_preserves_actual_catalog_root_domains() {
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
         let facts = analyzed_refresh_input("SELECT doc, variant_value, hll_value, bitmap_value, large_value, fixed_value FROM logical_domains").analysis_facts();
         let expected = [
             ValueLogicalType::Json,
@@ -869,15 +867,15 @@ mod refresh_property_facade_tests {
         assert_eq!(layout.runtime_layout().state_columns().len(), 4);
         assert_eq!(
             layout.runtime_layout().state_columns()[1].state_role(),
-            novarocks_types::mv_aggregate_layout::MvAggregateStateRole::AvgSum
+            crate::mv_aggregate_layout::MvAggregateStateRole::AvgSum
         );
         assert_eq!(
             layout.runtime_layout().state_columns()[2].state_role(),
-            novarocks_types::mv_aggregate_layout::MvAggregateStateRole::AvgCount
+            crate::mv_aggregate_layout::MvAggregateStateRole::AvgCount
         );
         assert_eq!(
             layout.runtime_layout().state_columns()[3].state_role(),
-            novarocks_types::mv_aggregate_layout::MvAggregateStateRole::RetractionCount
+            crate::mv_aggregate_layout::MvAggregateStateRole::RetractionCount
         );
     }
 
@@ -904,7 +902,7 @@ mod refresh_property_facade_tests {
         assert_eq!(apply_key.name, MV_HIDDEN_APPLY_KEY_COLUMN_NAME);
         assert_eq!(
             apply_key.data_type,
-            novarocks_types::schema::SqlType::BigInt
+            novarocks_catalog_types::schema::SqlType::BigInt
         );
         assert!(!apply_key.nullable);
     }
@@ -1012,7 +1010,7 @@ mod refresh_property_facade_tests {
     }
 
     fn cv_large_binary(
-        logical: novarocks_type_contract::ValueLogicalType,
+        logical: novarocks_scalar_types::ValueLogicalType,
         metadata: &str,
     ) -> TypedExpr {
         use arrow::array::{Array, LargeBinaryArray};
@@ -1043,7 +1041,7 @@ mod refresh_property_facade_tests {
 
     #[test]
     fn refresh_identity_rejects_full_cv_root_field_metadata_and_logical_disagreement() {
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
         let same = cv_refresh_input(
             cv_large_binary(ValueLogicalType::Physical, "a"),
             cv_large_binary(ValueLogicalType::Physical, "b"),
@@ -1117,10 +1115,10 @@ mod refresh_property_facade_tests {
     struct IdentityControl {
         trace: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
         refuse: Option<usize>,
-        cause: novarocks_type_contract::CompileControlError,
+        cause: novarocks_scalar_types::CompileControlError,
     }
     impl IdentityControl {
-        fn new(refuse: Option<usize>, cause: novarocks_type_contract::CompileControlError) -> Self {
+        fn new(refuse: Option<usize>, cause: novarocks_scalar_types::CompileControlError) -> Self {
             Self {
                 trace: std::sync::Mutex::new(Vec::new()),
                 refuse,
@@ -1133,7 +1131,7 @@ mod refresh_property_facade_tests {
             &self,
             phase: CompilePhase,
             units: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             let mut trace = self.trace.lock().unwrap();
             trace.push((phase, units));
             if self.refuse == Some(trace.len() - 1) {
@@ -1145,7 +1143,7 @@ mod refresh_property_facade_tests {
 
     #[test]
     fn refresh_identity_keeps_three_original_causes_at_every_real_cv_boundary_and_ordinary_tail() {
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         let input = cv_refresh_input(wide_cv(), wide_cv());
         for contract in [false, true] {
             let run = |control: &IdentityControl| -> Result<(), SqlCompileError> {
@@ -1354,7 +1352,7 @@ impl SqlResolvedMvRefreshInput {
     /// the same analyzed definition that supplied the persisted bindings.
     pub fn aggregate_state_table_layout(
         &self,
-        overflow: novarocks_type_contract::DecimalOverflowPolicy,
+        overflow: novarocks_scalar_types::DecimalOverflowPolicy,
     ) -> Result<Option<super::mv_aggregate_layout::SqlMvAggregateStateTableLayout>, AnalyzeError>
     {
         super::mv_persistence::project_aggregate_state_table_layout(&self.0, &self.1, overflow)
@@ -1831,7 +1829,7 @@ impl SqlMvAggregateCallFacts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqlMvInternalTargetColumnFacts {
     pub name: String,
-    pub data_type: novarocks_types::schema::SqlType,
+    pub data_type: novarocks_catalog_types::schema::SqlType,
     pub nullable: bool,
 }
 
@@ -1845,7 +1843,7 @@ pub enum SqlMvInternalTargetColumn {
 pub fn mv_internal_target_column(
     kind: SqlMvInternalTargetColumn,
 ) -> SqlMvInternalTargetColumnFacts {
-    use novarocks_types::schema::SqlType;
+    use novarocks_catalog_types::schema::SqlType;
 
     match kind {
         SqlMvInternalTargetColumn::ApplyKey => SqlMvInternalTargetColumnFacts {
@@ -2150,7 +2148,7 @@ pub fn strip_catalog_from_three_part_names(query: &mut novarocks_sql_parser::ast
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqlImvBaseRelationOccurrence {
     pub occurrence_id: SqlMvRelationOccurrenceId,
-    pub table: novarocks_types::naming::TableIdentity,
+    pub table: novarocks_catalog_types::naming::TableIdentity,
 }
 
 /// Immutable refresh contract selected by SQL property analysis. Core maps this
@@ -4952,7 +4950,7 @@ use crate::analysis::{
     SetOpKind, SortItem, TypedExpr,
 };
 use crate::planner::table::ScanSource;
-use novarocks_types::naming::TableIdentity;
+use novarocks_catalog_types::naming::TableIdentity;
 
 /// The row-identity contract synthesized for a refresh fragment. This describes
 /// *what a single output row is identified by* so the apply path can compute a

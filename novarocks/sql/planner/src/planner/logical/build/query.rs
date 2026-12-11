@@ -22,7 +22,7 @@ use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::compiler::SqlCompileError;
 use crate::planner::logical::*;
 use crate::planner::payload::*;
-use novarocks_type_contract::PureCompileControl;
+use novarocks_scalar_types::PureCompileControl;
 
 use super::aggregate::{
     collect_aggregates, contains_aggregate, ensure_aggregate_output_columns,
@@ -46,9 +46,9 @@ pub(crate) fn plan_query(
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
-    let work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::LowerProgram,
+        novarocks_scalar_types::CompilePhase::LowerProgram,
     )?;
     let result = plan_scoped_query(resolved, &cte_registry, factory, control);
     if matches!(
@@ -384,7 +384,7 @@ fn apply_query_modifiers(
             // reference the same ColumnId that the inner Project produces, preserving id
             // continuity through the double-Project barrier for the Phase-1 tagging pass.
             let user_select: Option<
-                Vec<(String, novarocks_type_contract::FunctionValueType, ColumnId)>,
+                Vec<(String, novarocks_scalar_types::FunctionValueType, ColumnId)>,
             > = if let LogicalPlanNode {
                 kind: LogicalPlanKind::Project(proj),
                 children,
@@ -443,17 +443,17 @@ fn apply_query_modifiers(
                         }
                     }
                 }
-                let user: Vec<(String, novarocks_type_contract::FunctionValueType, ColumnId)> =
-                    proj.items
-                        .iter()
-                        .map(|it| {
-                            (
-                                it.output_name.clone(),
-                                it.expr.value_type.clone(),
-                                it.output_column_id,
-                            )
-                        })
-                        .collect();
+                let user: Vec<(String, novarocks_scalar_types::FunctionValueType, ColumnId)> = proj
+                    .items
+                    .iter()
+                    .map(|it| {
+                        (
+                            it.output_name.clone(),
+                            it.expr.value_type.clone(),
+                            it.output_column_id,
+                        )
+                    })
+                    .collect();
                 for (idx, item) in proj.items.iter_mut().enumerate() {
                     item.output_name = format!("__nr_sel_{idx}");
                 }
@@ -813,7 +813,7 @@ mod constant_identity_tests {
     use super::*;
     use arrow::array::{Array, ArrayRef, Float64Array, Int64Array};
     use arrow::datatypes::Field;
-    use novarocks_type_contract::{CompileControlError, CompilePhase, FunctionValueType};
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, FunctionValueType};
     use std::sync::{Arc, Mutex};
 
     fn constant(array: ArrayRef, ordinal: u32, metadata: &[(&str, &str)]) -> TypedExpr {

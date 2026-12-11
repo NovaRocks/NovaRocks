@@ -26,7 +26,7 @@ use crate::{KernelControlObservation, KernelEvaluationControl};
 use arrow_array::{Array, ArrayRef, FixedSizeBinaryArray};
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer};
 use arrow_schema::DataType;
-use novarocks_type_contract::ValueSchemaCreation;
+use novarocks_scalar_types::ValueSchemaCreation;
 use std::{alloc::Layout, sync::Arc};
 
 // A control-work segment, never a value-width or output-size restriction.

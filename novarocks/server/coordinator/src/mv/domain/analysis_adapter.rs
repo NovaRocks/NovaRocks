@@ -200,7 +200,11 @@ mod compile_control_tests {
     fn aggregate_preanalysis_preserves_original_request_entry_control() {
         let query = crate::mv::domain::refresh::definition::read_stored_mv_query(
             "SELECT sum(x) FROM t",
-            &novarocks_types::naming::TableIdentity::new("default_catalog", "default_db", "mv"),
+            &novarocks_catalog_types::naming::TableIdentity::new(
+                "default_catalog",
+                "default_db",
+                "mv",
+            ),
         )
         .unwrap();
         let provider = NoLookupAfterControl;
@@ -231,6 +235,7 @@ mod compile_control_tests {
 #[cfg(test)]
 mod captured_create_analysis_tests {
     use super::*;
+    use novarocks_sql::column_value_type::ColumnValueType;
     #[test]
     fn create_aggregate_analysis_consumes_exact_captured_facts_without_live_lookup() {
         use novarocks_sql::compiler::{
@@ -241,7 +246,7 @@ mod captured_create_analysis_tests {
         };
         let query = crate::mv::domain::refresh::definition::read_stored_mv_query(
             "SELECT count(*) AS n FROM ice.sales.orders",
-            &novarocks_types::naming::TableIdentity::new("ice", "sales", "mv"),
+            &novarocks_catalog_types::naming::TableIdentity::new("ice", "sales", "mv"),
         )
         .unwrap();
         let preparation = SqlCapturedCatalogPreparation::try_new(
@@ -260,9 +265,9 @@ mod captured_create_analysis_tests {
             namespace: "sales".into(),
             table: "orders".into(),
             columns: vec![
-                novarocks_types::schema::ColumnDef::from_value_type(
+                novarocks_catalog_types::schema::ColumnDef::from_value_type(
                     "id".into(),
-                    novarocks_type_contract::FunctionValueType::new(
+                    novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
                         true,
                     ),

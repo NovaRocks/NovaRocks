@@ -30,7 +30,7 @@ use novarocks_functions::{
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantReference, FragmentBuilder, FragmentId, NodeId, ValueId,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
     ExpressionEffectContext, ExpressionUseId, FunctionArgumentEvaluation, FunctionFailureBehavior,
     FunctionIntrinsicRowError, FunctionVolatility, PureCompileControl, SemanticParameterId,
@@ -70,8 +70,8 @@ impl Control {
     }
 }
 fn policy() -> ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 8,
             max_array_nodes: 32,
             max_logical_elements: 4096,
@@ -222,7 +222,7 @@ fn prepare(
         .map(|i| Some(ExpressionUseId::new(u32::try_from(i).unwrap())))
         .collect();
     let input = CallEffectInput {
-        context: novarocks_type_contract::CallEffectContext::Expression(context()),
+        context: novarocks_scalar_types::CallEffectContext::Expression(context()),
         argument_uses: novarocks_functions::CallArgumentUses::SelectedChannels(&uses),
         function_id: &authored.function.function_id,
         kind: authored.function.kind,
@@ -473,7 +473,7 @@ fn scalar_requests_checked_constants_keep_nonzero_ordinal_typed_null_original_fi
     let wrong_fixture = RequestFixture::new(&wrong, bad);
     assert!(matches!(invoke(&wrong_fixture,&pools,&Control::default()),
         Err(PhysicalScalarRequestError::Argument(PhysicalArgumentError::Reference(
-            novarocks_physical_plan::ConstantReferenceError::Table(novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(actual))))) if actual==reference(2)));
+            novarocks_physical_plan::ConstantReferenceError::Table(novarocks_constant_types::ConstantTableError::SourceTypeMismatch(actual))))) if actual==reference(2)));
 }
 
 #[test]
@@ -600,10 +600,9 @@ fn scalar_requests_legacy_effect_fields_do_not_author_effects_and_real_owner_rej
     let ExprKind::FunctionCall { function, .. } = &mut wrong.kind else {
         unreachable!()
     };
-    function.argument_types =
-        novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
-            FunctionArgumentType::Value(ty(DataType::Int64, true)),
-        ]));
+    function.argument_types = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
+        FunctionArgumentType::Value(ty(DataType::Int64, true)),
+    ]));
     let wrong_fixture = RequestFixture::new(&expressions, wrong);
     let authored = invoke(&wrong_fixture, &ConstantPools::empty(), &Control::default()).unwrap();
     assert!(
@@ -742,10 +741,10 @@ fn declared_json_list(nullable: bool, child_nullable: bool) -> FunctionValueType
         ))),
         nullable,
     );
-    let value = novarocks_type_contract::ValueTypeRef::try_new(
-        novarocks_type_contract::ValueKind::List(child.value_type().clone()),
+    let value = novarocks_scalar_types::ValueTypeRef::try_new(
+        novarocks_scalar_types::ValueKind::List(child.value_type().clone()),
         nullable,
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
     )
     .unwrap();
     FunctionValueType::try_from_value(value, layout.typed_binding().layout().clone()).unwrap()
@@ -788,9 +787,9 @@ fn scalar_requests_lambda_preserves_full_static_signature_and_observes_actual_pa
         )];
         let mut function = binding(&catalog, "lower", &[ty(DataType::Utf8, true)]);
         function.argument_types =
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 FunctionArgumentType::Lambda {
-                    parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         parameters.clone().into_boxed_slice(),
                     ),
                     result_type: result.clone(),
@@ -978,7 +977,7 @@ fn scalar_requests_wide_actual_values_and_exact_4096_boundary_preserve_count_and
     let ExprKind::FunctionCall { function, args } = &mut boundary.kind else {
         unreachable!()
     };
-    function.argument_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+    function.argument_types = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
         vec![FunctionArgumentType::Value(text); 4096].into_boxed_slice(),
     );
     *args = vec![ExprId::new(319); 4096].into_boxed_slice();

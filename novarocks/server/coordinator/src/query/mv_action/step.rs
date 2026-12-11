@@ -1360,7 +1360,7 @@ mod product_failure_tests {
         let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
             "original MV Root budget",
         ));
-        let control = novarocks_type_contract::CompileControlError::DeadlineExceeded;
+        let control = novarocks_scalar_types::CompileControlError::DeadlineExceeded;
         let product = MvProductError::new(MvProductErrorKind::Unavailable, "domain failed")
             .with_original_failure(cause.clone())
             .with_compile_control(Some(control.clone()));
@@ -1964,8 +1964,8 @@ mod publication_migration_tests {
     #[test]
     fn refresh_activation_source_survives_provider_product_and_command_bridges() {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
+        use novarocks_scalar_types::CompileControlError;
         use novarocks_sql::compiler::SqlCompileError;
-        use novarocks_type_contract::CompileControlError;
         for original in [
             novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability("router".into()),
             novarocks_plan_codec::PhysicalEncodeError::Invalid("unsupported diagnostic".into()),

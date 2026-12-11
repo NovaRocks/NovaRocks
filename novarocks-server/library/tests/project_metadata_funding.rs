@@ -30,6 +30,7 @@ use arrow::{
 use novarocks_execution::runtime::{
     preparation_metadata::CompiledSchemaSite, query_memory::QueryMemoryBinding,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel, PureEngineFunctionCatalog,
@@ -49,11 +50,7 @@ use novarocks_plan_codec::{
     physical_package_v2::{encode_fragment_package, test_support::decode_limits},
     resource_preflight_v2::FragmentDecodeResourceModel,
 };
-use novarocks_type_contract::*;
-use novarocks_types::{
-    QueryId,
-    identity::{AttemptId, QueryExecutionId},
-};
+use novarocks_scalar_types::*;
 use prost::Message;
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
@@ -430,20 +427,18 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
 }
 #[test]
 fn native_install_refuses_retained_projection_metadata_at_the_original_task_limit() {
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime::execution_runtime::{
         DEFAULT_DRIVER_TIME_SLICE, ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig,
     };
     use novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder;
-    use novarocks_execution_contract::task_execution::descriptor::{
+    use novarocks_execution_types::task_execution::descriptor::{
         DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeTopology,
         RuntimeEndpoint,
     };
-    use novarocks_execution_contract::{ExchangeEdgeId, FragmentNodeId};
+    use novarocks_execution_types::{ExchangeEdgeId, FragmentNodeId};
+    use novarocks_execution_types::{StageId, TaskId};
     use novarocks_native_adapter::worker_task_execution::observe_original_native_preparation;
-    use novarocks_types::{
-        UniqueId,
-        identity::{StageId, TaskId, WorkerProcessId},
-    };
     let _allocator = novarocks_server_application::memory_observation::snapshot();
     const LIMIT: u64 = 8 << 10;
     use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
@@ -489,11 +484,11 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
     // stops the dormant task before it can send to this declared peer.
     let edge = ExchangeEdgeId::new(1).unwrap();
     let destination_node = FragmentNodeId::new(11);
-    let destination_task = novarocks_execution_contract::TaskIdentity::new(
+    let destination_task = novarocks_execution_types::TaskIdentity::new(
         binding.execution(),
         StageId::new(2).unwrap(),
         TaskId::new(2).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let outbound = ExchangeEdge::try_new(
         edge,
@@ -530,7 +525,7 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
     );
     assert!(!result.installed);
     assert!(result.program.is_none());
-    use novarocks_execution_contract::failure::memory_reason;
+    use novarocks_execution_types::failure::memory_reason;
     let refusal = result
         .refusal
         .expect("the original Task preparation reported its memory limit");
@@ -578,13 +573,13 @@ fn functions() -> PureEngineFunctionCatalog {
 }
 
 fn preparation_identity(
-    execution: novarocks_types::identity::QueryExecutionId,
-) -> novarocks_execution_contract::TaskIdentity {
-    use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
-    novarocks_execution_contract::TaskIdentity::new(
+    execution: novarocks_execution_types::QueryExecutionId,
+) -> novarocks_execution_types::TaskIdentity {
+    use novarocks_execution_types::{StageId, TaskId};
+    novarocks_execution_types::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }

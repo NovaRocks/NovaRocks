@@ -16,7 +16,7 @@
 // under the License.
 
 use arrow_schema::DataType;
-use novarocks_type_contract::{ArithmeticOperator, FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{ArithmeticOperator, FunctionValueType, ValueLogicalType};
 
 use crate::arithmetic::trino_decimal;
 use crate::{FunctionBindingError, FunctionIntrinsicRowError};

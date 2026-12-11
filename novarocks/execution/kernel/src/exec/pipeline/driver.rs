@@ -69,7 +69,7 @@ use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::{
     NoopTaskEventSink, RootInputPermit, TaskEvent, TaskEventSink, TaskProgress,
 };
-use novarocks_types::{UniqueId, format_uuid};
+use novarocks_cluster_types::{UniqueId, format_uuid};
 use std::num::NonZeroU64;
 use tracing::{debug, error};
 
@@ -363,7 +363,7 @@ pub struct PipelineDriver {
     closed: bool,
     exit_started: bool,
     cleanup_unavailable: bool,
-    cleanup_diagnostics: Vec<novarocks_execution_contract::SafeDetail>,
+    cleanup_diagnostics: Vec<novarocks_execution_types::SafeDetail>,
     cleanup_diagnostics_dropped: u64,
     activated: bool,
     schedule_state: Arc<DriverScheduleState>,
@@ -3889,8 +3889,8 @@ mod terminal_signal_tests {
         let actual_storage = Arc::downgrade(&array);
         let chunk = crate::exec::chunk::typed_fixture::columns(
             &["value"],
-            &[novarocks_types::SlotId::new(1)],
-            &[novarocks_type_contract::FunctionValueType::new(
+            &[novarocks_local_program::SlotId::new(1)],
+            &[novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int32,
                 false,
             )],
@@ -4562,7 +4562,7 @@ mod terminal_signal_tests {
     fn deferred_originating_failure_precedes_cleanup_induced_peer_failure() {
         use super::super::global_driver_executor::DriverGroupCompletion;
 
-        use novarocks_execution_contract::{TaskConclusionPort, TaskFailurePhase};
+        use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
         let owner = crate::runtime::task_control::test_support::DeferredOwner::new();
         let runtime = Arc::new(RuntimeState::new(
             None,
@@ -4749,11 +4749,11 @@ mod terminal_signal_tests {
         };
         use arrow::buffer::{Buffer, NullBuffer, OffsetBuffer};
         use arrow::datatypes::{Field, Int32Type};
-        use novarocks_type_contract::{
+        use novarocks_local_program::SlotId;
+        use novarocks_scalar_types::{
             TypedValueBinding, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
             ValueTypeStorageLifetime,
         };
-        use novarocks_types::SlotId;
 
         struct RetainingSink {
             received: Arc<Mutex<Option<Chunk>>>,
@@ -5257,7 +5257,7 @@ mod root_quantum_retirement_tests {
         bytes: Vec<u8>,
         drops: Arc<AtomicUsize>,
     }
-    impl novarocks_type_contract::ValueTypeStorageHold for Storage {}
+    impl novarocks_scalar_types::ValueTypeStorageHold for Storage {}
     impl Drop for Storage {
         fn drop(&mut self) {
             assert_eq!(self.bytes[0], 157);
@@ -5404,11 +5404,11 @@ mod root_quantum_retirement_tests {
                 let chunk_schema =
                     crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
                         &schema,
-                        &[novarocks_types::SlotId::new(1)],
+                        &[novarocks_local_program::SlotId::new(1)],
                     )
                     .unwrap();
-                let hold = novarocks_type_contract::ValueTypeStorageLifetime::held(storage);
-                Some(Chunk::new_with_chunk_schema(batch, chunk_schema).retaining_array_type_storage_observed::<novarocks_type_contract::owned_resources::layout::LayoutResourceError>(&hold, |_| Ok(())).unwrap())
+                let hold = novarocks_scalar_types::ValueTypeStorageLifetime::held(storage);
+                Some(Chunk::new_with_chunk_schema(batch, chunk_schema).retaining_array_type_storage_observed::<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>(&hold, |_| Ok(())).unwrap())
             } else {
                 None
             };
@@ -5572,15 +5572,13 @@ mod root_quantum_retirement_tests {
         direct_root: bool,
         state: Arc<RuntimeState>,
     ) -> Fixture {
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-        };
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         let task = state.error_state().task_identity().unwrap_or_else(|| {
-            novarocks_execution_contract::TaskIdentity::new(
+            novarocks_execution_types::TaskIdentity::new(
                 QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             )
         });
         let spec = RootResultWriteSpec {
@@ -5722,7 +5720,7 @@ mod root_quantum_retirement_tests {
                         .exchange_flow_limits()
                         .max_unit_payload_bytes() as u64,
                     memory.clone(),
-                    novarocks_execution_contract::ExchangeInputOrder::Unordered,
+                    novarocks_execution_types::ExchangeInputOrder::Unordered,
                 )
                 .unwrap();
             Arc::new(

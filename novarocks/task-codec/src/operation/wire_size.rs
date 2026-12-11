@@ -22,7 +22,7 @@ use crate::creation::size::{
     CreationSizeOverflow, message as raw_message, packed, participation, task, uint,
 };
 use crate::domain::{MAX_OPEN_EDGES, stored_credential, stored_message};
-use novarocks_execution_contract::task_execution::operation::{
+use novarocks_execution_types::task_execution::operation::{
     CredentialUpdate, ParticipationDomainUpdate, TaskDomainUpdate,
 };
 
@@ -143,7 +143,7 @@ fn failure_fact_bound() -> SizeResult {
 }
 
 fn task_status_reply_bound() -> SizeResult {
-    use novarocks_execution_contract::status::SAFE_DETAIL_MAX_BYTES;
+    use novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES;
 
     let task_failure = sum([
         message(1, failure_fact_bound()?)?,
@@ -229,7 +229,7 @@ fn participation_ack_bound(domain_receipts: usize) -> SizeResult {
 }
 
 fn operation_reply_bound(ack_tag: u32, ack_bytes: usize) -> SizeResult {
-    use novarocks_execution_contract::status::SAFE_DETAIL_MAX_BYTES;
+    use novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES;
 
     let verdict = sum([
         max_small_enum(1),
@@ -423,8 +423,8 @@ fn close_destination(value: &TaskDomainUpdate) -> SizeResult {
     close_exchange_destination(*version, *edge, *destination)
 }
 pub fn close_exchange_destination(
-    version: novarocks_execution_contract::DomainVersion,
-    edge: novarocks_execution_contract::ExchangeEdgeId,
+    version: novarocks_execution_types::DomainVersion,
+    edge: novarocks_execution_types::ExchangeEdgeId,
     destination: TaskIdentity,
 ) -> SizeResult {
     add(
@@ -436,15 +436,15 @@ pub fn close_domain(body_bytes: usize) -> SizeResult {
     message(4, body_bytes)
 }
 pub fn open_exchange_edges(
-    version: novarocks_execution_contract::EdgeOpenVersion,
-    edges: &[novarocks_execution_contract::ExchangeEdgeId],
+    version: novarocks_execution_types::EdgeOpenVersion,
+    edges: &[novarocks_execution_types::ExchangeEdgeId],
 ) -> SizeResult {
     let values = sum(edges
         .iter()
         .map(|edge| prost::encoding::encoded_len_varint(edge.get() as u64)))?;
     message(3, add(uint(1, version.get() as u64), packed(2, values)?)?)
 }
-pub fn split_assignment(value: &novarocks_execution_contract::SplitAssignmentIntent) -> SizeResult {
+pub fn split_assignment(value: &novarocks_execution_types::SplitAssignmentIntent) -> SizeResult {
     let original = stored_message::<novarocks_proto::connector_read::SplitAssignment>(
         value.payload().as_ref(),
     )
@@ -647,8 +647,8 @@ mod tests {
     #[test]
     fn bare_reply_capacity_refusals_match_prost_in_the_batch() {
         let refused = [
-            encode_reply_capacity_refusal(TaskOperationId::new_v7()),
-            encode_reply_capacity_refusal(TaskOperationId::new_v7()),
+            encode_reply_capacity_refusal(novarocks_execution_types::testkit::task_operation_id()),
+            encode_reply_capacity_refusal(novarocks_execution_types::testkit::task_operation_id()),
         ];
         let reply = novarocks::ApplyTaskOperationsResponse {
             receipts: refused.to_vec(),
@@ -701,14 +701,14 @@ mod tests {
         .unwrap();
         let (participation, _) = super::super::observation_test_identity();
         let ticket = AcquireParticipationAdmissionTicket::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation,
             LeaseValidFor::new(std::time::Duration::from_secs(1)).unwrap(),
-            novarocks_execution_contract::task_execution::identity::AdmissionEpochCapability::try_from_bytes([42; 16]).unwrap(),
+            novarocks_execution_types::task_execution::identity::AdmissionEpochCapability::try_from_bytes([42; 16]).unwrap(),
         );
         let ordinary = encode_acquire_participation_admission_ticket(ticket);
         let control = encode_quiesce_participation(QuiesceParticipation::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation,
         ));
         let path = FieldPath::root("request");
@@ -791,10 +791,8 @@ mod tests {
 
     #[test]
     fn scalar_bound_covers_a_quiesce_with_maximum_fence_and_count() {
-        use novarocks_execution_contract::status::{SAFE_DETAIL_MAX_BYTES, SafeDetail};
-        use novarocks_types::identity::{
-            AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-        };
+        use novarocks_execution_types::status::{SAFE_DETAIL_MAX_BYTES, SafeDetail};
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
         let execution = QueryExecutionId::new(
             QueryId::new(i64::MIN, i64::MIN),
@@ -803,10 +801,10 @@ mod tests {
         .unwrap();
         let participation = ParticipationRef::new(
             execution,
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
-        let operation_id = TaskOperationId::new_v7();
+        let operation_id = novarocks_execution_types::testkit::task_operation_id();
         let decoded = DecodedOperation::QuiesceParticipation(QuiesceParticipation::new(
             operation_id,
             participation,
@@ -927,7 +925,7 @@ mod tests {
 
         let (participation, _) = super::super::observation_test_identity();
         let receipt = encode_receipt(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationResult::Verdict {
                 outcome: OperationOutcome::Accepted,
                 detail: None,
@@ -965,7 +963,7 @@ mod tests {
     #[test]
     fn borrowed_create_uses_the_original_codec_at_length_prefix_boundaries() {
         let envelope = OperationEnvelope::with_default_wait(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationKind::CreateTask,
         );
         for (fragment, metadata) in [(0, 0), (1, 1), (127, 128), (16384, 3), (70000, 200000)] {

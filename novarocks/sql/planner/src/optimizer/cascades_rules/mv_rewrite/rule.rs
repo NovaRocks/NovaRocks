@@ -28,6 +28,7 @@
 //! StarRocks counterparts: MaterializedViewRewriter /
 //! AggregatedMaterializedViewRewriter.
 
+use crate::column_value_type::ColumnValueType;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
@@ -91,7 +92,7 @@ impl Rule for MvRewriteRule {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let Some((query, shape)) = SpjgDescriptor::from_memo(expr, memo, control)? else {
             return Ok(vec![]);
@@ -174,10 +175,10 @@ fn try_rewrite(
     shape: &MatchedShape,
     cand: &MvRewriteCandidate,
     memo: &mut Memo,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<NewExpr>, crate::compiler::SqlCompileError> {
     use crate::compiler::SqlCompileError;
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = try_rewrite_candidate(query, shape, cand, memo, control);
     if matches!(
@@ -198,7 +199,7 @@ fn try_rewrite_candidate(
     shape: &MatchedShape,
     cand: &MvRewriteCandidate,
     memo: &mut Memo,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<NewExpr>, crate::compiler::SqlCompileError> {
     macro_rules! binding_candidate {
         ($value:expr) => {
@@ -263,9 +264,9 @@ fn try_rewrite_candidate(
                 novarocks_functions::FunctionResultType::Relation(_) => return Ok(None),
             },
         };
-        let mut type_work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut type_work = novarocks_scalar_types::CompileCheckpoints::try_new(
             control,
-            novarocks_type_contract::CompilePhase::LowerProgram,
+            novarocks_scalar_types::CompilePhase::LowerProgram,
         )?;
         let same_type = source_type
             .exactly_equals_observed::<novarocks_functions::ConstantError>(&value_type, || {
@@ -482,9 +483,9 @@ fn try_rewrite_candidate(
                                 column_ref(&mut memo.scalars, &mv_col, control)?
                             }
                         };
-                        let mut type_work = novarocks_type_contract::CompileCheckpoints::try_new(
+                        let mut type_work = novarocks_scalar_types::CompileCheckpoints::try_new(
                             control,
-                            novarocks_type_contract::CompilePhase::LowerProgram,
+                            novarocks_scalar_types::CompilePhase::LowerProgram,
                         )?;
                         let same_type = memo
                             .scalars
@@ -796,7 +797,7 @@ fn selected_candidate_marker(
 fn column_ref(
     arena: &mut ScalarArena,
     c: &OutputColumn,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     arena.remember_project_output_display(c.column_id, None, c.name.clone());
     arena.intern_observed(
@@ -881,7 +882,7 @@ fn rewrite_aggregate_to_mv(
     call: &ScalarAggregateSpec,
     col_map: &MvColumnMap,
     query_base_names: &std::collections::HashMap<crate::column_id::ColumnId, String>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarAggregateSpec>, crate::compiler::SqlCompileError> {
     let arguments = candidate!(
         call.source
@@ -917,7 +918,7 @@ fn rewrite_sort_key(
     key: &SortKey,
     col_map: &MvColumnMap,
     query_base_names: &std::collections::HashMap<crate::column_id::ColumnId, String>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<SortKey>, crate::compiler::SqlCompileError> {
     Ok(Some(SortKey {
         expr: candidate!(col_map.rewrite(arena, key.expr, query_base_names, control)?),
@@ -928,13 +929,13 @@ fn rewrite_sort_key(
 }
 
 fn same_output_type(
-    source: &novarocks_type_contract::FunctionValueType,
-    output: &novarocks_type_contract::FunctionValueType,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    source: &novarocks_scalar_types::FunctionValueType,
+    output: &novarocks_scalar_types::FunctionValueType,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<bool, crate::compiler::SqlCompileError> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::LowerProgram,
+        novarocks_scalar_types::CompilePhase::LowerProgram,
     )?;
     let result = source
         .exactly_equals_observed::<novarocks_functions::ConstantError>(output, || {
@@ -958,8 +959,8 @@ fn coalesce_zero(
     arena: &mut ScalarArena,
     value: ScalarId,
     output: &OutputColumn,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     let zero = arena.intern_observed(
         ScalarNode::Literal(HashableLiteral(LiteralValue::Int(0))),
@@ -1043,7 +1044,7 @@ mod tests {
         ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
     };
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::num::{NonZeroU32, NonZeroU64};
 
     // --- fixture helpers --------------------------------------------------
@@ -1084,7 +1085,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }
@@ -1104,7 +1105,7 @@ mod tests {
     fn int_lit(v: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -1113,7 +1114,7 @@ mod tests {
             BinOp::Ge,
             left,
             int_lit(v),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -1122,7 +1123,7 @@ mod tests {
             BinOp::Eq,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -1131,7 +1132,7 @@ mod tests {
             BinOp::Gt,
             left,
             int_lit(v),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -1140,7 +1141,7 @@ mod tests {
             BinOp::Lt,
             left,
             int_lit(v),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -1151,7 +1152,7 @@ mod tests {
                 op: crate::common::BooleanOp::Or,
                 right: novarocks_sql_parser::ast::AstBox::new(right),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
         }
     }
 
@@ -1233,7 +1234,7 @@ mod tests {
         AggregateCall {
             name: "sum".to_string(),
             distinct: false,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             output_column_id: out.column_id,
             source: crate::binding::AggregateArgumentSource::uncertified(
                 vec![col_ref(arg)],
@@ -1247,7 +1248,7 @@ mod tests {
         AggregateCall {
             name: "count".to_string(),
             distinct: false,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             output_column_id: out.column_id,
             source: crate::binding::AggregateArgumentSource::uncertified(
                 vec![],
@@ -1267,7 +1268,7 @@ mod tests {
             .create(
                 None,
                 "pad".to_string(),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             )
             .0
             <= up_to
@@ -1400,14 +1401,14 @@ mod tests {
 
     // --- tests ------------------------------------------------------------
 
-    struct RefusingMvBindingControl(novarocks_type_contract::CompileControlError);
-    impl novarocks_type_contract::PureCompileControl for RefusingMvBindingControl {
+    struct RefusingMvBindingControl(novarocks_scalar_types::CompileControlError);
+    impl novarocks_scalar_types::PureCompileControl for RefusingMvBindingControl {
         fn checkpoint(
             &self,
-            phase: novarocks_type_contract::CompilePhase,
+            phase: novarocks_scalar_types::CompilePhase,
             _: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
-            if phase == novarocks_type_contract::CompilePhase::FunctionSpecialization {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
+            if phase == novarocks_scalar_types::CompilePhase::FunctionSpecialization {
                 Err(self.0.clone())
             } else {
                 Ok(())
@@ -1417,7 +1418,7 @@ mod tests {
 
     #[test]
     fn rollup_binding_control_is_fatal_instead_of_an_optional_candidate_miss() {
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         let a = col(1, "a");
         let v = col(2, "v");
         let s = col(3, "s");
@@ -1462,7 +1463,7 @@ mod tests {
     #[test]
     fn rollup_candidate_miss_stops_before_a_later_binding_control_failure() {
         use novarocks_functions::{EngineFunctionCatalogBuilder, FunctionKind};
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         struct AfterMissingOwnerControl {
@@ -1633,25 +1634,25 @@ mod tests {
         let s = col(3, "s");
         let narrowed = TypedExpr {
             kind: ExprKind::Cast {
-                cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+                cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
                 expr: novarocks_sql_parser::ast::AstBox::new(col_ref(&a)),
                 target: DataType::Int8,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, true),
         };
         let effectful = TypedExpr {
             kind: ExprKind::IsNull {
                 expr: novarocks_sql_parser::ast::AstBox::new(narrowed),
                 negated: true,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         };
         let predicate = crate::common::binary_operator::test_operator(
             crate::common::BooleanOp::And,
             ge(col_ref(&a), 10),
             effectful,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let query_plan = LogicalPlanNode::new(
             LogicalPlanKind::Aggregate(LogicalAggregateNode {
@@ -2222,11 +2223,11 @@ mod tests {
                 distinct: false,
                 binding: crate::binding::SqlFunctionBinding::from_test(
                     selected,
-                    novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                    novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
                 ),
                 volatility: crate::functions::FunctionVolatility::Immutable,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         );
         assert!(memo.scalars.effects(assertion).has_internal_assertion);
         filter.predicate =
@@ -2489,7 +2490,7 @@ mod tests {
                     crate::optimizer::BindingAuthority(()),
                 ),
                 mv_count.source.binding().resolved().clone(),
-                novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             ),
         );
         let candidate = candidate_for(&mv_plan);
@@ -2506,7 +2507,7 @@ mod tests {
                     crate::optimizer::BindingAuthority(()),
                 ),
                 count.source.binding().resolved().clone(),
-                novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             ),
         );
         let query_plan = LogicalPlanNode::new(
@@ -2577,7 +2578,7 @@ mod tests {
         assert_eq!(name, "coalesce");
         assert_eq!(
             binding.decimal_overflow_policy(),
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError
         );
         assert_eq!(args.len(), 2);
         // arg0 references the inner aggregate output (a freshly-minted id, NOT
@@ -2605,7 +2606,7 @@ mod tests {
                 .source
                 .binding()
                 .decimal_overflow_policy(),
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError
         );
         // The inner aggregate's output id is the freshly-minted one used by the
         // coalesce arg, confirming the original id is not duplicated mid-tree.
@@ -2689,7 +2690,7 @@ mod tests {
 
     #[test]
     fn aggregate_mv_column_mapping_refusal_preserves_original_revision_and_first_control_cause() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Refuse {
             cause: CompileControlError,

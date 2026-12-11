@@ -63,7 +63,7 @@ fn source_encode(
     finish(work, result)
 }
 fn source_decode(table: &wire::SourceFieldTable, scope: &Scope) -> DecodedSourceFieldTable {
-    use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
     let mut exact = |_: std::alloc::Layout| Ok::<(), ()>(());
     let mut opaque = |_: usize| Ok::<(), ()>(());
     let mut creation =
@@ -103,9 +103,7 @@ fn authored_root_field_keeps_complete_identity_without_inferred_logical_metadata
     let fields = source_decode(&source, &scope);
     let mut work = CompileCheckpoints::try_new(&scope, CompilePhase::Decode).unwrap();
     let field = fields.field_observed(u32::MAX, &mut work).unwrap().unwrap();
-    assert!(novarocks_type_contract::arrow_fields_exact(
-        &original, field
-    ));
+    assert!(novarocks_scalar_types::arrow_fields_exact(&original, field));
     assert_eq!(
         decoded.value_type(7).unwrap().logical_type(),
         ValueLogicalType::Json
@@ -152,7 +150,7 @@ fn sparse_authored_ids_reserve_zero_max_and_nested_occurrences_preserve_dictiona
     let decoded = source_decode(&table, &scope);
     let mut work = CompileCheckpoints::try_new(&scope, CompilePhase::Decode).unwrap();
     for (id, original) in roots {
-        assert!(novarocks_type_contract::arrow_fields_exact(
+        assert!(novarocks_scalar_types::arrow_fields_exact(
             &original,
             decoded.field_observed(id, &mut work).unwrap().unwrap()
         ));

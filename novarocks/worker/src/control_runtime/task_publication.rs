@@ -23,7 +23,7 @@ use super::actors::{WorkerAction, WorkerActor};
 use crate::task_port::{ProjectionError, TaskProjection, TaskRuntimePort};
 use novarocks_control_runtime::actor_turn::{ActorRuntime, ActorTurnError, EffectTicket};
 use novarocks_execution::runtime::task::ExecutionFailure;
-use novarocks_execution_contract::{AcceptedTaskConclusion, RetainedTaskSource};
+use novarocks_execution_types::{AcceptedTaskConclusion, RetainedTaskSource};
 use novarocks_worker_decisions::participation::ParticipationEffect;
 use std::{num::NonZeroU64, sync::Arc};
 
@@ -200,14 +200,11 @@ mod tests {
         scope::{WorkAdmission, WorkKind},
     };
     use novarocks_execution::runtime::execution_health::ExecutionHealth;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{
         CancelReason, ParticipationRef, SafeDetail, TaskConclusionProposal, TaskFailurePhase,
         TaskIdentity, TaskOperationId,
         failure::{FailureClass, FailureFact, FailureProjection},
-    };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
     };
     use novarocks_worker_decisions::participation::ParticipationCommand;
     use novarocks_worker_decisions::{
@@ -288,8 +285,8 @@ mod tests {
             }
             let participation = ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(551, 552), AttemptId::new(1).unwrap()).unwrap(),
-                CoordinatorProcessId::new_v7(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             );
             let task = TaskIdentity::new(
                 participation.query_execution_id(),

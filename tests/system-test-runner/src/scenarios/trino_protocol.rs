@@ -1523,7 +1523,7 @@ fn fail_running_statement(
                 matches!(
                     snapshot.failure_site,
                     Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
-                        phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                        phase: novarocks_execution_types::TaskFailurePhase::Execution,
                         ..
                     })
                 ),
@@ -1602,7 +1602,7 @@ impl<'a> MarkedTask<'a> {
             anyhow::bail!("invalid execution marker {execution}");
         };
         let execution =
-            novarocks_types::identity::QueryId::new(high.parse()?, low.parse()?).to_string();
+            novarocks_execution_types::QueryId::new(high.parse()?, low.parse()?).to_string();
         Ok(Self {
             execution,
             attempt: attempt.parse()?,

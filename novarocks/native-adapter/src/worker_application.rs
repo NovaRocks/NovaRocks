@@ -5,13 +5,14 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use novarocks_cluster_types::NodeVersion;
+use novarocks_cluster_types::{AdvertiseEndpoint, RpcEndpoint, WorkerProcessId};
 use novarocks_connector_contract::PureProviderProgramCatalog;
 use novarocks_execution::runtime::execution_runtime::{
     ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig,
 };
 use novarocks_execution::runtime::node_memory::PoolNotificationPump;
-use novarocks_execution_contract::membership::NodeVersion;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CatalogManagementMode, CatalogManifest, CatalogManifestCommitment, RuntimeEndpoint,
     WorkerProcessDescriptor,
 };
@@ -20,10 +21,9 @@ use novarocks_memory::LocalMemoryManager;
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
 use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
-use novarocks_spi::connector::{CatalogProperties, ConnectorExecutionRoleBindingFactory};
 #[cfg(test)]
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_types::{AdvertiseEndpoint, RpcEndpoint, WorkerProcessId};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_spi::connector::{CatalogProperties, ConnectorExecutionRoleBindingFactory};
 use novarocks_worker::{
     CatalogManager, CatalogManagerConfig, ConnectorExecutionRoleBindingFactorySet,
     WorkerAdmissionEpochAuthority, WorkerResultRetainedLimits,
@@ -57,17 +57,17 @@ use novarocks_execution::runtime::task::io::{
     ExchangeReceiverPort, ExecutionRuntimeExchangeReceiverPort,
 };
 #[cfg(test)]
-use novarocks_execution_contract::task_execution::creation::TaskCreationInput;
+use novarocks_execution_types::task_execution::creation::TaskCreationInput;
 #[cfg(test)]
-use novarocks_execution_contract::task_execution::descriptor::TaskDescriptor;
+use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
 #[cfg(test)]
-use novarocks_execution_contract::task_execution::identity::ParticipationRef;
+use novarocks_execution_types::task_execution::identity::ParticipationRef;
 #[cfg(test)]
-use novarocks_execution_contract::task_execution::operation::{
+use novarocks_execution_types::task_execution::operation::{
     ParticipationDomainUpdate, TaskDomainUpdate,
 };
 #[cfg(test)]
-use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
+use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_http_access::{NodeInfo, NodeInfoLifecycle};
 #[cfg(test)]
 use novarocks_worker::ParticipationHost;
@@ -92,7 +92,7 @@ pub struct WorkerServerConfig {
     pub metrics_http_port: u16,
     pub metrics_bind_ip: std::net::IpAddr,
     pub metrics_access: novarocks_http_access::HttpAccess,
-    pub installation_id: novarocks_execution_contract::InstallationNodeId,
+    pub installation_id: novarocks_cluster_types::InstallationNodeId,
     pub environment: String,
     pub rpc_ingress: crate::rpc_server::RpcIngressConfig,
     pub advertise_endpoint: AdvertiseEndpoint,
@@ -163,7 +163,7 @@ impl CompiledStaticPlan {
     ) -> Self
     where
         E: std::error::Error
-            + novarocks_execution_contract::failure::FailureProjection
+            + novarocks_execution_types::failure::FailureProjection
             + Send
             + Sync
             + 'static,
@@ -305,9 +305,9 @@ impl std::fmt::Display for UnroutedBinding {
 #[cfg(test)]
 impl std::error::Error for UnroutedBinding {}
 #[cfg(test)]
-impl novarocks_execution_contract::failure::FailureProjection for UnroutedBinding {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for UnroutedBinding {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         FailureFact::new(
             FailureClass::Dependency,
             FailureReason::new(domain::RPC, std::num::NonZeroU16::new(60000).unwrap()),
@@ -417,7 +417,7 @@ impl TaskExecutionHost for UnroutedTaskExecutionHost {
         &self,
         _descriptor: &TaskDescriptor,
         _domain: &TaskDomainUpdate,
-        _operation: novarocks_execution_contract::TaskOperationId,
+        _operation: novarocks_execution_types::TaskOperationId,
     ) -> Result<Option<u64>, HostRejection> {
         Err(HostRejection::from_domain(
             TaskFailureCategory::Internal,
@@ -698,13 +698,11 @@ fn compose_worker_application_services(
         WorkerApplicationError::new(WorkerApplicationErrorKind::Configuration, error.to_string())
     })?;
     // One fresh issuer for this process-local ledger, with its initial frontier.
-    let issuer_bytes = novarocks_execution_contract::TaskOperationId::new_v7().to_bytes();
+    let issuer_bytes = uuid::Uuid::now_v7().into_bytes();
     let issuer = issuer_bytes[8..].try_into().expect("UUID issuer width");
     let initial_admission_epoch =
-        novarocks_execution_contract::AdmissionEpochCapability::try_from_issuer_and_stamp(
-            issuer, 1,
-        )
-        .expect("UUID variant makes issuer nonzero");
+        novarocks_execution_types::AdmissionEpochCapability::try_from_issuer_and_stamp(issuer, 1)
+            .expect("UUID variant makes issuer nonzero");
     // A declared test refinement uses the same actual execution Host as the
     // Worker Node. This port cannot submit or reconstruct an UpdateTask.
     #[cfg(novarocks_dev_controls)]
@@ -997,7 +995,7 @@ impl WorkerApplicationHost {
                 "backend Data and Control ports must be distinct and nonzero",
             ));
         }
-        let readiness_endpoint = novarocks_types::RpcEndpoint::from_host_port(
+        let readiness_endpoint = novarocks_cluster_types::RpcEndpoint::from_host_port(
             &advertise_endpoint.host,
             advertise_endpoint.port,
         )
@@ -1024,7 +1022,7 @@ impl WorkerApplicationHost {
             ));
         }
         crate::rpc_fd_capacity::verify_rpc_file_descriptor_capacity_for_role(
-            novarocks_types::ClusterRole::Worker,
+            novarocks_cluster_types::ClusterRole::Worker,
         )
         .map_err(|error| {
             WorkerApplicationError::new(
@@ -1033,7 +1031,7 @@ impl WorkerApplicationHost {
             )
         })?;
         let bounded_root_process_bytes = usize::try_from(
-            novarocks_execution_contract::result_support::ResultSupportGeometry::V1
+            novarocks_execution_types::result_support::ResultSupportGeometry::V1
                 .root_joint_retained_bytes_per_process,
         )
         .map_err(|_| {
@@ -1055,7 +1053,7 @@ impl WorkerApplicationHost {
         // count part of its envelope is logged. Per-object coefficients are
         // frozen by P00b, so no byte bound is claimed before then.
         let transport_geometry = crate::rpc_transport_geometry::validate_rpc_transport_geometry(
-            &novarocks_execution_contract::result_support::ResultSupportGeometry::V1,
+            &novarocks_execution_types::result_support::ResultSupportGeometry::V1,
         )
         .map_err(|error| {
             WorkerApplicationError::new(
@@ -1090,7 +1088,7 @@ impl WorkerApplicationHost {
         );
         let root_ingress_limit = transport_admission.root_result_ingress_owner_limit();
         match transport_geometry.backend_root_encoding_report(
-            &novarocks_execution_contract::result_support::ResultSupportGeometry::V1,
+            &novarocks_execution_types::result_support::ResultSupportGeometry::V1,
             root_process_limit.get(),
             root_ingress_limit,
         ) {
@@ -1113,7 +1111,8 @@ impl WorkerApplicationHost {
         // The same process identity signs RPC calls and appears in the
         // announce, heartbeat and local execution owners. Bind before channels
         // or role workers can issue an outbound RPC.
-        let worker_process_id = WorkerProcessId::new_v7();
+        let worker_process_id = WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7())
+            .expect("fresh UUIDv7 is a valid WorkerProcessId");
         let identity = RpcProcessIdentity::Worker(worker_process_id);
         native_trust
             .bind_process_identity(identity)
@@ -1217,11 +1216,10 @@ impl WorkerApplicationHost {
             };
             // The composed host has installed all V1 domain producers and their
             // exact exit guards before this immutable descriptor can be announced.
-            let root_support =
-                novarocks_execution_contract::result_support::BoundedRootSupport::new(
-                    process_descriptor.control_endpoint().clone(),
-                    novarocks_result_types::RootProfileId::V1,
-                );
+            let root_support = novarocks_execution_types::result_support::BoundedRootSupport::new(
+                process_descriptor.control_endpoint().clone(),
+                novarocks_result_types::RootProfileId::V1,
+            );
             let process_descriptor = process_descriptor
                 .with_bounded_root_support(root_support)
                 .map_err(|error| {
@@ -1669,15 +1667,15 @@ mod tests {
         combine_primary_and_shutdown, compose_worker_application_services,
     };
     use crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelopeIngress;
+    use novarocks_cluster_types::NodeVersion;
+    use novarocks_cluster_types::{AdvertiseEndpoint, RpcEndpoint};
     use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
     use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
-    use novarocks_execution_contract::membership::NodeVersion;
     use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
     use novarocks_native_adapter::worker_test_support::test_backend_rpc_trust;
     use novarocks_native_adapter::{WorkerDataRuntime, WorkerRpcTransport};
     use novarocks_proto::novarocks as protocol;
     use novarocks_proto::novarocks::{HeartbeatRequest, HeartbeatResponse};
-    use novarocks_types::{AdvertiseEndpoint, RpcEndpoint, WorkerProcessId};
     use novarocks_worker::{CatalogManagerConfig, WorkerResultRetainedLimits};
 
     static LIVE_HOST_TEST: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
@@ -1728,13 +1726,13 @@ mod tests {
         use crate::worker_task_execution::tests::node_fixture::{
             RpcNodeFixture, await_original, factory_from_host,
         };
-        use novarocks_execution_contract::{
-            AcquireParticipationAdmissionTicket, AdmissionTicketId, LeaseValidFor, TaskOperationId,
+        use novarocks_execution_types::{
+            AcquireParticipationAdmissionTicket, AdmissionTicketId, LeaseValidFor,
         };
-        use novarocks_types::identity::{CoordinatorProcessId, QueryExecutionId, QueryId};
+        use novarocks_execution_types::{QueryExecutionId, QueryId};
         use novarocks_worker::{WorkerAdmissionEpochAuthority, WorkerControlReplyBody};
 
-        let backend = novarocks_types::WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let node = RpcNodeFixture::start(
             backend,
             factory_from_host(Arc::new(UnroutedParticipationHost)),
@@ -1745,20 +1743,22 @@ mod tests {
         let participation = ParticipationRef::new(
             QueryExecutionId::new(
                 QueryId::new(5, 6),
-                novarocks_types::identity::AttemptId::new(1).expect("nonzero attempt"),
+                novarocks_execution_types::AttemptId::new(1).expect("nonzero attempt"),
             )
             .expect("nonzero query"),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             backend,
         );
         let request = AcquireParticipationAdmissionTicket::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation,
             LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
             node.control.admission_epoch_capability(),
         );
-        let ticket =
-            AdmissionTicketId::try_from_bytes(TaskOperationId::new_v7().to_bytes()).unwrap();
+        let ticket = AdmissionTicketId::try_from_bytes(
+            novarocks_execution_types::testkit::task_operation_id().to_bytes(),
+        )
+        .unwrap();
         let delivery = await_original(node.control.acquire(request, ticket, node.deadline()))
             .expect("original ticket delivery");
         assert!(matches!(
@@ -1827,10 +1827,8 @@ mod tests {
                 novarocks_http_access::ForwardedPolicy::Reject,
                 true,
             ),
-            installation_id: novarocks_execution_contract::InstallationNodeId::try_new(
-                "backend_test",
-            )
-            .unwrap(),
+            installation_id: novarocks_cluster_types::InstallationNodeId::try_new("backend_test")
+                .unwrap(),
             environment: "test".into(),
             rpc_ingress: crate::rpc_server::RpcIngressConfig::default(),
             advertise_endpoint: AdvertiseEndpoint {
@@ -1849,7 +1847,7 @@ mod tests {
                 .expect("no announcement destinations"),
             result_retained_limits: WorkerResultRetainedLimits::try_new(
                 16 * 1024 * 1024,
-                novarocks_execution_contract::result_support::ResultSupportGeometry::V1
+                novarocks_execution_types::result_support::ResultSupportGeometry::V1
                     .root_joint_retained_bytes_per_process as usize,
             )
             .expect("valid test result retained-byte limits"),
@@ -1887,7 +1885,7 @@ mod tests {
         assert!(!original.channels().same_cache(admitted.channels()));
         let endpoint = RpcEndpoint::from_host_port("127.0.0.1", unused_port()).unwrap();
         let key = crate::rpc_channel_identity::InlineRpcChannelIdentity::from_parts(
-            Some(WorkerProcessId::new_v7()),
+            Some(novarocks_cluster_types::testkit::worker_process_id()),
             &endpoint,
             novarocks_proto_codec::rpc::RpcMethod::DeliverExchangeUnit,
         )
@@ -1922,8 +1920,8 @@ mod tests {
     #[test]
     fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         use crate::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
-        use novarocks_execution_contract::CredentialUpdate;
-        use novarocks_execution_contract::task_execution::domain::{
+        use novarocks_execution_types::CredentialUpdate;
+        use novarocks_execution_types::task_execution::domain::{
             CodecOwnedContent, CredentialDomainId, CredentialEpoch,
         };
         use novarocks_native_adapter::runtime_filter_test_support::{
@@ -1933,7 +1931,6 @@ mod tests {
         use novarocks_proto_codec::FieldPath;
         use novarocks_proto_codec::catalog::CatalogSet;
         use novarocks_task_codec::domain::{WireContent, WireCredential};
-        use novarocks_types::identity::CoordinatorProcessId;
         use novarocks_worker::SharedFactsRequest;
         use novarocks_worker::runtime_filter::domain::BackendEnvelopeKind;
         use novarocks_worker::{
@@ -1945,7 +1942,7 @@ mod tests {
             4 * 1024,
             Duration::from_millis(71),
             std::num::NonZeroUsize::new(
-                novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
             )
             .expect("unit bound"),
         )
@@ -1953,7 +1950,7 @@ mod tests {
         let local_memory = novarocks_native_adapter::worker_test_support::test_local_memory();
         let services = compose_worker_application_services(
             test_data_runtime(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             BackendExecutionRuntimeInput::new(
                 execution_runtime_config(),
                 test_execution_function_set(),
@@ -1999,8 +1996,8 @@ mod tests {
         let envelope = delivery_envelope_for_test(BackendEnvelopeKind::CompletedWithoutArtifact);
         let participation = ParticipationRef::new(
             participant_execution_id(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let catalogs: Arc<dyn CodecOwnedContent> = Arc::new(WireContent::new(
             b"catalog",
@@ -2087,7 +2084,7 @@ mod tests {
         let mut config = worker_config(data_port, data_port);
         let control_port = config.control_grpc_port;
         let metrics_port = config.metrics_http_port;
-        let required = novarocks_execution_contract::result_support::ResultSupportGeometry::V1
+        let required = novarocks_execution_types::result_support::ResultSupportGeometry::V1
             .root_joint_retained_bytes_per_process as usize;
         config.result_retained_limits =
             WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, required - 1).unwrap();
@@ -2242,12 +2239,10 @@ mod tests {
     #[test]
     fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
         use crate::worker_task_execution::tests::node_fixture::await_original;
-        use novarocks_execution_contract::{
-            AcquireParticipationAdmissionTicket, AdmissionTicketId, LeaseValidFor, TaskOperationId,
+        use novarocks_execution_types::{
+            AcquireParticipationAdmissionTicket, AdmissionTicketId, LeaseValidFor,
         };
-        use novarocks_types::identity::{
-            AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId,
-        };
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
         use novarocks_worker::{
             WorkerAdmissionEpochAuthority, WorkerControlReplyBody, WorkerRequestError,
         };
@@ -2259,8 +2254,7 @@ mod tests {
             let mut config = worker_config(grpc_port, grpc_port);
             config.started_at = Instant::now() - Duration::from_secs(1);
             config.installation_id =
-                novarocks_execution_contract::InstallationNodeId::try_new("be-deployment-id")
-                    .unwrap();
+                novarocks_cluster_types::InstallationNodeId::try_new("be-deployment-id").unwrap();
             config.environment = "warehouse_a".into();
             let expected_node_version = config.node_version.clone();
             let metrics_port = config.metrics_http_port;
@@ -2271,19 +2265,20 @@ mod tests {
             let worker = host.worker_node.task_control();
             let participation = ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(5, 6), AttemptId::new(1).unwrap()).unwrap(),
-                CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 host.process_descriptor().process_id(),
             );
             let acquire = || {
                 let request = AcquireParticipationAdmissionTicket::new(
-                    TaskOperationId::new_v7(),
+                    novarocks_execution_types::testkit::task_operation_id(),
                     participation,
                     LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
                     worker.admission_epoch_capability(),
                 );
-                let ticket =
-                    AdmissionTicketId::try_from_bytes(TaskOperationId::new_v7().to_bytes())
-                        .unwrap();
+                let ticket = AdmissionTicketId::try_from_bytes(
+                    novarocks_execution_types::testkit::task_operation_id().to_bytes(),
+                )
+                .unwrap();
                 await_original(worker.acquire(
                     request,
                     ticket,
@@ -2392,7 +2387,7 @@ mod tests {
         let coordinator_caller = test_backend_rpc_trust();
         coordinator_caller
             .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Coordinator(
-                novarocks_types::CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
             ))
             .unwrap();
         let mut authenticated = NovaRocksGrpcClient::with_interceptor(
@@ -2564,21 +2559,17 @@ mod tests {
     #[test]
     fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         use novarocks_connector_contract::PureProviderProgramCatalog;
-        use novarocks_execution_contract::task_execution::identity::{
-            TaskIdentity, TaskOperationId,
-        };
+        use novarocks_execution_types::task_execution::identity::TaskIdentity;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_functions::{
             EngineFunctionCatalogBuilder, FunctionId, FunctionKind, FunctionOverloadId,
             InstalledPureKernel, PureImplementationDeclaration, PureImplementationId,
             PureKernelAbi,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use novarocks_task_codec::identity::{
             encode_participation_ref, encode_task_identity, encode_task_operation_id,
-        };
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
-        use novarocks_types::identity::{
-            AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
         };
         use prost::Message;
 
@@ -2645,7 +2636,7 @@ mod tests {
         let local_memory = novarocks_native_adapter::worker_test_support::test_local_memory();
         let services = compose_worker_application_services(
             test_data_runtime(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             BackendExecutionRuntimeInput::new(
                 execution_runtime_config(),
                 metadata,
@@ -2688,7 +2679,7 @@ mod tests {
         .expect("nonzero query");
         let participation = ParticipationRef::new(
             execution,
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             services.worker_process_id,
         );
         let identity = TaskIdentity::new(
@@ -2722,7 +2713,9 @@ mod tests {
                 .ordinary_response_max_bytes as u64,
             operations: vec![protocol::TaskOperation {
                 envelope: Some(protocol::TaskOperationEnvelope {
-                    operation_id: Some(encode_task_operation_id(TaskOperationId::new_v7())),
+                    operation_id: Some(encode_task_operation_id(
+                        novarocks_execution_types::testkit::task_operation_id(),
+                    )),
                     max_wait_millis: 5_000,
                 }),
                 operation: Some(protocol::task_operation::Operation::CreateTask(

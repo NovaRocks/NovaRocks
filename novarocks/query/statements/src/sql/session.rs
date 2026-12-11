@@ -19,11 +19,11 @@
 use crate::session_effects::SessionEffects;
 use crate::session_error::QueryServiceError;
 use crate::session_value::{SessionTimeZone, SessionValue, StatementSessionError};
+use novarocks_catalog_types::naming::{DEFAULT_CATALOG, DEFAULT_DATABASE};
 use novarocks_result_types::ClientPresentationFamily;
+use novarocks_scalar_types::StatementTimeEnvironment;
 use novarocks_sql::compiler::SessionOptimizerSettings;
 use novarocks_sql::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
-use novarocks_type_contract::StatementTimeEnvironment;
-use novarocks_types::naming::{DEFAULT_CATALOG, DEFAULT_DATABASE};
 use std::{fmt, sync::Arc, time::Duration};
 mod property_error;
 pub mod registry;
@@ -403,7 +403,7 @@ impl std::error::Error for SessionSettingError {}
 #[cfg(test)]
 mod tests {
     use super::{SessionExecutionSettings, SessionSettingError, SessionSqlState};
-    use novarocks_types::naming::DEFAULT_DATABASE;
+    use novarocks_catalog_types::naming::DEFAULT_DATABASE;
     use std::time::Duration;
     #[test]
     fn default_sql_session_state_is_neutral_and_empty() {

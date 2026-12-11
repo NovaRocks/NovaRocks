@@ -25,7 +25,7 @@ use crate::{
 use arrow_array::{Array, ArrayRef, Int32Array, ListArray, MapArray, StringArray, StructArray};
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -453,7 +453,7 @@ fn empty_uninhabited_map(value: &FunctionValueType, rows: usize) -> ArrayRef {
 
 #[test]
 fn uninhabited_key_map_lookup_returns_typed_null_for_column_scalar_and_compact_probe() {
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
     for value in [
         FunctionValueType::new(DataType::Null, true),
         FunctionValueType::new(DataType::Int32, false),

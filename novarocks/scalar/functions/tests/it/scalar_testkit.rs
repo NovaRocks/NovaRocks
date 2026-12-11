@@ -33,7 +33,7 @@ use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, EvaluationContractError, FunctionArgument, KernelFailure,
     PurePreparationSource, SelectedValues, Selection,
 };
-use novarocks_type_contract::{FunctionValueType, OperatorFunction};
+use novarocks_scalar_types::{FunctionValueType, OperatorFunction};
 
 #[test]
 fn real_negation_checks_original_rows_in_each_shape() {

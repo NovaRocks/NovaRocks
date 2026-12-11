@@ -29,9 +29,9 @@ use crate::planner::table::{
     ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
 };
 use arrow::datatypes::DataType;
+use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_functions::FunctionResultType;
-use novarocks_type_contract::{FunctionArgumentType, FunctionIntrinsicRowError, OperatorFunction};
-use novarocks_types::schema::ColumnDef;
+use novarocks_scalar_types::{FunctionArgumentType, FunctionIntrinsicRowError, OperatorFunction};
 use std::num::{NonZeroU32, NonZeroU64};
 
 fn sqlx2_data_source(catalog: &str, namespace: &str, table: &str) -> ScanSource {
@@ -379,7 +379,7 @@ fn planner_group_by_targets_ignore_aggregate_public_output_order() {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -387,7 +387,7 @@ fn planner_group_by_targets_ignore_aggregate_public_output_order() {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -398,7 +398,7 @@ fn planner_group_by_targets_ignore_aggregate_public_output_order() {
         aggregates: vec![AggregateCall {
             name: "count".to_string(),
             distinct: false,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             output_column_id: ColumnId(30),
             source: crate::binding::AggregateArgumentSource::uncertified(
                 Vec::new(),
@@ -488,7 +488,7 @@ fn assert_bound_binary_operator(
         ExprKind::Cast {
             expr,
             target,
-            cast_mode: Some(novarocks_type_contract::TrinoCastMode::Implicit),
+            cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
             ..
         } => {
             assert_eq!(target, literal.value_type.data_type());
@@ -655,7 +655,7 @@ fn adapt_plan_output_passthrough_when_outputs_match() {
             columns: vec![OutputColumn {
                 column_id: source_id,
                 name: "k".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -669,7 +669,7 @@ fn adapt_plan_output_passthrough_when_outputs_match() {
     let target = vec![OutputColumn {
         column_id: source_id,
         name: "k".to_string(),
-        value_type: novarocks_type_contract::FunctionValueType::new(
+        value_type: novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Int64,
             false,
         ),
@@ -691,7 +691,7 @@ fn adapt_plan_output_renames_and_rebinds_with_project() {
             columns: vec![OutputColumn {
                 column_id: source_id,
                 name: "k".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -705,7 +705,7 @@ fn adapt_plan_output_renames_and_rebinds_with_project() {
     let target = vec![OutputColumn {
         column_id: target_id,
         name: "alias_k".to_string(),
-        value_type: novarocks_type_contract::FunctionValueType::new(
+        value_type: novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Int64,
             false,
         ),
@@ -740,7 +740,7 @@ fn adapt_plan_output_with_qualifier_preserves_cte_alias_lookup() {
             columns: vec![OutputColumn {
                 column_id: source_id,
                 name: "k1".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -754,7 +754,7 @@ fn adapt_plan_output_with_qualifier_preserves_cte_alias_lookup() {
     let target = vec![OutputColumn {
         column_id: target_id,
         name: "k1".to_string(),
-        value_type: novarocks_type_contract::FunctionValueType::new(
+        value_type: novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Int64,
             false,
         ),
@@ -791,7 +791,7 @@ fn adapt_plan_output_with_qualifier_inserts_project_when_outputs_match() {
             columns: vec![OutputColumn {
                 column_id: source_id,
                 name: "rnk".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -805,7 +805,7 @@ fn adapt_plan_output_with_qualifier_inserts_project_when_outputs_match() {
     let target = vec![OutputColumn {
         column_id: source_id,
         name: "rnk".to_string(),
-        value_type: novarocks_type_contract::FunctionValueType::new(
+        value_type: novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Int64,
             false,
         ),
@@ -843,7 +843,7 @@ fn adapt_plan_output_allows_nullable_widening() {
             columns: vec![OutputColumn {
                 column_id: source_id,
                 name: "k".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -857,7 +857,7 @@ fn adapt_plan_output_allows_nullable_widening() {
     let target = vec![OutputColumn {
         column_id: target_id,
         name: "nullable_k".to_string(),
-        value_type: novarocks_type_contract::FunctionValueType::new(
+        value_type: novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Int64,
             true,
         ),
@@ -882,7 +882,7 @@ fn adapt_plan_output_rejects_nullable_narrowing() {
             columns: vec![OutputColumn {
                 column_id: ColumnId::new_for_test(10),
                 name: "k".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     true,
                 ),
@@ -896,7 +896,7 @@ fn adapt_plan_output_rejects_nullable_narrowing() {
     let target = vec![OutputColumn {
         column_id: ColumnId::new_for_test(20),
         name: "not_null_k".to_string(),
-        value_type: novarocks_type_contract::FunctionValueType::new(
+        value_type: novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Int64,
             false,
         ),
@@ -925,7 +925,7 @@ fn adapt_plan_output_rejects_shape_mismatch() {
     let target = vec![OutputColumn {
         column_id: ColumnId::new_for_test(20),
         name: "alias_k".to_string(),
-        value_type: novarocks_type_contract::FunctionValueType::new(
+        value_type: novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Int64,
             false,
         ),
@@ -1291,7 +1291,7 @@ fn p2_repeat_grouping_aggregate_outputs_follow_group_by_order() {
     let ExprKind::Cast {
         expr: mask,
         target,
-        cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+        cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
         ..
     } = &grouping.kind
     else {
@@ -2894,14 +2894,14 @@ fn apply_output_columns_extend_left_with_output_column() {
     let left_col = OutputColumn {
         column_id: ColumnId(11),
         name: "l1".to_string(),
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
         is_internal: false,
     };
     let out_col = OutputColumn {
         column_id: ColumnId(12),
         name: "__sq_1".to_string(),
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
         is_internal: true,
     };
@@ -2914,7 +2914,7 @@ fn apply_output_columns_extend_left_with_output_column() {
                     qualifier: None,
                     column: "__sq_1".to_string(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             },
             output_column: out_col.clone(),
             inner_output_column_id: out_col.column_id,
@@ -2964,7 +2964,7 @@ fn assert_one_row_output_columns_pass_through() {
     let col = OutputColumn {
         column_id: ColumnId(21),
         name: "c1".to_string(),
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
         is_internal: false,
     };
@@ -3291,7 +3291,7 @@ fn plan_exists_subquery_expr_is_boolean_colref() {
 
 #[test]
 fn array_agg_json_project_retains_semantics_above_exact_aggregate_slots() {
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
     for sql in [
         "select array_agg(json_object('k': 1 RETURNING JSON)) as j, array_agg(json_object('k':1)) as s",
         "select array_agg(json_object('k': 1 RETURNING JSON) order by a) as j, array_agg(json_object('k':1)) as s from t",
@@ -3353,12 +3353,15 @@ fn array_agg_json_project_retains_semantics_above_exact_aggregate_slots() {
     }
 }
 
-fn assert_m07_planned_domains(sql: &str, expected: Vec<Option<novarocks_types::schema::SqlType>>) {
+fn assert_m07_planned_domains(
+    sql: &str,
+    expected: Vec<Option<novarocks_catalog_types::schema::SqlType>>,
+) {
+    use novarocks_catalog_types::schema::SqlType as S;
     use novarocks_physical_plan::ResultValueDomain as D;
-    use novarocks_types::schema::SqlType as S;
     fn check_complete(columns: &[OutputColumn], expected: &[Option<S>], sql: &str) {
-        fn has_nominal(value: &novarocks_type_contract::ValueTypeRef) -> bool {
-            if matches!(value.kind(), novarocks_type_contract::ValueKind::Nominal(_)) {
+        fn has_nominal(value: &novarocks_scalar_types::ValueTypeRef) -> bool {
+            if matches!(value.kind(), novarocks_scalar_types::ValueKind::Nominal(_)) {
                 return true;
             }
             (0..value.child_count())
@@ -3367,11 +3370,11 @@ fn assert_m07_planned_domains(sql: &str, expected: Vec<Option<novarocks_types::s
         assert_eq!(columns.len(), expected.len());
         for (column, domain) in columns.iter().zip(expected) {
             if let Some(domain) = domain {
-                let declared = novarocks_types::execution_value_type_from_declaration(
+                let declared = crate::execution_value_type::execution_value_type_from_declaration(
                     domain,
                     column.value_type.data_type(),
                     column.value_type.nullable(),
-                    novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                    novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 )
                 .unwrap();
                 assert_eq!(
@@ -3443,7 +3446,7 @@ fn assert_m07_planned_domains(sql: &str, expected: Vec<Option<novarocks_types::s
 
 #[test]
 fn m07_aggregate_symbol_rewrites_keep_original_output_domains() {
-    use novarocks_types::schema::SqlType as S;
+    use novarocks_catalog_types::schema::SqlType as S;
     for (sql, domain) in [
         ("select any_value(CAST(NULL AS UUID)) from orders", S::Uuid),
         ("select any_value(CAST(NULL AS JSON)) from orders", S::Json),
@@ -3492,7 +3495,7 @@ fn m07_aggregate_symbol_rewrites_keep_original_output_domains() {
 
 #[test]
 fn m07_duplicate_and_window_projections_keep_complete_source_witnesses() {
-    use novarocks_types::schema::SqlType as S;
+    use novarocks_catalog_types::schema::SqlType as S;
     assert_m07_planned_domains(
         "select json_parse('{}') as x,json_parse('{}') as y",
         vec![Some(S::Json); 2],
@@ -3554,11 +3557,11 @@ fn m07_shared_aggregate_symbol_refuses_conflicting_occurrence_facts() {
     let sql =
         "select any_value(CAST(NULL AS JSON)) as x,any_value(CAST(NULL AS JSON)) as y from orders";
     let incompatible = [
-        novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
-        novarocks_type_contract::FunctionValueType::try_with_logical_type(
+        novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
+        novarocks_scalar_types::FunctionValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
             true,
-            novarocks_type_contract::ValueLogicalType::Uuid,
+            novarocks_scalar_types::ValueLogicalType::Uuid,
         )
         .unwrap(),
     ];
@@ -3587,18 +3590,18 @@ fn m07_shared_aggregate_symbol_refuses_conflicting_occurrence_facts() {
 
 #[test]
 fn m07_same_value_transfer_checks_carrier_nullability_and_existing_facts() {
-    use novarocks_types::schema::SqlType;
+    use novarocks_catalog_types::schema::SqlType;
     let mut factory = ColumnRefFactory::new();
     let source = factory.create(
         None,
         "source".into(),
-        novarocks_type_contract::FunctionValueType::new(DataType::Binary, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
     );
     factory.set_logical_type(source, Some(SqlType::Hll));
     let wrong_type = factory.create(
         None,
         "wrong".into(),
-        novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
     );
     assert!(
         factory
@@ -3609,7 +3612,7 @@ fn m07_same_value_transfer_checks_carrier_nullability_and_existing_facts() {
     let narrowed = factory.create(
         None,
         "narrowed".into(),
-        novarocks_type_contract::FunctionValueType::new(DataType::Binary, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Binary, false),
     );
     assert!(
         factory
@@ -3620,7 +3623,7 @@ fn m07_same_value_transfer_checks_carrier_nullability_and_existing_facts() {
     let conflict = factory.create(
         None,
         "conflict".into(),
-        novarocks_type_contract::FunctionValueType::new(DataType::Binary, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
     );
     factory.set_logical_type(conflict, Some(SqlType::Bitmap));
     assert!(
@@ -3632,7 +3635,7 @@ fn m07_same_value_transfer_checks_carrier_nullability_and_existing_facts() {
     let target = factory.create(
         None,
         "target".into(),
-        novarocks_type_contract::FunctionValueType::new(DataType::Binary, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
     );
     factory.transfer_value_provenance(source, target).unwrap();
     assert_eq!(factory.logical_type(target), Some(SqlType::Hll));
@@ -3679,7 +3682,7 @@ fn flattened_union_spine_keeps_each_original_complete_declaration() {
             }
             assert_eq!(
                 union.output_columns[1].value_type.logical_type(),
-                novarocks_type_contract::ValueLogicalType::Json
+                novarocks_scalar_types::ValueLogicalType::Json
             );
             *seen += 1;
         }

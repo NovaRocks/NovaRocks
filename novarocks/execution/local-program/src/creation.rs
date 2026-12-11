@@ -16,11 +16,11 @@
 // under the License.
 
 //! Actual before-construction ports shared by immutable program authors.
-use novarocks_type_contract::owned_resources::{
+use novarocks_scalar_types::owned_resources::{
     btree,
     layout::{LayoutResourceError, arc_layout},
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ValueSchemaCreationScope, ValueTypeStorageLifetime,
 };
 use std::{alloc::Layout, collections::TryReserveError, fmt, sync::Arc};
@@ -174,7 +174,7 @@ impl<H> ProgramCreation<'_, H> {
 /// Compile-time absence of a factory in the pure adapter. This uninhabited
 /// type cannot create a scope, callback, authority or successful grant.
 pub(crate) enum NoFactory {}
-impl<H> novarocks_type_contract::ValueSchemaCreationScope<H> for NoFactory {
+impl<H> novarocks_scalar_types::ValueSchemaCreationScope<H> for NoFactory {
     fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
         match *self {}
     }
@@ -185,7 +185,7 @@ impl<H> novarocks_type_contract::ValueSchemaCreationScope<H> for NoFactory {
         match *self {}
     }
 }
-impl<H> novarocks_type_contract::ValueSchemaCreationFactory<H> for NoFactory {
+impl<H> novarocks_scalar_types::ValueSchemaCreationFactory<H> for NoFactory {
     type Scope<'a> = NoFactory;
     fn begin_scope(&self) -> Result<Self::Scope<'_>, H> {
         match *self {}
@@ -193,7 +193,7 @@ impl<H> novarocks_type_contract::ValueSchemaCreationFactory<H> for NoFactory {
     fn begin_scope_observed<O>(
         &self,
         _: &mut dyn FnMut(Layout) -> Result<(), O>,
-    ) -> Result<Self::Scope<'_>, novarocks_type_contract::ValueSchemaScopeBeginFailure<O, H>> {
+    ) -> Result<Self::Scope<'_>, novarocks_scalar_types::ValueSchemaScopeBeginFailure<O, H>> {
         match *self {}
     }
 }

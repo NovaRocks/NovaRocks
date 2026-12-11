@@ -21,7 +21,7 @@ use crate::{
     FunctionValueType,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
     ExpressionUseId, FunctionFailureBehavior, FunctionInstanceState, FunctionIntrinsicRowError,
     FunctionNullBehavior, FunctionVolatility, MAX_UNOBSERVED_COMPILE_WORK, ObservableEffects,
@@ -76,7 +76,7 @@ fn type_only_preparation_rejects_malformed_or_unbounded_lambda_metadata() {
         FunctionValueType::try_with_logical_type(
             DataType::Boolean,
             true,
-            novarocks_type_contract::ValueLogicalType::LargeInt
+            novarocks_scalar_types::ValueLogicalType::LargeInt
         )
         .is_err()
     );
@@ -87,7 +87,7 @@ fn type_only_preparation_rejects_malformed_or_unbounded_lambda_metadata() {
             true,
         );
         let mut fixture = Fixture::new(vec![FunctionArgument::Lambda {
-            parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+            parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                 parameter_types.into_boxed_slice(),
             ),
             result_type,
@@ -120,7 +120,7 @@ fn type_only_preparation_rejects_malformed_or_unbounded_lambda_metadata() {
 
 fn lambda(result_type: FunctionValueType) -> FunctionArgument {
     FunctionArgument::Lambda {
-        parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+        parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
             vec![FunctionValueType::new(DataType::Int64, false)].into_boxed_slice(),
         ),
         result_type,
@@ -134,7 +134,7 @@ impl Fixture {
             selected: FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new("fixture/higher-order/exact-signature")
                     .unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     arguments
                         .iter()
                         .map(FunctionArgument::argument_type)

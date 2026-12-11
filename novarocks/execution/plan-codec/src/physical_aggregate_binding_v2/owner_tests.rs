@@ -253,7 +253,7 @@ fn aggregate_caller_owned_layout_is_four_requests_six_refs_and_source_once() {
         let f = *prepared.facts();
         let request_bytes = 2 * Layout::array::<(u32, AggregateBinding)>(1).unwrap().size()
             + "test/aggregate/state-v1".len()
-            + novarocks_type_contract::AggregateStateFormatId::storage_allocation_layout()
+            + novarocks_scalar_types::AggregateStateFormatId::storage_allocation_layout()
                 .unwrap()
                 .size();
         assert_eq!(f.definition_count, 1);

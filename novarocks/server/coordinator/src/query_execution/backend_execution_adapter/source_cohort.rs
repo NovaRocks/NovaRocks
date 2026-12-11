@@ -45,7 +45,7 @@ pub(crate) fn source_count(scans: usize, participations: usize) -> Result<NonZer
 #[cfg(test)]
 pub(crate) fn process_source_backing_layouts() -> Result<[std::alloc::Layout; 2], WorkError> {
     let cohort =
-        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
             Mutex<Option<SourceCohort>>,
         >())
         .map_err(|_| WorkError::ArithmeticOverflow)?;

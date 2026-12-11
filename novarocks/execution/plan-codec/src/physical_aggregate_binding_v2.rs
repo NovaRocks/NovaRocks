@@ -35,7 +35,7 @@ use novarocks_physical_plan::AggregatePhase;
 #[cfg(test)]
 use novarocks_proto::physical_control_v2;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateArgumentContract, CompileCheckpoints, CompileControlError, CompilePhase,
     FunctionKind, PureCompileControl,
 };
@@ -81,7 +81,7 @@ pub(crate) fn validate_state_interpretation(
     Ok(())
 }
 pub(crate) fn encode_state_interpretation(
-    source: &novarocks_type_contract::AggregateStateInterpretation,
+    source: &novarocks_scalar_types::AggregateStateInterpretation,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<wire::AggregateStateInterpretation, BindingCodecError> {
     work.flush()?;
@@ -104,7 +104,7 @@ pub(crate) fn encode_state_interpretation(
 pub(crate) fn decode_state_interpretation(
     raw: &wire::AggregateStateInterpretation,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<novarocks_type_contract::AggregateStateInterpretation, BindingCodecError> {
+) -> Result<novarocks_scalar_types::AggregateStateInterpretation, BindingCodecError> {
     decode_state_interpretation_created::<std::convert::Infallible>(
         raw,
         &mut crate::physical_binding_v2::creation::Construction { creator: None },
@@ -117,19 +117,19 @@ pub(crate) fn decode_state_interpretation_created<H>(
     construction: &mut crate::physical_binding_v2::creation::Construction<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<
-    novarocks_type_contract::AggregateStateInterpretation,
+    novarocks_scalar_types::AggregateStateInterpretation,
     crate::physical_binding_v2::creation::Failure<H>,
 > {
     validate_state_interpretation(raw, work)?;
     let mut keys = construction.reserve(raw.order_keys.len(), work)?;
     for key in &raw.order_keys {
-        keys.push(novarocks_type_contract::AggregateStateOrderKey {
+        keys.push(novarocks_scalar_types::AggregateStateOrderKey {
             ascending: key.ascending.expect("validated key"),
             nulls_first: key.nulls_first.expect("validated key"),
         });
         work.step()?;
     }
-    Ok(novarocks_type_contract::AggregateStateInterpretation {
+    Ok(novarocks_scalar_types::AggregateStateInterpretation {
         distinct: raw.distinct.expect("validated interpretation"),
         order_keys: {
             let boxed = construction.boxed(keys, work)?;
@@ -449,7 +449,7 @@ fn preflight(
     let original_namespace_floor = add(
         bytes::<FunctionBindingInput<'_>>(functions.source_counts())?,
         add(
-            bytes::<(u32, novarocks_type_contract::FunctionValueType)>(value_roots)?,
+            bytes::<(u32, novarocks_scalar_types::FunctionValueType)>(value_roots)?,
             bytes::<(u32, std::sync::Arc<arrow::datatypes::Field>)>(field_roots)?,
         )?,
     )?;
@@ -497,7 +497,7 @@ fn preflight(
                         size_of::<AggregateBinding>(),
                         add(
                             state.len(),
-                            bytes::<novarocks_type_contract::AggregateStateOrderKey>(
+                            bytes::<novarocks_scalar_types::AggregateStateOrderKey>(
                                 receipt.order_keys.len(),
                             )?,
                         )?,

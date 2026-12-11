@@ -19,7 +19,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema, SchemaRef},
     record_batch::RecordBatch,
 };
-use novarocks_constant_contract::{ConstantPools, ConstantValidation, ConstantValue};
+use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression::{
     CompiledExprSet, CompiledExpressionInstance, CompiledFilterConjunctionInstance,
     EvaluationEnvironment, EvaluationInput, ExprEvaluationFailure, ScopeLayouts, StaticExprKind,
@@ -37,14 +37,14 @@ use novarocks_functions::{
     ScalarInvocationActivation, ScalarInvocationScope, Selection,
     testkit::installed_builtin_owner_catalogue,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
     FunctionValueType, FunctionVolatility, SemanticParameters,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-const POLICY: ConstantValidation = novarocks_constant_contract::ConstantValidation::bounded(
-    novarocks_constant_contract::ConstantPolicy {
+const POLICY: ConstantValidation = novarocks_constant_types::ConstantValidation::bounded(
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 64,
         max_array_nodes: 1024,
         max_logical_elements: 4096,
@@ -357,10 +357,10 @@ fn scan_ordered_required_all_seven_actual_callback_causes_stop_and_latch() {
             [
                 not_null,
                 comparison(
-                    novarocks_type_contract::OperatorFunction::GreaterThanOrEqual,
+                    novarocks_scalar_types::OperatorFunction::GreaterThanOrEqual,
                     10,
                 ),
-                comparison(novarocks_type_contract::OperatorFunction::LessThan, 20),
+                comparison(novarocks_scalar_types::OperatorFunction::LessThan, 20),
             ]
         },
     );

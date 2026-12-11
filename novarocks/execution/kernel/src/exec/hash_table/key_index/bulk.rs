@@ -30,7 +30,7 @@ use super::{
 };
 use crate::exec::pipeline::driver_step::StepWork;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use novarocks_value_arrays::ValueViolation;
 use std::sync::Arc;
 

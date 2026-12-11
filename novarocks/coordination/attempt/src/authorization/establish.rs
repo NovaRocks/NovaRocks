@@ -30,7 +30,7 @@ use novarocks_coordination_types::{
     AttemptAuthorizationLimits, AttemptAuthorizationRef, AttemptIssueSettlement,
     AttemptRequestToken,
 };
-use novarocks_execution_contract::{OperationOutcome, ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{OperationOutcome, ParticipationRef, TaskOperationId};
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug)]

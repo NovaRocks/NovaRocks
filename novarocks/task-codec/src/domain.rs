@@ -32,16 +32,16 @@
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_execution_contract::task_execution::domain::{
+use novarocks_execution_types::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId, SplitOffer,
     SplitSequence, SplitWatermark,
 };
-use novarocks_execution_contract::task_execution::operation::{
+use novarocks_execution_types::task_execution::operation::{
     CredentialUpdate, ParticipationDomainUpdate, PlanNodeSplitReceipt, SplitAssignmentIntent,
     TaskDomainUpdate,
 };
-use novarocks_execution_contract::{CatalogManagementMode, TaskIdentity};
+use novarocks_execution_types::{CatalogManagementMode, TaskIdentity};
 use novarocks_proto::{catalog, novarocks};
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -854,9 +854,9 @@ impl fmt::Display for DynamicFilterProjectionError {
 
 impl std::error::Error for DynamicFilterProjectionError {}
 
-impl novarocks_execution_contract::failure::FailureProjection for DynamicFilterProjectionError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for DynamicFilterProjectionError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         // Both variants violate this codec's retained-content contract. The
         // oversized value is an undeliverable stored payload, not admission.
         let code = match self {
@@ -940,21 +940,19 @@ mod tests {
         stored_message,
     };
 
-    use novarocks_execution_contract::task_execution::domain::{
+    use novarocks_execution_types::task_execution::domain::{
         CodecOwnedContent, ConfidentialContent, DomainVersion, ExchangeEdgeId,
     };
-    use novarocks_execution_contract::{TaskDomainUpdate, TaskIdentity};
+    use novarocks_execution_types::{TaskDomainUpdate, TaskIdentity};
     use novarocks_proto::{catalog, filter, novarocks};
 
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_proto_codec::FieldPath;
     use novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor;
     use novarocks_spi::connector::{
         CatalogHandle, CatalogVersion, ConnectorInstanceId, CredentialLeaseDescriptor,
         CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath,
         CredentialRoutingContext, StorageAccessDomainId, StorageCredentialScopePrefix,
-    };
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
 
     #[test]
@@ -964,7 +962,7 @@ mod tests {
                 .expect("query"),
             StageId::new(2).expect("stage"),
             TaskId::new(3).expect("task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let update = TaskDomainUpdate::CloseExchangeDestination {
             version: DomainVersion::FIRST,
@@ -1107,8 +1105,8 @@ mod tests {
         struct Foreign;
 
         impl CodecOwnedContent for Foreign {
-            fn fingerprint(&self) -> novarocks_execution_contract::ContentFingerprint {
-                novarocks_execution_contract::ContentFingerprint::from_bytes([0; 16])
+            fn fingerprint(&self) -> novarocks_execution_types::ContentFingerprint {
+                novarocks_execution_types::ContentFingerprint::from_bytes([0; 16])
             }
 
             fn encoded_len(&self) -> usize {

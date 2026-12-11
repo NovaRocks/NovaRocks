@@ -22,17 +22,17 @@
 //! default, and no message-text classification anywhere in this module.
 
 #[cfg(test)]
-use novarocks_execution_contract::OperationOutcome;
+use novarocks_execution_types::OperationOutcome;
 use std::time::Duration;
 use std::{fmt, num::NonZeroU64};
 
 use crate::operation::OperationDispatchResult;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::StatusObservation;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     DescriptorError, DomainConflict, ExchangeEdgeId, IdentityMismatch, OperationKind,
     ParticipationRef, RequestError, TaskIdentity, TaskOperationId, TaskState,
 };
-use novarocks_types::identity::WorkerProcessId;
 
 /// Why a task-status subscription can no longer represent its frozen
 /// participant. Identity violations are not transport uncertainty and must
@@ -97,8 +97,7 @@ pub enum TaskExecutionError {
     PreReadyEstablishRejected {
         participation: ParticipationRef,
         operation_id: TaskOperationId,
-        rejection:
-            novarocks_execution_contract::operation::OperationResult<std::convert::Infallible>,
+        rejection: novarocks_execution_types::operation::OperationResult<std::convert::Infallible>,
     },
     /// An acknowledgement named an operation this owner never sent, or named
     /// one that is already settled.
@@ -157,8 +156,7 @@ pub enum TaskExecutionError {
         participation: ParticipationRef,
         operation_id: TaskOperationId,
         kind: OperationKind,
-        rejection:
-            novarocks_execution_contract::operation::OperationResult<std::convert::Infallible>,
+        rejection: novarocks_execution_types::operation::OperationResult<std::convert::Infallible>,
     },
     /// A settled local or rpc-ingress failure has no Worker receipt.
     DispatchRejected {
@@ -213,9 +211,9 @@ impl CapacityBound {
 
 /// Facts belong to the exact FE bound that refused this request. A numeric
 /// limit alone does not reveal the request size or the aggregate live usage.
-impl novarocks_execution_contract::failure::FailureProjection for CapacityBound {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{
+impl novarocks_execution_types::failure::FailureProjection for CapacityBound {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, ResourceDimension as D, ResourceFacts,
             ResourceScope as S, domain,
         };

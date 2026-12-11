@@ -23,9 +23,9 @@
 
 use std::sync::Arc;
 
-use novarocks_execution_contract::WorkerProcessDescriptor;
+use novarocks_cluster_types::WorkerProcessId as DomainWorkerProcessId;
+use novarocks_execution_types::WorkerProcessDescriptor;
 use novarocks_proto::novarocks as proto;
-use novarocks_types::WorkerProcessId as DomainWorkerProcessId;
 use novarocks_worker::{WorkerAdmissionEpochAuthority, WorkerDrainState, WorkerServingState};
 
 /// The RPC response adapter for one immutable Backend process identity.
@@ -106,9 +106,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::WorkerHeartbeatResponder;
-    use novarocks_execution_contract::{RuntimeEndpoint, WorkerProcessDescriptor};
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
     use novarocks_proto::novarocks as proto;
-    use novarocks_types::WorkerProcessId;
     use novarocks_worker::{
         AdmissionEpochCapability, WorkerAdmissionEpochAuthority, WorkerDrainState,
     };
@@ -122,17 +122,16 @@ mod tests {
     }
 
     fn responder(drain: Arc<WorkerDrainState>) -> (WorkerHeartbeatResponder, WorkerProcessId) {
-        let process_id = WorkerProcessId::new_v7();
+        let process_id = novarocks_cluster_types::testkit::worker_process_id();
         let descriptor = WorkerProcessDescriptor::try_new(
             process_id,
             RuntimeEndpoint::new("be-0.internal", 9090).expect("endpoint"),
             RuntimeEndpoint::new("be-control.test.invalid", 19061).expect("control endpoint"),
             "warehouse-a",
             "build-identity",
-            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
-                .unwrap(),
+            novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             4096,
-            Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-west").unwrap()),
+            Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-west").unwrap()),
         )
         .expect("descriptor");
         let epoch = AdmissionEpochCapability::try_from_bytes([9; 16]).expect("epoch");

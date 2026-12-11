@@ -27,7 +27,7 @@ use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, Shar
 use novarocks_function_types::kernel_failure::{
     DIVISION_BY_ZERO, INVALID_CAST_ARGUMENT, NUMERIC_OUT_OF_RANGE,
 };
-use novarocks_type_contract::ArrayCastFailureMode;
+use novarocks_scalar_types::ArrayCastFailureMode;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -858,7 +858,7 @@ fn strict_array_failure_reason_follows_actual_element_order() {
 
 #[test]
 fn explicit_unknown_arrays_keep_json_nominal_and_text_converts_through_its_author() {
-    use novarocks_type_contract::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let json = ValueTypeRef::try_new(
         ValueKind::Nominal(ValueLogicalType::Json),
@@ -984,7 +984,7 @@ fn explicit_unknown_arrays_keep_json_nominal_and_text_converts_through_its_autho
 
 #[test]
 fn json_array_conversion_keeps_json_and_sql_null_separate_from_owned_failures() {
-    use novarocks_type_contract::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let item = ValueTypeRef::try_new(
         ValueKind::Nominal(ValueLogicalType::Json),
@@ -1065,7 +1065,7 @@ fn json_array_conversion_keeps_json_and_sql_null_separate_from_owned_failures() 
 
 #[test]
 fn explicit_json_text_guards_distinguish_json_null_from_required_string_encoding() {
-    use novarocks_type_contract::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let item = ValueTypeRef::try_new(
         ValueKind::Nominal(ValueLogicalType::Json),

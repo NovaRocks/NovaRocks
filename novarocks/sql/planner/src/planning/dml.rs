@@ -23,6 +23,7 @@
 //! facts.  Its module hook is installed by the SQL facade integration wave.
 
 pub use crate::analyzer::iceberg_ref::{IcebergRefSuffix, split_ref_suffix};
+use crate::column_value_type::ColumnValueType;
 pub use crate::planner::distributed::write::ConnectorWriteInputBinding;
 
 const ICEBERG_FILE_PATH_COLUMN: &str = "_file";
@@ -38,7 +39,7 @@ pub enum DmlStatisticsEvidence {
     Available {
         binding: crate::binding::SqlTableBindingId,
         label: String,
-        columns: Vec<novarocks_types::schema::ColumnDef>,
+        columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
         evidence: novarocks_spi::connector::StatisticsEvidence,
     },
     Missing {
@@ -169,7 +170,7 @@ fn match_failure(
 /// fallback. What it must never do is claim to be exact.
 pub(super) fn evidence_to_base_statistics(
     evidence: &novarocks_spi::connector::StatisticsEvidence,
-    columns: &[novarocks_types::schema::ColumnDef],
+    columns: &[novarocks_catalog_types::schema::ColumnDef],
 ) -> crate::optimizer::stats_input::BaseTableStatistics {
     use crate::optimizer::statistics::Confidence;
     use crate::optimizer::stats_input::{
@@ -238,12 +239,11 @@ pub(super) fn evidence_to_base_statistics(
                 .then_some(*value as f64)?,
             Some(StatisticsMetricValue::F64(value)) => *value,
             Some(StatisticsMetricValue::Bytes(value))
-                if matches!(data_type, Some(arrow::datatypes::DataType::FixedSizeBinary(width)) if *width == novarocks_types::largeint::LARGEINT_BYTE_WIDTH)
+                if matches!(data_type, Some(arrow::datatypes::DataType::FixedSizeBinary(width)) if *width == novarocks_scalar_types::LARGEINT_BYTE_WIDTH)
                     && value.len()
-                        == usize::try_from(novarocks_types::largeint::LARGEINT_BYTE_WIDTH)
-                            .ok()? =>
+                        == usize::try_from(novarocks_scalar_types::LARGEINT_BYTE_WIDTH).ok()? =>
             {
-                let value = novarocks_types::largeint::i128_from_be_bytes(value).ok()?;
+                let value = novarocks_functions::largeint::i128_from_be_bytes(value).ok()?;
                 (value.unsigned_abs() <= MAX_CONSERVATIVE_EXACT_INTEGER).then_some(value as f64)?
             }
             _ => return None,
@@ -372,9 +372,9 @@ impl From<DmlWriteSinkMode> for crate::planner::distributed::write::contract::Sq
 /// One provider-signed input field retained in a SQL terminal contract.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DmlWriteTargetField {
-    pub storage_type: Option<novarocks_type_contract::FunctionValueType>,
+    pub storage_type: Option<novarocks_scalar_types::FunctionValueType>,
     pub token: novarocks_spi::connector::ConnectorWriteFieldToken,
-    pub column: novarocks_types::schema::ColumnDef,
+    pub column: novarocks_catalog_types::schema::ColumnDef,
     pub is_hidden: bool,
 }
 
@@ -548,7 +548,7 @@ impl DmlWritePlanInput {
             })?;
         for (ordinal, field) in self.0.contract.target.fields.iter().enumerate() {
             let input = field.column.declared_value_type_observed::<crate::planner::distributed::build::ContractLoweringError>(|| {
-                novarocks_type_contract::PureCompileControl::checkpoint(control, novarocks_type_contract::CompilePhase::Validate, 1).map_err(Into::into)
+                novarocks_scalar_types::PureCompileControl::checkpoint(control, novarocks_scalar_types::CompilePhase::Validate, 1).map_err(Into::into)
             }).map_err(final_lowering_error)?;
             sites.push(SqlWriteAssignmentSite::try_new(
                 ordinal,
@@ -569,8 +569,8 @@ impl DmlWritePlanInput {
     ) -> impl Iterator<
         Item = (
             &str,
-            &novarocks_types::schema::ColumnDef,
-            Option<&novarocks_type_contract::FunctionValueType>,
+            &novarocks_catalog_types::schema::ColumnDef,
+            Option<&novarocks_scalar_types::FunctionValueType>,
         ),
     > {
         self.0.contract.target.fields.iter().map(|field| {
@@ -617,7 +617,7 @@ impl DmlWritePlanInput {
     pub fn try_new(
         mode: DmlWriteSinkMode,
         target: DmlWriteTarget,
-        input_columns: Vec<novarocks_types::schema::ColumnDef>,
+        input_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
         input: ConnectorWriteInputBinding,
     ) -> Result<Self, String> {
         use crate::planner::distributed::write::contract::{
@@ -707,7 +707,7 @@ pub fn build_final_frozen_connector_write_plan(
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     settings: &crate::compiler::SessionOptimizerSettings,
     final_write: DmlFinalWritePlanContext,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
@@ -806,7 +806,7 @@ pub fn begin_final_connector_write_plan(
     write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
     statistics: &[novarocks_spi::connector::StatisticsRequiredAggregation],
     settings: &crate::compiler::SessionOptimizerSettings,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> Result<
     (DmlWriteCompletion, Box<[crate::compiler::ProviderReadNeed]>),
     crate::compiler::SqlCompileError,
@@ -932,7 +932,7 @@ pub fn compile_final_connector_write_plan(
     statistics: &[novarocks_spi::connector::StatisticsRequiredAggregation],
     settings: &crate::compiler::SessionOptimizerSettings,
     final_write: DmlFinalWritePlanContext,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
     let constant_policy = request.constant_policy();
     let control = request.control().clone();
@@ -1044,13 +1044,13 @@ pub struct DmlCtasSourcePlan {
 pub struct DmlSourceColumn {
     pub domain: novarocks_physical_plan::ResultValueDomain,
     pub name: String,
-    pub value_type: novarocks_type_contract::FunctionValueType,
+    pub value_type: novarocks_scalar_types::FunctionValueType,
 }
 
 impl DmlSourceColumn {
     /// Bind byte and temporal values to the provider's complete writer declaration.
     pub fn uses_provider_write_projection(&self) -> bool {
-        fn needs_projection(value: &novarocks_type_contract::ValueTypeRef) -> bool {
+        fn needs_projection(value: &novarocks_scalar_types::ValueTypeRef) -> bool {
             value.temporal().is_some()
                 || value.kind().ordinary_byte_execution_layout().is_some()
                 || (0..value.child_count())
@@ -1151,7 +1151,7 @@ pub fn begin_final_ctas_connector_write_plan(
     write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
     statistics: &[novarocks_spi::connector::StatisticsRequiredAggregation],
     settings: &crate::compiler::SessionOptimizerSettings,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<
     (DmlWriteCompletion, Box<[crate::compiler::ProviderReadNeed]>),
@@ -1299,11 +1299,11 @@ pub enum DmlChangeStreamKind {
     },
     Update {
         file_metadata: Option<[usize; 2]>,
-        target_columns: Vec<novarocks_types::schema::ColumnDef>,
+        target_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
     },
     Merge {
         file_metadata: Option<[usize; 2]>,
-        target_columns: Vec<novarocks_types::schema::ColumnDef>,
+        target_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
         matched_update: bool,
         matched_delete: bool,
         not_matched_insert: bool,
@@ -1474,7 +1474,7 @@ pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
     pre_expand_keyed_assert: Option<DmlPreExpandKeyedAssert>,
     shape: DmlWritePlanShape,
     input_completion: novarocks_physical_plan::FragmentInputCompletion,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<
@@ -1519,7 +1519,7 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
     pre_expand_keyed_assert: Option<DmlPreExpandKeyedAssert>,
     shape: DmlWritePlanShape,
     input_completion: novarocks_physical_plan::FragmentInputCompletion,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
     required_repair_scope: Option<
         crate::planner::physical::required_repair_scope::RequiredRepairScope,
@@ -1640,7 +1640,7 @@ impl DmlFinalChangeStreamPlan {
 /// its writer graph is lowered against the frozen provider facts.
 pub fn begin_final_dml_change_stream(
     request: DmlChangeStreamCompileRequest<'_>,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> Result<
     (
         DmlChangeStreamCompletion,
@@ -1721,7 +1721,7 @@ pub fn begin_final_dml_change_stream(
 /// Compile a generated change stream into the staged final physical contract.
 pub fn compile_final_dml_change_stream(
     request: DmlFinalChangeStreamCompileRequest<'_>,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> Result<DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
     let constant_policy = request.optimize_request.constant_policy();
     let control = request.optimize_request.control().clone();
@@ -1795,7 +1795,7 @@ pub(crate) fn seal_final_change_stream_producer(
     functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     context: DmlFinalChangeStreamSealContext,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
@@ -1846,7 +1846,7 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
     functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     context: DmlFinalChangeStreamSealContext,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
@@ -1997,9 +1997,9 @@ fn plan_change_stream_writer_statistics(
     routes: &[DmlChangeStreamRoute],
     statistics_targets: Vec<DmlChangeStreamStatisticsTarget>,
     functions: &dyn crate::compiler::SqlFunctionCatalog,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<
     crate::planner::distributed::write::auxiliary::WriterAuxiliaryPlan,
     crate::compiler::SqlCompileError,
@@ -2130,7 +2130,7 @@ fn attach_change_write_inputs(
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<(), crate::compiler::SqlCompileError> {
     use crate::planner::distributed::build::ContractLoweringError;
-    use novarocks_type_contract::{CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompilePhase, PureCompileControl};
     let mut declarations = std::collections::BTreeMap::new();
     for route in routes {
         if !matches!(
@@ -2149,7 +2149,7 @@ fn attach_change_write_inputs(
                         .map_err(Into::into)
                 })
                 .map_err(final_lowering_error)?;
-            let declaration = novarocks_type_contract::WriteInputDeclaration {
+            let declaration = novarocks_scalar_types::WriteInputDeclaration {
                 input,
                 storage: field.storage_type.clone(),
             };
@@ -2186,7 +2186,7 @@ fn attach_change_write_inputs(
 fn build_delete_change_event_expand(
     child: crate::optimizer::OptimizedOperatorNode,
     ordinals: [usize; 4],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::optimizer::OptimizedOperatorNode, crate::compiler::SqlCompileError> {
     use arrow::datatypes::DataType;
     use novarocks_spi::connector::ConnectorRowMutationEffect;
@@ -2234,7 +2234,7 @@ fn build_delete_change_event_expand(
     outputs.push(crate::analysis::OutputColumn {
         column_id: effect,
         name: crate::common::change_stream::ROW_MUTATION_EFFECT_COLUMN.to_owned(),
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
         is_internal: true,
     });
     build_change_expand(
@@ -2256,7 +2256,7 @@ fn append_old_file_metadata(
     child: &[crate::analysis::OutputColumn],
     outputs: &mut Vec<crate::analysis::OutputColumn>,
     ordinals: Option<[usize; 2]>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<crate::optimizer::operator::ChangeEventOutputExpr>, crate::compiler::SqlCompileError>
 {
     use arrow::datatypes::DataType;
@@ -2302,11 +2302,11 @@ fn append_old_file_metadata(
 
 fn build_update_change_event_expand(
     optimized_tree: crate::optimizer::OptimizedOperatorNode,
-    target_columns: &[novarocks_types::schema::ColumnDef],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     file_metadata: Option<[usize; 2]>,
 ) -> Result<crate::optimizer::OptimizedOperatorNode, crate::compiler::SqlCompileError> {
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let mut arena = clone_scalar_arena(&optimized_tree, "MOR UPDATE")?;
     let child_outputs = optimized_tree.output_columns.clone();
     let file = output_column_by_name(&child_outputs, "__nr_file", "UPDATE old file")?;
@@ -2383,15 +2383,15 @@ fn build_update_change_event_expand(
 
 fn build_merge_change_event_expand(
     optimized_tree: crate::optimizer::OptimizedOperatorNode,
-    target_columns: &[novarocks_types::schema::ColumnDef],
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
     matched_update: bool,
     matched_delete: bool,
     not_matched_insert: bool,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     file_metadata: Option<[usize; 2]>,
     functions: &dyn crate::compiler::SqlFunctionCatalog,
 ) -> Result<(crate::optimizer::OptimizedOperatorNode, usize), crate::compiler::SqlCompileError> {
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let mut arena = clone_scalar_arena(&optimized_tree, "MOR MERGE")?;
     // The selected action is already materialized by the optimized match
     // producer. This projection reads its identity; it never re-evaluates WHEN.
@@ -2546,7 +2546,7 @@ fn build_merge_change_event_expand(
 fn project_merge_assertion_applicability(
     child: crate::optimizer::OptimizedOperatorNode,
     arena: &mut crate::optimizer::scalar::ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(crate::optimizer::OptimizedOperatorNode, usize), crate::compiler::SqlCompileError> {
     use crate::optimizer::operator::{Operator, ProjectOp, ScalarProjectItem};
     // NoAction rows must reach the keyed assertion. The existing action-specific
@@ -2559,7 +2559,7 @@ fn project_merge_assertion_applicability(
     let mask = crate::analysis::OutputColumn {
         column_id: crate::column_id::ColumnId(next_column),
         name: "__nr_merge_assert_applies".into(),
-        value_type: novarocks_type_contract::FunctionValueType::new(
+        value_type: novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Boolean,
             false,
         ),
@@ -2657,12 +2657,12 @@ type ChangeOutputs = (
 
 fn allocate_change_outputs(
     node: &crate::optimizer::OptimizedOperatorNode,
-    target_columns: &[novarocks_types::schema::ColumnDef],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ChangeOutputs, crate::compiler::SqlCompileError> {
     let mut next = max_physical_column_id(node) + 1;
     let mut allocate =
-        |name: &str, value_type: novarocks_type_contract::FunctionValueType, is_internal: bool| {
+        |name: &str, value_type: novarocks_scalar_types::FunctionValueType, is_internal: bool| {
             let output = crate::analysis::OutputColumn {
                 column_id: crate::column_id::ColumnId(next),
                 name: name.to_string(),
@@ -2675,12 +2675,12 @@ fn allocate_change_outputs(
         };
     let file = allocate(
         ICEBERG_FILE_PATH_COLUMN,
-        novarocks_type_contract::FunctionValueType::new(arrow::datatypes::DataType::Utf8, true),
+        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Utf8, true),
         true,
     );
     let pos = allocate(
         ICEBERG_ROW_POSITION_COLUMN,
-        novarocks_type_contract::FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
+        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
         true,
     );
     let targets = target_columns
@@ -2692,7 +2692,7 @@ fn allocate_change_outputs(
             let declared = column.declared_value_type_observed::<
                 crate::planner::distributed::build::ContractLoweringError,
             >(|| {
-                control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 1)
+                control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
                     .map_err(Into::into)
             }).map_err(final_lowering_error)?;
             let value_type = declared
@@ -2706,17 +2706,17 @@ fn allocate_change_outputs(
         .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()?;
     let row_id = allocate(
         ICEBERG_ROW_ID_COLUMN,
-        novarocks_type_contract::FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
+        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
         true,
     );
     let last_sequence = allocate(
         ICEBERG_LAST_UPDATED_SEQUENCE_COLUMN,
-        novarocks_type_contract::FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
+        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
         true,
     );
     let effect = allocate(
         crate::common::change_stream::ROW_MUTATION_EFFECT_COLUMN,
-        novarocks_type_contract::FunctionValueType::new(arrow::datatypes::DataType::Int8, false),
+        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int8, false),
         true,
     );
     Ok((file, pos, targets, row_id, last_sequence, effect))
@@ -2752,7 +2752,7 @@ fn output_expr(
     name: &str,
     label: &str,
     output_column_id: crate::column_id::ColumnId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::optimizer::operator::ChangeEventOutputExpr, crate::compiler::SqlCompileError> {
     Ok(crate::optimizer::operator::ChangeEventOutputExpr {
         write_input: None,
@@ -2764,7 +2764,7 @@ fn output_expr(
 fn intern_column(
     arena: &mut crate::optimizer::scalar::ScalarArena,
     column: &crate::analysis::OutputColumn,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::optimizer::scalar::ScalarId, crate::compiler::SqlCompileError> {
     arena.intern_observed(
         crate::optimizer::scalar::ScalarNode::ColumnRef(column.column_id),
@@ -2778,7 +2778,7 @@ fn child_expr(
     columns: &[crate::analysis::OutputColumn],
     name: &str,
     label: &str,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::optimizer::scalar::ScalarId, crate::compiler::SqlCompileError> {
     let column = output_column_by_name(columns, name, label)?;
     intern_column(arena, &column, control)
@@ -2788,7 +2788,7 @@ fn merge_action_predicate(
     arena: &mut crate::optimizer::scalar::ScalarArena,
     columns: &[crate::analysis::OutputColumn],
     action: i32,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     functions: &dyn crate::compiler::SqlFunctionCatalog,
 ) -> Result<crate::optimizer::scalar::ScalarId, crate::compiler::SqlCompileError> {
     let action_expr = child_expr(arena, columns, "__nr_merge_action", "MERGE action", control)?;
@@ -2796,15 +2796,15 @@ fn merge_action_predicate(
         crate::optimizer::scalar::ScalarNode::Literal(crate::optimizer::scalar::HashableLiteral(
             crate::analysis::LiteralValue::Int(i64::from(action)),
         )),
-        novarocks_type_contract::FunctionValueType::new(arrow::datatypes::DataType::Int64, false),
+        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, false),
         control,
     )?;
     crate::optimizer::scalar::intern_scalar_operator(
         functions,
         arena,
-        novarocks_type_contract::OperatorFunction::Equal,
+        novarocks_scalar_types::OperatorFunction::Equal,
         [action_expr, literal],
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         control,
     )
 }
@@ -2908,7 +2908,7 @@ pub fn statistics_provider_read_need(
         STATISTICS_SCAN_OCCURRENCE,
         scan.binding,
         crate::compiler::ProviderReadRelationNeed::Data {
-            relation: novarocks_types::naming::TableIdentity::new(
+            relation: novarocks_catalog_types::naming::TableIdentity::new(
                 &scan.catalog,
                 &scan.namespace,
                 &scan.table,
@@ -2943,7 +2943,7 @@ pub fn build_final_statistics_connector_plan(
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     settings: &crate::compiler::SessionOptimizerSettings,
     final_context: DmlFinalPlanContext,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
@@ -3004,9 +3004,9 @@ fn build_statistics_connector_physical(
     required: &[novarocks_spi::connector::StatisticsRequiredAggregation],
     functions: &dyn crate::compiler::SqlFunctionCatalog,
     scan_occurrence: novarocks_physical_plan::ProviderReadOccurrenceId,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::planner::physical::PhysicalPlanNode, crate::compiler::SqlCompileError> {
     if required.is_empty() {
         return Err(
@@ -3051,7 +3051,7 @@ fn build_statistics_connector_physical(
                     .columns
                     .iter()
                     .map(|column| {
-                        novarocks_types::schema::ColumnDef::from_value_type(
+                        novarocks_catalog_types::schema::ColumnDef::from_value_type(
                             column.name().to_string(),
                             column.value_type().clone(),
                             None,
@@ -3171,7 +3171,7 @@ fn build_statistics_connector_physical(
             decimal_overflow_policy,
         );
         let result_type = crate::functions::aggregate_result_type(&resolved);
-        if result_type.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
+        if result_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
             || *result_type.data_type() != arrow::datatypes::DataType::Binary
         {
             return Err(
@@ -3296,17 +3296,17 @@ fn build_statistics_connector_physical(
     let input_fields = factory.create(
         None,
         "input_fields".to_string(),
-        novarocks_type_contract::FunctionValueType::new(input_fields_type.clone(), false),
+        novarocks_scalar_types::FunctionValueType::new(input_fields_type.clone(), false),
     );
     let blob_type = factory.create(
         None,
         "blob_type".to_string(),
-        novarocks_type_contract::FunctionValueType::new(arrow::datatypes::DataType::Utf8, false),
+        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Utf8, false),
     );
     let body = factory.create(
         None,
         "body".to_string(),
-        novarocks_type_contract::FunctionValueType::new(
+        novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Binary,
             body_nullable,
         ),
@@ -3314,20 +3314,20 @@ fn build_statistics_connector_physical(
     let properties = factory.create(
         None,
         "properties".to_string(),
-        novarocks_type_contract::FunctionValueType::new(properties_type.clone(), false),
+        novarocks_scalar_types::FunctionValueType::new(properties_type.clone(), false),
     );
     let root_columns = vec![
         crate::analysis::OutputColumn {
             column_id: input_fields,
             name: "input_fields".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(input_fields_type, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(input_fields_type, false),
 
             is_internal: true,
         },
         crate::analysis::OutputColumn {
             column_id: blob_type,
             name: "blob_type".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Utf8,
                 false,
             ),
@@ -3337,7 +3337,7 @@ fn build_statistics_connector_physical(
         crate::analysis::OutputColumn {
             column_id: body,
             name: "body".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Binary,
                 body_nullable,
             ),
@@ -3347,7 +3347,7 @@ fn build_statistics_connector_physical(
         crate::analysis::OutputColumn {
             column_id: properties,
             name: "properties".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(properties_type, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(properties_type, false),
 
             is_internal: true,
         },
@@ -3368,7 +3368,7 @@ fn build_statistics_connector_physical(
                                 requirement.artifact().blob_type().to_string(),
                             ),
                         ),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             arrow::datatypes::DataType::Utf8,
                             false,
                         ),
@@ -3409,6 +3409,7 @@ pub(crate) fn statistics_final_context_for_test() -> DmlFinalPlanContext {
 
 #[cfg(test)]
 mod tests {
+    use crate::column_value_type::ColumnValueType;
     #[test]
     fn structural_wait_cycle_keeps_its_nominal_source_through_dml_lowering() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
@@ -3464,7 +3465,7 @@ mod tests {
         .map(|(index, (name, data_type))| crate::analysis::OutputColumn {
             column_id: crate::column_id::ColumnId(index as u32 + 1),
             name: name.into(),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, true),
             is_internal: true,
         })
         .collect::<Vec<_>>();
@@ -3508,7 +3509,7 @@ mod tests {
             |(index, (name, ty, nullable))| crate::analysis::OutputColumn {
                 column_id: crate::column_id::ColumnId(index as u32 + 1),
                 name: name.to_owned(),
-                value_type: novarocks_type_contract::FunctionValueType::new(ty, nullable),
+                value_type: novarocks_scalar_types::FunctionValueType::new(ty, nullable),
                 is_internal: true,
             },
         )
@@ -3559,7 +3560,7 @@ mod tests {
             let column = crate::analysis::OutputColumn {
                 column_id: crate::column_id::ColumnId((first + index + 1) as u32),
                 name: format!("old_file_slot_{index}"),
-                value_type: novarocks_type_contract::FunctionValueType::new(ty, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(ty, true),
                 is_internal: true,
             };
             producer.output_columns.push(column.clone());
@@ -3668,7 +3669,7 @@ mod tests {
     fn mor_replacement_binds_new_partition_value_and_old_row_identity_once() {
         use crate::optimizer::operator::Operator;
         use arrow::datatypes::DataType;
-        use novarocks_types::schema::ColumnDef;
+        use novarocks_catalog_types::schema::ColumnDef;
         let columns = [ColumnDef {
             name: "p".into(),
             data_type: DataType::Int64,
@@ -3682,7 +3683,7 @@ mod tests {
                 let column = crate::analysis::OutputColumn {
                     column_id: crate::column_id::ColumnId(id),
                     name: name.into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -3766,7 +3767,7 @@ mod tests {
 
     #[test]
     fn mor_update_replace_inherits_actual_commit_sequence() {
-        let columns = [novarocks_types::schema::ColumnDef {
+        let columns = [novarocks_catalog_types::schema::ColumnDef {
             name: "id".into(),
             data_type: arrow::datatypes::DataType::Int64,
             nullable: true,
@@ -3785,7 +3786,7 @@ mod tests {
 
     #[test]
     fn mor_merge_replace_inherits_actual_commit_sequence() {
-        let columns = [novarocks_types::schema::ColumnDef {
+        let columns = [novarocks_catalog_types::schema::ColumnDef {
             name: "id".into(),
             data_type: arrow::datatypes::DataType::Int64,
             nullable: true,
@@ -4012,8 +4013,8 @@ mod tests {
     #[test]
     fn mor_merge_id_update_keeps_unchanged_variant_declaration_and_writer_null_obligation() {
         use arrow::datatypes::DataType;
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
-        use novarocks_types::schema::{ColumnDef, SqlType};
+        use novarocks_catalog_types::schema::{ColumnDef, SqlType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         let required = FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             false,
@@ -4103,7 +4104,7 @@ mod tests {
     #[test]
     fn observed_plan_publication_preserves_control_and_ordinary_diagnostics() {
         use novarocks_physical_plan::{ConstantReferenceError, PlanConstructionError};
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         for (cause, expected) in [
             (
                 CompileControlError::Cancelled,
@@ -4136,7 +4137,7 @@ mod tests {
     }
 
     fn statistics_scan_with_type(
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
     ) -> super::StatisticsConnectorScan {
         super::StatisticsConnectorScan {
             binding: crate::binding::SqlTableBindingId::new_for_test(1),
@@ -4153,8 +4154,8 @@ mod tests {
 
     #[test]
     fn statistics_provider_need_preserves_uuid_and_physical_fixed16_identity() {
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         use novarocks_spi::connector::read_stack::value::ConnectorValueType;
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
         for (value_type, connector_type) in [
             (
                 FunctionValueType::new(arrow::datatypes::DataType::FixedSizeBinary(16), true),
@@ -4179,10 +4180,10 @@ mod tests {
 
     #[test]
     fn statistics_pinned_scan_rejects_equal_carrier_with_different_root_domain() {
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         use novarocks_spi::connector::{
             StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
         };
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
         let source = FunctionValueType::try_with_logical_type(
             arrow::datatypes::DataType::FixedSizeBinary(16),
             true,
@@ -4207,7 +4208,7 @@ mod tests {
             &[requirement],
             &functions,
             novarocks_physical_plan::ProviderReadOccurrenceId::new(37),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -4237,7 +4238,7 @@ mod tests {
         let need = crate::compiler::ProviderReadNeed::exact_projection_for_test(
             sql_binding,
             crate::compiler::ProviderReadRelationNeed::Data {
-                relation: novarocks_types::naming::TableIdentity::new("iceberg", "db", "t"),
+                relation: novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "t"),
                 version: crate::compiler::ProviderReadVersionNeed::Snapshot(42),
             },
             Box::from([crate::compiler::ProviderReadColumnNeed::for_test(
@@ -4337,7 +4338,7 @@ mod tests {
             &Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, true)])),
             binding,
         );
-        let column = novarocks_types::schema::ColumnDef {
+        let column = novarocks_catalog_types::schema::ColumnDef {
             name: "id".into(),
             data_type: DataType::Int64,
             nullable: true,
@@ -4389,7 +4390,7 @@ mod tests {
                 DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget { ordinal, handle }])
                     .unwrap(),
             ),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -4440,10 +4441,7 @@ mod tests {
         let scan_column = StatisticsScanColumn::try_new(
             0,
             "id",
-            novarocks_type_contract::FunctionValueType::new(
-                arrow::datatypes::DataType::Int64,
-                true,
-            ),
+            novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
         )
         .unwrap();
         let requirements = (1..=256)
@@ -4471,7 +4469,7 @@ mod tests {
             crate::functions::test_installed_blob_aggregate_seal(),
             &SessionOptimizerSettings::default(),
             statistics_final_context(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -4513,7 +4511,7 @@ mod tests {
             StatisticsScanColumn::try_new(
                 0,
                 "id",
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     true,
                 ),
@@ -4535,7 +4533,7 @@ mod tests {
                 StatisticsScanColumn::try_new(
                     0,
                     "id",
-                    novarocks_type_contract::FunctionValueType::new(
+                    novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
                         true,
                     ),
@@ -4548,7 +4546,7 @@ mod tests {
             std::slice::from_ref(&requirement),
             &functions,
             novarocks_physical_plan::ProviderReadOccurrenceId::new(37),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -4611,7 +4609,7 @@ mod tests {
         ));
         assert_eq!(
             local_binding.decimal_overflow_policy(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull
         );
         assert!(local_order.is_empty() && global_order.is_empty());
         assert_eq!(local_args.len(), 1);
@@ -4649,7 +4647,7 @@ mod tests {
             crate::functions::test_installed_blob_aggregate_seal(),
             &SessionOptimizerSettings::default(),
             statistics_final_context(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -4688,9 +4686,9 @@ mod tests {
             for node in fragment.nodes().values() {
                 if let NodeKind::Aggregate { calls, .. } = &node.kind {
                     let control = crate::compiler::SqlCompileControl::unbounded();
-                    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+                    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
                         &control,
-                        novarocks_type_contract::CompilePhase::Validate,
+                        novarocks_scalar_types::CompilePhase::Validate,
                     )
                     .unwrap();
                     for (ordinal, call) in calls.iter().enumerate() {
@@ -4768,7 +4766,7 @@ mod tests {
                         );
                         assert_eq!(
                             calls[0].binding.function.argument_types[0],
-                            novarocks_type_contract::FunctionArgumentType::Value(
+                            novarocks_scalar_types::FunctionArgumentType::Value(
                                 requirement.input().value_type().clone()
                             ),
                             "Final still carries the original logical signature"
@@ -4837,8 +4835,8 @@ mod tests {
         ))
     }
 
-    fn column(name: &str) -> novarocks_types::schema::ColumnDef {
-        novarocks_types::schema::ColumnDef {
+    fn column(name: &str) -> novarocks_catalog_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: name.to_string(),
             data_type: arrow::datatypes::DataType::Int64,
             nullable: true,
@@ -5140,7 +5138,7 @@ mod tests {
             &[statistics_route(0), statistics_route(1)],
             vec![empty_statistics_target(0)],
             functions,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -5154,7 +5152,7 @@ mod tests {
             &[statistics_route(0)],
             vec![empty_statistics_target(0), empty_statistics_target(0)],
             functions,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -5168,7 +5166,7 @@ mod tests {
             &[statistics_route(0)],
             vec![empty_statistics_target(0), empty_statistics_target(1)],
             functions,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -5187,7 +5185,7 @@ mod tests {
             &[statistics_route(0), statistics_route(1)],
             vec![empty_statistics_target(0), empty_statistics_target(1)],
             crate::functions::builtin_sql_function_catalog(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -5232,7 +5230,7 @@ mod tests {
                 StatisticsScanColumn::try_new(
                     0,
                     "order_id",
-                    novarocks_type_contract::FunctionValueType::new(
+                    novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
                         false,
                     ),
@@ -5265,7 +5263,7 @@ mod tests {
                 },
             ],
             &functions,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -5298,7 +5296,7 @@ mod tests {
     }
     #[test]
     fn actual_dml_output_interning_preserves_control_categories() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         struct Refuse {
             cause: CompileControlError,
             at_entry: bool,
@@ -5338,7 +5336,7 @@ mod tests {
                 let column = crate::analysis::OutputColumn {
                     column_id: crate::column_id::ColumnId(1),
                     name: "payload".into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(data_type, false),
+                    value_type: novarocks_scalar_types::FunctionValueType::new(data_type, false),
                     is_internal: false,
                 };
                 let mut arena = crate::optimizer::scalar::ScalarArena::new();
@@ -5352,7 +5350,7 @@ mod tests {
                 );
                 let node =
                     crate::optimizer::scalar::ScalarNode::ColumnRef(crate::column_id::ColumnId(99));
-                let ty = novarocks_type_contract::FunctionValueType::new(
+                let ty = novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 );
@@ -5381,7 +5379,7 @@ mod tests {
     }
     #[test]
     fn actual_update_selected_new_column_skips_unused_fallback_interning() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         struct RefuseUnusedWide;
         impl PureCompileControl for RefuseUnusedWide {
             fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
@@ -5395,7 +5393,7 @@ mod tests {
             let source = |id, name: &str, ty| crate::analysis::OutputColumn {
                 column_id: crate::column_id::ColumnId(id),
                 name: name.into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(ty, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(ty, true),
                 is_internal: false,
             };
             let mut columns = vec![
@@ -5484,8 +5482,8 @@ mod tests {
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
         let statistics = DmlStatisticsSnapshot::empty();
-        let constant_policy = novarocks_constant_contract::ConstantValidation::bounded(
-            novarocks_constant_contract::ConstantPolicy {
+        let constant_policy = novarocks_constant_types::ConstantValidation::bounded(
+            novarocks_constant_types::ConstantPolicy {
                 max_rows: 73,
                 ..crate::constant::test_constant_fixture()
             },
@@ -5697,7 +5695,7 @@ mod tests {
             assert_eq!(columns.len(), 1, "{sql}");
             assert_eq!(columns[0].domain, expected, "{sql}");
             if let Some(width) = width {
-                use novarocks_type_contract::{CharacterKind, CharacterType, ValueKind};
+                use novarocks_scalar_types::{CharacterKind, CharacterType, ValueKind};
                 assert_eq!(
                     columns[0].value_type.value_type().kind(),
                     &ValueKind::BoundedCharacter(
@@ -5730,7 +5728,7 @@ mod tests {
     fn m07_ctas_complete_private_declaration_survives_unmarked_multi_column_source() {
         use crate::compiler::*;
         use arrow::datatypes::{DataType as D, Field};
-        use novarocks_types::schema::{ColumnDef, SqlType as T};
+        use novarocks_catalog_types::schema::{ColumnDef, SqlType as T};
         use std::sync::Arc;
         for logical in [T::Object, T::Percentile] {
             let mut catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
@@ -5798,10 +5796,10 @@ mod tests {
             assert!(!columns[1].has_private_persistence_domain());
             assert!(matches!(
                 columns[0].value_type.value_type().kind(),
-                novarocks_type_contract::ValueKind::List(item)
-                    if matches!(item.kind(), novarocks_type_contract::ValueKind::Nominal(
-                        novarocks_type_contract::ValueLogicalType::Object
-                        | novarocks_type_contract::ValueLogicalType::Percentile))
+                novarocks_scalar_types::ValueKind::List(item)
+                    if matches!(item.kind(), novarocks_scalar_types::ValueKind::Nominal(
+                        novarocks_scalar_types::ValueLogicalType::Object
+                        | novarocks_scalar_types::ValueLogicalType::Percentile))
             ));
             let mut erased = source.clone();
             erased.private_output_domain = false;
@@ -5813,7 +5811,7 @@ mod tests {
         use super::ConnectorWriteInputBinding;
         use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
         use arrow::datatypes::DataType;
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let mut input =
             simple_sql_write_plan_input(ConnectorWriteInputBinding::RootOutputByOrdinal);
         let first = &mut input.contract.target.fields[0];

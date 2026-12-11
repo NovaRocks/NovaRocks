@@ -80,8 +80,8 @@ async fn open_host(
 
 fn worker_config() -> ClusterWorkerOpenConfig {
     ClusterWorkerOpenConfig::new(
-        novarocks_types::ClusterRole::Coordinator,
-        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        novarocks_cluster_types::ClusterRole::Coordinator,
+        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         Duration::from_secs(1),
         1,
     )
@@ -90,8 +90,8 @@ fn worker_config() -> ClusterWorkerOpenConfig {
 
 fn fe_worker_config() -> ClusterWorkerOpenConfig {
     ClusterWorkerOpenConfig::new(
-        novarocks_types::ClusterRole::Coordinator,
-        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        novarocks_cluster_types::ClusterRole::Coordinator,
+        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         Duration::from_secs(1),
         1,
     )
@@ -136,7 +136,7 @@ impl ViewEngine for SessionViewEngine {
                 request.query.clone(),
                 request.catalog,
                 request.database,
-                Some(novarocks_types::naming::TableIdentity::new(
+                Some(novarocks_catalog_types::naming::TableIdentity::new(
                     &request.target.catalog,
                     &request.target.database,
                     &request.target.view,
@@ -328,7 +328,8 @@ async fn actual_outgoing_io_holds_state_store_until_original_public_exit() {
 
     let mut host = open_host(Some(state_store_input())).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = novarocks_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
+    let endpoint =
+        novarocks_cluster_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
     let connector = coordinator_lane_connector(
         RpcEndpointConnector::plaintext(endpoint),
         host.data_runtime.transport_admission().clone(),
@@ -528,7 +529,7 @@ fn local_view_service_does_not_restore_state_across_process_instances() {
     )
     .expect("local view service must register the view");
     let identity =
-        novarocks_types::naming::TableIdentity::new("default_catalog", "db", "local_view");
+        novarocks_catalog_types::naming::TableIdentity::new("default_catalog", "db", "local_view");
     let snapshot = host.catalog_snapshot().expect("original process snapshot");
     let view = snapshot
         .get(&identity)

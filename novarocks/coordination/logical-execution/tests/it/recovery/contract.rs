@@ -18,19 +18,20 @@
 //! Public-core sequences use two real participation identities and complete
 //! admission request/receipt metadata. No Backend owner or I/O is simulated.
 use super::super::support::*;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
     AttemptAuthorizationDecision, AttemptAuthorizationRef, AttemptIssueSettlement,
     ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
     logical_port::{AttemptAuthorization, AttemptAuthorizationFailure},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, CredentialUpdate, EstablishParticipation, LeaseValidFor, OperationOutcome,
     ParticipationAdmissionTicketReceipt, ParticipationRef, SafeDetail, TaskOperationId,
     failure::FailureProjection,
 };
-use novarocks_types::{CoordinatorProcessId, QueryExecutionId, StageId, TaskId, WorkerProcessId};
+use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
 use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc, time::Duration};
 pub(crate) fn at(ms: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_millis(ms))

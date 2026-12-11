@@ -22,27 +22,27 @@
 
 use std::sync::Arc;
 
-use novarocks_execution_contract::task_execution::domain::{CodecOwnedContent, DomainVersion};
-use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskOperationId};
-use novarocks_execution_contract::task_execution::operation::{
+use novarocks_execution_types::task_execution::domain::{CodecOwnedContent, DomainVersion};
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskOperationId};
+use novarocks_execution_types::task_execution::operation::{
     CreateTaskReceipt, OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationReceipt,
     ReleaseOutcome, UpdateTaskReceipt,
 };
-use novarocks_execution_contract::task_execution::status::{
+use novarocks_execution_types::task_execution::status::{
     AbortCause, FinalTaskInfo, SafeDetail, TaskStatus,
 };
-use novarocks_execution_contract::task_execution::transition::ParticipationState;
+use novarocks_execution_types::task_execution::transition::ParticipationState;
 
 /// One operation's Worker result. Domain failure carries no acknowledgement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperationReceipt<T> {
     operation_id: TaskOperationId,
-    result: novarocks_execution_contract::operation::OperationResult<T>,
+    result: novarocks_execution_types::operation::OperationResult<T>,
 }
 impl<T> OperationReceipt<T> {
     pub const fn from_result(
         operation_id: TaskOperationId,
-        result: novarocks_execution_contract::operation::OperationResult<T>,
+        result: novarocks_execution_types::operation::OperationResult<T>,
     ) -> Self {
         Self {
             operation_id,
@@ -56,7 +56,7 @@ impl<T> OperationReceipt<T> {
     ) -> Self {
         Self::from_result(
             operation_id,
-            novarocks_execution_contract::operation::OperationResult::Verdict {
+            novarocks_execution_types::operation::OperationResult::Verdict {
                 outcome,
                 detail: None,
                 acknowledgement: Some(acknowledgement),
@@ -70,7 +70,7 @@ impl<T> OperationReceipt<T> {
     ) -> Self {
         Self::from_result(
             operation_id,
-            novarocks_execution_contract::operation::OperationResult::Verdict {
+            novarocks_execution_types::operation::OperationResult::Verdict {
                 outcome,
                 detail: Some(SafeDetail::truncating(detail.as_ref())),
                 acknowledgement: None,
@@ -86,12 +86,12 @@ impl<T> OperationReceipt<T> {
     }
     pub const fn domain_failure(
         operation_id: TaskOperationId,
-        outcome: novarocks_execution_contract::operation::DomainFailureOutcome,
-        failure: novarocks_execution_contract::operation::OperationDomainFailure,
+        outcome: novarocks_execution_types::operation::DomainFailureOutcome,
+        failure: novarocks_execution_types::operation::OperationDomainFailure,
     ) -> Self {
         Self::from_result(
             operation_id,
-            novarocks_execution_contract::operation::OperationResult::DomainFailure {
+            novarocks_execution_types::operation::OperationResult::DomainFailure {
                 outcome,
                 failure,
             },
@@ -100,7 +100,7 @@ impl<T> OperationReceipt<T> {
     pub const fn operation_id(&self) -> TaskOperationId {
         self.operation_id
     }
-    pub const fn result(&self) -> &novarocks_execution_contract::operation::OperationResult<T> {
+    pub const fn result(&self) -> &novarocks_execution_types::operation::OperationResult<T> {
         &self.result
     }
     pub const fn outcome(&self) -> OperationOutcome {
@@ -114,11 +114,11 @@ impl<T> OperationReceipt<T> {
     }
     pub fn into_acknowledgement(self) -> Option<T> {
         match self.result {
-            novarocks_execution_contract::operation::OperationResult::Verdict {
+            novarocks_execution_types::operation::OperationResult::Verdict {
                 acknowledgement,
                 ..
             } => acknowledgement,
-            novarocks_execution_contract::operation::OperationResult::DomainFailure { .. } => None,
+            novarocks_execution_types::operation::OperationResult::DomainFailure { .. } => None,
         }
     }
     pub fn map_ack<U>(self, map: impl FnOnce(T) -> U) -> OperationReceipt<U> {
@@ -196,22 +196,21 @@ pub type UpdateTaskOutcome = OperationReceipt<UpdateTaskReceipt>;
 pub type ParticipationOutcome = OperationReceipt<ParticipationReceipt>;
 pub type ReleaseParticipationOutcome = OperationReceipt<ReleaseAcknowledgement>;
 pub type QuiesceParticipationOutcome =
-    OperationReceipt<novarocks_execution_contract::QuiesceParticipationReceipt>;
+    OperationReceipt<novarocks_execution_types::QuiesceParticipationReceipt>;
 pub type CancelTaskOutcome = OperationReceipt<TaskStatus>;
 pub type DynamicFilterReadOutcome = OperationReceipt<TaskDynamicFilterRead>;
 pub type FinalTaskInfoOutcome = OperationReceipt<FinalTaskInfo>;
 
 #[cfg(test)]
 mod tests {
-    use novarocks_execution_contract::task_execution::identity::TaskOperationId;
-    use novarocks_execution_contract::task_execution::operation::OperationOutcome;
+    use novarocks_execution_types::task_execution::operation::OperationOutcome;
 
     use super::OperationReceipt;
 
     #[test]
     fn rejected_receipt_retains_only_a_bounded_safe_detail() {
         let receipt: OperationReceipt<()> = OperationReceipt::rejected(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationOutcome::InvalidStateOrRequest,
             "invalid state",
         );

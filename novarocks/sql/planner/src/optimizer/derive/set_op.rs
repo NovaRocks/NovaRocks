@@ -26,7 +26,7 @@ use crate::common::OutputColumn;
 use crate::optimizer::operator::{ExceptOp, IntersectOp, UnionOp};
 use crate::optimizer::property::{DistributionSpec, HashSource, OrderingSpec, PhysicalPropertySet};
 use crate::optimizer::scalar::ScalarArena;
-use novarocks_type_contract::PartitionHashAlgorithm;
+use novarocks_scalar_types::PartitionHashAlgorithm;
 
 use super::{DeriveOutput, DeriveRequired};
 
@@ -158,7 +158,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -216,7 +216,7 @@ mod tests {
         use std::sync::Arc;
 
         let mut comparison = col(10, "key");
-        comparison.value_type = novarocks_type_contract::FunctionValueType::new(
+        comparison.value_type = novarocks_scalar_types::FunctionValueType::new(
             DataType::Map(
                 Arc::new(Field::new(
                     "entries",
@@ -234,7 +234,7 @@ mod tests {
             true,
         );
         let mut unknown = col(20, "key");
-        unknown.value_type = novarocks_type_contract::FunctionValueType::new(DataType::Null, true);
+        unknown.value_type = novarocks_scalar_types::FunctionValueType::new(DataType::Null, true);
         let op = ExceptOp {
             output_columns: vec![comparison.clone()],
             child_output_columns: vec![vec![comparison], vec![unknown]],

@@ -22,7 +22,7 @@ use crate::exec::pipeline::operator::OperatorLifecycle;
 use crate::runtime::runtime_state::RuntimeState;
 use arrow::array::{ArrayRef, Int64Array};
 use novarocks_functions as f;
-use novarocks_type_contract as t;
+use novarocks_scalar_types as t;
 use std::{alloc::Layout, num::NonZeroUsize, ptr::NonNull};
 
 struct Control;

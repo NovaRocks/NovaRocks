@@ -21,7 +21,7 @@ use crate::ValueType;
 use novarocks_expression_types::{
     BoundFunction, LegacyBindingMetadata, MissingLegacyBindingMetadata, RootOrdinal,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateFormatId, FunctionArgumentTypes, FunctionId, FunctionOverloadId, TypedFactSlice,
 };
 
@@ -111,7 +111,7 @@ pub struct AggregateBinding {
 impl AggregateBinding {
     pub fn state_interpretation(
         &self,
-    ) -> Option<&novarocks_type_contract::AggregateStateInterpretation> {
+    ) -> Option<&novarocks_scalar_types::AggregateStateInterpretation> {
         self.merge_state
             .as_ref()
             .and_then(|state| state.state_interpretation.as_ref())
@@ -145,8 +145,8 @@ impl AggregateBinding {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AggregateMergeBinding {
     /// Original state-row policy, independent of this phase's input channels.
-    pub state_interpretation: Option<novarocks_type_contract::AggregateStateInterpretation>,
-    pub state_argument_contract: novarocks_type_contract::AggregateStateArgumentContract,
+    pub state_interpretation: Option<novarocks_scalar_types::AggregateStateInterpretation>,
+    pub state_argument_contract: novarocks_scalar_types::AggregateStateArgumentContract,
     pub intermediate_type: ValueType,
     pub state_format: AggregateStateFormatId,
 }
@@ -170,9 +170,9 @@ pub struct SortExpr {
     pub null_ordering: NullOrdering,
 }
 
-pub use novarocks_type_contract::{WindowFrameExclusion, WindowFrameUnits};
-pub type WindowBound = novarocks_type_contract::WindowBound<crate::ConstantReference>;
-pub type WindowFrame = novarocks_type_contract::WindowFrame<crate::ConstantReference>;
+pub use novarocks_scalar_types::{WindowFrameExclusion, WindowFrameUnits};
+pub type WindowBound = novarocks_scalar_types::WindowBound<crate::ConstantReference>;
+pub type WindowFrame = novarocks_scalar_types::WindowFrame<crate::ConstantReference>;
 
 /// Read one direct input value through this node's exact root.
 pub fn expression_value(
@@ -195,7 +195,7 @@ pub fn join_key_source_value(
         }
         match &definition.kind {
             crate::ExprKind::Cast { expr, target, .. } => {
-                use novarocks_type_contract::{CharacterKind, ValueKind};
+                use novarocks_scalar_types::{CharacterKind, ValueKind};
                 let from = &unit.definition(*expr)?.ty;
                 let to = &definition.ty;
                 fn width(ty: &arrow_schema::DataType) -> Option<u8> {

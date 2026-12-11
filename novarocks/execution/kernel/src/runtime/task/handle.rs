@@ -37,7 +37,7 @@ use crate::runtime::task::runtime_state::{
     RuntimeStateInputs, apply_query_option_overrides, build_runtime_state,
 };
 use crate::runtime_filter::RuntimeFilterSessionRef;
-use novarocks_types::QueryId;
+use novarocks_execution_types::QueryId;
 
 pub struct LocalTaskPrepareContext {
     profiler: Option<Profiler>,
@@ -58,10 +58,9 @@ pub struct LocalTaskPrepareContext {
     root_result_session: Option<Arc<dyn crate::runtime::task::io::RootResultSession>>,
     event_sink: Arc<dyn TaskEventSink>,
     result_spec: Option<ResultWriteSpec>,
-    result_identity: Option<novarocks_execution_contract::TaskIdentity>,
+    result_identity: Option<novarocks_execution_types::TaskIdentity>,
     task_control: Option<Arc<crate::runtime::task_control::TaskExecutionControl>>,
-    completion_work:
-        Option<novarocks_execution_contract::AdmittedWorkParts<super::ExecutionFailure>>,
+    completion_work: Option<novarocks_execution_types::AdmittedWorkParts<super::ExecutionFailure>>,
     root_sink_dop: Option<i32>,
     execution_runtime: Option<Arc<ExecutionRuntime>>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
@@ -118,7 +117,9 @@ mod owner_tests {
         ExecutionRuntimeExchangeReceiverPort, ResultAbort, ResultWriteSpec, TaskIoError,
         TaskResultSession, TaskResultWriter,
     };
-    use novarocks_types::{QueryId, SlotId, UniqueId};
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::QueryId;
+    use novarocks_local_program::SlotId;
 
     use super::{
         CompiledTaskSubmission, LocalTaskOutcome, LocalTaskPrepareContext, RunningTaskExecution,
@@ -152,7 +153,7 @@ mod owner_tests {
         fn bind_unit_receiver(
             &self,
             key: ExchangeReceiverKey,
-            streams: Vec<novarocks_execution_contract::ExchangeStreamIdentity>,
+            streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
             control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
             grantable_unit_bytes: u64,
             observation: Option<novarocks_memory::lane::LaneShards>,
@@ -187,8 +188,8 @@ mod owner_tests {
         }
         fn unit_sender_states(
             &self,
-            sender: novarocks_types::WorkerProcessId,
-            after: Option<novarocks_execution_contract::ExchangeStreamIdentity>,
+            sender: novarocks_cluster_types::WorkerProcessId,
+            after: Option<novarocks_execution_types::ExchangeStreamIdentity>,
             limit: usize,
         ) -> Result<
             Vec<crate::runtime::task::io::exchange_unit::ExchangeStreamObservation>,
@@ -252,9 +253,9 @@ mod owner_tests {
         fn stream_close_facts(
             &self,
             key: ExchangeReceiverKey,
-            expected: &[novarocks_execution_contract::ExchangeStreamIdentity],
+            expected: &[novarocks_execution_types::ExchangeStreamIdentity],
         ) -> Result<
-            Vec<novarocks_execution_contract::ExchangeStreamClose>,
+            Vec<novarocks_execution_types::ExchangeStreamClose>,
             crate::runtime::exchange::ExchangeFailure,
         > {
             self.delegate.stream_close_facts(key, expected)
@@ -348,7 +349,7 @@ mod owner_tests {
         crate::exec::chunk::typed_fixture::chunk(
             batch,
             &[SlotId::new(1)],
-            &[novarocks_type_contract::FunctionValueType::new(
+            &[novarocks_scalar_types::FunctionValueType::new(
                 DataType::Int32,
                 false,
             )],
@@ -373,12 +374,12 @@ mod owner_tests {
     }
     impl BoundedRootSession {
         pub(super) fn new() -> Arc<Self> {
-            use novarocks_types::{AttemptId, QueryExecutionId, StageId, TaskId, WorkerProcessId};
-            let task = novarocks_execution_contract::TaskIdentity::new(
+            use novarocks_execution_types::{AttemptId, QueryExecutionId, StageId, TaskId};
+            let task = novarocks_execution_types::TaskIdentity::new(
                 QueryExecutionId::new(QueryId::new(390, 391), AttemptId::new(1).unwrap()).unwrap(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             );
             let spec = crate::runtime::task::io::RootResultWriteSpec {
                 task,
@@ -422,7 +423,7 @@ mod owner_tests {
         pub(super) fn context(self: &Arc<Self>) -> LocalTaskPrepareContext {
             let owner = crate::runtime::task_control::test_support::owner_for(self.spec.task);
             self.context_with_control(Arc::new(
-                owner.view(novarocks_execution_contract::TaskFailurePhase::Execution),
+                owner.view(novarocks_execution_types::TaskFailurePhase::Execution),
             ))
             .with_completion_work(owner.issue_fixture_completion_work())
         }
@@ -565,7 +566,7 @@ mod owner_tests {
                 root.submission(),
                 wrong
                     .context_with_control(Arc::new(
-                        owner.view(novarocks_execution_contract::TaskFailurePhase::Execution)
+                        owner.view(novarocks_execution_types::TaskFailurePhase::Execution)
                     ))
                     .with_result_identity(root.spec.task)
                     .with_completion_work(owner.issue_fixture_completion_work())
@@ -627,8 +628,7 @@ mod owner_tests {
     fn bounded_root_cancellation_retains_host_input_until_actual_exit() {
         let root = BoundedRootSession::new();
         let task = crate::runtime::task_control::test_support::owner_for(root.spec.task);
-        let control =
-            Arc::new(task.view(novarocks_execution_contract::TaskFailurePhase::Execution));
+        let control = Arc::new(task.view(novarocks_execution_types::TaskFailurePhase::Execution));
         let running = prepare_compiled_task(
             root.submission(),
             root.context_with_control(control)
@@ -641,10 +641,10 @@ mod owner_tests {
             std::thread::yield_now();
         }
         assert!(root.finishing.load(Ordering::Acquire));
-        novarocks_execution_contract::TaskConclusionPort::submit(
+        novarocks_execution_types::TaskConclusionPort::submit(
             task.as_ref(),
-            novarocks_execution_contract::TaskConclusionProposal::Canceled(
-                novarocks_execution_contract::CancelReason::UpstreamNoLongerNeeded,
+            novarocks_execution_types::TaskConclusionProposal::Canceled(
+                novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
             ),
         );
         running.cancel(TaskCancelDetail::new("root cancellation probe"));
@@ -802,8 +802,8 @@ mod owner_tests {
     fn deferred_task_owner(
         id: UniqueId,
     ) -> Arc<crate::runtime::task_control::test_support::DeferredOwner> {
-        use novarocks_execution_contract::TaskIdentity;
-        use novarocks_types::{AttemptId, QueryExecutionId, StageId, TaskId, WorkerProcessId};
+        use novarocks_execution_types::TaskIdentity;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, StageId, TaskId};
         crate::runtime::task_control::test_support::deferred_owner_for(TaskIdentity::new(
             QueryExecutionId::new(
                 QueryId::new(id.high() - 2, id.low() - 2),
@@ -812,7 +812,7 @@ mod owner_tests {
             .unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ))
     }
     fn deferred_task_with_receiver(
@@ -824,7 +824,7 @@ mod owner_tests {
         Arc<ReceiverConstructionPort>,
         ExchangeReceiverKey,
     ) {
-        use novarocks_execution_contract::{TaskConclusionPort, TaskFailurePhase};
+        use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
         let runtime = crate::runtime::execution_runtime::test_execution_runtime();
         let port = ReceiverConstructionPort::new(runtime.clone());
         let control = Arc::new(owner.view(TaskFailurePhase::Execution));
@@ -883,31 +883,31 @@ mod owner_tests {
     }
     #[test]
     fn actual_strict_input_failure_waits_for_deferred_task_settlement() {
-        use novarocks_execution_contract::TaskConclusionPort;
+        use novarocks_execution_types::TaskConclusionPort;
         for consumed in [false, true] {
             let id = UniqueId::new(84100 + i64::from(consumed), 1);
             let owner = deferred_task_owner(id);
             let (dormant, port, key) = deferred_task_with_receiver(id, &owner, None);
             let source = UniqueId::new(id.high(), 99);
             let task = owner.identity();
-            let source_task = novarocks_execution_contract::TaskIdentity::new(
+            let source_task = novarocks_execution_types::TaskIdentity::new(
                 task.query_execution_id(),
-                novarocks_types::identity::StageId::new(99).unwrap(),
-                novarocks_types::identity::TaskId::new(1).unwrap(),
+                novarocks_execution_types::StageId::new(99).unwrap(),
+                novarocks_execution_types::TaskId::new(1).unwrap(),
                 task.worker_process_id(),
             );
-            let stream = novarocks_execution_contract::ExchangeStreamIdentity::try_new(
-                novarocks_execution_contract::ExchangeSource::new(source_task, source, 0),
+            let stream = novarocks_execution_types::ExchangeStreamIdentity::try_new(
+                novarocks_execution_types::ExchangeSource::new(source_task, source, 0),
                 task,
                 id,
-                novarocks_execution_contract::FragmentNodeId::new(key.node_id),
+                novarocks_execution_types::FragmentNodeId::new(key.node_id),
             )
             .unwrap();
             port.bind_unit_receiver(
                 key,
                 vec![stream],
                 Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
-                    Arc::new(owner.view(novarocks_execution_contract::TaskFailurePhase::Execution)),
+                    Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution)),
                 )),
                 64 * 1024 * 1024,
                 None,
@@ -942,7 +942,7 @@ mod owner_tests {
                 if closes.iter().all(|close| {
                     matches!(
                         close.disposition,
-                        novarocks_execution_contract::ExchangeCloseDisposition::Consumed { .. }
+                        novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
                     )
                 }) {
                     Ok(())
@@ -976,9 +976,7 @@ mod owner_tests {
 
     #[test]
     fn preaccepted_cancel_does_not_run_success_validator() {
-        use novarocks_execution_contract::{
-            CancelReason, TaskConclusionPort, TaskConclusionProposal,
-        };
+        use novarocks_execution_types::{CancelReason, TaskConclusionPort, TaskConclusionProposal};
         let id = UniqueId::new(84102, 1);
         let owner = deferred_task_owner(id);
         let (dormant, port, _) = deferred_task_with_receiver(id, &owner, None);
@@ -1007,7 +1005,7 @@ mod owner_tests {
     // source is handed off before physical exit; retirement must wait for it.
     #[test]
     fn deferred_settlement_retires_as_failed_after_a_pre_exit_proposal() {
-        use novarocks_execution_contract::TaskConclusionPort;
+        use novarocks_execution_types::TaskConclusionPort;
         let id = UniqueId::new(84031, 1);
         let owner = deferred_task_owner(id);
         let original: super::super::ExecutionFailure =
@@ -1052,9 +1050,7 @@ mod owner_tests {
     }
     #[test]
     fn deferred_settlement_observes_the_refined_placeholder() {
-        use novarocks_execution_contract::{
-            AbortCause, TaskConclusionPort, TaskConclusionProposal,
-        };
+        use novarocks_execution_types::{AbortCause, TaskConclusionPort, TaskConclusionProposal};
         let id = UniqueId::new(84032, 1);
         let owner = deferred_task_owner(id);
         let original: super::super::ExecutionFailure =
@@ -1096,7 +1092,7 @@ mod owner_tests {
     }
     #[test]
     fn deferred_settlement_without_proposal_retires_as_success() {
-        use novarocks_execution_contract::TaskConclusionPort;
+        use novarocks_execution_types::TaskConclusionPort;
         let id = UniqueId::new(84033, 1);
         let owner = deferred_task_owner(id);
         let (dormant, port, key) = deferred_task_with_receiver(id, &owner, None);
@@ -1147,7 +1143,7 @@ mod owner_tests {
 
     #[test]
     fn supplied_roles_keep_the_original_finisher_through_settlement_and_late_publisher_binding() {
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             AdmittedFinisher, AdmittedWorkParts, CompletionWorkCapability, SettledContinuation,
             SettlementCapability, SettlementPermit,
         };
@@ -1242,9 +1238,7 @@ mod owner_tests {
     }
     #[test]
     fn cancellation_accepted_after_settlement_still_retires_as_cancelled() {
-        use novarocks_execution_contract::{
-            CancelReason, TaskConclusionPort, TaskConclusionProposal,
-        };
+        use novarocks_execution_types::{CancelReason, TaskConclusionPort, TaskConclusionProposal};
         let id = UniqueId::new(84034, 1);
         let owner = deferred_task_owner(id);
         let session = BlockingResultSession::new();
@@ -1301,7 +1295,7 @@ mod owner_tests {
     // A real result callback panic must await settlement before fragment retirement.
     #[test]
     fn deferred_driver_write_panic_is_failed_only_after_fragment_settlement() {
-        use novarocks_execution_contract::TaskConclusionPort;
+        use novarocks_execution_types::TaskConclusionPort;
         let id = UniqueId::new(84035, 1);
         let owner = deferred_task_owner(id);
         let mut session = BlockingResultSession::new();
@@ -1885,7 +1879,7 @@ mod owner_tests {
         fn bind_unit_receiver(
             &self,
             key: ExchangeReceiverKey,
-            streams: Vec<novarocks_execution_contract::ExchangeStreamIdentity>,
+            streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
             control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
             grantable_unit_bytes: u64,
             observation: Option<novarocks_memory::lane::LaneShards>,
@@ -1915,8 +1909,8 @@ mod owner_tests {
         }
         fn unit_sender_states(
             &self,
-            sender: novarocks_types::WorkerProcessId,
-            after: Option<novarocks_execution_contract::ExchangeStreamIdentity>,
+            sender: novarocks_cluster_types::WorkerProcessId,
+            after: Option<novarocks_execution_types::ExchangeStreamIdentity>,
             limit: usize,
         ) -> Result<
             Vec<crate::runtime::task::io::exchange_unit::ExchangeStreamObservation>,
@@ -1979,9 +1973,9 @@ mod owner_tests {
         fn stream_close_facts(
             &self,
             key: ExchangeReceiverKey,
-            expected: &[novarocks_execution_contract::ExchangeStreamIdentity],
+            expected: &[novarocks_execution_types::ExchangeStreamIdentity],
         ) -> Result<
-            Vec<novarocks_execution_contract::ExchangeStreamClose>,
+            Vec<novarocks_execution_types::ExchangeStreamClose>,
             crate::runtime::exchange::ExchangeFailure,
         > {
             self.inner.stream_close_facts(key, expected)
@@ -2018,7 +2012,7 @@ mod owner_tests {
     }
 
     fn original_query_resources(
-        execution: novarocks_types::QueryExecutionId,
+        execution: novarocks_execution_types::QueryExecutionId,
     ) -> Arc<crate::runtime::participation_resources::ParticipationResources> {
         let authority = crate::runtime::execution_runtime::test_memory_authority();
         let query = execution.query_id();
@@ -2096,9 +2090,9 @@ mod owner_tests {
 
         let id = UniqueId::new(98_602, 1);
         let query = original_query_resources(
-            novarocks_types::QueryExecutionId::new(
+            novarocks_execution_types::QueryExecutionId::new(
                 QueryId::new(id.high() - 2, id.low() - 2),
-                novarocks_types::AttemptId::new(1).unwrap(),
+                novarocks_execution_types::AttemptId::new(1).unwrap(),
             )
             .unwrap(),
         );
@@ -2506,9 +2500,9 @@ impl LocalTaskPrepareContext {
         exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
         result_writer: Arc<dyn TaskResultWriter>,
         event_sink: Arc<dyn TaskEventSink>,
-        identity: novarocks_execution_contract::TaskIdentity,
+        identity: novarocks_execution_types::TaskIdentity,
         control: Arc<crate::runtime::task_control::TaskExecutionControl>,
-        completion: novarocks_execution_contract::AdmittedWorkParts<super::ExecutionFailure>,
+        completion: novarocks_execution_types::AdmittedWorkParts<super::ExecutionFailure>,
     ) -> Self {
         Self {
             profiler,
@@ -2573,7 +2567,7 @@ impl LocalTaskPrepareContext {
     /// create another registration authority.
     pub fn with_completion_work(
         mut self,
-        admitted_work: novarocks_execution_contract::AdmittedWorkParts<super::ExecutionFailure>,
+        admitted_work: novarocks_execution_types::AdmittedWorkParts<super::ExecutionFailure>,
     ) -> Self {
         assert!(
             self.completion_work.is_none(),
@@ -2695,7 +2689,7 @@ impl LocalTaskPrepareContext {
 
     pub fn with_result_identity(
         mut self,
-        identity: novarocks_execution_contract::TaskIdentity,
+        identity: novarocks_execution_types::TaskIdentity,
     ) -> Self {
         self.result_identity = Some(identity);
         self
@@ -2816,14 +2810,14 @@ pub struct PreparedTaskExecution {
     prepared: PreparedPipelineExecution,
     resources: LocalTaskResources,
     query_id: QueryId,
-    task_key: novarocks_types::UniqueId,
+    task_key: novarocks_cluster_types::UniqueId,
     profiler: Option<Profiler>,
     /// This fragment's memory tracker, carried so the terminal profile can
     /// report the hierarchy the fragment actually charged against.
     mem_tracker: Option<Arc<MemTracker>>,
     start_failure: Option<StartFailurePoint>,
-    settlement: novarocks_execution_contract::SettlementPermit<super::ExecutionFailure>,
-    publisher_work: novarocks_execution_contract::CompletionWork,
+    settlement: novarocks_execution_types::SettlementPermit<super::ExecutionFailure>,
+    publisher_work: novarocks_execution_types::CompletionWork,
     success_validator: Option<LocalTaskSuccessValidator>,
 }
 
@@ -3017,7 +3011,7 @@ struct RunningTaskLifecycle {
     state: std::sync::Mutex<RunningTaskState>,
     terminal_cv: std::sync::Condvar,
     settlement: std::sync::Mutex<
-        Option<novarocks_execution_contract::SettlementPermit<super::ExecutionFailure>>,
+        Option<novarocks_execution_types::SettlementPermit<super::ExecutionFailure>>,
     >,
     publisher: Arc<
         crate::exec::pipeline::global_driver_executor::completion_custody::OnceCustody<
@@ -3030,7 +3024,7 @@ struct RunningTaskLifecycle {
         >,
     >,
     query_id: QueryId,
-    task_key: novarocks_types::UniqueId,
+    task_key: novarocks_cluster_types::UniqueId,
     profiler: Option<Profiler>,
     mem_tracker: Option<Arc<MemTracker>>,
 }
@@ -3065,7 +3059,7 @@ impl Drop for ResourceLoan<'_> {
 }
 
 impl RunningTaskExecution {
-    pub fn task_key(&self) -> novarocks_types::UniqueId {
+    pub fn task_key(&self) -> novarocks_cluster_types::UniqueId {
         self.inner.lifecycle.task_key
     }
     pub fn submitted_driver_count(&self) -> usize {
@@ -3176,13 +3170,12 @@ impl RunningTaskLifecycle {
                 .is_some();
         };
         let lifecycle = Arc::clone(self);
-        let continuation: novarocks_execution_contract::SettledContinuation<
-            super::ExecutionFailure,
-        > = Box::new(move |_snapshot| {
-            // Settlement is a barrier, not a frozen outcome. Retirement keeps
-            // reading the current owner snapshot at the actual decision point.
-            lifecycle.finish_from_stopped(result);
-        });
+        let continuation: novarocks_execution_types::SettledContinuation<super::ExecutionFailure> =
+            Box::new(move |_snapshot| {
+                // Settlement is a barrier, not a frozen outcome. Retirement keeps
+                // reading the current owner snapshot at the actual decision point.
+                lifecycle.finish_from_stopped(result);
+            });
         permit.register(continuation);
         self.state
             .lock()
@@ -3283,7 +3276,7 @@ fn outcome_from_result(
     result: super::ExecutionResult<()>,
     control: &crate::runtime::runtime_state::RuntimeErrorState,
 ) -> LocalTaskOutcome {
-    use novarocks_execution_contract::{TaskConclusion, TerminationDetail};
+    use novarocks_execution_types::{TaskConclusion, TerminationDetail};
     if let Some(accepted) = control.task_conclusion() {
         match accepted.neutral().conclusion() {
             TaskConclusion::Terminated(TerminationDetail::Failed(_)) => {
@@ -3392,7 +3385,7 @@ mod typed_failure_tests {
     #[test]
     fn fragment_outcome_uses_the_actual_task_acceptance_in_both_cancel_failure_orders() {
         use crate::runtime::{runtime_state::RuntimeErrorState, task_control::test_support::Owner};
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             AbortCause, CancelReason, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
         };
         let owner = Owner::new();

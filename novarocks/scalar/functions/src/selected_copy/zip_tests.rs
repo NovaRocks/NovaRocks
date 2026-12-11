@@ -274,7 +274,7 @@ fn zip_all_flat_primitive_domains_empty_and_all_null_sources_preserve_full_type(
             BooleanArray::from(vec![None; 3]),
         ] {
             let output = copy(&mask, &truthy, &falsy);
-            assert!(novarocks_type_contract::arrow_data_types_exact(
+            assert!(novarocks_scalar_types::arrow_data_types_exact(
                 output.data_type(),
                 &ty
             ));
@@ -286,7 +286,7 @@ fn zip_all_flat_primitive_domains_empty_and_all_null_sources_preserve_full_type(
             &truthy.slice(0, 0),
             &falsy.slice(0, 0),
         );
-        assert!(novarocks_type_contract::arrow_data_types_exact(
+        assert!(novarocks_scalar_types::arrow_data_types_exact(
             output.data_type(),
             &ty
         ));

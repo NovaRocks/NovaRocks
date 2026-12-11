@@ -33,7 +33,7 @@ use novarocks_coordination_types::{
     QueryExecutionError, QueryFailureReason, RuntimeFilterDiagnostic,
     logical_port::LogicalToAttempt,
 };
-use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_logical_execution::{effect::AttemptLifecycleDiagnostic, start::LogicalStart};
 use novarocks_query::{
     api::{
@@ -855,7 +855,7 @@ fn binding_error(detail: impl Into<String>) -> QueryExecutionError {
 #[cfg(test)]
 mod startup_tests {
     use super::*;
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     #[tokio::test]
     async fn missing_original_binding_cannot_report_protocol_closed_or_ready() {

@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::NR_LOGICAL_TYPE_KEY;
+use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
 
 fn assert_selection(
     captured: &crate::binding::CapturedLogicalCallArguments,

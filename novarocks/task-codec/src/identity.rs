@@ -17,11 +17,12 @@
 
 //! Task protocol identity codec.
 
-use novarocks_execution_contract::task_execution::identity::{
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_execution_types::task_execution::identity::{
     AdmissionEpochCapability, AdmissionTicketId, ParticipationRef, TaskIdentity, TaskOperationId,
 };
+use novarocks_execution_types::{StageId, TaskId};
 use novarocks_proto::novarocks;
-use novarocks_types::identity::{CoordinatorProcessId, StageId, TaskId, WorkerProcessId};
 
 use novarocks_proto_codec::lifecycle::identity::{
     decode_query_execution_id, encode_query_execution_id,

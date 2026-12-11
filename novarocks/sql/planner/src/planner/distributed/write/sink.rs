@@ -21,10 +21,11 @@
 //! application resolves a [`SqlWritePlanInput`] through its request-local
 //! binding token and attaches a concrete connector writer after placement.
 
+use crate::column_value_type::ColumnValueType;
 use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
-use novarocks_types::schema::ColumnDef;
+use novarocks_catalog_types::schema::ColumnDef;
 
 use crate::planner::distributed::write::contract::SqlWritePlanInput;
 
@@ -35,7 +36,7 @@ use crate::planner::distributed::write::contract::SqlWritePlanInput;
 /// this representation never carries logical identity in annotations.
 pub(crate) fn target_schema_from_sql_write_plan_input(
     sink: &SqlWritePlanInput,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<SchemaRef, crate::compiler::SqlCompileError> {
     let fields = sink
         .contract
@@ -50,14 +51,14 @@ pub(crate) fn target_schema_from_sql_write_plan_input(
 /// type authors.
 fn writer_input_field(
     column: &ColumnDef,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<arrow::datatypes::Field, crate::compiler::SqlCompileError> {
     use super::auxiliary::WriterInputTypeError;
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let value = column
         .declared_value_type_observed::<WriterInputTypeError>(|| {
             control
-                .checkpoint(novarocks_type_contract::CompilePhase::Validate, 1)
+                .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
                 .map_err(WriterInputTypeError::Control)
         })
         .map_err(|error| match error {
@@ -69,7 +70,7 @@ fn writer_input_field(
                 ))
             }
         })?;
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     Ok(arrow::datatypes::Field::new(
         column.name.clone(),
         value.data_type().clone(),
@@ -79,17 +80,18 @@ fn writer_input_field(
 
 #[cfg(test)]
 mod tests {
+    use crate::column_value_type::ColumnValueType;
     use std::sync::Arc;
 
     use arrow::datatypes::{DataType, Field, Schema};
+    use novarocks_catalog_types::schema::{ColumnDef, SqlType};
     use novarocks_functions::EngineFunctionCatalogBuilder;
     use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration};
+    use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, ValueLogicalType};
     use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
     use novarocks_spi::connector::{
         StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
     };
-    use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, ValueLogicalType};
-    use novarocks_types::schema::{ColumnDef, SqlType};
 
     use super::target_schema_from_sql_write_plan_input;
     use crate::compiler::SqlFunctionCatalog;

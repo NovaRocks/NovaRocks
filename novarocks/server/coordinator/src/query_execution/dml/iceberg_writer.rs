@@ -20,6 +20,7 @@
 //! Coordinator DML services own production statement routing and transaction
 //! orchestration over these primitives.
 
+use novarocks_sql::column_value_type::ColumnValueType;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -29,6 +30,7 @@ use crate::query_execution::kernels::DmlExecutionKernel;
 use crate::query_execution::planning::write_sink::{
     admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
 };
+use novarocks_catalog_types::schema::{ColumnDef, ColumnDefault};
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_spi::connector::{
     ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent,
@@ -37,7 +39,6 @@ use novarocks_sql::planning::dml::DmlWriteSinkMode;
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
 use novarocks_sql_parser::ast::Query;
 use novarocks_sql_parser::{SYNTHETIC, ast, build};
-use novarocks_types::schema::{ColumnDef, ColumnDefault};
 
 /// Resolve and prepare the original INSERT through direct asynchronous
 /// Provider I/O. The admitted action retains its InitialComputationReservation;
@@ -451,7 +452,7 @@ fn wrap_insert_query_with_write_projection(
     let source_alias = "__nr_insert_src";
     let mut projection = Vec::with_capacity(write_columns.len());
     for (write_idx, column) in write_columns.iter().enumerate() {
-        let target_name = novarocks_types::naming::normalize_identifier(&column.name)?;
+        let target_name = novarocks_catalog_types::naming::normalize_identifier(&column.name)?;
         let source = if let Some(source_idx) = insert_idx_by_target.get(&target_name) {
             Some((*source_idx, insert_columns[*source_idx].as_str()))
         } else if insert_columns.is_empty() {
@@ -626,12 +627,14 @@ fn insert_column_index_by_target_name(
 ) -> Result<std::collections::HashMap<String, usize>, String> {
     let mut target_names = std::collections::HashSet::with_capacity(target_columns.len());
     for column in target_columns {
-        target_names.insert(novarocks_types::naming::normalize_identifier(&column.name)?);
+        target_names.insert(novarocks_catalog_types::naming::normalize_identifier(
+            &column.name,
+        )?);
     }
 
     let mut mapping = std::collections::HashMap::with_capacity(insert_columns.len());
     for (idx, column) in insert_columns.iter().enumerate() {
-        let normalized = novarocks_types::naming::normalize_identifier(column)?;
+        let normalized = novarocks_catalog_types::naming::normalize_identifier(column)?;
         if !target_names.contains(&normalized) {
             return Err(format!("unknown INSERT column `{column}`"));
         }
@@ -654,16 +657,16 @@ fn target_string(t: &TargetBackend) -> String {
 mod tests {
     use super::*;
     use arrow::datatypes::{DataType, Field, Fields};
+    use novarocks_catalog_types::schema::ColumnDefault;
     use novarocks_spi::connector::ConnectorTableHandle;
     use novarocks_sql_parser::{ast, printer};
-    use novarocks_types::schema::ColumnDefault;
 
     fn test_column(
         name: &str,
         data_type: DataType,
         write_default: Option<ColumnDefault>,
-    ) -> novarocks_types::schema::ColumnDef {
-        novarocks_types::schema::ColumnDef {
+    ) -> novarocks_catalog_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: name.to_string(),
             data_type,
             nullable: true,
@@ -674,7 +677,7 @@ mod tests {
 
     pub(super) fn write_metadata(
         fields: Vec<Field>,
-        bindings: Vec<novarocks_type_contract::FunctionValueType>,
+        bindings: Vec<novarocks_scalar_types::FunctionValueType>,
     ) -> novarocks_spi::connector::ConnectorTableMetadata {
         use novarocks_spi::connector::{
             ConnectorInstanceId, ConnectorTableDefinitionFacts, ConnectorTableIdentity,
@@ -706,7 +709,7 @@ mod tests {
 
     #[test]
     fn metadata_write_columns_preserve_authored_domains_defaults_and_nested_facts() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
         let cases = [
             (DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
@@ -745,7 +748,7 @@ mod tests {
             );
         }
 
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ValueField, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime as S,
         };
         let child =
@@ -785,7 +788,7 @@ mod tests {
 
     #[test]
     fn metadata_write_columns_refuse_invalid_declarations_and_ignore_generic_tags() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType as L};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType as L};
         for (carrier, logical) in [
             (DataType::Binary, L::Uuid),
             (DataType::FixedSizeBinary(16), L::Variant),
@@ -808,7 +811,7 @@ mod tests {
 
     #[test]
     fn write_carrier_override_cannot_erase_an_authored_uuid_domain() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
         let uuid = FunctionValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
@@ -822,7 +825,7 @@ mod tests {
         );
         let error = novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
             Field::new("v", DataType::Binary, true),
-            novarocks_type_contract::FunctionValueType::new(DataType::Binary, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
         )
         .unwrap()
         .with_storage_type(uuid.clone())
@@ -842,7 +845,7 @@ mod tests {
 
     #[test]
     fn write_column_matching_and_casts_do_not_infer_domains_from_carriers() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
         for (carrier, domain, spelling) in [
             (DataType::Binary, ValueLogicalType::Hll, "HLL"),
@@ -1329,7 +1332,7 @@ mod provider_admission_before_shaping_tests {
         key: ConnectorProviderBindingKey,
         calls: AtomicUsize,
         failure: Option<ConnectorErrorKind>,
-        domain: novarocks_type_contract::ValueLogicalType,
+        domain: novarocks_scalar_types::ValueLogicalType,
     }
     impl ConnectorWriteControl for Control {
         fn binding_key(&self) -> &ConnectorProviderBindingKey {
@@ -1355,7 +1358,7 @@ mod provider_admission_before_shaping_tests {
                 ConnectorError::new(
                     ConnectorErrorKind::Unsupported,
                     match self.domain {
-                        novarocks_type_contract::ValueLogicalType::Variant => {
+                        novarocks_scalar_types::ValueLogicalType::Variant => {
                             "Iceberg Variant writes are not supported yet: table ice.db.t, column key"
                         }
                         _ => "Iceberg uuid writes are not supported",
@@ -1367,20 +1370,19 @@ mod provider_admission_before_shaping_tests {
     fn run(failure: Option<ConnectorErrorKind>) -> (String, Arc<Control>) {
         run_with_domain(
             arrow::datatypes::DataType::FixedSizeBinary(16),
-            novarocks_type_contract::ValueLogicalType::Uuid,
+            novarocks_scalar_types::ValueLogicalType::Uuid,
             failure,
         )
     }
 
     fn run_with_domain(
         carrier: arrow::datatypes::DataType,
-        domain: novarocks_type_contract::ValueLogicalType,
+        domain: novarocks_scalar_types::ValueLogicalType,
         failure: Option<ConnectorErrorKind>,
     ) -> (String, Arc<Control>) {
-        let value = novarocks_type_contract::FunctionValueType::try_with_logical_type(
-            carrier, true, domain,
-        )
-        .unwrap();
+        let value =
+            novarocks_scalar_types::FunctionValueType::try_with_logical_type(carrier, true, domain)
+                .unwrap();
         let metadata =
             super::tests::write_metadata(vec![value.try_to_field("key").unwrap()], vec![value]);
         run_with_metadata(metadata, domain, failure)
@@ -1388,7 +1390,7 @@ mod provider_admission_before_shaping_tests {
 
     fn run_with_metadata(
         metadata: novarocks_spi::connector::ConnectorTableMetadata,
-        domain: novarocks_type_contract::ValueLogicalType,
+        domain: novarocks_scalar_types::ValueLogicalType,
         failure: Option<ConnectorErrorKind>,
     ) -> (String, Arc<Control>) {
         let columns = insert_columns_from_connector_metadata(&metadata, &HashMap::new()).unwrap();
@@ -1446,7 +1448,7 @@ mod provider_admission_before_shaping_tests {
     fn provider_variant_denial_precedes_source_shape_validation() {
         let (error, control) = run_with_domain(
             arrow::datatypes::DataType::LargeBinary,
-            novarocks_type_contract::ValueLogicalType::Variant,
+            novarocks_scalar_types::ValueLogicalType::Variant,
             None,
         );
         assert!(
@@ -1477,7 +1479,7 @@ mod provider_admission_before_shaping_tests {
         release: tokio::sync::Notify,
         observed: AtomicUsize,
         created: AtomicUsize,
-        value: novarocks_type_contract::FunctionValueType,
+        value: novarocks_scalar_types::FunctionValueType,
     }
     impl novarocks_spi::connector::ConnectorMetadata for AsyncAdmissionMetadata {
         fn instance_id(&self) -> &novarocks_spi::connector::ConnectorInstanceId {
@@ -1571,10 +1573,10 @@ mod provider_admission_before_shaping_tests {
             release: tokio::sync::Notify::new(),
             observed: AtomicUsize::new(0),
             created: AtomicUsize::new(0),
-            value: novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            value: novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 arrow::datatypes::DataType::FixedSizeBinary(16),
                 true,
-                novarocks_type_contract::ValueLogicalType::Uuid,
+                novarocks_scalar_types::ValueLogicalType::Uuid,
             )
             .unwrap(),
         };
@@ -1602,7 +1604,7 @@ mod provider_admission_before_shaping_tests {
         // author must reject the write before that shape validation runs.
         let (error, control) = run_with_metadata(
             metadata,
-            novarocks_type_contract::ValueLogicalType::Uuid,
+            novarocks_scalar_types::ValueLogicalType::Uuid,
             None,
         );
         assert!(error.contains("Iceberg uuid writes are not supported"));

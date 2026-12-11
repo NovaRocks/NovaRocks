@@ -248,7 +248,7 @@ async fn catalog_cancelled_checkpoint_cannot_close_or_publish_before_actual_cpu_
         .unwrap_err();
     assert_eq!(
         error.compile_control_error(),
-        Some(novarocks_type_contract::CompileControlError::Cancelled)
+        Some(novarocks_scalar_types::CompileControlError::Cancelled)
     );
     assert!(
         error

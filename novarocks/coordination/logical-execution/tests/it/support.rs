@@ -15,12 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_cluster_types::WorkerProcessId;
 pub use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptRequestToken,
     ExecutionEffect, IdSeed, MonotonicInstant, OperationIds, RecoveryMode,
     logical_port::{AttemptTerminal, AttemptToLogical, AttemptToLogicalBody, LogicalToAttemptBody},
 };
-pub use novarocks_execution_contract::{
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+pub use novarocks_execution_types::{
     TaskIdentity, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
     root_result::RootResultEnd,
 };
@@ -28,7 +30,6 @@ pub use novarocks_logical_execution::{
     EffectSink, LogicalActionId, LogicalExecutionCore, LogicalRequestToken, LogicalSourceId,
     StepBudget, effect::*, input::*, start::*,
 };
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 use std::{
     num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     time::Duration,
@@ -160,8 +161,8 @@ impl Fixture {
     }
     pub fn declared_read_root(
         &self,
-        original: novarocks_execution_contract::TaskIdentity,
-    ) -> Option<novarocks_execution_contract::TaskIdentity> {
+        original: novarocks_execution_types::TaskIdentity,
+    ) -> Option<novarocks_execution_types::TaskIdentity> {
         (self.output != LogicalOutputMode::CompletionOnly).then_some(original)
     }
     pub fn send(&mut self, input: LogicalInput) {

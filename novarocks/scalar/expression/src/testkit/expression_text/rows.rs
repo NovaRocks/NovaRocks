@@ -30,7 +30,7 @@ use arrow::{
     error::ArrowError,
     record_batch::{RecordBatch, RecordBatchOptions},
 };
-use novarocks_constant_contract::{ConstantError, ConstantPools, ConstantValue};
+use novarocks_constant_types::{ConstantError, ConstantPools, ConstantValue};
 use novarocks_expression_types::{
     BoundExprSet, BoundExprSetBuilder, ExprKind, RootOrdinal, RootScope, ValueId,
 };
@@ -39,7 +39,7 @@ use novarocks_functions::{
     KernelEvaluationControl, PreparedPureKernel, RowDataError, ScalarInvocationActivation,
     ScalarInvocationScope, Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompileControlError, CompilePhase, FunctionId,
     FunctionInstanceState, FunctionValueType, PureCompileControl,
 };

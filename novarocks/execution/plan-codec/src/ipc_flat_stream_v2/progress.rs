@@ -18,7 +18,7 @@
 //! One receiver contribution borrowed by its containing namespace. Snapshots
 //! replace that contribution; geometry is included once in complete requests.
 
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct IpcReaderProgressFacts {
@@ -128,7 +128,7 @@ impl<'a, 'b, E: From<CompileControlError>> Admission<'a, 'b, E> {
     }
     pub(crate) fn batch_step(
         &mut self,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<(), E> {
         self.batch_work_add(1)?;
         work.step().map_err(Into::into)
@@ -231,12 +231,12 @@ impl<'a, 'b, E: From<CompileControlError>> Admission<'a, 'b, E> {
 pub(crate) trait ReaderGeometryFailure:
     From<CompileControlError>
     + From<crate::physical_type_v2::TypeCodecError>
-    + From<novarocks_type_contract::ValueTypeError>
+    + From<novarocks_scalar_types::ValueTypeError>
 {
 }
 impl<E> ReaderGeometryFailure for E where
     E: From<CompileControlError>
         + From<crate::physical_type_v2::TypeCodecError>
-        + From<novarocks_type_contract::ValueTypeError>
+        + From<novarocks_scalar_types::ValueTypeError>
 {
 }

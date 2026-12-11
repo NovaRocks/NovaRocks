@@ -21,7 +21,7 @@ use crate::EvaluationInput;
 use crate::testkit::{PassThroughCallHost, numeric_fixtures::compiled_cast};
 use arrow::array::{Decimal128Array, StringArray};
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 #[test]
 fn decimal_to_varchar_cast_preserves_declared_scale_and_selected_nulls() {

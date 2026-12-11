@@ -18,7 +18,7 @@
 //! This is independent from Task conclusion acceptance and owns no Task port,
 //! original failure source, work resource, callback or recovery authority.
 
-use novarocks_execution_contract::{TaskFailurePhase, TaskIdentity};
+use novarocks_execution_types::{TaskFailurePhase, TaskIdentity};
 use novarocks_failure_types::FailureFact;
 use std::{fmt, sync::OnceLock};
 
@@ -125,11 +125,11 @@ impl ExecutionHealth {
 mod tests {
     use super::*;
     use crate::runtime::task::ExecutionFailure;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_failure_types::{
         FailureClass, FailureProjection, FailureReason, ResourceDimension, ResourceFacts,
         ResourceScope, domain,
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::{
         num::NonZeroU16,
         sync::{
@@ -150,7 +150,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(741, 742), AttemptId::new(23).unwrap()).unwrap(),
             StageId::new(7).unwrap(),
             TaskId::new(19).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 

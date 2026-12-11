@@ -158,7 +158,7 @@ enum Command {
 }
 fn parse(
     original: &LogicalToAttempt,
-    root: novarocks_execution_contract::TaskIdentity,
+    root: novarocks_execution_types::TaskIdentity,
 ) -> Result<Command, PortControlError> {
     Ok(match &original.body {
         LogicalToAttemptBody::BeginConvergence {

@@ -19,7 +19,7 @@
 //! neither selects an originating failure nor supplies the callback's exit.
 
 use super::{CoreError, LiveParticipationCore, ParticipationStep};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     FINAL_TASK_INFO_MAX_OPERATORS, OperatorStatistics, TaskConclusion, TaskIdentity,
     TaskOutputFacts, TaskResourceFacts,
 };

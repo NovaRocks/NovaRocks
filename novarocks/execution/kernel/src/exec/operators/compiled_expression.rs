@@ -585,11 +585,11 @@ pub(crate) fn instances(
 pub(crate) fn root_value_type_ref(
     program: &LocalProgram,
     site: ProgramRootRef,
-) -> Option<&novarocks_type_contract::FunctionValueType> {
+) -> Option<&novarocks_scalar_types::FunctionValueType> {
     let unit = program.unit(site.unit)?;
     let root = unit.root(site.root)?;
     match unit.types().get(root.definition.index())? {
-        novarocks_type_contract::FunctionArgumentType::Value(value) => Some(value),
+        novarocks_scalar_types::FunctionArgumentType::Value(value) => Some(value),
         _ => None,
     }
 }
@@ -598,7 +598,7 @@ pub(crate) fn root_value_type(
     program: &LocalProgram,
     site: ProgramRootRef,
 ) -> Result<
-    novarocks_type_contract::FunctionValueType,
+    novarocks_scalar_types::FunctionValueType,
     crate::exec::fragment::error::FragmentBindingError,
 > {
     use crate::exec::fragment::error::{
@@ -619,7 +619,7 @@ pub(crate) fn root_value_type(
         )
     })?;
     match unit.types().get(root.definition.index()) {
-        Some(novarocks_type_contract::FunctionArgumentType::Value(value)) => Ok(value.clone()),
+        Some(novarocks_scalar_types::FunctionArgumentType::Value(value)) => Ok(value.clone()),
         Some(_) => Err(FragmentBindingError::new(
             FragmentBindingTarget::Program,
             FragmentBindingErrorKind::WrongAssignmentKind,
@@ -637,7 +637,7 @@ fn borrowed_project_root_value_type(
     program: &LocalProgram,
     site: ProgramRootRef,
 ) -> Result<
-    &novarocks_type_contract::FunctionValueType,
+    &novarocks_scalar_types::FunctionValueType,
     crate::exec::pipeline::operator::ConstructionFailure,
 > {
     use crate::exec::pipeline::operator::ConstructionFailure;
@@ -648,7 +648,7 @@ fn borrowed_project_root_value_type(
         ConstructionFailure::InvalidSource("compiled project root is absent".into())
     })?;
     match unit.types().get(root.definition.index()) {
-        Some(novarocks_type_contract::FunctionArgumentType::Value(value)) => Ok(value),
+        Some(novarocks_scalar_types::FunctionArgumentType::Value(value)) => Ok(value),
         _ => Err(ConstructionFailure::InvalidSource(
             "compiled project root lacks a complete value declaration".into(),
         )),
@@ -673,7 +673,12 @@ pub struct CompiledProjectProcessorFactory {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
-    final_identity_slots: Option<Vec<(novarocks_types::SlotId, novarocks_types::SlotId)>>,
+    final_identity_slots: Option<
+        Vec<(
+            novarocks_local_program::SlotId,
+            novarocks_local_program::SlotId,
+        )>,
+    >,
     layout_node: ProgramNodeId,
     preparation_site: crate::runtime::preparation_metadata::CompiledSchemaSite,
     error: Arc<RuntimeErrorState>,
@@ -829,7 +834,12 @@ struct CompiledProjectProcessor {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
-    final_identity_slots: Option<Vec<(novarocks_types::SlotId, novarocks_types::SlotId)>>,
+    final_identity_slots: Option<
+        Vec<(
+            novarocks_local_program::SlotId,
+            novarocks_local_program::SlotId,
+        )>,
+    >,
     layout_node: ProgramNodeId,
     preparation_site: crate::runtime::preparation_metadata::CompiledSchemaSite,
     output: Option<ChunkSchemaRef>,
@@ -987,7 +997,7 @@ impl CompiledProjectProcessor {
         use crate::exec::chunk::{
             RootArrayStorageError, RootArrayStorageLimits, borrowed_root_chunk_storage,
         };
-        use novarocks_execution_contract::result_support::ResultSupportGeometry;
+        use novarocks_execution_types::result_support::ResultSupportGeometry;
         use novarocks_result_types::RootProfileV1;
 
         // Use the original Root input geometry at the producer. The sink

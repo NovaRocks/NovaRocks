@@ -17,8 +17,8 @@
 
 //! Default-off independent original-FE observation, with no MySQL gate owner.
 use crate::application::CoordinatorApplicationError;
+use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
-use novarocks_types::CoordinatorProcessId;
 use std::io::{self, Write};
 
 pub(super) const DOMAIN: &str = "root-observation";
@@ -183,7 +183,7 @@ mod authorization_tests {
             .prefix("nr-root-auth-")
             .tempdir_in("/tmp")?;
         let deadline = Instant::now() + Duration::from_secs(5);
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let actual_trust = trust(coordinator);
         ensure!(emit(&actual_trust, Vec::new())?.is_none());
         let declaration = SessionDeclaration {
@@ -218,7 +218,13 @@ mod authorization_tests {
         let scope = role.scope().clone();
         let grants = scope.grants_for(DOMAIN);
         let primary = (|| -> Result<()> {
-            ensure!(emit(&trust(CoordinatorProcessId::new_v7()), grants.clone()).is_err());
+            ensure!(
+                emit(
+                    &trust(novarocks_cluster_types::testkit::coordinator_process_id()),
+                    grants.clone()
+                )
+                .is_err()
+            );
             ensure!(
                 scope.observations().is_empty(),
                 "foreign process consumed the grant"

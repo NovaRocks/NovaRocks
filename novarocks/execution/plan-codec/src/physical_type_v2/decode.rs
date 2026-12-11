@@ -26,8 +26,8 @@ use super::{
 };
 use arrow::datatypes::{DataType, Field, UnionFields, UnionMode};
 use novarocks_proto::{physical_type_v2 as wire, plan};
-use novarocks_type_contract::owned_resources::metadata_materialization::MaterializedMetadataMap;
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedMetadataMap;
+use novarocks_scalar_types::{
     ArrowTypeProfile, CompileCheckpoints, CompileControlError, FunctionValueType,
     MAX_ARROW_TYPE_PATH_DEPTH, MAX_VALUE_TYPE_DEPTH, TypedValueBinding, ValueLayout,
     ValueSchemaCreationScope, ValueTypeError, ValueTypeStorageLifetime,
@@ -57,16 +57,16 @@ impl<H> From<crate::value_type_table::LogicalTypeCodecError> for HostError<H> {
         Self::Codec(error.into())
     }
 }
-impl<H> From<novarocks_type_contract::ExecutionValueTypeError> for HostError<H> {
-    fn from(error: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl<H> From<novarocks_scalar_types::ExecutionValueTypeError> for HostError<H> {
+    fn from(error: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::Codec(error.into())
     }
 }
-impl<H> From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl<H> From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for HostError<H>
 {
-    fn from(error: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
-        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    fn from(error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
+        use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
         match error {
             LayoutResourceError::SourceModel => {
                 E::ResourceSource("type backing lifetime holder source model drift").into()
@@ -94,8 +94,8 @@ struct Summary {
 
 struct ParentFactory<'a, F>(&'a F);
 struct ParentScope<S>(S);
-impl<H, S: novarocks_type_contract::ValueSchemaCreationScope<H>>
-    novarocks_type_contract::ValueSchemaCreationScope<HostError<H>> for ParentScope<S>
+impl<H, S: novarocks_scalar_types::ValueSchemaCreationScope<H>>
+    novarocks_scalar_types::ValueSchemaCreationScope<HostError<H>> for ParentScope<S>
 {
     fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
         self.0.storage_lifetime()
@@ -111,8 +111,8 @@ impl<H, S: novarocks_type_contract::ValueSchemaCreationScope<H>>
             .map_err(ProjectionFailure::Host)
     }
 }
-impl<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>
-    novarocks_type_contract::ValueSchemaCreationFactory<HostError<H>> for ParentFactory<'_, F>
+impl<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>
+    novarocks_scalar_types::ValueSchemaCreationFactory<HostError<H>> for ParentFactory<'_, F>
 {
     type Scope<'a>
         = ParentScope<F::Scope<'a>>
@@ -129,9 +129,9 @@ impl<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>
         observe: &mut dyn FnMut(Layout) -> Result<(), O>,
     ) -> Result<
         Self::Scope<'_>,
-        novarocks_type_contract::ValueSchemaScopeBeginFailure<O, HostError<H>>,
+        novarocks_scalar_types::ValueSchemaScopeBeginFailure<O, HostError<H>>,
     > {
-        use novarocks_type_contract::ValueSchemaScopeBeginFailure as Failure;
+        use novarocks_scalar_types::ValueSchemaScopeBeginFailure as Failure;
         self.0
             .begin_scope_observed(observe)
             .map(ParentScope)
@@ -839,7 +839,7 @@ fn request<H>(
     Ok(())
 }
 
-fn begin_physical_scope<'a, H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn begin_physical_scope<'a, H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     factory: &'a F,
     receiver: &mut Option<Receiver<'_, '_, '_, H>>,
     work: &mut CompileCheckpoints<'_>,
@@ -854,8 +854,8 @@ fn begin_physical_scope<'a, H, F: novarocks_type_contract::ValueSchemaCreationFa
             receiver.gate()
         })
         .map_err(|error| match error {
-            novarocks_type_contract::ValueSchemaScopeBeginFailure::Observer(error) => error,
-            novarocks_type_contract::ValueSchemaScopeBeginFailure::Creator(error) => {
+            novarocks_scalar_types::ValueSchemaScopeBeginFailure::Observer(error) => error,
+            novarocks_scalar_types::ValueSchemaScopeBeginFailure::Creator(error) => {
                 HostError::Host(error)
             }
         })
@@ -962,7 +962,7 @@ fn layout_cache_request<H>(
 /// Freeze only the existing value-root closure in the original Carrier map.
 /// Physical/source-only vertices retain their original role and no layout is
 /// invented for unused encodings. The sparse Index remains the sole grammar.
-fn materialized_layout<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn materialized_layout<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     id: u32,
     index: &Index<'_>,
     carriers: &mut BTreeMap<u32, Materialized<DataType>>,
@@ -1248,7 +1248,7 @@ fn source_role_flags<H>(
 /// of the original receiver/creator counters. Layout caching visits each
 /// declared Carrier at most once; unused definitions are a finite conservative
 /// upper, never a policy cap or another decode/materialization pass.
-fn physical_tail_funding_facts<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn physical_tail_funding_facts<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     mut facts: super::PackageTypeProjectionFacts,
     table: &wire::TypeTable,
     index: &Index<'_>,
@@ -1371,7 +1371,7 @@ fn layout_child_count(index: &Index<'_>, node: Node) -> Result<usize, E> {
     }
 }
 
-fn decode_body<'source, H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn decode_body<'source, H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     table: &'source wire::TypeTable,
     limits: TypeProjectionLimits,
     storage: ValueTypeStorageLifetime,
@@ -1700,7 +1700,7 @@ fn decode_body<'source, H, F: novarocks_type_contract::ValueSchemaCreationFactor
                             .ok_or(E::InvalidShape("strict type has no depth profile"))?;
                         validate_type_with_profile(&ty, profile, work)?;
                     } else {
-                        novarocks_type_contract::validate_arrow_carrier_parameters_observed(
+                        novarocks_scalar_types::validate_arrow_carrier_parameters_observed(
                             &ty,
                             || work.step().map_err(E::from),
                         )?;
@@ -1858,7 +1858,7 @@ fn decode_body<'source, H, F: novarocks_type_contract::ValueSchemaCreationFactor
                             "logical field carrier was not materialized",
                         ))
                     })?;
-                    novarocks_type_contract::validate_value_layout_observed(
+                    novarocks_scalar_types::validate_value_layout_observed(
                         value_type,
                         field.data_type(),
                         |units| {
@@ -1958,7 +1958,7 @@ fn decode_body<'source, H, F: novarocks_type_contract::ValueSchemaCreationFactor
                 let loans = loans.into();
                 work.step()?;
                 work.flush()?;
-                Some(novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace::from_original_loans(loans))
+                Some(novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace::from_original_loans(loans))
             }
             None => None,
         };
@@ -2010,7 +2010,7 @@ fn decode_body<'source, H, F: novarocks_type_contract::ValueSchemaCreationFactor
 /// Compose the two original model prefixes on their original package limits.
 /// The source invoice enters coexistence once, never as a new capacity grant.
 struct PackageDecodeResources<'host, 'creation, 'callback, H> {
-    creation: Option<&'host mut novarocks_type_contract::ValueSchemaCreation<'creation, H>>,
+    creation: Option<&'host mut novarocks_scalar_types::ValueSchemaCreation<'creation, H>>,
     pure_admit: Option<&'callback mut PureTypeAdmit<'callback>>,
     limits: Option<PackageTypeProjectionLimits>,
     source: usize,
@@ -2114,7 +2114,7 @@ impl<H> SourceParentAdmission<H> for PackageDecodeResources<'_, '_, '_, H> {
 /// A linear actual request port plus the original parent numerical gate.
 /// Pure decoding has None; it does not manufacture a successful resource port.
 struct SourceAdmission<'host, 'creation, 'gate, H> {
-    creation: Option<&'host mut novarocks_type_contract::ValueSchemaCreation<'creation, H>>,
+    creation: Option<&'host mut novarocks_scalar_types::ValueSchemaCreation<'creation, H>>,
     parent: Option<&'gate mut dyn SourceParentAdmission<H>>,
     previous_non_exact: usize,
     total: usize,
@@ -2169,7 +2169,7 @@ pub(super) fn decode_source_fields_with_creator<H>(
     source_table: &wire::SourceFieldTable,
     source: usize,
     limits: PackageTypeProjectionLimits,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<super::DecodedSourceFieldTable, HostError<H>> {
     let storage = creation.storage_lifetime();
@@ -2190,7 +2190,7 @@ pub(super) fn decode_source_fields_with_creator<H>(
 pub(super) fn decode_source_fields_input_derived_with_creator<H>(
     source_table: &wire::SourceFieldTable,
     source: usize,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<super::DecodedSourceFieldTable, HostError<H>> {
     let storage = creation.storage_lifetime();
@@ -2210,11 +2210,11 @@ pub(super) fn decode_source_fields_input_derived_with_creator<H>(
 
 pub(super) fn decode_source_fields_input_derived_with_factory<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     source_table: &wire::SourceFieldTable,
     source: usize,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     factory: &F,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<super::DecodedSourceFieldTable, HostError<H>> {
@@ -2233,13 +2233,13 @@ pub(super) fn decode_source_fields_input_derived_with_factory<
     )
 }
 
-fn decode_source_fields_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn decode_source_fields_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     source_table: &wire::SourceFieldTable,
     source: usize,
     limits: Option<PackageTypeProjectionLimits>,
     storage: ValueTypeStorageLifetime,
     package: Option<&novarocks_proto::physical_package_v2::FragmentPackage>,
-    creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, H>>,
+    creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
     parent: Option<&mut dyn SourceParentAdmission<H>>,
     factory: Option<&F>,
     work: &mut CompileCheckpoints<'_>,
@@ -2421,7 +2421,7 @@ pub(super) fn decode_package_with_creator<H>(
     package: &novarocks_proto::physical_package_v2::FragmentPackage,
     source: usize,
     limits: Option<PackageTypeProjectionLimits>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<DecodedTypeTable, HostError<H>> {
     decode_package_created_core::<H, shared_resources::NoFactory>(
@@ -2431,12 +2431,12 @@ pub(super) fn decode_package_with_creator<H>(
 
 pub(super) fn decode_package_with_factory<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     package: &novarocks_proto::physical_package_v2::FragmentPackage,
     source: usize,
     limits: Option<PackageTypeProjectionLimits>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     factory: &F,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<DecodedTypeTable, HostError<H>> {
@@ -2451,11 +2451,11 @@ pub(super) fn decode_package_with_factory<
     )
 }
 
-fn decode_package_created_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn decode_package_created_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &novarocks_proto::physical_package_v2::FragmentPackage,
     source: usize,
     limits: Option<PackageTypeProjectionLimits>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     factory: Option<&F>,
     work: &mut CompileCheckpoints<'_>,
     funding: &mut Option<&mut dyn super::PackageTypeFundingScope<H>>,
@@ -2487,7 +2487,7 @@ fn decode_package_created_core<H, F: novarocks_type_contract::ValueSchemaCreatio
     Ok(decoded)
 }
 
-fn decode_package_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn decode_package_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &novarocks_proto::physical_package_v2::FragmentPackage,
     source: usize,
     storage: ValueTypeStorageLifetime,
@@ -2611,12 +2611,12 @@ pub(super) fn decode_package_with_funding<H>(
 
 pub(super) fn decode_package_with_factory_and_funding<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     package: &novarocks_proto::physical_package_v2::FragmentPackage,
     source: usize,
     limits: Option<PackageTypeProjectionLimits>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     factory: &F,
     work: &mut CompileCheckpoints<'_>,
     funding: &mut dyn super::PackageTypeFundingScope<H>,
@@ -2635,7 +2635,7 @@ pub(super) fn decode_package_with_factory_and_funding<
 #[cfg(test)]
 mod funding_forecast_tests {
     use super::*;
-    use novarocks_type_contract::{ValueSchemaCreationFactory, ValueSchemaScopeBeginFailure};
+    use novarocks_scalar_types::{ValueSchemaCreationFactory, ValueSchemaScopeBeginFailure};
 
     struct UnqualifiedFactory;
     struct UnopenedScope;
@@ -2663,10 +2663,10 @@ mod funding_forecast_tests {
         }
     }
     struct Control;
-    impl novarocks_type_contract::PureCompileControl for Control {
+    impl novarocks_scalar_types::PureCompileControl for Control {
         fn checkpoint(
             &self,
-            _: novarocks_type_contract::CompilePhase,
+            _: novarocks_scalar_types::CompilePhase,
             _: u32,
         ) -> Result<(), CompileControlError> {
             Ok(())
@@ -2694,7 +2694,7 @@ mod funding_forecast_tests {
             max_string_bytes: 1024,
         };
         let mut work =
-            CompileCheckpoints::try_new(&Control, novarocks_type_contract::CompilePhase::Decode)
+            CompileCheckpoints::try_new(&Control, novarocks_scalar_types::CompilePhase::Decode)
                 .unwrap();
         let mut receiver: Option<Receiver<'_, '_, '_, Infallible>> = None;
         let (index, _) = preflight(&table, limits, &mut work, &mut receiver, None).unwrap();
@@ -2720,7 +2720,7 @@ mod funding_forecast_tests {
 #[cfg(test)]
 mod depth_summary_tests {
     use super::*;
-    use novarocks_type_contract::{CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompilePhase, PureCompileControl};
     struct Control;
     impl PureCompileControl for Control {
         fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {

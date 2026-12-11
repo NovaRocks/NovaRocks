@@ -21,7 +21,7 @@ use crate::compiler::SqlCompileError;
 use arrow::array::{ArrayRef, StringArray, StructArray};
 use arrow::datatypes::{Field, Fields};
 use novarocks_functions::{ConstantPool, ConstantValidation, ConstantValue};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
 };
 use std::collections::HashMap;
@@ -214,7 +214,7 @@ fn actual_unpivot_cv_refuses_declared_source_and_output_domain_drift() {
     let mut nominal = Fixture::new(json);
     assert!(nominal.construct(&Control::good()).is_ok());
     nominal.output[1].value_type =
-        novarocks_type_contract::FunctionValueType::try_with_logical_type(
+        novarocks_scalar_types::FunctionValueType::try_with_logical_type(
             nominal.output[1].value_type.data_type().clone(),
             nominal.output[1].value_type.nullable(),
             ValueLogicalType::Physical,
@@ -341,7 +341,7 @@ fn actual_unpivot_cv_controls_preserve_success_ordinary_tail_and_wide_type_quant
         panic!("struct");
     };
     let changed = fields[0].as_ref().clone().with_metadata(HashMap::new());
-    drift.output[1].value_type = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+    drift.output[1].value_type = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
         DataType::Struct(Fields::from(vec![Arc::new(changed)])),
         drift.output[1].value_type.nullable(),
         drift.output[1].value_type.logical_type(),
@@ -439,7 +439,7 @@ fn actual_unpivot_passthrough_and_value_outputs_preserve_complete_domains_and_nu
         (dictionary_field(7, true, true).with_nullable(false), false),
     ] {
         node.output_columns[0].value_type =
-            novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 DataType::Struct(Fields::from(vec![Arc::new(changed)])),
                 node.output_columns[0].value_type.nullable(),
                 node.output_columns[0].value_type.logical_type(),

@@ -18,8 +18,8 @@
 //! Development-only result-stream and frozen-schedule fixtures. They expose
 //! observed transport behavior without granting production construction rights.
 
-use novarocks_execution_contract::ResultPacketSequence;
-use novarocks_types::QueryExecutionId;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::ResultPacketSequence;
 use novarocks_workload_control::{
     CancellationReason, LocalResourceAuthority, ResourceConfig, RootWork, WorkClass, WorkRequest,
     WorkloadConfig, WorkloadControl,
@@ -189,14 +189,14 @@ impl ResultStreamTestProducer {
         body: Vec<u8>,
         rows: u64,
     ) -> Result<TestResultDeliveryReceipt, QueryExecutionError> {
-        use novarocks_execution_contract::TaskIdentity;
-        use novarocks_execution_contract::root_result::{
+        use novarocks_execution_types::TaskIdentity;
+        use novarocks_execution_types::root_result::{
             RootReadOutcome, RootResultData, RootResultReply,
         };
+        use novarocks_execution_types::{StageId, TaskId};
         use novarocks_result_types::{
             ClientRowProfile, ClientRowStreamCursor, RootOutputKind, RootProfileId, RootProfileV1,
         };
-        use novarocks_types::{StageId, TaskId, WorkerProcessId};
         let data = RootResultData::try_new(
             RootOutputKind::ClientRows,
             std::num::NonZeroU64::new(sequence.checked_add(1).ok_or_else(|| {
@@ -222,7 +222,7 @@ impl ResultStreamTestProducer {
                     self.execution_id,
                     StageId::new(1).unwrap(),
                     TaskId::new(1).unwrap(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
                 profile: RootProfileId::V1,
                 kind: RootOutputKind::ClientRows,
@@ -246,7 +246,7 @@ impl ResultStreamTestProducer {
     pub async fn enqueue_segment(
         &self,
         sequence: u64,
-        reply: novarocks_execution_contract::root_result::RootResultReply,
+        reply: novarocks_execution_types::root_result::RootResultReply,
         client_rows: Option<(
             novarocks_result_types::ClientRowProfile,
             novarocks_result_types::ClientRowStreamCursor,
@@ -258,13 +258,13 @@ impl ResultStreamTestProducer {
             .as_ref()
             .expect("relayed test stream has a window");
         let backing = match &reply.outcome {
-            novarocks_execution_contract::root_result::RootReadOutcome::Data(data) => {
+            novarocks_execution_types::root_result::RootReadOutcome::Data(data) => {
                 data.body().len() as u64 + 4096
             }
             _ => 4096,
         };
         let retained = crate::api::RetainedRootReply::try_new(
-            novarocks_execution_contract::root_result::RootReadResponse::Reply(reply),
+            novarocks_execution_types::root_result::RootReadResponse::Reply(reply),
             window.retain_alias(),
             backing,
         )
@@ -292,7 +292,7 @@ impl ResultStreamTestProducer {
     /// Both items have frontier zero and no piggyback End; no delivery receipt has completed.
     pub async fn enqueue_resident_client_pair(
         &self,
-        replies: [novarocks_execution_contract::root_result::RootResultReply; 2],
+        replies: [novarocks_execution_types::root_result::RootResultReply; 2],
     ) -> Result<TestResultDeliveryReceipt, QueryExecutionError> {
         use crate::api::{
             ResidentRootSegment, RetainedRootReply, RootRelayResidentWindow, RootReplyView,
@@ -328,7 +328,7 @@ impl ResultStreamTestProducer {
         let mut delivery = None;
         for (index, reply) in [first, next].into_iter().enumerate() {
             let backing = match &reply.outcome {
-                novarocks_execution_contract::root_result::RootReadOutcome::Data(data) => {
+                novarocks_execution_types::root_result::RootReadOutcome::Data(data) => {
                     if data.end_after_data().is_some() {
                         return Err(invalid());
                     }
@@ -338,7 +338,7 @@ impl ResultStreamTestProducer {
             };
             let retained = std::sync::Arc::new(
                 RetainedRootReply::try_new(
-                    novarocks_execution_contract::root_result::RootReadResponse::Reply(reply),
+                    novarocks_execution_types::root_result::RootReadResponse::Reply(reply),
                     window.retain_alias(),
                     backing,
                 )
@@ -425,9 +425,9 @@ impl ResultStreamTestProducer {
 /// Build a real QA schedule for a role adapter's exact frozen fixture facts.
 /// This test-support module is absent from production composition.
 pub fn qualification_schedule(
-    execution: novarocks_types::QueryExecutionId,
-    coordinator: novarocks_types::identity::CoordinatorProcessId,
-    eligible: &[novarocks_types::identity::WorkerProcessId],
+    execution: novarocks_execution_types::QueryExecutionId,
+    coordinator: novarocks_cluster_types::CoordinatorProcessId,
+    eligible: &[novarocks_cluster_types::WorkerProcessId],
     facts: &crate::api::ExecutionSchedulingFacts,
 ) -> crate::coordination::AttemptSchedule {
     crate::coordination::build_attempt_schedule(
@@ -444,10 +444,10 @@ pub fn qualification_schedule(
 /// Schedule only the explicit placements of a finite role protocol fixture.
 /// No actor, Root, request ticket, runtime or execution capability is created.
 pub fn protocol_fixture_schedule(
-    execution: novarocks_types::QueryExecutionId,
-    coordinator: novarocks_types::identity::CoordinatorProcessId,
+    execution: novarocks_execution_types::QueryExecutionId,
+    coordinator: novarocks_cluster_types::CoordinatorProcessId,
     facts: &crate::api::ExecutionSchedulingFacts,
-    placements: &std::collections::BTreeMap<u32, Vec<novarocks_types::identity::WorkerProcessId>>,
+    placements: &std::collections::BTreeMap<u32, Vec<novarocks_cluster_types::WorkerProcessId>>,
 ) -> Result<crate::coordination::AttemptSchedule, String> {
     crate::coordination::protocol_fixture_schedule(execution, coordinator, facts, placements)
         .map_err(|error| error.to_string())

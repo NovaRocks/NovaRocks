@@ -27,7 +27,7 @@ use novarocks_functions::{
     allocation_failure::{AllocationOperationOwner, with_allocation_receipt},
     variant_value::relation,
 };
-use novarocks_type_contract::KeyRelation;
+use novarocks_scalar_types::KeyRelation;
 use novarocks_value_arrays::{
     ValueFailure, ValueViolation,
     hash_eq::{ByteHashAlgorithm, KeyHash, KeyPreparationFailure, KeyRows, PreparedKeyOperations},

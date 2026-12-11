@@ -11,7 +11,7 @@ The finite neutral internal allow-list contains:
 | `novarocks-config-value` | Configuration value syntax with caller-owned control and validation. |
 | `novarocks-connector-contract` | Read/write vocabulary and pure provider preparation contracts. |
 | `novarocks-secret` | Secret value handling without provider or application ownership. |
-| `novarocks-type-contract` | Semantic types, deterministic type rules, source geometry and borrowed control. |
+| `novarocks-scalar-types` | Semantic types, deterministic type rules, source geometry and borrowed control. |
 | `novarocks-result-types` | Result vocabulary, pure record validation/encoding and caller-buffer operations. |
 
 These are allowed roles, not a required dependency set. Arrow vocabulary is

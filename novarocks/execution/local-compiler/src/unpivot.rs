@@ -21,6 +21,7 @@
 
 use novarocks_expression_types::ExprKind;
 use novarocks_functions::ConstantError;
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     LayoutCompileError, ProgramNodeId, ProgramNodeKind, StaticLayout, UnpivotConstant,
     UnpivotMapping, UnpivotPassthrough,
@@ -29,11 +30,10 @@ use novarocks_physical_plan::{
     ConstantReferenceError, Fragment, FragmentPackage, NodeKind, PhysicalNode,
     UnpivotConstant as SourceConstant, ValueId,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
     ValueTypeError,
 };
-use novarocks_types::SlotId;
 use std::{collections::BTreeMap, error::Error, fmt, sync::Arc};
 
 #[derive(Debug)]
@@ -270,7 +270,7 @@ pub(crate) fn lower_unpivot_with_creation<H>(
     input: UnpivotLoweringInput<'_>,
     planned_slots: &[SlotId],
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = lower_core_with_creation(
@@ -292,7 +292,7 @@ fn lower_core_with_creation<H>(
     input: UnpivotLoweringInput<'_>,
     planned_slots: &[SlotId],
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let fragment = package.fragment();
     let NodeKind::Unpivot { spec } = &node.kind else {
@@ -646,8 +646,8 @@ fn reservation_exit(
     Ok(())
 }
 
-impl From<novarocks_constant_contract::ConstantTableError> for UnpivotLoweringError {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+impl From<novarocks_constant_types::ConstantTableError> for UnpivotLoweringError {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(ConstantReferenceError::from(error))
     }
 }

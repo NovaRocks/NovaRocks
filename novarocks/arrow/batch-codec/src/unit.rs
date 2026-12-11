@@ -33,7 +33,7 @@ use arrow::{
 };
 use arrow_data::UnsafeFlag;
 use novarocks_arrow_ipc_frame::{ContinuationPrefix, VerifierOptions};
-use novarocks_type_contract::ValueTypeError;
+use novarocks_scalar_types::ValueTypeError;
 
 use crate::{
     BatchRecipe, RecipeField,
@@ -62,22 +62,22 @@ pub enum CodecError<E> {
     Arrow(ArrowError),
     Metadata(flatbuffers::InvalidFlatbuffer),
     Allocation(std::collections::TryReserveError),
-    Layout(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
-    Carrier(novarocks_type_contract::CarrierParameterError),
-    Construction(novarocks_type_contract::ControlResourceError),
+    Layout(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
+    Carrier(novarocks_scalar_types::CarrierParameterError),
+    Construction(novarocks_scalar_types::ControlResourceError),
 }
 impl<E> From<ValueTypeError> for CodecError<E> {
     fn from(value: ValueTypeError) -> Self {
         Self::ValueType(value)
     }
 }
-impl<E> From<novarocks_type_contract::CarrierParameterError> for CodecError<E> {
-    fn from(e: novarocks_type_contract::CarrierParameterError) -> Self {
+impl<E> From<novarocks_scalar_types::CarrierParameterError> for CodecError<E> {
+    fn from(e: novarocks_scalar_types::CarrierParameterError) -> Self {
         Self::Carrier(e)
     }
 }
-impl<E> From<novarocks_type_contract::ControlResourceError> for CodecError<E> {
-    fn from(e: novarocks_type_contract::ControlResourceError) -> Self {
+impl<E> From<novarocks_scalar_types::ControlResourceError> for CodecError<E> {
+    fn from(e: novarocks_scalar_types::ControlResourceError) -> Self {
         Self::Construction(e)
     }
 }

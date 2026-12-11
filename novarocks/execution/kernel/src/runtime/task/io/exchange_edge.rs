@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::exec::pipeline::schedule::observer::Observable;
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
 
 use crate::task_execution::descriptor::ExchangeEdge;
 use crate::task_execution::domain::{
@@ -586,10 +586,8 @@ mod tests {
         DomainConflict, EdgeOpenVersion, EdgeSendPermission, ExchangeEdgeId,
     };
     use crate::task_execution::identity::TaskIdentity;
-    use novarocks_types::UniqueId;
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-    };
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::num::NonZeroU32;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -955,7 +953,7 @@ mod tests {
 
     #[test]
     fn gates_are_frozen_from_the_descriptors_outbound_edges() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let identity = |task: u32| {
             TaskIdentity::new(
                 QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).expect("nonzero"))

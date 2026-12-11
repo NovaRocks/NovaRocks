@@ -244,12 +244,11 @@ mod tests {
     use super::*;
     use arrow::array::{ArrayRef, Int32Array};
     use arrow::datatypes::{DataType, Field};
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
-    use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-    };
-    use novarocks_types::{SlotId, UniqueId};
+    use novarocks_execution_types::task_execution::identity::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_local_program::SlotId;
 
     fn task_identity(seed: u32) -> TaskIdentity {
         TaskIdentity::new(
@@ -260,12 +259,12 @@ mod tests {
             .expect("nonzero query identity"),
             StageId::new(seed).expect("nonzero stage"),
             TaskId::new(seed).expect("nonzero task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 
     fn typed_chunk() -> Chunk {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
         };
         let pure = ValueTypeStorageLifetime::pure();
@@ -316,7 +315,7 @@ mod tests {
     #[test]
     fn rpc_result_writer_rejects_a_stream_without_task_identity() {
         let result = test_result_writer().open(ResultWriteSpec::new(
-            novarocks_types::UniqueId::new(1, 2),
+            novarocks_cluster_types::UniqueId::new(1, 2),
             ResultPresentation::ArrowIpc,
             None,
             true,
@@ -394,7 +393,7 @@ mod tests {
         let ResultWriteFailure::Execution(error) = error else {
             panic!("joint cap refusal retains the actual bounded encoder cause");
         };
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureProjection, FailureReason, RepresentationBoundary, domain,
         };
         let fact = error.failure_fact();
@@ -424,8 +423,8 @@ mod tests {
         use arrow::array::{Array, BinaryViewArray, StringViewArray};
         use arrow::ipc::reader::StreamReader;
         use novarocks_execution::runtime::task::ExecutionFailure;
-        use novarocks_execution_contract::ResultByteLimit;
-        use novarocks_type_contract::{
+        use novarocks_execution_types::ResultByteLimit;
+        use novarocks_scalar_types::{
             TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
         };
         use novarocks_worker::result_buffer::{
@@ -567,7 +566,7 @@ mod tests {
         };
         use novarocks_execution::runtime::mem_tracker::MemTracker;
         use novarocks_execution::runtime::task::ExecutionFailureCause;
-        use novarocks_type_contract::ValueTypeStorageLifetime;
+        use novarocks_scalar_types::ValueTypeStorageLifetime;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         struct FirstHeaderRefusalFactory {
@@ -670,7 +669,7 @@ mod tests {
                     identity,
                     None,
                     std::time::Duration::ZERO,
-                    novarocks_execution_contract::ResultByteLimit::new(1024 * 1024).unwrap(),
+                    novarocks_execution_types::ResultByteLimit::new(1024 * 1024).unwrap(),
                 )
                 .await,
                 novarocks_worker::result_buffer::TryFetchTypedResult::NotReady

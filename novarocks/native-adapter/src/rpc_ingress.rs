@@ -342,7 +342,7 @@ impl<S> RpcIngressService<S> {
                 if domain == RpcEndpointDomain::WorkerData {
                     crate::rpc_transport_admission::root_result_ingress_owner_limit(
                         crate::rpc_transport_admission::TransportRole::Worker,
-                        &novarocks_execution_contract::result_support::ResultSupportGeometry::V1,
+                        &novarocks_execution_types::result_support::ResultSupportGeometry::V1,
                     )
                     .expect("frozen root ingress geometry fits the target")
                 } else {

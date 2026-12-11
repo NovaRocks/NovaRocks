@@ -26,7 +26,7 @@ use super::{
 };
 use crate::btree_resources_v2::{self as btree, BTreeResourceError};
 use novarocks_proto::{physical_package_v2 as raw, physical_type_v2 as wire};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 
 /// Cumulative bounds for one preparation and one definition visit. A parent
 /// merges this contribution once with subsequent validation/materialization;
@@ -363,7 +363,7 @@ impl<'source> PreparedPackageTypeGraph<'source> {
         &self,
         node: Node,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Option<novarocks_type_contract::ArrowTypeProfile>, TypeCodecError> {
+    ) -> Result<Option<novarocks_scalar_types::ArrowTypeProfile>, TypeCodecError> {
         work.flush()?;
         let profile = self.domains.depth_profile(&self.index, node);
         work.step()?;

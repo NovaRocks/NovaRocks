@@ -18,7 +18,7 @@
 //! Original ACK gates at the pure AP owner, without physical-exit claims.
 
 use super::*;
-use novarocks_execution_contract::TaskFailurePhase;
+use novarocks_execution_types::TaskFailurePhase;
 
 /// Use the same round-tail fixture, stopping before any Establish receipt.
 /// All admissions, sends, replies and subscription requests are original AP

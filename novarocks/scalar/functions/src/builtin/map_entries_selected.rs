@@ -29,7 +29,7 @@ use crate::{
 };
 use arrow_array::{Array, UInt64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::cell::RefCell;
 pub(super) fn validate_profile(
     contract: &ScalarCallContract,
@@ -67,7 +67,7 @@ pub(super) fn validate_profile(
         .value_type()
         .child_type_at(0)
         .ok_or_else(|| invalid("map_entries has no semantic result item"))?;
-    let novarocks_type_contract::ValueKind::Struct(declared) = output_semantic.kind() else {
+    let novarocks_scalar_types::ValueKind::Struct(declared) = output_semantic.kind() else {
         return Err(invalid("map_entries result item is not a semantic ROW"));
     };
     if item.is_nullable() || declared.iter().any(|field| field.row_name().is_some()) {
@@ -84,7 +84,7 @@ pub(super) fn validate_profile(
             .child_type_at(index)
             .ok_or_else(|| invalid("map_entries result semantic child is absent"))?;
         if !FunctionValueType::borrowed_value_domains_equal_observed(a, b, &mut observe)?
-            || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+            || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
                 source_field.data_type(),
                 target.data_type(),
                 &mut observe,

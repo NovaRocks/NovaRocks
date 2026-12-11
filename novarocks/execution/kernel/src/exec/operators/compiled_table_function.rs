@@ -57,11 +57,11 @@ use novarocks_functions::{
     EvaluatedArgument, PreparedTableKernel, SelectedTableInput, Selection, TableCursorStep,
     TableEvaluationCursor, TablePageCapacity, TableStepCapacity,
 };
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     LocalProgram, ProgramCallSite, ProgramNodeId, ProgramNodeKind, ProgramStateTemplate,
     TableFunctionOutputSlot,
 };
-use novarocks_types::SlotId;
 
 use super::compiled_expression::RuntimeKernelControl;
 use crate::exec::chunk::{Chunk, ChunkSchemaRef};

@@ -44,7 +44,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(test)]
-use novarocks_execution_contract::QuiesceParticipationReceipt;
+use novarocks_execution_types::QuiesceParticipationReceipt;
 
 use crate::conclusion::{LatchOutcome, TerminationLatch};
 use crate::config::DispatchBudget;
@@ -59,16 +59,16 @@ use crate::intent::TaskOperationQueueRequest;
 use crate::lease::RequestedLeaseDurations;
 use novarocks_coordination_types::AttemptInheritedAdmission as ReplacementWorkerAdmissionEvidence;
 use novarocks_coordination_types::{MonotonicInstant, StatusObservation};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AdmissionEpochCapability, CancelReason, OperationKind, ParticipationRef, TaskIdentity,
     TaskOperationId, TaskState, TaskStatus, TerminationDetail,
 };
-use novarocks_execution_contract::{ParticipationConvergenceReceipt, TaskConvergenceReceipt};
-use novarocks_types::identity::{StageId, TaskId};
+use novarocks_execution_types::{ParticipationConvergenceReceipt, TaskConvergenceReceipt};
+use novarocks_execution_types::{StageId, TaskId};
 
 use crate::start::PayloadRef;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::AttemptRequestToken as AcceptedRootControlRequest;
-use novarocks_types::identity::WorkerProcessId;
 
 use super::dispatch::{DispatchOperationState, LocalQueueCapacity, OperationDispatcher};
 use super::error::TaskExecutionError;
@@ -241,7 +241,7 @@ struct StageParentDebt {
 #[derive(Clone, Copy, Debug)]
 struct StageCancelDebt {
     parent: StageId,
-    request: novarocks_execution_contract::CancelTask,
+    request: novarocks_execution_types::CancelTask,
 }
 
 /// The task protocol of one query execution attempt.
@@ -383,7 +383,7 @@ impl QueryTaskExecution {
         let edges = EdgeOpenTracker::from_graph(&graph);
         let mut exchange_destinations = BTreeMap::<
             TaskId,
-            Vec<(novarocks_execution_contract::ExchangeEdgeId, TaskIdentity)>,
+            Vec<(novarocks_execution_types::ExchangeEdgeId, TaskIdentity)>,
         >::new();
         let mut inbound_producers = BTreeMap::<ParticipationRef, BTreeSet<TaskIdentity>>::new();
         for edge in graph.edges() {
@@ -929,7 +929,7 @@ impl QueryTaskExecution {
 
     pub(crate) fn queue_actor_abort(
         &mut self,
-        request: novarocks_execution_contract::AbortParticipation,
+        request: novarocks_execution_types::AbortParticipation,
         grant: QueuedInputGrantRef,
     ) -> Result<bool, TaskExecutionError> {
         if self.owner(request.participation()).is_none() {
@@ -2590,7 +2590,7 @@ impl QueryTaskExecution {
     pub(crate) fn next_stage_cancel_admission(
         &self,
         after: Option<TaskOperationId>,
-    ) -> Option<(TaskOperationId, novarocks_execution_contract::CancelTask)> {
+    ) -> Option<(TaskOperationId, novarocks_execution_types::CancelTask)> {
         if self.terminal_cleanup_started {
             None
         } else {
@@ -2600,7 +2600,7 @@ impl QueryTaskExecution {
     pub(crate) fn next_stage_cancel_withdrawal(
         &self,
         after: Option<TaskOperationId>,
-    ) -> Option<(TaskOperationId, novarocks_execution_contract::CancelTask)> {
+    ) -> Option<(TaskOperationId, novarocks_execution_types::CancelTask)> {
         if self.terminal_cleanup_started {
             self.stage_cancel_after(after)
         } else {
@@ -2610,7 +2610,7 @@ impl QueryTaskExecution {
     fn stage_cancel_after(
         &self,
         after: Option<TaskOperationId>,
-    ) -> Option<(TaskOperationId, novarocks_execution_contract::CancelTask)> {
+    ) -> Option<(TaskOperationId, novarocks_execution_types::CancelTask)> {
         let next = match after {
             Some(after) => self
                 .stage_cancel_debts
@@ -2819,7 +2819,7 @@ impl QueryTaskExecution {
 mod primary_terminal_tests {
     use super::*;
     use crate::input::{OperationReply, OperationReplyResult};
-    use novarocks_execution_contract::{OperationOutcome, TaskOutputFacts, TaskStatusVersion};
+    use novarocks_execution_types::{OperationOutcome, TaskOutputFacts, TaskStatusVersion};
     fn execution() -> QueryTaskExecution {
         crate::test_support::execution_with_strict_input()
     }
@@ -2841,7 +2841,7 @@ mod primary_terminal_tests {
             operation_id: intent.operation_id(),
             kind: OperationKind::CreateTask,
             result: OperationReplyResult::Worker(
-                novarocks_execution_contract::operation::OperationResult::Verdict {
+                novarocks_execution_types::operation::OperationResult::Verdict {
                     outcome: OperationOutcome::ResourceExhausted,
                     detail: None,
                     acknowledgement: None,
@@ -2897,7 +2897,7 @@ mod primary_terminal_tests {
 mod diagnostic_release_tests {
     use super::*;
     use crate::input::OperationReplyResult;
-    use novarocks_execution_contract::{OperationOutcome, operation::OperationResult};
+    use novarocks_execution_types::{OperationOutcome, operation::OperationResult};
 
     #[test]
     fn rejected_admission_retains_original_error_and_updates_release_cut_in_same_input() {
@@ -2977,13 +2977,13 @@ mod bounded_drain_tests {
         effect::FrozenContentRef,
         start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph},
     };
-    use novarocks_execution_contract::descriptor::FragmentNodeId;
-    use novarocks_execution_contract::{
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::descriptor::FragmentNodeId;
+    use novarocks_execution_types::{
         AbortCause, AbortParticipation, ContentFingerprint, DomainVersion,
         ExchangeDeliveryRequirement, ExchangeEdgeId, PlanNodeId, TaskOutputFacts,
         TaskStatusVersion,
     };
-    use novarocks_types::UniqueId;
     struct Turn(usize);
     impl StepContext for Turn {
         fn charge(&mut self, units: usize) -> bool {
@@ -3135,7 +3135,7 @@ mod bounded_drain_tests {
         participation: ParticipationRef,
     ) -> OperationIntent {
         use crate::input::{AckPayload, OperationReplyResult};
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             AdmissionTicketId, OperationOutcome, ParticipationAdmissionTicketReceipt,
         };
         let now = execution.now;
@@ -3153,7 +3153,7 @@ mod bounded_drain_tests {
                     operation_id: request.envelope().operation_id(),
                     kind: OperationKind::AcquireParticipationAdmissionTicket,
                     result: OperationReplyResult::Worker(
-                        novarocks_execution_contract::operation::OperationResult::Verdict {
+                        novarocks_execution_types::operation::OperationResult::Verdict {
                             outcome: OperationOutcome::Accepted,
                             detail: None,
                             acknowledgement: Some(AckPayload::AdmissionTicket(
@@ -3183,13 +3183,13 @@ mod bounded_drain_tests {
     }
     fn refusal_reply(
         operation_id: TaskOperationId,
-        outcome: novarocks_execution_contract::OperationOutcome,
+        outcome: novarocks_execution_types::OperationOutcome,
     ) -> OperationAcknowledgement {
         OperationAcknowledgement {
             operation_id,
             kind: OperationKind::CreateTask,
             result: crate::input::OperationReplyResult::Worker(
-                novarocks_execution_contract::operation::OperationResult::Verdict {
+                novarocks_execution_types::operation::OperationResult::Verdict {
                     outcome,
                     detail: None,
                     acknowledgement: None,
@@ -3200,7 +3200,7 @@ mod bounded_drain_tests {
     #[test]
     fn a_split_for_a_plan_node_the_descriptor_does_not_own_is_refused() {
         use crate::effect::{EffectBody, QueuedInputPayload};
-        use novarocks_execution_contract::{DomainConflict, SplitOffer, SplitSequence};
+        use novarocks_execution_types::{DomainConflict, SplitOffer, SplitSequence};
 
         let node = PlanNodeId::new(7).unwrap();
         let (mut frozen, _) = crate::test_support::frozen_graph_with_strict_input(false);
@@ -3266,7 +3266,7 @@ mod bounded_drain_tests {
             },
             split_delivery::{AcceptedPlanNode, SplitDeliverySettlement},
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             DomainProgression, OperationOutcome, PlanNodeSplitReceipt, SplitOffer, SplitSequence,
             SplitWatermark, TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
         };
@@ -3442,7 +3442,7 @@ mod bounded_drain_tests {
             effect::{AttemptEffect, EffectBody},
             input::{AckPayload, LocalDispatchResult, OperationObservation, OperationReplyResult},
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             DomainProgression, OperationOutcome, TaskDomainReceipt, UpdateTaskReceipt,
             operation::OperationResult,
         };
@@ -3661,7 +3661,7 @@ mod bounded_drain_tests {
                 CoveredSubscription, ObservationDisposition, SubscriptionDirective,
             },
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             OperationOutcome, ParticipationReceipt, ParticipationState, ReleaseOutcome,
             operation::OperationResult,
         };
@@ -3935,7 +3935,7 @@ mod bounded_drain_tests {
             diagnostics::sources::DiagnosticSourceAssembly,
             input::{AckPayload, OperationObservation, OperationReplyResult},
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             OperationOutcome, ParticipationReceipt, ParticipationState,
             QuiesceParticipationReceipt, ReleaseOutcome, TaskConvergenceVersion,
             operation::OperationResult,
@@ -4007,7 +4007,7 @@ mod bounded_drain_tests {
             TaskConvergenceReceipt::actual_stopped(
                 task,
                 TaskConvergenceVersion::FIRST,
-                novarocks_execution_contract::TaskExecutionCounters::default(),
+                novarocks_execution_types::TaskExecutionCounters::default(),
             )
         };
         execution
@@ -4244,7 +4244,7 @@ mod bounded_drain_tests {
         effective: Duration,
     ) {
         use crate::input::{AckPayload, OperationObservation, OperationReplyResult};
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             LeaseReceipt, OperationOutcome, ParticipationReceipt, ParticipationState,
             operation::OperationResult,
         };
@@ -4353,7 +4353,7 @@ mod bounded_drain_tests {
             effect::{AttemptEffect, EffectBody, QueuedInputPayload},
             input::{AckPayload, LocalDispatchResult, OperationObservation, OperationReplyResult},
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             DomainProgression, OperationOutcome, PlanNodeSplitReceipt, SplitOffer, SplitSequence,
             SplitWatermark, TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
         };
@@ -4596,7 +4596,7 @@ mod bounded_drain_tests {
 
     #[test]
     fn exact_task_refusal_keeps_its_original_horizon_without_finding_a_sibling() {
-        use novarocks_execution_contract::OperationOutcome;
+        use novarocks_execution_types::OperationOutcome;
         let mut execution = many_tasks(128);
         let refused = identity(&execution, 128);
         let sibling = identity(&execution, 1);
@@ -4656,7 +4656,7 @@ mod bounded_drain_tests {
     fn original_create_unknown_keeps_the_same_tasks_admitted_split_out_of_dispatch() {
         use crate::effect::{EffectBody, QueuedInputPayload};
         use crate::input::{LocalDispatchResult, OperationReplyResult};
-        use novarocks_execution_contract::{SplitOffer, SplitSequence};
+        use novarocks_execution_types::{SplitOffer, SplitSequence};
 
         let node = PlanNodeId::new(7).unwrap();
         let mut execution = many_tasks_with_split_node(1, Some(node));
@@ -4753,7 +4753,7 @@ mod bounded_drain_tests {
     #[test]
     fn busy_create_arms_a_single_charged_wake_for_the_original_replay() {
         use crate::effect::{EffectBody, QueuedInputPayload};
-        use novarocks_execution_contract::OperationOutcome;
+        use novarocks_execution_types::OperationOutcome;
         let mut execution = many_tasks(1);
         let task = identity(&execution, 1);
         let participation = execution.task(task.task_id()).unwrap().participation();
@@ -4900,7 +4900,7 @@ mod bounded_drain_tests {
     fn older_definitive_create_reply_withdraws_the_still_admitting_replay() {
         use crate::effect::EffectBody;
         use crate::input::{LocalDispatchResult, OperationObservation, OperationReplyResult};
-        use novarocks_execution_contract::OperationOutcome;
+        use novarocks_execution_types::OperationOutcome;
         let mut execution = many_tasks(1);
         let task = identity(&execution, 1);
         let participation = execution.task(task.task_id()).unwrap().participation();
@@ -4965,7 +4965,7 @@ mod bounded_drain_tests {
             effect::{AttemptEffect, EffectBody, EffectClass},
             input::{AckPayload, OperationObservation, OperationReplyResult, WithdrawalOutcome},
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             CreateTaskReceipt, OperationOutcome, operation::OperationResult,
         };
 
@@ -5115,7 +5115,7 @@ mod bounded_drain_tests {
         use crate::input::{
             LocalDispatchResult, OperationObservation, OperationReplyResult, WithdrawalOutcome,
         };
-        use novarocks_execution_contract::OperationOutcome;
+        use novarocks_execution_types::OperationOutcome;
 
         for emitted in [None, Some(false), Some(true)] {
             let mut execution = many_tasks(2);
@@ -5254,7 +5254,7 @@ mod bounded_drain_tests {
         use crate::input::{
             AckPayload, LocalDispatchResult, OperationObservation, OperationReplyResult,
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             CreateTaskReceipt, OperationOutcome, operation::OperationResult,
         };
         let mut execution = many_tasks(1);
@@ -5349,7 +5349,7 @@ mod bounded_drain_tests {
         use crate::input::{
             AckPayload, LocalDispatchResult, OperationObservation, OperationReplyResult,
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             CreateTaskReceipt, OperationOutcome, operation::OperationResult,
         };
         let mut execution = many_tasks(1);
@@ -5472,7 +5472,7 @@ mod bounded_drain_tests {
         );
 
         use crate::input::{AckPayload, OperationObservation, OperationReplyResult};
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             CreateTaskReceipt, OperationOutcome, operation::OperationResult,
         };
 
@@ -5560,7 +5560,7 @@ mod bounded_drain_tests {
     fn covered_installed_and_unknown_create_return_one_original_deployment_position() {
         use crate::effect::{EffectBody, QueuedInputPayload};
         use crate::input::{AckPayload, LocalDispatchResult, OperationReplyResult};
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             CreateTaskReceipt, OperationOutcome, operation::OperationResult,
         };
 
@@ -5809,7 +5809,7 @@ mod bounded_drain_tests {
     #[test]
     fn pipelined_not_ready_create_becomes_sendable_on_exact_owner_establish_at_its_own_access() {
         use crate::input::{AckPayload, OperationReplyResult};
-        use novarocks_execution_contract::{LeaseReceipt, OperationOutcome, ParticipationReceipt};
+        use novarocks_execution_types::{LeaseReceipt, OperationOutcome, ParticipationReceipt};
         let mut execution = many_tasks(128);
         let task = identity(&execution, 128);
         let participation = execution.task(task.task_id()).unwrap().participation();
@@ -5837,13 +5837,13 @@ mod bounded_drain_tests {
                     operation_id: establish.operation_id(),
                     kind: OperationKind::UpdateParticipation,
                     result: OperationReplyResult::Worker(
-                        novarocks_execution_contract::operation::OperationResult::Verdict {
+                        novarocks_execution_types::operation::OperationResult::Verdict {
                             outcome: OperationOutcome::Accepted,
                             detail: None,
                             acknowledgement: Some(AckPayload::Participation(
                                 ParticipationReceipt::new(
                                     participation,
-                                    novarocks_execution_contract::ParticipationState::Active,
+                                    novarocks_execution_types::ParticipationState::Active,
                                 )
                                 .with_lease(LeaseReceipt::new(
                                     initial_lease_sequence,
@@ -5981,7 +5981,7 @@ mod bounded_drain_tests {
             participation,
             NonZeroU64::new(revision).unwrap(),
             count,
-            novarocks_execution_contract::ParticipationState::Quiescing,
+            novarocks_execution_types::ParticipationState::Quiescing,
         ))
     }
 
@@ -6110,7 +6110,7 @@ mod bounded_drain_tests {
     #[test]
     fn more_than_32768_distinct_tasks_dispatch_on_one_backend() {
         use crate::input::{AckPayload, OperationReplyResult};
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             CreateTaskReceipt, OperationOutcome, operation::OperationResult,
         };
 
@@ -6752,7 +6752,7 @@ mod bounded_drain_tests {
     #[test]
     fn terminal_cleanup_discards_only_pre_cut_reconciliation_not_later_inflight_ack_debt() {
         use crate::input::{OperationReply, OperationReplyResult};
-        use novarocks_execution_contract::{OperationOutcome, operation::OperationResult};
+        use novarocks_execution_types::{OperationOutcome, operation::OperationResult};
         let mut execution = many_tasks(3);
         let task = identity(&execution, 2);
         let running = TaskStatus::try_new(
@@ -6819,7 +6819,7 @@ mod stage_demand_cut_tests {
         config::DispatchLane,
         effect::FrozenContentRef,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AbortCause, ContentFingerprint, DomainVersion, TaskOutputFacts, TaskStatusVersion,
     };
     struct Turn(usize);
@@ -7147,7 +7147,7 @@ mod stage_demand_cut_tests {
     fn queue_cancel(
         execution: &mut QueryTaskExecution,
         operation: TaskOperationId,
-        request: novarocks_execution_contract::CancelTask,
+        request: novarocks_execution_types::CancelTask,
         grant: u64,
     ) {
         execution
@@ -7183,7 +7183,7 @@ mod stage_demand_cut_tests {
             input::{LocalDispatchResult, OperationObservation, OperationReplyResult},
         };
         use novarocks_coordination_types::AttemptActionId;
-        use novarocks_execution_contract::{OperationOutcome, operation::OperationResult};
+        use novarocks_execution_types::{OperationOutcome, operation::OperationResult};
 
         let mut execution =
             crate::test_support::execution_with_graph(crate::stage::demand::tests::graph());
@@ -7311,7 +7311,7 @@ mod stage_demand_cut_tests {
             },
         };
         use novarocks_coordination_types::AttemptActionId;
-        use novarocks_execution_contract::{OperationOutcome, operation::OperationResult};
+        use novarocks_execution_types::{OperationOutcome, operation::OperationResult};
 
         let mut execution =
             crate::test_support::execution_with_graph(crate::stage::demand::tests::graph());
@@ -7587,7 +7587,7 @@ mod stage_demand_cut_tests {
     #[test]
     fn upstream_stage_waits_for_actual_derived_flushing_instead_of_cancel_or_cancel_ack() {
         use crate::input::{OperationReply, OperationReplyResult};
-        use novarocks_execution_contract::{OperationOutcome, operation::OperationResult};
+        use novarocks_execution_types::{OperationOutcome, operation::OperationResult};
         let mut execution =
             crate::test_support::execution_with_graph(crate::stage::demand::tests::graph_chain());
         let root = identity(&execution, 1);
@@ -7747,10 +7747,10 @@ mod stage_demand_cut_tests {
                 .task_mut_observed(task.task_id(), source)
                 .is_some()
         );
-        let foreign_stage = novarocks_execution_contract::StageRef::new(
-            novarocks_types::QueryExecutionId::new(
-                novarocks_types::QueryId::new(99, 100),
-                novarocks_types::AttemptId::new(1).unwrap(),
+        let foreign_stage = novarocks_execution_types::StageRef::new(
+            novarocks_execution_types::QueryExecutionId::new(
+                novarocks_execution_types::QueryId::new(99, 100),
+                novarocks_execution_types::AttemptId::new(1).unwrap(),
             )
             .unwrap(),
             stage(1),

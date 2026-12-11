@@ -166,7 +166,7 @@ mod tests {
         ) -> ConnectorTableObjectBinding {
             ConnectorTableObjectBinding {
                 metadata: {
-                    let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+                    let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
                     let schema = Arc::new(Schema::empty());
                     let execution =
                         novarocks_connector_contract::ConnectorReadExecutionSchema::try_new(

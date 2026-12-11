@@ -20,7 +20,7 @@ use novarocks_expression::{
     CallAuthorError, CapabilityRefusal, testkit::numeric_fixtures::cast_fixture_in_mode,
 };
 use novarocks_functions::CastPrepareError;
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 #[test]
 fn conversions_involving_unsigned_carriers_are_rejected_at_authorship() {

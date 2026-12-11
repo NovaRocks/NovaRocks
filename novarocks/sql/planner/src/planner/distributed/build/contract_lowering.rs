@@ -44,8 +44,9 @@ pub(super) mod original_emission_test_observer;
 #[cfg(test)]
 pub(super) use neutral_requests::transfer_component_request_for_test;
 
+use crate::column_value_type::ColumnValueType;
 use novarocks_expression_types::{RootOrdinal, RootScope};
-use novarocks_type_contract::EvaluationDemand;
+use novarocks_scalar_types::EvaluationDemand;
 use std::sync::Arc;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,14 +55,14 @@ use std::fmt;
 use arrow::datatypes::DataType;
 use novarocks_connector_contract::ConnectorWriteLayoutRecipeDraft;
 use novarocks_physical_plan::ProviderReadOccurrenceId;
-use novarocks_spi::connector::read_stack::ConnectorReadRelationKind;
-use novarocks_spi::connector::write_stack::{
-    ConnectorWriteLayoutPreference, RootWriteResultSchema, WriteTargetOrdinal,
-};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, OrderedComparisonAlgorithm,
     PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId, PureCompileControl,
     SemanticParameterId, SemanticParameterValue, SemanticParameters,
+};
+use novarocks_spi::connector::read_stack::ConnectorReadRelationKind;
+use novarocks_spi::connector::write_stack::{
+    ConnectorWriteLayoutPreference, RootWriteResultSchema, WriteTargetOrdinal,
 };
 use sha2::{Digest, Sha256};
 use {
@@ -151,7 +152,7 @@ pub(crate) fn lower_final_physical_plan(
     dop_domain: PipelineDopDomain,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    constant_policy: novarocks_constant_contract::ConstantValidation,
+    constant_policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     lower_final_physical_plan_inner(
@@ -173,7 +174,7 @@ pub(crate) fn lower_final_physical_plan_with_provider_reads(
     reads: FinalizedProviderReadSet,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    constant_policy: novarocks_constant_contract::ConstantValidation,
+    constant_policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     lower_final_physical_plan_inner(
@@ -207,7 +208,7 @@ pub(crate) fn lower_final_physical_write_plan(
     input: FinalWriteLowering<'_>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    constant_policy: novarocks_constant_contract::ConstantValidation,
+    constant_policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     let FinalWriteLowering {
@@ -300,7 +301,7 @@ pub(crate) fn lower_final_change_stream_write_plan(
     input: FinalChangeStreamWriteLowering<'_>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    constant_policy: novarocks_constant_contract::ConstantValidation,
+    constant_policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     lower_final_change_stream_write_plan_with_scope(
@@ -324,7 +325,7 @@ pub(crate) fn lower_final_change_stream_write_plan_with_scope<'p>(
     required: Option<crate::planner::physical::required_repair_scope::ValidatedRepairScope<'p>>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    constant_policy: novarocks_constant_contract::ConstantValidation,
+    constant_policy: novarocks_constant_types::ConstantValidation,
     control: &'p dyn PureCompileControl,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     let FinalChangeStreamWriteLowering {
@@ -380,7 +381,7 @@ fn lower_final_physical_plan_inner(
     reads: Option<FinalizedProviderReadSet>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    constant_policy: novarocks_constant_contract::ConstantValidation,
+    constant_policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     lower_final_physical_plan_inner_with_domains(
@@ -404,7 +405,7 @@ pub(crate) fn lower_final_physical_plan_with_root_semantics(
     semantics: crate::compiler::root_output::RootOutputSemantics,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    constant_policy: novarocks_constant_contract::ConstantValidation,
+    constant_policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     lower_final_physical_plan_inner_with_domains(
@@ -428,7 +429,7 @@ fn lower_final_physical_plan_inner_with_domains(
     semantics: Option<crate::compiler::root_output::RootOutputSemantics>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    constant_policy: novarocks_constant_contract::ConstantValidation,
+    constant_policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     let domains = semantics
@@ -527,7 +528,7 @@ struct ContractLoweringVisitor<'a> {
     #[cfg(test)]
     original_emission_observer:
         Option<&'a mut dyn original_emission_test_observer::OriginalEmissionObserver>,
-    constant_policy: novarocks_constant_contract::ConstantValidation,
+    constant_policy: novarocks_constant_types::ConstantValidation,
     semantic_parameters: BTreeMap<SemanticParameterId, SemanticParameterValue>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -637,7 +638,7 @@ impl<'a> SqlUnitSourceLoan<'a> {
 pub(super) struct NodeExpressionEffects {
     unit: Arc<novarocks_expression_types::BoundExprSet>,
     summaries: BTreeMap<
-        novarocks_type_contract::ExpressionUseId,
+        novarocks_scalar_types::ExpressionUseId,
         novarocks_functions::ScopedExpressionEffects,
     >,
 }
@@ -648,7 +649,7 @@ impl NodeExpressionEffects {
     pub(super) fn summaries(
         &self,
     ) -> &BTreeMap<
-        novarocks_type_contract::ExpressionUseId,
+        novarocks_scalar_types::ExpressionUseId,
         novarocks_functions::ScopedExpressionEffects,
     > {
         &self.summaries
@@ -1742,7 +1743,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         provider_reads: Option<FinalizedProviderReadSet>,
         functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-        constant_policy: novarocks_constant_contract::ConstantValidation,
+        constant_policy: novarocks_constant_types::ConstantValidation,
         control: &'a dyn PureCompileControl,
     ) -> Result<Self, ContractLoweringError> {
         let work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
@@ -4348,7 +4349,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                         invalid_write("writer projection has no original target occurrence".into())
                     })?;
                 let related =
-                    novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+                    novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
                         ty.typed_binding().borrowed(),
                         target.typed_binding().borrowed(),
                         field
@@ -4396,7 +4397,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     invalid_write("writer root expression has no original target occurrence".into())
                 })?;
                 let related =
-                    novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+                    novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
                         actual.typed_binding().borrowed(),
                         expected.typed_binding().borrowed(),
                         field
@@ -4487,7 +4488,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                         )
                     })?;
                 let related =
-                    novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+                    novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
                         source_ty.typed_binding().borrowed(),
                         ty.typed_binding().borrowed(),
                         field
@@ -4537,7 +4538,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                         node,
                         read,
                         &converted_ty,
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                         None,
                     )?;
                     let expression_root = self.root_definition(
@@ -4658,7 +4659,7 @@ impl<'a> ContractLoweringVisitor<'a> {
     ) -> Result<HashPartitionScheme, ContractLoweringError> {
         let mut scheme = self.allocate_hash_scheme()?;
         scheme.definition.algorithm =
-            novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1;
+            novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1;
         // Writer instance counts are independent of pipeline DOP.
         scheme.count.admissible = PartitionCountDomain {
             min: 1,
@@ -4926,7 +4927,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                         &mut check,
                     )?
                 } else {
-                    novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+                    novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
                         source_type.typed_binding().borrowed(),
                         target_type.typed_binding().borrowed(),
                         storage_type.map(|ty| ty.typed_binding().borrowed()),
@@ -6178,7 +6179,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         // neither side arrives partitioned does the join open a space of its
         // own.
         let join_hash = if join.condition.keys().iter().any(|condition| {
-            novarocks_type_contract::contains_variant(condition.left.value_type.value_type())
+            novarocks_scalar_types::contains_variant(condition.left.value_type.value_type())
         }) {
             PartitionHashAlgorithm::VariantV1
         } else {
@@ -6300,7 +6301,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             let left_expr = self.lower_expression(node, &condition.left, &left.columns)?;
             let right_expr = self.lower_expression(node, &condition.right, &right.columns)?;
             let (left_expr, right_expr) = if condition.match_relation
-                == novarocks_type_contract::JoinKeyMatch::JsonCanonical
+                == novarocks_scalar_types::JoinKeyMatch::JsonCanonical
             {
                 if left_value.is_none()
                     || right_value.is_none()
@@ -6406,7 +6407,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         };
         let output_distribution = if keys
             .iter()
-            .any(|key| key.match_relation == novarocks_type_contract::JoinKeyMatch::JsonCanonical)
+            .any(|key| key.match_relation == novarocks_scalar_types::JoinKeyMatch::JsonCanonical)
         {
             novarocks_physical_plan::retain_join_distribution_keys(output_distribution, &output)
         } else {
@@ -8245,7 +8246,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     Some(ty) if crate::constant::syntax_run_carrier(ty.data_type()) => {
                         let cached = &mut literal_runs[column_ordinal];
                         let reused = cached.as_ref().is_some_and(
-                            |(start, pool): &(usize, novarocks_constant_contract::ConstantPool)| {
+                            |(start, pool): &(usize, novarocks_constant_types::ConstantPool)| {
                                 row_ordinal >= *start && row_ordinal - *start < pool.array().len()
                             },
                         );
@@ -8502,7 +8503,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     node,
                     expression,
                     &published_type,
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                     None,
                 )?
             };
@@ -9436,7 +9437,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             self.current_fragment = destination;
             let mut scheme = self.allocate_hash_scheme()?;
             scheme.definition.algorithm =
-                novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1;
+                novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1;
             scheme.count.admissible = PartitionCountDomain {
                 min: 1,
                 max: novarocks_physical_plan::MAX_PARTITION_COUNT,
@@ -9945,7 +9946,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             &result,
             Err(ContractLoweringError::Control(_)
                 | ContractLoweringError::ConstantSource(
-                    novarocks_constant_contract::ConstantError::Limit(_)
+                    novarocks_constant_types::ConstantError::Limit(_)
                 ))
         ) {
             return result;
@@ -10488,7 +10489,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             &result,
             Err(ContractLoweringError::Control(_)
                 | ContractLoweringError::ConstantSource(
-                    novarocks_constant_contract::ConstantError::Limit(_)
+                    novarocks_constant_types::ConstantError::Limit(_)
                 ))
         ) {
             return result;
@@ -10900,7 +10901,7 @@ impl<'a> ContractLoweringVisitor<'a> {
     ) -> Result<Option<ValueType>, ContractLoweringError> {
         let source = expression_type(expression);
         if source.nullable() && !target.nullable()
-            || !novarocks_type_contract::trino_can_coerce(
+            || !novarocks_scalar_types::trino_can_coerce(
                 source.value_type(),
                 target.value_type(),
                 &mut self.work,
@@ -10931,7 +10932,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         row: usize,
         column: usize,
         ty: &ValueType,
-    ) -> Result<novarocks_constant_contract::ConstantPool, ContractLoweringError> {
+    ) -> Result<novarocks_constant_types::ConstantPool, ContractLoweringError> {
         let mut prefix = crate::constant::SyntaxLiteralPrefix::new(ty);
         for next in values.rows.iter().skip(row) {
             self.work.step()?;
@@ -10985,7 +10986,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             expression,
             &BTreeMap::new(),
             target,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             None,
         )?;
         let lowered_type = self.expression_value_type(owner, lowered)?;
@@ -11450,7 +11451,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         &mut self,
         owner: NodeId,
         definition: ExprId,
-        demand: novarocks_type_contract::EvaluationDemand,
+        demand: novarocks_scalar_types::EvaluationDemand,
         scope: novarocks_expression_types::RootScope,
     ) -> Result<novarocks_expression_types::RootOrdinal, ContractLoweringError> {
         self.scalar_emission(owner)
@@ -11502,8 +11503,8 @@ impl<'a> ContractLoweringVisitor<'a> {
         expression: &TypedExpr,
         visible: &BTreeMap<ColumnId, ValueId>,
         target: &ValueType,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
-        cast_mode: Option<novarocks_type_contract::TrinoCastMode>,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
+        cast_mode: Option<novarocks_scalar_types::TrinoCastMode>,
     ) -> Result<ExprId, ContractLoweringError> {
         self.scalar_emission(owner)
             .lower_expression_as(expression, visible, target, policy, cast_mode)
@@ -11534,8 +11535,8 @@ impl<'a> ContractLoweringVisitor<'a> {
         owner: NodeId,
         expression: ExprId,
         target: &ValueType,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
-        cast_mode: Option<novarocks_type_contract::TrinoCastMode>,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
+        cast_mode: Option<novarocks_scalar_types::TrinoCastMode>,
     ) -> Result<ExprId, ContractLoweringError> {
         self.scalar_emission(owner)
             .convert_expression_to(expression, target, policy, cast_mode)
@@ -11546,8 +11547,8 @@ impl<'a> ContractLoweringVisitor<'a> {
         owner: NodeId,
         expression: ExprId,
         target: &ValueType,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
-        cast_mode: Option<novarocks_type_contract::TrinoCastMode>,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
+        cast_mode: Option<novarocks_scalar_types::TrinoCastMode>,
     ) -> Result<ExprId, ContractLoweringError> {
         self.scalar_emission(owner)
             .convert_expression_to_inner(expression, target, policy, cast_mode)
@@ -11573,7 +11574,7 @@ impl<'a> ContractLoweringVisitor<'a> {
     fn lower_constant_expression(
         &mut self,
         owner: NodeId,
-        value: &novarocks_constant_contract::ConstantValue,
+        value: &novarocks_constant_types::ConstantValue,
         ty: ValueType,
     ) -> Result<ExprId, ContractLoweringError> {
         self.scalar_emission(owner)
@@ -11584,7 +11585,7 @@ impl<'a> ContractLoweringVisitor<'a> {
     // backing-identity table and sparse pool allocator.
     fn register_constant_source(
         &mut self,
-        value: &novarocks_constant_contract::ConstantValue,
+        value: &novarocks_constant_types::ConstantValue,
         ty: &ValueType,
     ) -> Result<novarocks_physical_plan::ConstantReference, ContractLoweringError> {
         self.constant_emission.register(value, ty, &mut self.work)
@@ -11602,7 +11603,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         self.work.flush()?;
         let value = match constant {
             crate::analysis::UnpivotConstant::Int32List(values) => {
-                novarocks_constant_contract::ConstantValue::from_int32_list(
+                novarocks_constant_types::ConstantValue::from_int32_list(
                     field,
                     ty.clone(),
                     values,
@@ -11612,7 +11613,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 )?
             }
             crate::analysis::UnpivotConstant::Utf8Map(entries) => {
-                novarocks_constant_contract::ConstantValue::from_utf8_map(
+                novarocks_constant_types::ConstantValue::from_utf8_map(
                     field,
                     ty.clone(),
                     entries,
@@ -11668,7 +11669,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         owner: NodeId,
         literal: &LiteralValue,
         ty: ValueType,
-    ) -> Result<(ExprId, novarocks_constant_contract::ConstantValue), ContractLoweringError> {
+    ) -> Result<(ExprId, novarocks_constant_types::ConstantValue), ContractLoweringError> {
         self.scalar_emission(owner)
             .author_literal_expression_with_source(literal, ty)
     }
@@ -13237,7 +13238,7 @@ fn lower_row_count_assertion(
 /// Field names, metadata and dictionary facts. Call bindings consume that
 /// same source type; lowering has no authority to normalize its decoration.
 fn column_value_type(
-    column: &novarocks_types::schema::ColumnDef,
+    column: &novarocks_catalog_types::schema::ColumnDef,
     control: &dyn PureCompileControl,
 ) -> Result<ValueType, ContractLoweringError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
@@ -13881,8 +13882,8 @@ fn expression_kind_name(kind: &ExprKind) -> &'static str {
 
 #[derive(Debug)]
 pub(crate) enum ContractLoweringError {
-    ComparisonCoercion(novarocks_type_contract::ComparisonCoercionFailure),
-    ConstantSource(novarocks_constant_contract::ConstantError),
+    ComparisonCoercion(novarocks_scalar_types::ComparisonCoercionFailure),
+    ConstantSource(novarocks_constant_types::ConstantError),
     Unit(novarocks_expression_types::UnitError),
     FunctionBinding(novarocks_functions::FunctionBindingError),
     Semantics(super::package_semantics::PackageSemanticsError),
@@ -14266,11 +14267,11 @@ impl std::error::Error for ContractLoweringError {
     }
 }
 
-impl From<novarocks_constant_contract::ConstantError> for ContractLoweringError {
-    fn from(error: novarocks_constant_contract::ConstantError) -> Self {
+impl From<novarocks_constant_types::ConstantError> for ContractLoweringError {
+    fn from(error: novarocks_constant_types::ConstantError) -> Self {
         match error {
-            novarocks_constant_contract::ConstantError::Control(error) => Self::Control(error),
-            error @ novarocks_constant_contract::ConstantError::Limit(_) => {
+            novarocks_constant_types::ConstantError::Control(error) => Self::Control(error),
+            error @ novarocks_constant_types::ConstantError::Limit(_) => {
                 Self::ConstantSource(error)
             }
             error => Self::InvalidLiteral {
@@ -14310,11 +14311,11 @@ impl From<SqlOperationalProjectionError> for ContractLoweringError {
         match error {
             SqlOperationalProjectionError::Control(cause) => Self::Control(cause),
             SqlOperationalProjectionError::Constant(
-                error @ novarocks_constant_contract::ConstantError::Limit(_),
+                error @ novarocks_constant_types::ConstantError::Limit(_),
             )
             | SqlOperationalProjectionError::Reference(
                 novarocks_physical_plan::ConstantReferenceError::Constant(
-                    error @ novarocks_constant_contract::ConstantError::Limit(_),
+                    error @ novarocks_constant_types::ConstantError::Limit(_),
                 ),
             ) => Self::ConstantSource(error),
             error => Self::InvalidFunctionBinding {
@@ -14330,7 +14331,7 @@ impl From<LogicalCallArgumentCaptureError> for ContractLoweringError {
             LogicalCallArgumentCaptureError::Control(cause) => Self::Control(cause),
             LogicalCallArgumentCaptureError::Binding(
                 novarocks_functions::FunctionBindingError::Constant(
-                    source @ novarocks_constant_contract::ConstantError::Limit(_),
+                    source @ novarocks_constant_types::ConstantError::Limit(_),
                 ),
             ) => Self::ConstantSource(source),
             other => Self::LogicalCallSource(other),
@@ -14363,21 +14364,21 @@ impl From<CompileControlError> for ContractLoweringError {
     }
 }
 
-impl From<novarocks_type_contract::ValueTypeError> for ContractLoweringError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for ContractLoweringError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         match error {
-            novarocks_type_contract::ValueTypeError::TooDeep
-            | novarocks_type_contract::ValueTypeError::TooManyNodes => {
+            novarocks_scalar_types::ValueTypeError::TooDeep
+            | novarocks_scalar_types::ValueTypeError::TooManyNodes => {
                 Self::Control(CompileControlError::ResourceExhausted)
             }
             error => invalid_write(error.to_string()),
         }
     }
 }
-impl From<novarocks_types::ColumnValueTypeError> for ContractLoweringError {
-    fn from(error: novarocks_types::ColumnValueTypeError) -> Self {
+impl From<crate::column_value_type::ColumnValueTypeError> for ContractLoweringError {
+    fn from(error: crate::column_value_type::ColumnValueTypeError) -> Self {
         match error {
-            novarocks_types::ColumnValueTypeError::Type(error) => Self::from(error),
+            crate::column_value_type::ColumnValueTypeError::Type(error) => Self::from(error),
             error => invalid_write(error.to_string()),
         }
     }
@@ -14520,10 +14521,12 @@ mod tests {
 
     use std::collections::HashMap;
 
+    use novarocks_catalog_types::naming::TableIdentity;
     use novarocks_physical_plan::{
         ExactInputVersion, NodeKind, PhysicalPlan, ProviderColumnReference, ProviderReadReference,
         ValueOrigin,
     };
+    use novarocks_scalar_types::{BucketLayoutAlgorithm, PartitionHashAlgorithm};
     use novarocks_spi::connector::read_stack::{
         ConnectorReadBinding, ConnectorReadRelationKind, ConnectorValueType,
     };
@@ -14532,8 +14535,6 @@ mod tests {
         ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
         ConnectorProviderId, ConnectorReadRelationPayload,
     };
-    use novarocks_type_contract::{BucketLayoutAlgorithm, PartitionHashAlgorithm};
-    use novarocks_types::naming::TableIdentity;
 
     use super::*;
     use crate::analysis::{ProjectItem, SortItem};
@@ -14631,9 +14632,9 @@ mod tests {
 
     fn selected_result_label_fixture() -> PhysicalPlanNode {
         use arrow::array::{Array, Int64Array};
-        use novarocks_constant_contract::ConstantPool;
+        use novarocks_constant_types::ConstantPool;
         use std::sync::Arc;
-        let ty = novarocks_type_contract::FunctionValueType::new(DataType::Int64, false);
+        let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false);
         let pool = ConstantPool::try_new(
             Arc::new(ty.try_to_field("source.label").unwrap()),
             ty.clone(),
@@ -14708,14 +14709,14 @@ mod tests {
     #[test]
     fn binary_result_labels_keep_selected_display_and_original_statement_alias() {
         use arrow::array::{Array, BinaryArray};
-        use novarocks_constant_contract::ConstantPool;
+        use novarocks_constant_types::ConstantPool;
         use std::sync::Arc;
         for (selected, expected) in [
             (None, "NULL"),
             (Some(b"".as_slice()), "X''"),
             (Some([0x00, 0xab, 0xff].as_slice()), "X'00ABFF'"),
         ] {
-            let ty = novarocks_type_contract::FunctionValueType::new(DataType::Binary, true);
+            let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true);
             let pool = ConstantPool::try_new(
                 Arc::new(ty.try_to_field("provider.binary").unwrap()),
                 ty.clone(),
@@ -14879,7 +14880,7 @@ mod tests {
             binding: SqlFunctionBinding::from_plan(
                 crate::planner::BINDING_AUTHORITY,
                 resolved,
-                novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             ),
             output_columns: vec![item.clone()],
             alias: None,
@@ -14909,7 +14910,7 @@ mod tests {
             binding: SqlFunctionBinding::from_plan(
                 crate::planner::BINDING_AUTHORITY,
                 resolved,
-                novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             ),
             function_order_by: vec![],
             aggregate_binding: None,
@@ -14970,7 +14971,7 @@ mod tests {
             binding: SqlFunctionBinding::from_plan(
                 crate::planner::BINDING_AUTHORITY,
                 wide_resolved,
-                novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             ),
             output_columns: vec![wide_output.clone()],
             alias: None,
@@ -15417,7 +15418,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
 
             is_internal: false,
         }
@@ -15426,38 +15427,38 @@ mod tests {
     pub(super) fn literal_int(value: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(value)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
     fn literal_int32(value: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(value)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         }
     }
 
     fn literal_float(value: f64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Float(value)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Float64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false),
         }
     }
 
     fn literal_bool(value: bool) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Bool(value)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         }
     }
 
     fn literal_largeint(value: i128) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::LargeInt(value)),
-            value_type: novarocks_type_contract::FunctionValueType::try_with_logical_type(
-                DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH),
+            value_type: novarocks_scalar_types::FunctionValueType::try_with_logical_type(
+                DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH),
                 false,
-                novarocks_type_contract::ValueLogicalType::LargeInt,
+                novarocks_scalar_types::ValueLogicalType::LargeInt,
             )
             .unwrap(),
         }
@@ -15554,7 +15555,7 @@ mod tests {
         let binding = SqlFunctionBinding::from_plan(
             crate::planner::BINDING_AUTHORITY,
             resolved,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         TypedExpr {
             kind: ExprKind::FunctionCall {
@@ -15593,7 +15594,7 @@ mod tests {
                             left: column_ref(&left_key),
                             right: column_ref(&right_key),
                             null_safe: false,
-                            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                         }],
                         residual: None,
                     },
@@ -15645,7 +15646,7 @@ mod tests {
     fn checked_constant_for_test(
         plan: &PhysicalPlan,
         expression: &novarocks_expression_types::ExprNode,
-    ) -> novarocks_constant_contract::ConstantValue {
+    ) -> novarocks_constant_types::ConstantValue {
         let ContractExprKind::Constant(reference) = expression.kind else {
             panic!("expected checked constant reference");
         };
@@ -15758,7 +15759,7 @@ mod tests {
         assert!(
             matches!(&edge.partitioning.source, Distribution::Hash { keys, scheme }
             if keys.as_ref() == [*source_key] && scheme.definition.algorithm ==
-                novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1)
+                novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1)
         );
         let writer_fragment = &plan.fragments()[&edge.destination.fragment];
         assert_eq!(
@@ -16086,7 +16087,7 @@ mod tests {
             StatisticsScanColumn::try_new(
                 0,
                 "order_id",
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             )
             .unwrap(),
             "$test_writer_stat",
@@ -16115,7 +16116,7 @@ mod tests {
                 requirements: &[requirement],
             }],
             &functions,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -16226,6 +16227,7 @@ mod tests {
         use crate::planner::physical::{
             DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
         };
+        use novarocks_catalog_types::schema::ColumnDef;
         use novarocks_connector_contract::ConnectorMutationContributionGroupId;
         use novarocks_physical_plan::{ExchangePayloadContract, OutputRole, StagePlacementPolicy};
         use novarocks_spi::connector::write_stack::{
@@ -16237,7 +16239,6 @@ mod tests {
             ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteFieldBinding,
             ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRouteId,
         };
-        use novarocks_types::schema::ColumnDef;
 
         let partition = DataType::Struct(arrow::datatypes::Fields::empty());
         let layout = [
@@ -16846,11 +16847,11 @@ mod tests {
         use crate::planner::physical::{
             DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
         };
+        use novarocks_catalog_types::schema::ColumnDef;
         use novarocks_spi::connector::{
             ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
             write_stack::{ConnectorWriteColocation, ConnectorWriteRouteRequirements},
         };
-        use novarocks_types::schema::ColumnDef;
 
         let input = column(1, "state", DataType::FixedSizeBinary(16), true);
         let data = column(2, "state", DataType::FixedSizeBinary(16), true);
@@ -17055,7 +17056,7 @@ mod tests {
         };
         assert_eq!(
             scheme.definition.algorithm,
-            novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
+            novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1
         );
         assert_eq!(
             scheme.count.admissible.max,
@@ -17114,7 +17115,7 @@ mod tests {
         let binding = crate::binding::SqlFunctionBinding::from_plan(
             crate::planner::BINDING_AUTHORITY,
             resolved,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         crate::planner::payload::AggregateCall {
             name: "sum".into(),
@@ -17136,7 +17137,7 @@ mod tests {
             crate::common::BinOp::Gt,
             column_ref(&input),
             literal_int(0),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let filter = PhysicalPlanNode {
             kind: PhysicalPlanKind::Filter(PlanFilterNode { predicate }),
@@ -17159,7 +17160,7 @@ mod tests {
                             crate::common::BinOp::Add,
                             column_ref(&input),
                             literal_int(1),
-                            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                         ),
                         output_name: "next".to_string(),
                         output_column_id: computed.column_id,
@@ -17267,7 +17268,7 @@ mod tests {
         payload.value_type = ValueType::try_with_logical_type(
             DataType::LargeBinary,
             false,
-            novarocks_type_contract::ValueLogicalType::Variant,
+            novarocks_scalar_types::ValueLogicalType::Variant,
         )
         .unwrap();
         let mut row_id = column(3, "_row_id", DataType::Int64, false);
@@ -17280,20 +17281,22 @@ mod tests {
         .unwrap();
         let table = crate::planner::table::TableDef {
             name: "events".to_string(),
-            columns: vec![novarocks_types::schema::ColumnDef {
+            columns: vec![novarocks_catalog_types::schema::ColumnDef {
                 name: payload.name.clone(),
                 data_type: payload.value_type.data_type().clone(),
                 nullable: payload.value_type.nullable(),
                 write_default: None,
-                logical_type: Some(novarocks_types::schema::SqlType::Variant),
+                logical_type: Some(novarocks_catalog_types::schema::SqlType::Variant),
             }],
-            iceberg_row_lineage_metadata_columns: vec![novarocks_types::schema::ColumnDef {
-                name: row_id.name.clone(),
-                data_type: row_id.value_type.data_type().clone(),
-                nullable: row_id.value_type.nullable(),
-                write_default: None,
-                logical_type: None,
-            }],
+            iceberg_row_lineage_metadata_columns: vec![
+                novarocks_catalog_types::schema::ColumnDef {
+                    name: row_id.name.clone(),
+                    data_type: row_id.value_type.data_type().clone(),
+                    nullable: row_id.value_type.nullable(),
+                    write_default: None,
+                    logical_type: None,
+                },
+            ],
             source: crate::planner::table::ScanSource::Sql(
                 crate::planner::table::SqlScanSource::new(
                     binding,
@@ -17471,7 +17474,7 @@ mod tests {
                 assert_eq!(relation.schema().len(), root.output.columns.len());
                 assert_eq!(
                     values[&root.output.columns[0]].ty.logical_type(),
-                    novarocks_type_contract::ValueLogicalType::Variant
+                    novarocks_scalar_types::ValueLogicalType::Variant
                 );
                 assert_eq!(
                     values[&root.output.columns[1]].ty.data_type(),
@@ -17693,15 +17696,15 @@ mod tests {
     fn values_null_cells_take_their_column_type_without_unread_definitions() {
         let untyped_null = || TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Null),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Null, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Null, true),
         };
         let narrower_null = TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Null),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
         };
         let text = |value: &str| TypedExpr {
             kind: ExprKind::Literal(LiteralValue::String(value.to_string())),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         };
         let columns = vec![
             column(1, "a", DataType::Int64, true),
@@ -17817,7 +17820,7 @@ mod tests {
                     crate::common::BinOp::Gt,
                     column_ref(&input),
                     literal_int(0),
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 ),
             }),
             children: vec![repeated_project],
@@ -17861,7 +17864,7 @@ mod tests {
                 literal_int(7),
                 TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Null),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -17880,7 +17883,7 @@ mod tests {
                 input_value_column_id: value_input.column_id,
                 constants: vec![crate::analysis::UnpivotConstant::Scalar(TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::String("metric".to_string())),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Utf8,
                         false,
                     ),
@@ -18303,7 +18306,7 @@ mod tests {
         let binding = SqlFunctionBinding::from_plan(
             crate::planner::BINDING_AUTHORITY,
             resolved,
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
         );
         let plan = PhysicalPlanNode {
             kind: PhysicalPlanKind::TableFunction(PlanTableFunctionNode {
@@ -18358,7 +18361,7 @@ mod tests {
         let binding = SqlFunctionBinding::from_plan(
             crate::planner::BINDING_AUTHORITY,
             resolved,
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
         );
         let plan = PhysicalPlanNode {
             kind: PhysicalPlanKind::Window(PlanWindowNode {
@@ -18626,7 +18629,7 @@ mod tests {
 
     #[test]
     fn json_join_rejects_raw_and_unprepared_frozen_key_positions() {
-        use novarocks_type_contract::{JoinKeyMatch, ValueLogicalType};
+        use novarocks_scalar_types::{JoinKeyMatch, ValueLogicalType};
 
         for (carrier, domain, match_relation, reason) in [
             (
@@ -18976,9 +18979,9 @@ mod tests {
                     expr: novarocks_sql_parser::ast::AstBox::new(column_ref(&right)),
                     target: DataType::Int64,
                     decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             };
 
             let final_plan = finish_for_test(&hash_join).expect("singleton outer join must finish");
@@ -19276,7 +19279,7 @@ mod tests {
                     crate::common::BinOp::Lt,
                     column_ref(&left_key),
                     column_ref(&right_key),
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 ));
             }
             crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled_test(
@@ -19498,7 +19501,7 @@ mod tests {
                 cast_mode: None,
                 expr: novarocks_sql_parser::ast::AstBox::new(column_ref(&right)),
                 target: DataType::Int64,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
         ] {
             // This authored expression predates physical null extension.
@@ -20167,7 +20170,7 @@ mod tests {
                     crate::common::BinOp::Gt,
                     scalar_call("rand", vec![]),
                     literal_float(0.0),
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 )
             } else {
                 literal_bool(true)
@@ -20402,11 +20405,11 @@ mod tests {
 
     fn union_with_selected_variant_constant(ordinal: u32, project: bool) -> PhysicalPlanNode {
         use arrow::array::{Array, LargeBinaryArray};
-        use novarocks_constant_contract::ConstantPool;
+        use novarocks_constant_types::ConstantPool;
         let ty = ValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,
-            novarocks_type_contract::ValueLogicalType::Variant,
+            novarocks_scalar_types::ValueLogicalType::Variant,
         )
         .unwrap();
         // The other ordinal is deliberately non-NULL: the proof must read the
@@ -20536,7 +20539,7 @@ mod tests {
                     vec![right],
                     vec![vec![TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Null),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -20592,7 +20595,7 @@ mod tests {
                 vec![input],
                 vec![vec![TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Null),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -20651,7 +20654,7 @@ mod tests {
                 vec![input],
                 vec![vec![TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Null),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -20838,7 +20841,7 @@ mod tests {
         let columns = vec![key.clone(), position.clone(), action.clone(), mask.clone()];
         let file = || TypedExpr {
             kind: ExprKind::Literal(LiteralValue::String("fixture.parquet".into())),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         };
         let keyed = PhysicalPlanNode {
             kind: PhysicalPlanKind::AssertOneRow(PlanAssertOneRowNode::per_key_at_most_one(
@@ -20859,7 +20862,7 @@ mod tests {
                         literal_int(0),
                         TypedExpr {
                             kind: ExprKind::Literal(LiteralValue::Null),
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Boolean,
                                 true,
                             ),
@@ -20903,7 +20906,7 @@ mod tests {
         };
         assert_eq!(
             scheme.definition.algorithm,
-            novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
+            novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1
         );
         assert_eq!(
             keys.len(),
@@ -20989,13 +20992,13 @@ mod tests {
         let mut output = column(
             1,
             "large_number",
-            DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH),
+            DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH),
             false,
         );
-        output.value_type = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+        output.value_type = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
             output.value_type.data_type().clone(),
             output.value_type.nullable(),
-            novarocks_type_contract::ValueLogicalType::LargeInt,
+            novarocks_scalar_types::ValueLogicalType::LargeInt,
         )
         .unwrap();
         let final_plan = finish_for_test(&values(
@@ -21013,7 +21016,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             expression.ty.logical_type(),
-            novarocks_type_contract::ValueLogicalType::LargeInt
+            novarocks_scalar_types::ValueLogicalType::LargeInt
         );
         assert_eq!(
             checked_constant_for_test(&final_plan, expression)
@@ -21118,7 +21121,7 @@ mod tests {
 
     #[test]
     fn signed_literal_assignment_retains_its_cast_without_inventing_a_largeint_binding() {
-        use novarocks_type_contract::{DecimalOverflowPolicy, TrinoCastMode};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, TrinoCastMode};
 
         let output = column(1, "number", DataType::Int32, false);
         let source = TypedExpr {
@@ -21161,7 +21164,7 @@ mod tests {
         retired.value_type = ValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
             false,
-            novarocks_type_contract::ValueLogicalType::LargeInt,
+            novarocks_scalar_types::ValueLogicalType::LargeInt,
         )
         .unwrap();
         let expected_retired = retired.value_type.clone();
@@ -21186,7 +21189,7 @@ mod tests {
                         } else {
                             LiteralValue::String(format!("{row}_{col}"))
                         }),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Utf8,
                             row == 0 && col == 0,
                         ),
@@ -21201,7 +21204,7 @@ mod tests {
             dop(),
             crate::functions::builtin_sql_function_catalog().snapshot(),
             novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            novarocks_constant_contract::ConstantValidation::INPUT_DERIVED,
+            novarocks_constant_types::ConstantValidation::INPUT_DERIVED,
             &control,
         )
         .unwrap()
@@ -21287,7 +21290,7 @@ mod tests {
                 .collect(),
         );
         let original = novarocks_failure_types::SharedFailureCause::new(
-            novarocks_constant_contract::ConstantError::Limit("original source refusal"),
+            novarocks_constant_types::ConstantError::Limit("original source refusal"),
         );
         for cause in [
             CompileControlError::Cancelled,
@@ -21318,7 +21321,7 @@ mod tests {
     #[test]
     fn values_runs_keep_permuted_columns_nonliteral_sites_and_admitted_backing() {
         use arrow::array::{Array, Int32Array};
-        use novarocks_constant_contract::ConstantPool;
+        use novarocks_constant_types::ConstantPool;
         let declared = ValueType::new(DataType::Int32, false);
         let control = crate::compiler::SqlCompileControl::unbounded();
         let original = ConstantPool::try_new(
@@ -21487,7 +21490,7 @@ mod tests {
 mod logical_projection_tests {
     use super::{ValueType, full_source_argument, full_source_type, published_value_type};
     use arrow::datatypes::{DataType, Field};
-    use novarocks_type_contract::{FunctionArgumentType, NR_LOGICAL_TYPE_KEY, ValueLogicalType};
+    use novarocks_scalar_types::{FunctionArgumentType, NR_LOGICAL_TYPE_KEY, ValueLogicalType};
     use std::sync::Arc;
 
     fn semantic(carrier: DataType, logical: ValueLogicalType) -> ValueType {
@@ -21526,13 +21529,13 @@ mod logical_projection_tests {
             ),
         ));
         let source = ValueType::try_from_typed_binding(
-            novarocks_types::execution_value_type_from_declaration(
-                &novarocks_types::schema::SqlType::Array(Box::new(
-                    novarocks_types::schema::SqlType::Json,
+            crate::execution_value_type::execution_value_type_from_declaration(
+                &novarocks_catalog_types::schema::SqlType::Array(Box::new(
+                    novarocks_catalog_types::schema::SqlType::Json,
                 )),
                 &source_shape,
                 false,
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             )
             .unwrap(),
         )
@@ -21559,7 +21562,7 @@ mod logical_projection_tests {
         let json = semantic(DataType::LargeBinary, ValueLogicalType::Json);
         let variant = semantic(DataType::LargeBinary, ValueLogicalType::Variant);
         let lambda = FunctionArgumentType::Lambda {
-            parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+            parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                 vec![json.clone(), source.clone()].into_boxed_slice(),
             ),
             result_type: variant.clone(),
@@ -21590,7 +21593,7 @@ impl From<novarocks_physical_plan::CallRequestError> for ContractLoweringError {
 mod constant_limit_category_tests {
     use super::*;
     use crate::compiler::SqlCompileError;
-    use novarocks_constant_contract::ConstantError;
+    use novarocks_constant_types::ConstantError;
     use novarocks_failure_types::{
         FailureClass, FailureFact, FailureProjection, FailureReason, domain,
     };
@@ -21660,8 +21663,8 @@ mod constant_limit_category_tests {
     }
 }
 
-impl From<novarocks_constant_contract::ConstantTableError> for ContractLoweringError {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+impl From<novarocks_constant_types::ConstantTableError> for ContractLoweringError {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(novarocks_physical_plan::ConstantReferenceError::from(error))
     }
 }
@@ -21715,7 +21718,7 @@ pub(super) fn pure_node_effects_for_test(
 pub(super) fn node_effects_with_test_summaries(
     unit: Arc<novarocks_expression_types::BoundExprSet>,
     summaries: BTreeMap<
-        novarocks_type_contract::ExpressionUseId,
+        novarocks_scalar_types::ExpressionUseId,
         novarocks_functions::ScopedExpressionEffects,
     >,
 ) -> NodeExpressionEffects {

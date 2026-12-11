@@ -151,9 +151,9 @@ fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
         datatypes::Field,
     };
     use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
 
-    let root_limit = novarocks_execution_contract::result_support::ResultSupportGeometry::V1
+    let root_limit = novarocks_execution_types::result_support::ResultSupportGeometry::V1
         .root_original_input_backing_capacity_bytes as usize;
     let limits = RootArrayStorageLimits {
         bytes: root_limit,
@@ -198,7 +198,7 @@ fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
                                 ty.data_type()
                             };
                             ChunkSlotSchema::try_new_typed(
-                                novarocks_types::SlotId::new(index as u32 + 1),
+                                novarocks_local_program::SlotId::new(index as u32 + 1),
                                 Arc::new(Field::new(
                                     format!("column_{index}"),
                                     carrier.clone(),

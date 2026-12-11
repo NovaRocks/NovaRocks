@@ -17,9 +17,9 @@ novarocks-result-types.workspace = true
 arrow-schema.workspace = true
 arrow-array.workspace = true
 novarocks-connector-contract.workspace = true
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 novarocks-function-types.workspace = true
-novarocks-constant-contract.workspace = true
+novarocks-constant-types.workspace = true
 
 [dev-dependencies]
 

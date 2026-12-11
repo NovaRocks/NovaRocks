@@ -121,7 +121,7 @@ impl OriginalH2Peer {
     }
 
     async fn channel(&self, admission: &RpcTransportAdmission) -> FixtureResult<RpcLaneChannel> {
-        let rpc_endpoint = novarocks_types::RpcEndpoint::from_socket_addr(self.address);
+        let rpc_endpoint = novarocks_cluster_types::RpcEndpoint::from_socket_addr(self.address);
         let connector = coordinator_lane_connector(
             novarocks_rpc_trust::RpcEndpointConnector::plaintext(rpc_endpoint),
             admission.clone(),
@@ -212,7 +212,7 @@ async fn outgoing_close_keeps_actual_io_until_drop_and_does_not_close_membership
     let admission = small_coordinator();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let rpc_endpoint =
-        novarocks_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
+        novarocks_cluster_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
     let connector = coordinator_lane_connector(
         novarocks_rpc_trust::RpcEndpointConnector::plaintext(rpc_endpoint),
         admission.clone(),
@@ -737,7 +737,7 @@ fn queue_error_class(error: &StdError) -> &'static str {
     }
 }
 async fn public_queue_recipe(ready_only: bool) -> Result<QueueRun, StdError> {
-    let geometry = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
+    let geometry = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
     if geometry.transport_streams_per_connection != 128
         || geometry.transport_tonic_pending_per_connection != 8
         || geometry.transport_connect_deadline_ms != 2000
@@ -763,7 +763,7 @@ async fn public_queue_recipe(ready_only: bool) -> Result<QueueRun, StdError> {
         released: AtomicBool::new(false),
     });
     let connector = novarocks_rpc_trust::RpcEndpointConnector::plaintext(
-        novarocks_types::RpcEndpoint::from_socket_addr(address),
+        novarocks_cluster_types::RpcEndpoint::from_socket_addr(address),
     );
     let captured_admission = admission.clone();
     let captured_signals = signals.clone();

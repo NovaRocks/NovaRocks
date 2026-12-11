@@ -298,7 +298,7 @@ mod tests {
     fn bool_filter(scalars: &mut ScalarArena) -> FilterOp {
         let predicate = TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Bool(true)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         };
         FilterOp {
             predicate: intern_typed(
@@ -332,7 +332,7 @@ mod tests {
         ScalarProjectItem {
             expr: scalars.intern(
                 ScalarNode::ColumnRef(source),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             ),
             output_name: format!("col{}", output.0),
             output_column_id: output,
@@ -465,7 +465,7 @@ mod tests {
         let mut scalars = ScalarArena::new();
         let argument = scalars.intern(
             ScalarNode::ColumnRef(ColumnId(1)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         let volatility = novarocks_functions::FunctionVolatility::Stable;
         let binding = test_function_binding(
@@ -484,7 +484,7 @@ mod tests {
                 binding,
                 volatility,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         let op = ProjectOp {
             items: vec![ScalarProjectItem {

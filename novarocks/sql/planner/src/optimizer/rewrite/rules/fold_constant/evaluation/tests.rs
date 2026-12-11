@@ -28,7 +28,7 @@ use arrow::array::{BooleanArray, Int64Array};
 use arrow::datatypes::DataType;
 use novarocks_expression_types::{ExprId, ExprKind};
 use novarocks_functions::opaque_memory::OpaqueAllocationHost;
-use novarocks_type_contract::{CompileControlError, DecimalOverflowPolicy, FunctionValueType};
+use novarocks_scalar_types::{CompileControlError, DecimalOverflowPolicy, FunctionValueType};
 
 use super::*;
 use crate::common::{BinOp, LiteralValue};
@@ -99,7 +99,7 @@ fn candidate_and_two_constants_lower_to_one_root() {
     };
     assert_eq!(
         function.function_id,
-        novarocks_type_contract::OperatorFunction::Add.function_id()
+        novarocks_scalar_types::OperatorFunction::Add.function_id()
     );
     let [left, right] = args.as_ref() else {
         panic!("exact add operands")
@@ -142,7 +142,7 @@ fn comparison_coercion_is_inside_the_boolean_root() {
     };
     assert_eq!(
         function.function_id,
-        novarocks_type_contract::OperatorFunction::LessThan.function_id()
+        novarocks_scalar_types::OperatorFunction::LessThan.function_id()
     );
     let [left, _] = args.as_ref() else {
         panic!("exact comparison operands")
@@ -291,7 +291,7 @@ fn json_path_fold_uses_original_authority_and_retains_nominal_json() {
     assert_eq!(value.value_type(), arena.value_type(input));
     assert_eq!(
         value.value_type().logical_type(),
-        novarocks_type_contract::ValueLogicalType::Json
+        novarocks_scalar_types::ValueLogicalType::Json
     );
     let node = Node::from_root(value.try_binary().unwrap().unwrap()).unwrap();
     let Kind::Array(array) = node.kind().unwrap() else {

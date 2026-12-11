@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
     PartitionId, ProducerSequence, RuntimeFilterBindOutcome, RuntimeFilterBindingId,
     RuntimeFilterChannelId, RuntimeFilterContractViolation, RuntimeFilterContractViolationKind,
@@ -34,7 +35,6 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterSubscriptionRequest, SharedRuntimeFilterFinalDomainCompletion,
     SharedRuntimeFilterProducer, UnavailableReason,
 };
-use novarocks_types::UniqueId;
 
 use super::domain::{
     BackendChannelIdentity, BackendParticipantIdentity, BackendProducerStreamIdentity,

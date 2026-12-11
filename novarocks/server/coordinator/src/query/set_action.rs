@@ -130,7 +130,7 @@ struct SetStatementAction {
     source: Arc<str>,
     mutation: Option<SessionPropertyMutation>,
     live: Arc<Mutex<SessionSqlState>>,
-    statement_time: novarocks_type_contract::StatementTimeEnvironment,
+    statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     compiler: CoordinatorQueryCompiler,
     registry: Arc<SessionPropertyRegistry>,
     interpreter: Arc<RequiredConstantInterpreter>,
@@ -277,7 +277,7 @@ impl CoordinatorQuerySession {
         parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
         deadline: Option<Instant>,
         statement: GovernedQueryStatementOwner,
-        statement_time: novarocks_type_contract::StatementTimeEnvironment,
+        statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<StatementResult, QueryServiceError> {
         let catalogs: Arc<dyn novarocks_query::sql::session::registry::SessionCatalogPropertyPort> =
             self.service.session_catalog_resolver.clone();
@@ -301,7 +301,7 @@ impl CoordinatorQuerySession {
         mutation: SessionPropertyMutation,
         deadline: Option<Instant>,
         statement: GovernedQueryStatementOwner,
-        statement_time: novarocks_type_contract::StatementTimeEnvironment,
+        statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<StatementResult, QueryServiceError> {
         let cancellation = QueryCancellationView::governed(
             statement.cancellation().clone(),

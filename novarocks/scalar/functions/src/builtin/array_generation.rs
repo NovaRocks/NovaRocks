@@ -23,7 +23,7 @@ use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, Date32Array, Int64Array};
 use arrow_schema::DataType;
 use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     PICOS_PER_DAY, TemporalMicros, TemporalType, TemporalValue, ValueKind,
 };
 use novarocks_value_arrays::decode::PreparedTemporalArray;
@@ -561,7 +561,7 @@ mod tests {
         let early = Value::Temporal(TemporalValue::Timestamp(TemporalMicros::whole_micros(0)));
         let late = Value::Temporal(TemporalValue::Timestamp(near_zero));
         let ty = Some(TemporalType::Timestamp(
-            novarocks_type_contract::TemporalPrecision::PICOSECONDS,
+            novarocks_scalar_types::TemporalPrecision::PICOSECONDS,
         ));
         assert!(month_series(early, late, -1, ty).is_err());
         assert!(month_series(late, early, 1, ty).is_err());

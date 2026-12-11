@@ -162,13 +162,15 @@ fn stamp_delta_table_def_change_ops(
     }
 
     let field = novarocks_execution::exec::change_op::change_op_field();
-    table_facts.push_iceberg_row_lineage_metadata_column(novarocks_types::schema::ColumnDef {
-        name: field.name().clone(),
-        data_type: field.data_type().clone(),
-        nullable: field.is_nullable(),
-        write_default: None,
-        logical_type: None,
-    });
+    table_facts.push_iceberg_row_lineage_metadata_column(
+        novarocks_catalog_types::schema::ColumnDef {
+            name: field.name().clone(),
+            data_type: field.data_type().clone(),
+            nullable: field.is_nullable(),
+            write_default: None,
+            logical_type: None,
+        },
+    );
 
     if files.len() != change_ops.len() {
         return Err(format!(
@@ -330,28 +332,28 @@ mod tests {
         let mut table_facts = test_delta_table_facts(
             vec![],
             vec![
-                novarocks_types::schema::ColumnDef {
+                novarocks_catalog_types::schema::ColumnDef {
                     name: "_file".to_string(),
                     data_type: arrow::datatypes::DataType::Utf8,
                     nullable: false,
                     write_default: None,
                     logical_type: None,
                 },
-                novarocks_types::schema::ColumnDef {
+                novarocks_catalog_types::schema::ColumnDef {
                     name: "_pos".to_string(),
                     data_type: arrow::datatypes::DataType::Int64,
                     nullable: false,
                     write_default: None,
                     logical_type: None,
                 },
-                novarocks_types::schema::ColumnDef {
+                novarocks_catalog_types::schema::ColumnDef {
                     name: "_row_id".to_string(),
                     data_type: arrow::datatypes::DataType::Int64,
                     nullable: false,
                     write_default: None,
                     logical_type: None,
                 },
-                novarocks_types::schema::ColumnDef {
+                novarocks_catalog_types::schema::ColumnDef {
                     name: "_last_updated_sequence_number".to_string(),
                     data_type: arrow::datatypes::DataType::Int64,
                     nullable: false,

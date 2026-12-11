@@ -30,7 +30,7 @@ use crate::control_runtime::{
     reported_work_admission::{adopt_reported_work, reserve_reported_work},
 };
 use crate::{TaskExecutionHost, task_completion_set::AdmittedCompletionTransfer};
-use novarocks_execution_contract::{AdvanceParticipationDomain, UpdateTask};
+use novarocks_execution_types::{AdvanceParticipationDomain, UpdateTask};
 use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
 use std::sync::Mutex;
 

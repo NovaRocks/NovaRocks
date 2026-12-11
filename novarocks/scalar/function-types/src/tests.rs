@@ -18,8 +18,8 @@
 use super::*;
 use arrow_array::{Array, Int64Array};
 use arrow_schema::{DataType, Field};
-use novarocks_constant_contract::{ConstantError, ConstantPolicy, ConstantPool};
-use novarocks_type_contract::{ValueLogicalType, ValueTypeError};
+use novarocks_constant_types::{ConstantError, ConstantPolicy, ConstantPool};
+use novarocks_scalar_types::{ValueLogicalType, ValueTypeError};
 use std::sync::{Arc, Mutex};
 
 const PHASE: CompilePhase = CompilePhase::FunctionSpecialization;
@@ -147,7 +147,7 @@ fn matches(
 
 #[test]
 fn value_argument_matching_keeps_recursive_nominal_domains_on_identical_layouts() {
-    use novarocks_type_contract::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
     let list = |domain| {
         let child =
             FunctionValueType::try_with_logical_type(DataType::LargeBinary, true, domain).unwrap();
@@ -255,7 +255,7 @@ fn borrowed_request_is_copy_without_clone_or_copy_transport_carrier() {
             constant: None,
         },
         FunctionArgument::Lambda {
-            parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+            parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                 vec![ty.clone()].into_boxed_slice(),
             ),
             result_type: ty.clone(),
@@ -288,7 +288,7 @@ fn borrowed_request_is_copy_without_clone_or_copy_transport_carrier() {
         assert_eq!(
             borrowed.arguments[2].argument_type(),
             FunctionArgumentType::Lambda {
-                parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     vec![ty.clone()].into_boxed_slice()
                 ),
                 result_type: ty.clone(),
@@ -366,7 +366,7 @@ fn lambda_comparison_preserves_complete_nominal_types_and_ignores_source_annotat
     .unwrap();
     let physical = FunctionValueType::new(DataType::FixedSizeBinary(16), true);
     let make_lambda = |nominal, metadata| FunctionArgument::Lambda {
-        parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+        parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
             vec![nominal, nested(false, true, metadata)].into_boxed_slice(),
         ),
         result_type: nested(true, false, "body"),
@@ -459,20 +459,20 @@ fn selected_type_matching_keeps_value_nullability_covariance_but_lambda_exactnes
         false,
     );
     let lambda = FunctionArgument::Lambda {
-        parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+        parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
             vec![strict.clone()].into_boxed_slice(),
         ),
         result_type: strict.clone(),
     };
     let exact_lambda = FunctionArgumentType::Lambda {
-        parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+        parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
             vec![strict.clone()].into_boxed_slice(),
         ),
         result_type: strict.clone(),
     };
     every_prefix(|control| matches(&lambda, &exact_lambda, control), true);
     let widened_lambda = FunctionArgumentType::Lambda {
-        parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+        parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
             vec![nullable].into_boxed_slice(),
         ),
         result_type: strict,

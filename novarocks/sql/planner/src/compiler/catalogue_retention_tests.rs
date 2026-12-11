@@ -88,7 +88,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         &self,
         binding: &novarocks_functions::ResolvedFunctionBinding,
         lifecycle: novarocks_functions::PureCallLifecycle,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), novarocks_functions::FunctionBindingError> {
         self.inner
             .admit_bound_lifecycle_observed(binding, lifecycle, control)
@@ -96,9 +96,9 @@ impl SqlFunctionCatalog for CountingCatalog {
     fn admit_bound_environment_observed(
         &self,
         binding: &novarocks_functions::ResolvedFunctionBinding,
-        environment: &[novarocks_type_contract::SemanticParameterRef],
-        parameters: &novarocks_type_contract::SemanticParameters,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        environment: &[novarocks_scalar_types::SemanticParameterRef],
+        parameters: &novarocks_scalar_types::SemanticParameters,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), novarocks_functions::FunctionBindingError> {
         self.inner
             .admit_bound_environment_observed(binding, environment, parameters, control)
@@ -106,7 +106,7 @@ impl SqlFunctionCatalog for CountingCatalog {
     fn admit_authored_environment_observed(
         &self,
         binding: &crate::binding::SqlFunctionBinding,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), novarocks_functions::FunctionBindingError> {
         self.inner
             .admit_authored_environment_observed(binding, control)
@@ -117,7 +117,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         kind: novarocks_functions::FunctionKind,
         overload: &novarocks_functions::FunctionOverloadId,
         request: novarocks_functions::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         Arc<novarocks_functions::FunctionBindingSelection>,
         novarocks_functions::FunctionBindingError,
@@ -133,7 +133,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         function_id: &novarocks_functions::FunctionId,
         kind: novarocks_functions::FunctionKind,
         overload: &novarocks_functions::FunctionOverloadId,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::PureOverloadDeclaration<'a>,
         novarocks_functions::FunctionSpecializationFailure,
@@ -146,7 +146,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         input: novarocks_functions::CallEffectInput<'_>,
         selected: Arc<novarocks_functions::FunctionBindingSelection>,
         options: novarocks_functions::PureCallPreparation,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::PureCallSpecialization,
         novarocks_functions::FunctionSpecializationFailure,
@@ -158,7 +158,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         &self,
         name: &str,
         arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionSignature,
         novarocks_functions::FunctionResolutionError,
@@ -170,7 +170,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         &self,
         name: &str,
         arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -181,15 +181,15 @@ impl SqlFunctionCatalog for CountingCatalog {
         &self,
         name: &str,
         arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<bool, novarocks_functions::FunctionResolutionError> {
         self.inner.recognizes_scalar_name(name, arg_types, control)
     }
     fn resolve_scalar_operator_binding(
         &self,
-        operator: novarocks_type_contract::OperatorFunction,
+        operator: novarocks_scalar_types::OperatorFunction,
         request: novarocks_functions::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -202,7 +202,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         function: &novarocks_functions::FunctionId,
         overload: &novarocks_functions::FunctionOverloadId,
         request: novarocks_functions::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -215,7 +215,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         name: &str,
         arguments: &[novarocks_functions::FunctionArgument],
         expected: &novarocks_functions::FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -227,7 +227,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         &self,
         argument: &novarocks_functions::FunctionArgument,
         target: &novarocks_functions::FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -239,7 +239,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         &self,
         name: &str,
         arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -250,7 +250,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         &self,
         name: &str,
         arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -265,7 +265,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         name: &str,
         logical_argument_count: usize,
         arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -284,7 +284,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         name: &str,
         logical_argument_count: usize,
         arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -306,7 +306,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         &self,
         name: &str,
         arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedAggregateSignature,
         novarocks_functions::FunctionResolutionError,
@@ -319,7 +319,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         name: &str,
         logical_arg_types: &[arrow::datatypes::DataType],
         update_arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedAggregateSignature,
         novarocks_functions::FunctionResolutionError,
@@ -335,7 +335,7 @@ impl SqlFunctionCatalog for CountingCatalog {
         &self,
         name: &str,
         arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedAggregateSignature,
         novarocks_functions::FunctionResolutionError,
@@ -453,7 +453,7 @@ fn catalogue_analyze_captures_once_before_bindings_and_retains_that_exact_owner(
     let exact = crate::functions::test_installed_blob_aggregate_catalog();
     let inner: Arc<dyn SqlFunctionCatalog> = Arc::new(exact);
     let catalog = CountingCatalog::new(inner, true);
-    let input_type = novarocks_type_contract::FunctionValueType::new(DataType::Int64, true);
+    let input_type = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true);
     let requirement = StatisticsRequiredAggregation::try_new(
         StatisticsScanColumn::try_new(0, "id", input_type.clone()).expect("input"),
         novarocks_iceberg_functions::ICEBERG_THETA_AGGREGATE_NAME,
@@ -475,7 +475,7 @@ fn catalogue_analyze_captures_once_before_bindings_and_retains_that_exact_owner(
         crate::functions::test_installed_blob_aggregate_seal(),
         &SessionOptimizerSettings::default(),
         crate::planning::dml::statistics_final_context_for_test(),
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         crate::constant::test_constant_policy(),
         &SqlCompileControl::unbounded(),
     )

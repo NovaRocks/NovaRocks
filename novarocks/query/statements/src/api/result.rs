@@ -30,12 +30,12 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_execution_contract::ResultPacketSequence;
+use novarocks_execution_types::ResultPacketSequence;
+use novarocks_execution_types::{QueryExecutionId, QueryId};
 use novarocks_result_types::{
     ClientRowProfile, ClientRowStreamCursor, RootOutputKind, ValidatedClientBody,
 };
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
-use novarocks_types::{QueryExecutionId, QueryId};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::root_delivery::{RetainedRootReply, RootReplyView};
@@ -739,7 +739,7 @@ fn invalid_result_delivery(message: impl Into<Arc<str>>) -> QueryExecutionError 
 
 fn result_protocol_error(message: &'static str) -> QueryExecutionError {
     use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason};
-    use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
     QueryExecutionError::from_execution(ExecutionFailureInput::new(
         QueryFailureReason::ResultProtocol.failure_fact(),
         SafeDetail::truncating(message),
@@ -749,7 +749,7 @@ fn result_protocol_error(message: &'static str) -> QueryExecutionError {
 
 fn client_body_error(error: novarocks_result_types::ClientBodyError) -> QueryExecutionError {
     use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-    use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
     QueryExecutionError::from_execution(ExecutionFailureInput::new(
         error.failure_fact(),
         SafeDetail::truncating(error.safe_detail()),
@@ -764,9 +764,9 @@ pub(crate) enum ResultOwnerObservation {
     ConsumerClosed,
     QueueClosedBeforeEnd,
 }
-impl novarocks_execution_contract::failure::FailureProjection for ResultOwnerObservation {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{FailureFact, FailureReason, domain};
+impl novarocks_execution_types::failure::FailureProjection for ResultOwnerObservation {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{FailureFact, FailureReason, domain};
         let code = match self {
             Self::FailureOwnerClosed => 161,
             Self::ConsumerClosed => 162,
@@ -781,7 +781,7 @@ impl novarocks_execution_contract::failure::FailureProjection for ResultOwnerObs
 impl ResultOwnerObservation {
     pub(crate) fn into_error(self) -> QueryExecutionError {
         use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-        use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+        use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
         let detail = match self {
             Self::FailureOwnerClosed => "logical result failure owner closed before success EOF",
             Self::ConsumerClosed => "result stream consumer closed",
@@ -801,7 +801,7 @@ mod tests {
         array::{Array, ArrayRef, Int64Array, StringArray},
         datatypes::DataType,
     };
-    use novarocks_types::{AttemptId, QueryId};
+    use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_workload_control::{
         ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
         WorkloadConfig, WorkloadControl,
@@ -816,13 +816,13 @@ mod tests {
     fn result_schema() -> ResultSchema {
         ResultSchema::new(vec![ResultField::new(
             "value",
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )])
     }
 
     #[test]
     fn result_field_clone_preserves_recursive_binding_and_final_creator_lifetime() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ValueKind, ValueLayout, ValueLogicalType as L, ValueTypeRef, ValueTypeStorageHold,
             ValueTypeStorageLifetime as S,
         };
@@ -925,11 +925,11 @@ mod tests {
             vec![
                 ResultField::new(
                     "count",
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                 ),
                 ResultField::new(
                     "active",
-                    novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
                 ),
             ],
             vec![
@@ -956,7 +956,7 @@ mod tests {
         let error = build_arrow_query_result(
             vec![ResultField::new(
                 "count",
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             )],
             Vec::new(),
         )
@@ -1011,7 +1011,7 @@ mod tests {
         };
         assert_eq!(error.kind(), QueryExecutionErrorKind::Failed);
         let input = error.execution_failure().unwrap();
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         assert_eq!(
             input.fact(),
             crate::execution_error::QueryFailureReason::ResultProtocol.failure_fact()
@@ -1032,22 +1032,22 @@ mod tests {
             ResultDeliveryDisposition::Completed
         );
 
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{StageId, TaskId};
+        use novarocks_execution_types::{
             TaskIdentity,
             root_result::{RootReadOutcome, RootResultData, RootResultReply},
         };
         use novarocks_result_types::RootProfileId;
-        use novarocks_types::{StageId, TaskId, WorkerProcessId};
         let window = capacity
             .try_acquire(&root.owner.scope(), ResultWindowClass::Client)
             .unwrap();
         let reply = RetainedRootReply::try_new(
-            novarocks_execution_contract::root_result::RootReadResponse::Reply(RootResultReply {
+            novarocks_execution_types::root_result::RootReadResponse::Reply(RootResultReply {
                 root_task: TaskIdentity::new(
                     id,
                     StageId::new(1).unwrap(),
                     TaskId::new(1).unwrap(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
                 profile: RootProfileId::V1,
                 kind: RootOutputKind::ClientRows,
@@ -1120,7 +1120,8 @@ mod tests {
 
     #[test]
     fn rejected_root_segment_keeps_body_facts_and_releases_its_actual_retained_owner() {
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{StageId, TaskId};
+        use novarocks_execution_types::{
             TaskIdentity,
             failure::FailureProjection,
             root_result::{
@@ -1128,7 +1129,6 @@ mod tests {
             },
         };
         use novarocks_result_types::{ClientBodyError, RootProfileId};
-        use novarocks_types::{StageId, TaskId, WorkerProcessId};
         let (control, capacity) = workload();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -1138,7 +1138,7 @@ mod tests {
             id,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let mut observations = Vec::new();
         for case in 0..5 {
@@ -1255,7 +1255,7 @@ mod tests {
     async fn queue_and_consumer_closure_are_distinct_local_stop_observations() {
         use crate::execution_error::ExecutionFailureSite;
         use novarocks_coordination_types::AttemptFailureClass;
-        use novarocks_execution_contract::failure::{FailureClass, FailureEvidence};
+        use novarocks_execution_types::failure::{FailureClass, FailureEvidence};
         let id = execution_id(6);
         let (transport, schema_receipt, failure_sender, mut stream) =
             QueryResultStream::try_channel(id.query_id(), result_schema(), carrier(), 1).unwrap();

@@ -113,7 +113,7 @@ fn json_item(nullable: bool) -> Arc<Field> {
     Arc::new(
         Field::new("item", DataType::LargeBinary, nullable).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                novarocks_type_contract::NR_LOGICAL_TYPE_KEY.to_string(),
+                novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_string(),
                 "json".to_string(),
             )]),
         ),
@@ -154,7 +154,7 @@ fn resolve_with_materialized_assignments(
     arguments: &[FunctionArgument],
 ) -> ResolvedFunctionBinding {
     use crate::PreparedCastRecipe;
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
 
     let catalog = builtin_engine_function_catalog();
     let binding = catalog
@@ -637,7 +637,7 @@ fn ordered_array_aggregate_has_no_merge_state_and_preserves_final_json() {
             };
             assert_eq!(item.data_type(), &DataType::LargeBinary);
             assert_eq!(
-                novarocks_type_contract::field_logical_type(item).unwrap(),
+                novarocks_scalar_types::field_logical_type(item).unwrap(),
                 ValueLogicalType::Physical
             );
         }
@@ -824,7 +824,7 @@ fn array_constructor_infers_independently_of_outer_expected_type_and_rejects_for
             DataType::List(Arc::new(
                 Field::new("item", DataType::Utf8, true).with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        novarocks_type_contract::NR_LOGICAL_TYPE_KEY.to_string(),
+                        novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_string(),
                         "variant".to_string(),
                     )]),
                 ),
@@ -851,7 +851,7 @@ fn array_constructor_infers_independently_of_outer_expected_type_and_rejects_for
     };
     assert_eq!(item.data_type(), &DataType::Int64);
     assert_eq!(
-        novarocks_type_contract::field_logical_type(item).unwrap(),
+        novarocks_scalar_types::field_logical_type(item).unwrap(),
         ValueLogicalType::Physical
     );
 }
@@ -861,7 +861,7 @@ fn transform_keeps_the_installed_lambda_and_arity_refusals_distinct() {
     let catalog = builtin_engine_function_catalog();
     let source = value(physical(DataType::List(json_item(true))));
     let lambda = |parameters: Vec<FunctionValueType>| FunctionArgument::Lambda {
-        parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+        parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
             parameters.into_boxed_slice(),
         ),
         result_type: json(),

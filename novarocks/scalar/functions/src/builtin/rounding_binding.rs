@@ -22,7 +22,7 @@ use crate::{
     FunctionBindingRequest, FunctionValueType,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{CompileCheckpoints, ValueLogicalType, ValueSchemaCreationScope};
+use novarocks_scalar_types::{CompileCheckpoints, ValueLogicalType, ValueSchemaCreationScope};
 
 /// Public call shapes of the exact rounding result rules.
 pub(super) fn public_signatures(name: &str) -> &'static [(&'static str, &'static str)] {

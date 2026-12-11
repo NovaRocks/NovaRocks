@@ -32,14 +32,14 @@ use novarocks_functions::{
     source_custody_prefix_facts,
 };
 use novarocks_memory::{CapacityError, PooledFundingError};
-use novarocks_spi::connector::ScanOutputPolicy;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ControlResourceError, ValueSchemaCreation, ValueTypeStorageLifetime,
     owned_resources::{
         layout::{LayoutResourceError, arc_layout},
         vec::original_resize_growth,
     },
 };
+use novarocks_spi::connector::ScanOutputPolicy;
 
 use super::{
     Chunk, ChunkConstructionFailure,

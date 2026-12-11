@@ -34,13 +34,13 @@ use arrow::{
     datatypes::{DataType, IntervalUnit, Schema, TimeUnit},
     record_batch::{RecordBatch, RecordBatchOptions},
 };
-use novarocks_constant_contract::{ConstantPools, ConstantValue};
+use novarocks_constant_types::{ConstantPools, ConstantValue};
 use novarocks_expression_types::{ExprPort, RootOrdinal, RootScope};
 use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
     Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType, SemanticParameters,
     ValueLogicalType,
 };

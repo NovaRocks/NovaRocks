@@ -34,8 +34,10 @@ use crate::{
     },
     split_delivery::{AcceptedPlanNode, SplitDeliverySettlement},
 };
+use novarocks_cluster_types::UniqueId;
 use novarocks_coordination_types::{AttemptAuthorizationDecision, AttemptAuthorizationRef};
-use novarocks_execution_contract::{
+use novarocks_execution_types::TaskId;
+use novarocks_execution_types::{
     AdmissionTicketId, CancelReason, CreateTaskReceipt, DomainProgression,
     ExchangeDeliveryRequirement, ExchangeEdgeId, LeaseReceipt, LeaseSequence, LeaseValidFor,
     OperationEnvelope, OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationReceipt,
@@ -44,7 +46,6 @@ use novarocks_execution_contract::{
     failure::{FailureClass, FailureFact, FailureReason},
     operation::OperationResult,
 };
-use novarocks_types::{TaskId, UniqueId};
 use std::num::NonZeroU16;
 
 #[test]
@@ -899,7 +900,7 @@ fn wide_create_sweep_yields_to_its_exact_admission_without_restarting() {
     graph.edges.clear();
     for n in 2..=128 {
         let task = TaskId::new(n).unwrap();
-        let stage = novarocks_types::StageId::new(n).unwrap();
+        let stage = novarocks_execution_types::StageId::new(n).unwrap();
         let identity = TaskIdentity::new(root.query_execution_id(), stage, task, backend);
         let mut row = seed.clone();
         row.identity = identity;
@@ -1607,7 +1608,7 @@ impl DrainTrace {
 
 #[test]
 fn an_accepted_create_without_its_receipt_is_refused() {
-    use novarocks_execution_contract::OperationKind;
+    use novarocks_execution_types::OperationKind;
 
     let mut trace = DrainTrace::with_dispatched_creates();
     let task = trace.producer;

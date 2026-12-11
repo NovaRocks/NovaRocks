@@ -184,7 +184,7 @@ pub(super) async fn observe_table_id(
 }
 
 fn could_name_same_table(reference: &str, exact: &str) -> bool {
-    use novarocks_types::naming::normalize_identifier;
+    use novarocks_catalog_types::naming::normalize_identifier;
     reference == exact
         || normalize_identifier(reference)
             .ok()

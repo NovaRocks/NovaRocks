@@ -59,6 +59,7 @@ use novarocks_attempt::{
     },
     start::{AttemptStart, PayloadRef},
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor::{ActorConfig, ActorStep, InputSourceCut},
     actor_turn::{
@@ -81,8 +82,7 @@ use novarocks_control_runtime_core::{
     scope::WorkKind,
 };
 use novarocks_coordination_types::{LogicalToAttemptBody, MonotonicClock, MonotonicInstant};
-use novarocks_execution_contract::{ParticipationRef, TaskOperationId};
-use novarocks_types::WorkerProcessId;
+use novarocks_execution_types::{ParticipationRef, TaskOperationId};
 use novarocks_workload_control::joint_admission::RpcAsyncActionAuthority;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -1440,7 +1440,7 @@ impl AttemptActorRegistration {
         runtime: &ActorRuntime<CoordinatorActor>,
         work: &WorkObligation,
         key: SendKey,
-        kind: novarocks_execution_contract::OperationKind,
+        kind: novarocks_execution_types::OperationKind,
     ) -> Result<BackendReceiptInput, ActorTurnError> {
         if !self.scope.same_scope(work.scope()) {
             return Err(ActorTurnError::InputAuthorMismatch);

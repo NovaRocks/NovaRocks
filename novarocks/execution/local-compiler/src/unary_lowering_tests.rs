@@ -35,7 +35,7 @@ use novarocks_physical_plan::{
     Fragment, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackageInput, FragmentSink,
     FrozenFragmentPruning, PipelineDopDomain, PlanVersionId, ResultField, ResultPort, ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionControlFlow, ExpressionEffectContext, ExpressionEvaluationRegion,
     ExpressionInvocation, ExpressionUseId, FunctionValueType, RegionGuard, SemanticParameters,
@@ -439,7 +439,7 @@ enum Flow {
     WrongControl,
 }
 struct Definitions<'a>(&'a [ExprNode]);
-impl novarocks_type_contract::ExpressionDefinitionMembership<ExprId> for Definitions<'_> {
+impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for Definitions<'_> {
     fn definition_count(&self) -> usize {
         self.0.len()
     }
@@ -542,7 +542,7 @@ fn uses(fixture: &Fixture, claim: Flow) -> Result<BoundExprSet, UnitError> {
         &Control,
     )?;
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
+        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
             .unwrap();
     BoundExprSet::try_from_parts_in(
         UnitParts::new(
@@ -555,7 +555,7 @@ fn uses(fixture: &Fixture, claim: Flow) -> Result<BoundExprSet, UnitError> {
             unit.requests().clone(),
         ),
         UnitLimits {
-            expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
+            expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
         },
         &mut work,
     )
@@ -1018,7 +1018,7 @@ fn seal_units(
     call: &Option<(ExprId, IfAuthor)>,
 ) -> Result<(), UnitError> {
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)?;
+        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)?;
     let node = NodeId::new(44);
     let ports = builder.node_ports(node).unwrap();
     let input = builder

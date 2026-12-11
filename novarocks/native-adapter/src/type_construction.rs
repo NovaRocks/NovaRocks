@@ -29,19 +29,19 @@ use std::{
 use novarocks_execution::runtime::mem_tracker::MemTracker;
 #[cfg(test)]
 use novarocks_plan_codec::host_projection_v2::AdmissionRefusal;
-use novarocks_spi::connector::ConnectorStopView;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueTypeStorageHold,
     ValueTypeStorageLifetime,
     owned_resources::layout::{LayoutResourceError, arc_layout},
 };
+use novarocks_spi::connector::ConnectorStopView;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypeConstructionError {
     Control(CompileControlError),
     Capacity(novarocks_execution::runtime::mem_tracker::MemTrackerLimitExceeded),
     Counter(TypeCounterFailure),
-    Allocation(novarocks_execution_contract::failure::SharedFailureCause),
+    Allocation(novarocks_execution_types::failure::SharedFailureCause),
     Resource(LayoutResourceError),
     Preparation(Box<crate::worker_task_execution::TypeMaterializationRefusal>),
 }
@@ -80,8 +80,8 @@ impl std::error::Error for TypeConstructionError {
     }
 }
 
-impl novarocks_execution_contract::failure::FailureProjection for TypeConstructionError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for TypeConstructionError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         match self {
             Self::Control(cause) => cause.failure_fact(),
             Self::Capacity(cause) => cause.failure_fact(),
@@ -131,9 +131,9 @@ impl std::error::Error for TypeCounterFailure {
         }
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for TypeCounterFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for TypeCounterFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         match self {
             Self::Width { requested, .. } => novarocks_execution::runtime::mem_tracker::MemoryAccountingFailure::BytesOutOfRange { requested: *requested }.failure_fact(),
             Self::Total { committed, requested } => FailureFact::new(FailureClass::Resource, FailureReason::new(domain::RPC, std::num::NonZeroU16::new(4).unwrap()))
@@ -180,8 +180,8 @@ impl TypeReservation {
     ) -> Result<Arc<Self>, TypeConstructionError> {
         Self::try_new_observed::<std::convert::Infallible>(tracker, control, None).map_err(
             |error| match error {
-                novarocks_type_contract::ValueSchemaScopeBeginFailure::Creator(error) => error,
-                novarocks_type_contract::ValueSchemaScopeBeginFailure::Observer(never) => {
+                novarocks_scalar_types::ValueSchemaScopeBeginFailure::Creator(error) => error,
+                novarocks_scalar_types::ValueSchemaScopeBeginFailure::Observer(never) => {
                     match never {}
                 }
             },
@@ -193,9 +193,9 @@ impl TypeReservation {
         observe: Option<&mut dyn FnMut(Layout) -> Result<(), O>>,
     ) -> Result<
         Arc<Self>,
-        novarocks_type_contract::ValueSchemaScopeBeginFailure<O, TypeConstructionError>,
+        novarocks_scalar_types::ValueSchemaScopeBeginFailure<O, TypeConstructionError>,
     > {
-        use novarocks_type_contract::ValueSchemaScopeBeginFailure as Failure;
+        use novarocks_scalar_types::ValueSchemaScopeBeginFailure as Failure;
         control
             .checkpoint(CompilePhase::LowerProgram, 0)
             .map_err(TypeConstructionError::Control)
@@ -347,7 +347,7 @@ impl<'control> TypeConstruction<'control> {
         observe: &mut dyn FnMut(Layout) -> Result<(), O>,
     ) -> Result<
         TypeScope<'_>,
-        novarocks_type_contract::ValueSchemaScopeBeginFailure<O, TypeConstructionError>,
+        novarocks_scalar_types::ValueSchemaScopeBeginFailure<O, TypeConstructionError>,
     > {
         Ok(TypeScope {
             reservation: self
@@ -445,7 +445,7 @@ impl PureCompileControl for TypeScope<'_> {
     }
 }
 
-impl novarocks_type_contract::ValueSchemaCreationScope<TypeConstructionError> for TypeScope<'_> {
+impl novarocks_scalar_types::ValueSchemaCreationScope<TypeConstructionError> for TypeScope<'_> {
     fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
         TypeScope::storage_lifetime(self)
     }
@@ -490,7 +490,7 @@ impl BackendFactoryScope<'_> {
             ))
     }
 }
-impl novarocks_type_contract::ValueSchemaCreationScope<TypeConstructionError>
+impl novarocks_scalar_types::ValueSchemaCreationScope<TypeConstructionError>
     for BackendFactoryScope<'_>
 {
     fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
@@ -509,7 +509,7 @@ impl novarocks_type_contract::ValueSchemaCreationScope<TypeConstructionError>
         Ok(())
     }
 }
-impl novarocks_type_contract::ValueSchemaCreationFactory<TypeConstructionError>
+impl novarocks_scalar_types::ValueSchemaCreationFactory<TypeConstructionError>
     for TypeFactory<'_, '_>
 {
     type Scope<'a>
@@ -549,9 +549,9 @@ impl novarocks_type_contract::ValueSchemaCreationFactory<TypeConstructionError>
         observe: &mut dyn FnMut(Layout) -> Result<(), O>,
     ) -> Result<
         Self::Scope<'_>,
-        novarocks_type_contract::ValueSchemaScopeBeginFailure<O, TypeConstructionError>,
+        novarocks_scalar_types::ValueSchemaScopeBeginFailure<O, TypeConstructionError>,
     > {
-        use novarocks_type_contract::ValueSchemaScopeBeginFailure as Failure;
+        use novarocks_scalar_types::ValueSchemaScopeBeginFailure as Failure;
         // The same original controller precedes arithmetic/model work; its
         // verdict is not replaced by a copied or newly invented stop domain.
         self.creation
@@ -599,8 +599,8 @@ impl PureCompileControl for TypeConstruction<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_scalar_types::{ValueKind, ValueTypeRef};
     use novarocks_spi::connector::ConnectorStopOwner;
-    use novarocks_type_contract::{ValueKind, ValueTypeRef};
 
     #[test]
     fn observation_only_type_creation_does_not_hold_a_tracker_reservation() {

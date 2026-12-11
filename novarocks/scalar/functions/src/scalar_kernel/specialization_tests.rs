@@ -22,7 +22,7 @@ use crate::{
 };
 use arrow_array::{ArrayRef, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompileControlError, EffectContractError, EvaluationDemand,
     EvaluationRegionId, ExpressionEffects, ExpressionUseId, FunctionEffectDeclaration,
     FunctionFailureBehavior, FunctionInstanceState, FunctionNullBehavior, FunctionVolatility,
@@ -54,7 +54,7 @@ struct Control {
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
         assert_eq!(phase, CompilePhase::FunctionSpecialization);
-        assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
         self.work.lock().unwrap().push(units);
         let stage_matches = self
             .stage
@@ -113,7 +113,7 @@ impl Owner {
             selected: Arc::new(FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new("fixture/scalar-specialization/exact-i64")
                     .unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     arguments
                         .iter()
                         .map(FunctionArgument::argument_type)
@@ -147,13 +147,13 @@ impl Owner {
                 (
                     SemanticParameterId::new(7),
                     SemanticParameterValue::TimeZone(
-                        novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                        novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
                     ),
                 ),
                 (
                     SemanticParameterId::new(8),
                     SemanticParameterValue::TimeZone(
-                        novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
+                        novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
                     ),
                 ),
             ])
@@ -213,7 +213,7 @@ impl FunctionBindingResolver for Owner {
     fn resolve(
         &self,
         _: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         panic!("exact specialization must not reselect an overload")
     }
@@ -221,7 +221,7 @@ impl FunctionBindingResolver for Owner {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         if !std::ptr::eq(selected, self.selected.as_ref())
             || request.logical_argument_count != self.arguments.len()
@@ -462,7 +462,7 @@ fn fresh_and_frozen_entries_preserve_equivalent_complete_child_and_call_effects_
             .require(owner.environment[0])
             .unwrap(),
         &SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap()
+            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap()
         )
     );
 }

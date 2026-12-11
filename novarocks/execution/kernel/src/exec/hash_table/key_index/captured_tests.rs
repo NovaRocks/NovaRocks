@@ -22,7 +22,7 @@ use super::*;
 use arrow::datatypes::Field;
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use novarocks_functions::KernelFailure;
-use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn failure<T>(result: ExecutionResult<T>) -> ExecutionFailure {
@@ -889,7 +889,7 @@ fn captured_input_actual_growth_refusals_preserve_the_original_cause_without_pub
     let spec = KeySpec::new(&types, &[NullPolicy::Equal; 2], owner.as_ref(), &|| Ok(())).unwrap();
     let (arrays, actual) = mixed(false);
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let baseline = CountOwner {

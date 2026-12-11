@@ -34,7 +34,7 @@ use arrow::{
     datatypes::DataType,
 };
 use novarocks_functions::KernelFailure;
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_value_arrays::ValueError;
 use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
 use std::{alloc::Layout, cell::Cell, num::NonZeroUsize, sync::Arc};
@@ -463,7 +463,7 @@ fn original_control_or_growth_refusal_after_partial_build_destroys_state_and_pre
                 ExecutionFailure::from(KernelFailure::DeadlineExceeded)
             } else {
                 ExecutionFailure::from(ConstructionFailure::Control(
-                    novarocks_type_contract::CompileControlError::ResourceExhausted,
+                    novarocks_scalar_types::CompileControlError::ResourceExhausted,
                 ))
             };
             let refusing = RefusingOwner(owner.as_ref(), cause.clone());
@@ -572,7 +572,7 @@ fn incomplete_build_and_foreign_header_cannot_release_an_index_and_original_pref
     )
     .unwrap();
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let refusing = RefusingOwner(owner.as_ref(), cause.clone());

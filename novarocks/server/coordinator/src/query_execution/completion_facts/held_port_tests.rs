@@ -248,8 +248,8 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
         crate::query_execution::logical_execution_test_profile::process_with_statement_control(
             runtime.handle().clone(),
             Arc::new(NoStart),
-            novarocks_types::identity::QueryProcessNamespace::new(0x9b1),
-            novarocks_types::identity::CoordinatorProcessId::new_v7(),
+            novarocks_execution_types::QueryProcessNamespace::new(0x9b1),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::MIN,
                 NonZeroUsize::MIN,
@@ -442,7 +442,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
             ActualCompletionPort::Catalog => {
                 let need = novarocks_sql::compiler::fixtures::catalog_relation_need(
                     1,
-                    novarocks_types::naming::TableIdentity::new("ice.main", "db", "orders"),
+                    novarocks_catalog_types::naming::TableIdentity::new("ice.main", "db", "orders"),
                     CatalogLookupTarget::Table {
                         mode: novarocks_sql::planning::catalog::TableLookupMode::SchemaOnly,
                     },
@@ -456,7 +456,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
             ActualCompletionPort::MaterializedView => {
                 let need = novarocks_sql::compiler::fixtures::materialized_view_need(
                     1,
-                    vec![novarocks_types::naming::TableIdentity::new(
+                    vec![novarocks_catalog_types::naming::TableIdentity::new(
                         "ice.main", "db", "orders",
                     )],
                 )

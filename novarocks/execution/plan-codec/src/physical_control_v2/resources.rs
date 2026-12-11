@@ -18,7 +18,7 @@
 //! Same-parent Control projection admission. Source B is a caller-owned union;
 //! it is never a request multiplier or a measured private BTree capacity.
 use super::ControlCodecError;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, ControlOwnedResourceFacts, ControlResourceCounter, control_resource_add,
 };
 #[derive(Clone, Copy, Debug)]

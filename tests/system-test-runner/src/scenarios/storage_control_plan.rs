@@ -527,7 +527,7 @@ fn check_acquisition_failure(
     code: u16,
 ) -> Result<()> {
     use novarocks_cluster_harness::QueryLifecycleFailureSite;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         TaskFailurePhase,
         failure::{FailureClass, FailureFact, FailureReason, domain},
     };

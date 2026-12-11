@@ -59,11 +59,11 @@ impl PreparedAggregateKernel for NKernel {
     fn clone_for_local_phase(
         &self,
         contract: Arc<AggregateCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<Self>, KernelFailure> {
         control
             .checkpoint(
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 0,
             )
             .map_err(crate::kernel_control::compile_failure)?;
@@ -314,7 +314,7 @@ impl NKernel {
 
 pub(super) fn validate_contract(
     contract: &AggregateCallContract,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
     let [
         FunctionArgumentType::Value(value),
@@ -327,7 +327,7 @@ pub(super) fn validate_contract(
         return Err(invalid("min_n/max_n requires a scalar result"));
     };
     work.step().map_err(compile_failure)?;
-    if value.logical_type() != novarocks_type_contract::ValueLogicalType::Physical {
+    if value.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
         return Err(invalid(&format!(
             "{} has no installed min_n/max_n logical input profile for {:?}",
             contract.call().function_id().as_str(),
@@ -354,7 +354,7 @@ pub(super) fn validate_contract(
             | DataType::Decimal256(..)
             | DataType::FixedSizeBinary(16)
     );
-    let integer = limit.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+    let integer = limit.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
         && matches!(
             limit.data_type(),
             DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
@@ -380,7 +380,7 @@ pub(super) fn validate_contract(
             child,
             || work.step().map_err(compile_failure),
         )?
-        || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+        || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
             value.data_type(),
             item.data_type(),
             || work.step().map_err(compile_failure),

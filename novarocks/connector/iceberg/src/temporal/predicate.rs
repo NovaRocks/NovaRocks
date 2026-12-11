@@ -117,7 +117,7 @@ fn storage_value(kind: ConnectorValueType, units: i64) -> Option<ConnectorValue>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::{TemporalMicros, TemporalPrecision, TemporalType, TemporalValue};
+    use novarocks_scalar_types::{TemporalMicros, TemporalPrecision, TemporalType, TemporalValue};
 
     #[test]
     fn temporal_projection_preserves_open_closed_bounds_across_zero() {

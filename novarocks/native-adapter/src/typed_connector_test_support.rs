@@ -443,7 +443,7 @@ pub mod test_support {
             }
         }
 
-        use novarocks_types::{AttemptId, QueryId};
+        use novarocks_execution_types::{AttemptId, QueryId};
         let catalog_handle = novarocks_spi::connector::CatalogHandle::new(
             novarocks_spi::connector::ConnectorInstanceId::try_from_canonical("test.typed")
                 .expect("canonical instance id"),
@@ -458,7 +458,7 @@ pub mod test_support {
         let queues = novarocks_execution::connector::SplitQueueRegistry::new().open_attempt(
             novarocks_execution::connector::SplitQueueKey::new(
                 execution_id,
-                novarocks_types::UniqueId::new(9, 1),
+                novarocks_cluster_types::UniqueId::new(9, 1),
             ),
             novarocks_execution::connector::SplitQueueConfig::default(),
         );
@@ -555,7 +555,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use arrow::array::{ArrayRef, Int64Array};
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::connector::{SplitQueueConfig, SplitQueueKey, SplitQueueRegistry};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_local_program::SlotId;
     use novarocks_proto::connector_read as dto;
     use novarocks_proto_codec::FieldPath;
     use novarocks_proto_codec::connector_read::ConnectorReadDecoder;
@@ -569,8 +572,6 @@ mod tests {
     use novarocks_spi::connector::{
         ConnectorError, ConnectorErrorKind, ConnectorStopOwner, ConnectorStopView,
     };
-    use novarocks_types::SlotId;
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, UniqueId};
     use novarocks_worker::RuntimeFilterSessionResolver;
     use novarocks_worker::TypedConnectorReadDescriptor;
     use novarocks_worker::read_attempt::ReceivedReadSplit;
@@ -1198,11 +1199,11 @@ mod tests {
             Arc::new({
                 // This source is explicitly Plain INT64; its Arrow field is
                 // presentation only and cannot author its value domain.
-                let value = novarocks_type_contract::FunctionValueType::new(
+                let value = novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     true,
                 );
-                let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+                let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
                 let slot = novarocks_execution::exec::chunk::ChunkSlotSchema::try_new_typed(
                     SlotId::new(1),
                     Arc::new(arrow::datatypes::Field::new(

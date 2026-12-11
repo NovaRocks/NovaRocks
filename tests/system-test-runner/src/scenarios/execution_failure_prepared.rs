@@ -32,7 +32,7 @@ use crate::scenarios::declarations::EXPLICIT_DISTRIBUTED;
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{QueryExecutionResourceSnapshot, TestClusterOwner};
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     failure::{FailureClass, FailureEvidence, domain},
     task_execution::status::{
         TaskFailure, TaskFailurePhase, TaskState, TaskStatus, TerminationDetail,

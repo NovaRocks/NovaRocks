@@ -43,6 +43,8 @@ use crate::query_execution::maintenance::command::MaintenanceCommandExecutor;
 use crate::statistics::command::StatisticsCommandExecutor;
 use crate::view::command::ViewCommandExecutor;
 use async_trait::async_trait;
+use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
+use novarocks_cluster_types::ClusterRole;
 use novarocks_proto::novarocks;
 use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
@@ -80,10 +82,8 @@ use novarocks_query::sql::session::{SessionExecutionSettings, SessionSqlState};
 use novarocks_query::sql::trino_admission::{TrinoSessionAction, UseAdmitError};
 use novarocks_query::sql::{PreparedMaintenanceCall, ProductCommandRouter, ProductSqlCommand};
 use novarocks_query::statement_kind::StatementKind;
+use novarocks_scalar_types::CompileControlError;
 use novarocks_sql_parser::ast;
-use novarocks_type_contract::CompileControlError;
-use novarocks_types::ClusterRole;
-use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_user_error::UserError;
 #[cfg(test)]
 use novarocks_workload_control::WorkRequest;
@@ -577,22 +577,22 @@ enum RoutedExecutionError {
     Execution {
         input: Box<novarocks_query::execution_error::ExecutionFailureInput>,
         terminal: Option<novarocks_spi::connector::LakePublicationTerminal>,
-        compile_control: Option<novarocks_type_contract::CompileControlError>,
+        compile_control: Option<novarocks_scalar_types::CompileControlError>,
         external_effect_disposition:
             Option<novarocks_query::api::StatementExternalEffectDisposition>,
     },
     ExternalEffect {
         message: String,
         disposition: novarocks_query::api::StatementExternalEffectDisposition,
-        compile_control: Option<novarocks_type_contract::CompileControlError>,
+        compile_control: Option<novarocks_scalar_types::CompileControlError>,
     },
     Engine(String),
-    Control(novarocks_type_contract::CompileControlError),
+    Control(novarocks_scalar_types::CompileControlError),
     User(UserError),
     Publication {
         message: String,
         terminal: novarocks_spi::connector::LakePublicationTerminal,
-        compile_control: Option<novarocks_type_contract::CompileControlError>,
+        compile_control: Option<novarocks_scalar_types::CompileControlError>,
     },
 }
 
@@ -981,7 +981,7 @@ fn product_command_error(error: CommandError) -> RoutedExecutionError {
         // An original Source is already owner-selected, unlike a local caller
         // control fallback. Keep that existing projector and its same fact.
         match (&disposition, &control) {
-            (Some(_), Some(control @ novarocks_type_contract::CompileControlError::Source(_))) => {
+            (Some(_), Some(control @ novarocks_scalar_types::CompileControlError::Source(_))) => {
                 QueryServiceError::from_compile_control(control.clone())
                     .execution_failure()
                     .cloned()
@@ -1279,7 +1279,7 @@ impl CoordinatorQuerySession {
         source: Arc<str>,
         action: TrinoSessionAction,
         parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
-        statement_time: novarocks_type_contract::StatementTimeEnvironment,
+        statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<QuerySessionStatement, QueryServiceError> {
         let (kind, work) = lower_trino_session_action(action);
         let shape = StatementOutputShape::Empty;
@@ -1903,16 +1903,16 @@ mod tests {
     #[test]
     fn runtime_task_refusal_survives_distributed_dml_and_final_user_projection() {
         use novarocks_failure_types::FailureProjection;
-        let backend = novarocks_types::WorkerProcessId::new_v7();
-        let query = novarocks_types::QueryExecutionId::new(
-            novarocks_types::QueryId::new(31, 32),
-            novarocks_types::AttemptId::new(1).unwrap(),
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
+        let query = novarocks_execution_types::QueryExecutionId::new(
+            novarocks_execution_types::QueryId::new(31, 32),
+            novarocks_execution_types::AttemptId::new(1).unwrap(),
         )
         .unwrap();
-        let identity = novarocks_execution_contract::TaskIdentity::new(
+        let identity = novarocks_execution_types::TaskIdentity::new(
             query,
-            novarocks_types::StageId::new(1).unwrap(),
-            novarocks_types::TaskId::new(1).unwrap(),
+            novarocks_execution_types::StageId::new(1).unwrap(),
+            novarocks_execution_types::TaskId::new(1).unwrap(),
             backend,
         );
         for original in [
@@ -1924,13 +1924,11 @@ mod tests {
             let fact = original.failure_fact();
             let selected = novarocks_coordination_types::SelectedTaskTermination::new(
                 identity,
-                novarocks_execution_contract::TerminationDetail::Failed(
-                    novarocks_execution_contract::TaskFailure::new_in_phase(
+                novarocks_execution_types::TerminationDetail::Failed(
+                    novarocks_execution_types::TaskFailure::new_in_phase(
                         fact,
-                        novarocks_execution_contract::SafeDetail::truncating(
-                            "FULL OUTER hash join",
-                        ),
-                        novarocks_execution_contract::TaskFailurePhase::Preparation,
+                        novarocks_execution_types::SafeDetail::truncating("FULL OUTER hash join"),
+                        novarocks_execution_types::TaskFailurePhase::Preparation,
                     ),
                 ),
             );
@@ -2000,7 +1998,7 @@ mod tests {
             crate::dml::error::DmlExecutionError::from_encode(original).into_dml_error(None);
         let service = routed_execution_service_error(dml_result::<()>(Err(failure)).unwrap_err());
         assert_eq!(service.execution_failure().unwrap().fact(), expected);
-        let Some(novarocks_type_contract::CompileControlError::Source(source)) =
+        let Some(novarocks_scalar_types::CompileControlError::Source(source)) =
             service.compile_control_error()
         else {
             panic!("retain the original encode source")
@@ -2012,9 +2010,9 @@ mod tests {
 
     use std::sync::Mutex;
 
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_query::api::WorkerTopologySnapshot;
     use novarocks_query::cancellation::QueryCancellationSource;
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_workload_control::{
         CancellationReason as WorkCancellationReason, ResourceConfig,
     };
@@ -2138,18 +2136,17 @@ mod tests {
 
     fn eligible_topology(revision: u64) -> WorkerTopologySnapshot {
         use novarocks_execution::task_execution::AdmissionEpochCapability;
-        use novarocks_execution_contract::{RuntimeEndpoint, WorkerProcessDescriptor};
+        use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
 
         let descriptor = WorkerProcessDescriptor::try_new(
-            novarocks_types::WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             RuntimeEndpoint::new("127.0.0.1", 9030).expect("test endpoint"),
             RuntimeEndpoint::new("control-0.test.invalid", 19061).expect("test control endpoint"),
             "test-deployment",
             "test-build",
-            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
-                .unwrap(),
+            novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             4096,
-            Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
+            Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .expect("test descriptor");
         WorkerTopologySnapshot::try_new(
@@ -2166,19 +2163,19 @@ mod tests {
     #[test]
     fn prepared_distributed_failure_route_keeps_selected_task_and_root_input() {
         use crate::query_execution::contract::DistributedQueryError;
-        use novarocks_execution_contract::{SafeDetail, TaskFailurePhase, TaskIdentity};
+        use novarocks_execution_types::{SafeDetail, TaskFailurePhase, TaskIdentity};
+        use novarocks_execution_types::{StageId, TaskId};
         use novarocks_failure_types::FailureProjection;
         use novarocks_query::execution_error::{
             ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
         };
         use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-        use novarocks_types::{StageId, TaskId, WorkerProcessId};
 
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(91, 8), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(3).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let task_input = ExecutionFailureInput::new(
             ConnectorError::new(ConnectorErrorKind::Internal, "private selected Task cause")
@@ -2226,8 +2223,8 @@ mod tests {
         use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
+        use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
         use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
 
         let source = ConnectorError::new(ConnectorErrorKind::Unavailable, "private provider cause");
         let expected = source.failure_fact();
@@ -2275,12 +2272,12 @@ mod tests {
 
     #[test]
     fn caller_cancellation_keeps_publication_verdict_without_replacing_selected_input() {
+        use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
         use novarocks_spi::connector::{
             LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
             LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget,
             LakePublicationTerminal,
         };
-        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
 
         let control = CompileControlError::from_domain(LayoutResourceError::SourceModel);
         for reason in [
@@ -2350,21 +2347,19 @@ mod tests {
 
     #[test]
     fn selected_task_execution_survives_dml_publication_and_sql_descriptor() {
-        use novarocks_execution_contract::{SafeDetail, TaskFailurePhase, identity::TaskIdentity};
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+        use novarocks_execution_types::{SafeDetail, TaskFailurePhase, identity::TaskIdentity};
         use novarocks_failure_types::FailureProjection;
         use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
         use novarocks_spi::connector::{
             ConnectorError, ConnectorErrorKind, LakePublicationFamily, LakePublicationId,
             LakePublicationTarget,
         };
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-        };
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(91, 7), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(3).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let source =
             ConnectorError::new(ConnectorErrorKind::Internal, "private provider diagnostic");
@@ -2391,7 +2386,7 @@ mod tests {
         );
         attempt.terminal_pre_dispatch_uncommitted().unwrap();
         let terminal = attempt.terminal().unwrap().clone();
-        let control = novarocks_type_contract::CompileControlError::ResourceExhausted;
+        let control = novarocks_scalar_types::CompileControlError::ResourceExhausted;
         let error = crate::dml::error::DmlExecutionError::from_distributed(
             crate::query_execution::contract::DistributedQueryError::from_execution(input.clone()),
         )
@@ -2448,11 +2443,11 @@ mod tests {
     #[test]
     fn original_control_failure_preserves_publication_verdict_and_is_not_cancellation() {
         use novarocks_failure_types::FailureProjection;
+        use novarocks_scalar_types::{
+            CompileControlError, owned_resources::layout::LayoutResourceError,
+        };
         use novarocks_spi::connector::{
             LakePublicationFamily, LakePublicationId, LakePublicationTarget,
-        };
-        use novarocks_type_contract::{
-            CompileControlError, owned_resources::layout::LayoutResourceError,
         };
         let target = LakePublicationTarget::try_new(
             "catalog".into(),
@@ -3082,19 +3077,19 @@ mod tests {
 #[cfg(test)]
 mod maintenance_selected_failure_tests {
     use super::*;
-    use novarocks_execution_contract::{SafeDetail, TaskFailurePhase, TaskIdentity};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{SafeDetail, TaskFailurePhase, TaskIdentity};
     use novarocks_failure_types::FailureProjection;
     use novarocks_query::api::ExecutionFailurePresentation;
     use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
     use novarocks_table_maintenance::runtime::{MaintenanceJobState, TerminalError};
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 
     fn selected_input() -> ExecutionFailureInput {
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(91, 18), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(3).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         ExecutionFailureInput::new(
             novarocks_local_compiler::FragmentCompileError::Unsupported {
@@ -3153,7 +3148,7 @@ mod maintenance_selected_failure_tests {
             ),
         ] {
             let input = selected_input();
-            let control = novarocks_type_contract::CompileControlError::ResourceExhausted;
+            let control = novarocks_scalar_types::CompileControlError::ResourceExhausted;
             let mut terminal = TerminalError::known_uncommitted("private publication detail")
                 .with_execution_failure(Some(input.clone()))
                 .with_compile_control(Some(control.clone()));
@@ -3270,7 +3265,7 @@ mod maintenance_failure_cause_tests {
     fn command_projection_and_late_fallback_keep_original_source_and_publication() {
         let mutation = novarocks_spi::connector::ConnectorMutationFailure::from_connector(
             novarocks_spi::connector::ConnectorError::compile_interruption(
-                CompileControlError::from_domain(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic),
+                CompileControlError::from_domain(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic),
             ),
         );
         let cause = SharedFailureCause::new(mutation);

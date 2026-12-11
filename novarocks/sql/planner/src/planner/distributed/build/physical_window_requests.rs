@@ -26,7 +26,7 @@ use novarocks_functions::{
     FunctionSpecializationFailure, KernelFailure, MAX_CALL_EFFECT_ARGUMENTS, PureCallPreparation,
     ScopedRelationalEffects, WindowCallOptions,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionKind,
     FunctionValueType, ValueTypeError,
 };
@@ -522,7 +522,7 @@ fn window_options_observed(
 ) -> Result<WindowCallOptions, PhysicalWindowRequestError> {
     let frame = frame
         .map(|frame| {
-            Ok::<_, PhysicalWindowRequestError>(novarocks_type_contract::WindowFrame {
+            Ok::<_, PhysicalWindowRequestError>(novarocks_scalar_types::WindowFrame {
                 units: frame.units,
                 start: bound(frame.start, pools, work)?,
                 end: bound(frame.end, pools, work)?,
@@ -540,8 +540,8 @@ fn bound(
     bound: WindowBound,
     pools: &ConstantPools,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<novarocks_type_contract::WindowBound<u64>, PhysicalWindowRequestError> {
-    use novarocks_type_contract::WindowBound as Bound;
+) -> Result<novarocks_scalar_types::WindowBound<u64>, PhysicalWindowRequestError> {
+    use novarocks_scalar_types::WindowBound as Bound;
     work.step()?;
     Ok(match bound {
         Bound::UnboundedPreceding => Bound::UnboundedPreceding,

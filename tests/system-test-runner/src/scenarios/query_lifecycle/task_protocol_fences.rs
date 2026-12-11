@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
-use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason, domain};
+use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason, domain};
 
 /// One NID-2 identity fence, expressed as the wire value a backend misstates
 /// and the coordinator refusal that must follow.

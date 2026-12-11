@@ -22,17 +22,17 @@
 
 use crate::api::AttemptTopologyRequirement;
 use novarocks_coordination_types::AttemptFailureClass;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{QueryExecutionId, StageId};
+use novarocks_execution_types::{
     TaskFailurePhase,
     failure::{FailureClass, FailureProjection, memory_reason},
     local_memory::{LocalMemoryConsumer, LocalMemoryConsumers, LocalMemoryLimitFacts},
 };
 #[cfg(test)]
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     TaskIdentity,
     failure::{FailureFact, FailureReason, domain},
 };
-use novarocks_types::{QueryExecutionId, StageId};
 use novarocks_user_error::{
     ErrorCodeDescriptor, ErrorCodeId, ErrorCodeStatus, ErrorPhase, RetryClass, UserError,
 };
@@ -131,21 +131,21 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
     fn descriptor(&self) -> SqlExecutionErrorDescriptor {
         use SqlExecutionErrorKind as K;
         let kind = if self.fact().evidence()
-            == novarocks_execution_contract::failure::FailureEvidence::Originating
+            == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator)
             && self.fact().class() == QueryFailureReason::Cancelled.failure_fact().class()
             && self.fact().reason() == QueryFailureReason::Cancelled.failure_fact().reason()
         {
             K::Cancelled
         } else if self.fact().evidence()
-            == novarocks_execution_contract::failure::FailureEvidence::Originating
+            == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator)
             && self.fact().class() == QueryFailureReason::DeadlineExceeded.failure_fact().class()
             && self.fact().reason() == QueryFailureReason::DeadlineExceeded.failure_fact().reason()
         {
             K::DeadlineExceeded
         } else if self.fact().evidence()
-            == novarocks_execution_contract::failure::FailureEvidence::Originating
+            == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator)
             && self.fact().class() == QueryFailureReason::CommitUnknown.failure_fact().class()
             && self.fact().reason() == QueryFailureReason::CommitUnknown.failure_fact().reason()
@@ -360,9 +360,7 @@ impl std::fmt::Display for SuccinctBytes {
 fn is_compiled_capability(input: &ExecutionFailureInput) -> bool {
     use novarocks_failure_types::local_compiler_reason as compiler_failure;
     use novarocks_function_types::kernel_failure;
-    if input.fact().evidence()
-        != novarocks_execution_contract::failure::FailureEvidence::Originating
-    {
+    if input.fact().evidence() != novarocks_execution_types::failure::FailureEvidence::Originating {
         return false;
     }
     let reason = input.fact().reason();
@@ -560,18 +558,18 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
 mod boundary_tests {
     use super::*;
     use crate::api::QueryExecutionError;
-    use novarocks_execution_contract::failure::{
+    use novarocks_execution_types::failure::{
         FailureEvidence, ResourceDimension, ResourceFacts, ResourceScope,
     };
-    use novarocks_execution_contract::{SafeDetail, TaskFailure, TerminationDetail};
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{SafeDetail, TaskFailure, TerminationDetail};
 
     fn task(id: u32) -> TaskIdentity {
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(61, 21), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(3).unwrap(),
             TaskId::new(id).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     #[test]
@@ -594,7 +592,7 @@ mod boundary_tests {
         let descriptor = input.descriptor();
         assert_eq!(
             descriptor.descriptor.code.as_str(),
-            novarocks_types::EngineErrorCode::UnsupportedCompiledShape.as_str(),
+            crate::engine_error::EngineErrorCode::UnsupportedCompiledShape.as_str(),
         );
         assert_eq!(descriptor.descriptor, UNSUPPORTED_COMPILED_SHAPE_DESCRIPTOR);
         assert_eq!((descriptor.errno, descriptor.sqlstate), (1105, "HY000"));
@@ -722,8 +720,7 @@ mod boundary_tests {
     fn selected_preparation_keeps_exact_shared_function_capability_reasons() {
         use novarocks_function_types::{FunctionBindingError, kernel_failure};
         let binding = FunctionBindingError::UnavailableImplementation(
-            novarocks_type_contract::FunctionOverloadId::try_new("fixture/missing/pure-v1")
-                .unwrap(),
+            novarocks_scalar_types::FunctionOverloadId::try_new("fixture/missing/pure-v1").unwrap(),
         );
         assert_eq!(
             binding.failure_fact().reason(),
@@ -879,7 +876,7 @@ mod boundary_tests {
     }
     #[test]
     fn only_actual_backend_loss_can_request_a_replacement_process() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         for reason in [
             QueryFailureReason::TransportDeadline,
             QueryFailureReason::TransportRefused,

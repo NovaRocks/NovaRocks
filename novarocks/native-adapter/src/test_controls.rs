@@ -17,16 +17,15 @@
 
 //! Finite RPC fault grants owned by one actual role launch.
 
-use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_failpoint::scope::{ActionClaim, ControlCancellation, GrantHandle, ProcessBinding};
 use novarocks_failpoint::target_binding::{
     RoleProcessReceipt, StatementExecutionBinding, StatementInputNomination, StatementTaskBinding,
     StatementWorkNomination,
 };
 use novarocks_failpoint::{QueryLifecycleFaultKind, QueryLifecycleFaultScope};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -209,7 +208,7 @@ struct HoldGrant {
     execution: QueryExecutionId,
     coordinator: Option<CoordinatorProcessId>,
     task: Option<(u32, u32)>,
-    trigger_operation: Option<novarocks_execution_contract::TaskOperationId>,
+    trigger_operation: Option<novarocks_execution_types::TaskOperationId>,
 }
 #[derive(Debug)]
 pub struct RpcHoldClaim {
@@ -232,7 +231,7 @@ impl RpcHoldClaim {
 pub struct RpcReplayTargetReservation {
     controls: Arc<RpcTestControls>,
     identity: TaskIdentity,
-    operation: novarocks_execution_contract::TaskOperationId,
+    operation: novarocks_execution_types::TaskOperationId,
     cancellation: ControlCancellation,
 }
 impl RpcReplayTargetReservation {
@@ -272,11 +271,11 @@ pub struct RpcTestControls {
     nominations: Mutex<Vec<NominationPin>>,
     claimed: Mutex<HashMap<(QueryLifecycleFaultKind, QueryExecutionId), RpcFaultClaim>>,
     replay_reservations: Mutex<
-        HashMap<QueryExecutionId, (TaskIdentity, novarocks_execution_contract::TaskOperationId)>,
+        HashMap<QueryExecutionId, (TaskIdentity, novarocks_execution_types::TaskOperationId)>,
     >,
     restart: Mutex<
         HashMap<
-            novarocks_execution_contract::task_execution::identity::ParticipationRef,
+            novarocks_execution_types::task_execution::identity::ParticipationRef,
             RpcFaultClaim,
         >,
     >,
@@ -483,7 +482,7 @@ impl RpcTestControls {
                             .ok_or("declared Participation trigger operation has invalid bytes")?;
                     }
                     Some(
-                        novarocks_execution_contract::TaskOperationId::try_from_bytes(bytes)
+                        novarocks_execution_types::TaskOperationId::try_from_bytes(bytes)
                             .map_err(|error| error.to_string())?,
                     )
                 } else {
@@ -1007,7 +1006,7 @@ impl RpcTestControls {
     /// Matches the declared gate without claiming an ACK-drop before acceptance.
     pub fn reserve_task_update_replay_target(
         self: &Arc<Self>,
-        request: &novarocks_execution_contract::UpdateTask,
+        request: &novarocks_execution_types::UpdateTask,
     ) -> Result<Option<RpcReplayTargetReservation>, String> {
         let identity = request.identity();
         let execution = identity.query_execution_id();
@@ -1060,7 +1059,7 @@ impl RpcTestControls {
             // Nonterminal updates cannot own the one terminal replay barrier.
             if !request.domains().iter().any(|domain| {
                 matches!(domain,
-                novarocks_execution_contract::TaskDomainUpdate::SplitAssignment(intent)
+                novarocks_execution_types::TaskDomainUpdate::SplitAssignment(intent)
                     if intent.no_more_splits() && intent.offer().range().is_some())
             }) {
                 continue;
@@ -1384,7 +1383,7 @@ impl RpcTestControls {
     pub(crate) fn claim_participation_owner_panic(
         &self,
         participation: ParticipationRef,
-        operation: novarocks_execution_contract::TaskOperationId,
+        operation: novarocks_execution_types::TaskOperationId,
     ) -> Result<Option<RpcHoldClaim>, String> {
         self.claim_participation_selected(
             "participation-owner-panic-on-renew",
@@ -1398,7 +1397,7 @@ impl RpcTestControls {
         action: &str,
         participation: ParticipationRef,
         requested_token: Option<&str>,
-        operation: Option<novarocks_execution_contract::TaskOperationId>,
+        operation: Option<novarocks_execution_types::TaskOperationId>,
     ) -> Result<Option<RpcHoldClaim>, String> {
         let mut held_once = self
             .held_once
@@ -1479,7 +1478,7 @@ impl RpcTestControls {
     }
     pub(crate) fn arm_restart(
         &self,
-        participation: novarocks_execution_contract::task_execution::identity::ParticipationRef,
+        participation: novarocks_execution_types::task_execution::identity::ParticipationRef,
         claim: RpcFaultClaim,
     ) {
         self.restart
@@ -1489,7 +1488,7 @@ impl RpcTestControls {
     }
     pub(crate) fn restart_claim(
         &self,
-        participation: novarocks_execution_contract::task_execution::identity::ParticipationRef,
+        participation: novarocks_execution_types::task_execution::identity::ParticipationRef,
     ) -> Option<RpcFaultClaim> {
         self.restart
             .lock()
@@ -1500,7 +1499,7 @@ impl RpcTestControls {
     }
     pub(crate) fn disarm_restart(
         &self,
-        participation: novarocks_execution_contract::task_execution::identity::ParticipationRef,
+        participation: novarocks_execution_types::task_execution::identity::ParticipationRef,
     ) {
         self.restart
             .lock()
@@ -1714,8 +1713,8 @@ pub(crate) mod tests {
             .prefix("g2-rpc-")
             .tempdir_in("/tmp")
             .unwrap();
-        let process = WorkerProcessId::new_v7();
-        let coordinator = CoordinatorProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let token = format!("g2-{process}");
         let execution =
             QueryExecutionId::new(QueryId::new(71, 73), AttemptId::new(1).unwrap()).unwrap();
@@ -1804,8 +1803,8 @@ pub(crate) mod tests {
     pub(crate) fn task(fixture: &Controlled, task: u32) -> TaskIdentity {
         TaskIdentity::new(
             fixture.execution,
-            novarocks_types::StageId::new(1).unwrap(),
-            novarocks_types::TaskId::new(task).unwrap(),
+            novarocks_execution_types::StageId::new(1).unwrap(),
+            novarocks_execution_types::TaskId::new(task).unwrap(),
             fixture.process,
         )
     }
@@ -1896,7 +1895,7 @@ pub(crate) mod tests {
     fn join_publication_action_requires_exact_task_selection_before_claim() {
         let directory = tempfile::tempdir().unwrap();
         for selected in [false, true] {
-            let process = WorkerProcessId::new_v7();
+            let process = novarocks_cluster_types::testkit::worker_process_id();
             let mut parameters = serde_json::json!({"action":"join-build-before-publish-hold","root":directory.path(),"backend_index":0,"statement_run_token":"json-mark","target_session_id":"mark-action"});
             if selected {
                 parameters["task_selector"] = serde_json::json!("left-mark-build");
@@ -1928,11 +1927,11 @@ pub(crate) mod tests {
                 let execution =
                     QueryExecutionId::new(QueryId::new(123, 456), AttemptId::new(1).unwrap())
                         .unwrap();
-                let stage = novarocks_types::StageId::new(1).unwrap();
+                let stage = novarocks_execution_types::StageId::new(1).unwrap();
                 let task = TaskIdentity::new(
                     execution,
                     stage,
-                    novarocks_types::TaskId::new(2).unwrap(),
+                    novarocks_execution_types::TaskId::new(2).unwrap(),
                     process,
                 );
                 let kind = QueryLifecycleFaultKind::JoinBuildBeforePublishHold;
@@ -1951,7 +1950,7 @@ pub(crate) mod tests {
                     binding,
                     stage,
                     task.task_id(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 )
                 .unwrap()
                 .write_private(&binding_path.with_extension("task.json"))
@@ -1959,7 +1958,7 @@ pub(crate) mod tests {
                 let foreign = TaskIdentity::new(
                     execution,
                     stage,
-                    novarocks_types::TaskId::new(3).unwrap(),
+                    novarocks_execution_types::TaskId::new(3).unwrap(),
                     process,
                 );
                 assert!(controls.claim_task(kind, foreign, true).unwrap().is_none());
@@ -2216,7 +2215,9 @@ pub(crate) mod tests {
             ("target_launch_id", serde_json::json!("foreign-launch")),
             (
                 "worker_process_id",
-                serde_json::json!(WorkerProcessId::new_v7().to_string()),
+                serde_json::json!(
+                    novarocks_cluster_types::testkit::worker_process_id().to_string()
+                ),
             ),
             ("statement_run_token", serde_json::json!("foreign-token")),
             ("action", serde_json::json!("lease-renewal-ack-drop")),
@@ -2543,7 +2544,12 @@ pub(crate) mod tests {
         assert!(
             fixture
                 .controls
-                .claim(kind, fixture.execution, WorkerProcessId::new_v7(), false)
+                .claim(
+                    kind,
+                    fixture.execution,
+                    novarocks_cluster_types::testkit::worker_process_id(),
+                    false
+                )
                 .unwrap()
                 .is_none()
         );
@@ -2694,16 +2700,16 @@ pub(crate) mod tests {
                         fixture.execution,
                         selected.stage_id(),
                         selected.task_id(),
-                        WorkerProcessId::new_v7()
+                        novarocks_cluster_types::testkit::worker_process_id()
                     ),
-                    WorkerProcessId::new_v7()
+                    novarocks_cluster_types::testkit::worker_process_id()
                 )
                 .unwrap(),
             0,
             "an unselected candidate process consumes no bind grant"
         );
         assert!(role.scope().observations().is_empty());
-        let destination = WorkerProcessId::new_v7();
+        let destination = novarocks_cluster_types::testkit::worker_process_id();
         assert_eq!(
             controls
                 .publish_nominated_writer_task(&nomination, selected, destination)
@@ -2761,7 +2767,7 @@ pub(crate) mod tests {
             QueryExecutionId::new(fixture.execution.query_id(), AttemptId::new(2).unwrap())
                 .unwrap(),
             selected.stage_id(),
-            novarocks_types::TaskId::new(31).unwrap(),
+            novarocks_execution_types::TaskId::new(31).unwrap(),
             fixture.process,
         );
         assert_eq!(
@@ -2805,7 +2811,7 @@ pub(crate) mod tests {
                 task(&fixture, 3),
                 TaskIdentity::new(
                     fixture.execution,
-                    novarocks_types::StageId::new(2).unwrap(),
+                    novarocks_execution_types::StageId::new(2).unwrap(),
                     selected.task_id(),
                     fixture.process,
                 ),
@@ -2820,7 +2826,7 @@ pub(crate) mod tests {
                     fixture.execution,
                     selected.stage_id(),
                     selected.task_id(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
             ] {
                 assert!(
@@ -2958,7 +2964,7 @@ pub(crate) mod tests {
             controls
                 .publish_nominated_binding(
                     &nomination,
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                     fixture.execution
                 )
                 .unwrap(),
@@ -3013,7 +3019,7 @@ pub(crate) mod tests {
             .prefix("g2-first-pin-")
             .tempdir_in("/tmp")
             .unwrap();
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let token = "first-selection";
         let declaration=SessionDeclaration{schema_version:1,session_id:"first-fe".into(),launch_id:coordinator.to_string(),role:SessionRole::Coordinator,lifetime_millis:10_000,liveness_socket:directory.path().join("fe.sock"),handshake_secret:"01234567890123456789012345678901".into(),domain_grants:["bind-create-task-ack-drop","bind-lease-renewal-ack-drop"].into_iter().enumerate().map(|(index,action)|DomainGrant{domain:"native".into(),grant_id:format!("bind-{index}"),parameters:serde_json::json!({"action":action,"root":directory.path(),"backend_index":23,"statement_run_token":token,"target_session_id":"future-be","target_process_receipt":directory.path().join("not-started.process.json")})}).collect()};
         let path = directory.path().join("fe.json");
@@ -3031,7 +3037,7 @@ pub(crate) mod tests {
             session_key: 2,
             statement_generation: 3,
         };
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let execution =
             QueryExecutionId::new(QueryId::new(91, 93), AttemptId::new(1).unwrap()).unwrap();
         assert!(
@@ -3071,7 +3077,10 @@ pub(crate) mod tests {
             let mut changed = a.clone();
             match field {
                 0 => changed.session_key += 1,
-                1 => changed.coordinator_process_id = CoordinatorProcessId::new_v7().to_string(),
+                1 => {
+                    changed.coordinator_process_id =
+                        novarocks_cluster_types::testkit::coordinator_process_id().to_string()
+                }
                 _ => changed.target_session_id = "another-fe-session".into(),
             }
             assert!(
@@ -3185,7 +3194,7 @@ pub(crate) mod tests {
             fixture.execution,
             exact.stage_id(),
             exact.task_id(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         assert!(
             fixture
@@ -3268,7 +3277,10 @@ pub(crate) mod tests {
         assert!(
             fixture
                 .controls
-                .claim_dormant_after_visible_prefix(fixture.execution, WorkerProcessId::new_v7())
+                .claim_dormant_after_visible_prefix(
+                    fixture.execution,
+                    novarocks_cluster_types::testkit::worker_process_id()
+                )
                 .unwrap()
                 .is_none()
         );
@@ -3493,8 +3505,8 @@ pub(crate) mod tests {
     #[test]
     fn restart_placement_is_bound_to_the_first_attempt_and_closes_with_its_session() {
         let directory = tempfile::tempdir().unwrap();
-        let coordinator = CoordinatorProcessId::new_v7();
-        let backend = WorkerProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let receipt = directory.path().join("selected.process.json");
         RoleProcessReceipt {
             schema_version: 1,
@@ -3598,7 +3610,7 @@ pub(crate) mod tests {
     #[test]
     fn unbound_input_pin_refuses_client_sql_rearm_but_allows_a_fresh_declared_slot() {
         let directory = tempfile::tempdir().unwrap();
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let declaration = SessionDeclaration {
             schema_version: 1,
             session_id: "input-pin-fe".into(),
@@ -3684,7 +3696,8 @@ pub(crate) mod tests {
                 ..input.clone()
             },
             StatementInputNomination {
-                coordinator_process_id: CoordinatorProcessId::new_v7().to_string(),
+                coordinator_process_id: novarocks_cluster_types::testkit::coordinator_process_id()
+                    .to_string(),
                 ..input.clone()
             },
         ] {

@@ -19,7 +19,7 @@
 // last-alias, authenticated role, or a completed scenario.
 
 use super::*;
-use novarocks_execution_contract::root_result::{RootResultData, RootResultEnd};
+use novarocks_execution_types::root_result::{RootResultData, RootResultEnd};
 use novarocks_task_codec::root_result::{encode_read, encode_reply};
 use std::num::NonZeroU64;
 use std::sync::{

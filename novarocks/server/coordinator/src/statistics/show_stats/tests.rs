@@ -19,7 +19,7 @@
 //! The oracle is Trino 484's captured A03/A07/E03/F03/F06/F09/X04/X06/X10
 //! results, not a candidate output. These local tests need no external fixture.
 use super::*;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 fn column(
     kind: Kind,

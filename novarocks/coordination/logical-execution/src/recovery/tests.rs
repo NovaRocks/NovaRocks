@@ -16,16 +16,15 @@
 // under the License.
 
 use super::*;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
     ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite, IdSeed, OperationIds,
     QueryFailureReason, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_execution_types::{
     OperationKind, ParticipationRef, SafeDetail,
     failure::{FailureClass, FailureFact, FailureProjection},
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
 };
 
 fn recoverable<'a>() -> RecoveryInput<'a> {

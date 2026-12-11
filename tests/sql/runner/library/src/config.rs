@@ -22,7 +22,7 @@ use novarocks_cluster_harness::isolated_iceberg_rest::{
     IsolatedIcebergRestEndpoints, IsolatedS3Identity,
 };
 use novarocks_cluster_harness::preconfigured_catalog::PublishedRoleCatalogs;
-use novarocks_types::ClusterRole;
+use novarocks_cluster_types::ClusterRole;
 use regex::Regex;
 use std::collections::BTreeMap;
 use std::collections::HashMap;

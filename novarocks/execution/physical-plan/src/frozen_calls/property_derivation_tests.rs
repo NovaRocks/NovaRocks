@@ -106,7 +106,7 @@ fn seal_leaf_units(builder: &mut FragmentBuilder) {
             .map(|(&id, invocation)| {
                 let mut claim = scalar_claim(invocation.context);
                 claim.decimal_overflow_policy =
-                    novarocks_type_contract::DecimalOverflowPolicy::ReportError;
+                    novarocks_scalar_types::DecimalOverflowPolicy::ReportError;
                 (id, claim)
             })
             .collect();
@@ -328,11 +328,10 @@ fn fixture(
                         function: BoundTableFunction {
                             function_id: selected.function_id,
                             overload: selected.overload,
-                            argument_types:
-                                novarocks_type_contract::TypedFactSlice::from_pure_boxed(
-                                    Box::default(),
-                                ),
-                            result_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                            argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
+                                Box::default(),
+                            ),
+                            result_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                                 Box::from([result]),
                             ),
                             legacy_metadata: Some(crate::LegacyBindingMetadata {
@@ -393,7 +392,7 @@ fn fixture(
         .cloned()
         .map(|mut claim| {
             claim.decimal_overflow_policy =
-                novarocks_type_contract::DecimalOverflowPolicy::ReportError;
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError;
             claim
         })
         .collect();

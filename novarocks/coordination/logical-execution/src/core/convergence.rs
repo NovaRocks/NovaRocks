@@ -227,7 +227,7 @@ impl LogicalExecutionCore {
         self.queue(LogicalEffectBody::Relay(RelayEffect::Stop { activation }));
     }
     fn drive_read_seal(&mut self, execution: QueryExecutionId) -> Result<(), CoreFault> {
-        use novarocks_execution_contract::root_lifetime::RootReadConvergence;
+        use novarocks_execution_types::root_lifetime::RootReadConvergence;
         let attempt = self.attempts.get_mut(&execution).unwrap();
         if !attempt.activated
             || !attempt.read_owner

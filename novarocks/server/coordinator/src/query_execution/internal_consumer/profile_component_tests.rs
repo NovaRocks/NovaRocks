@@ -24,7 +24,7 @@ use crate::rpc::task_result_transport::{FinalTaskInfoRead, TaskResultTransport};
 use crate::task_execution::profile_diagnostics::{
     ProfileDiagnosticClosure, ProfileDiagnosticMissing, ProfileTaskDiagnostic,
 };
-use novarocks_execution_contract::{OperationOutcome, TaskIdentity};
+use novarocks_execution_types::{OperationOutcome, TaskIdentity};
 use novarocks_query::api::{InternalComputationConsumer, QueryExecutionError};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,7 +62,7 @@ struct HeldOriginalFinalInfo {
 impl TaskResultTransport for HeldOriginalFinalInfo {
     fn final_task_info(
         &self,
-        key: novarocks_execution_contract::FinalTaskInfoKey,
+        key: novarocks_execution_types::FinalTaskInfoKey,
     ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
         let requested = key.identity();
         assert!(
@@ -237,7 +237,8 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     });
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
-    let descriptor = peer.bounded_root_descriptor(novarocks_types::WorkerProcessId::new_v7());
+    let descriptor =
+        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     // These are the original first-two fixture budgets, not defaults and not
     // the independent pumps diagnostic case's 10ms/60s policy.
@@ -559,7 +560,7 @@ struct IndependentProfileSource {
 }
 impl IndependentProfileSource {
     async fn new(
-        namespace: novarocks_types::identity::QueryProcessNamespace,
+        namespace: novarocks_execution_types::QueryProcessNamespace,
         consumer_for_actual_source: Option<Arc<dyn InternalComputationConsumer>>,
     ) -> Self {
         use crate::fixtures::recipe::{
@@ -574,7 +575,8 @@ impl IndependentProfileSource {
         };
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let peer = Loopback::start().await;
-        let descriptor = peer.bounded_root_descriptor(novarocks_types::WorkerProcessId::new_v7());
+        let descriptor =
+            peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
         let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
         let PreparedOriginalRecipeProcess {
             mut fixture,
@@ -771,7 +773,7 @@ impl IndependentProfileSource {
 
 #[tokio::test(flavor = "current_thread")]
 async fn actual_foreign_old_claim_and_cut_cannot_consume_new_profile_custody() {
-    use novarocks_types::identity::QueryProcessNamespace;
+    use novarocks_execution_types::QueryProcessNamespace;
     // Independent actual sources/issuers, as in the original three-actor
     // case. This is capability isolation and explicitly not recovery.
     let mut prior = IndependentProfileSource::new(QueryProcessNamespace::new(7101), None).await;

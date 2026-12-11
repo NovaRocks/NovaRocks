@@ -24,7 +24,7 @@ use crate::input::{
 use novarocks_coordination_types::{
     ExecutionFailureInput, ExecutionFailureSite, MonotonicInstant, QueryExecutionError,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ParticipationRef, SafeDetail, TaskOperationId,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
@@ -386,7 +386,7 @@ impl QualificationState {
 }
 
 pub(crate) fn validate_admission(
-    replacement: novarocks_types::QueryExecutionId,
+    replacement: novarocks_execution_types::QueryExecutionId,
     admission: &QualifiedAdmission,
 ) -> Result<(), ReplacementQualificationFailure> {
     if admission.request.participation() != admission.receipt.participation()

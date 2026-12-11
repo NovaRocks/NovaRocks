@@ -29,7 +29,7 @@ use arrow_array::{
 use arrow_buffer::{BooleanBuffer, NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_ord::{ord::DynComparator, sort::SortColumn};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ControlResourceError, ValueSchemaCreation,
     owned_resources::{layout::LayoutResourceError, vec::original_fresh_push_requests},
 };
@@ -184,7 +184,7 @@ impl<H, W: FnMut(bool) -> Result<(), H>> Walk<'_, '_, H, W> {
     }
     fn map<K, V>(&mut self, count: usize) -> Result<(), CopyConstructionError<H>> {
         let facts =
-            novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<K, V>(count)
+            novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<K, V>(count)
                 .map_err(|cause| {
                     CopyError::Control(crate::KernelFailure::from_domain(ComparatorMapFailure(
                         cause,
@@ -550,9 +550,7 @@ impl<H, W: FnMut(bool) -> Result<(), H>> Walk<'_, '_, H, W> {
     }
 }
 #[derive(Debug)]
-struct ComparatorMapFailure(
-    novarocks_type_contract::owned_resources::hashmap::HashMapResourceError,
-);
+struct ComparatorMapFailure(novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError);
 impl std::fmt::Display for ComparatorMapFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
@@ -592,7 +590,7 @@ pub(crate) fn original_take_comparator_upper_observed<E: From<CopyError>>(
         Ok(())
     };
     let mut temporary = ValueSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut exact,
         &mut opaque,
     );

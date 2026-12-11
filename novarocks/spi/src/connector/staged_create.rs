@@ -673,7 +673,7 @@ impl ConnectorStagedCtasProperties {
 #[derive(Debug, PartialEq)]
 pub struct ConnectorStagedMvStorageProperties {
     visible_partition_sources: Vec<Arc<str>>,
-    stateless_output_declarations: Option<Vec<novarocks_type_contract::ValueTypeRef>>,
+    stateless_output_declarations: Option<Vec<novarocks_scalar_types::ValueTypeRef>>,
     properties: Arc<[(Arc<str>, DdlPropertyValue)]>,
     application_properties: BTreeMap<Arc<str>, Arc<str>>,
 }
@@ -681,7 +681,7 @@ pub struct ConnectorStagedMvStorageProperties {
 impl ConnectorStagedMvStorageProperties {
     pub fn new(
         visible_partition_sources: Vec<Arc<str>>,
-        stateless_output_declarations: Option<Vec<novarocks_type_contract::ValueTypeRef>>,
+        stateless_output_declarations: Option<Vec<novarocks_scalar_types::ValueTypeRef>>,
         properties: Arc<[(Arc<str>, DdlPropertyValue)]>,
         application_properties: BTreeMap<Arc<str>, Arc<str>>,
     ) -> Self {
@@ -697,9 +697,7 @@ impl ConnectorStagedMvStorageProperties {
         &self.visible_partition_sources
     }
 
-    pub fn stateless_output_declarations(
-        &self,
-    ) -> Option<&[novarocks_type_contract::ValueTypeRef]> {
+    pub fn stateless_output_declarations(&self) -> Option<&[novarocks_scalar_types::ValueTypeRef]> {
         self.stateless_output_declarations.as_deref()
     }
 
@@ -2347,7 +2345,7 @@ impl ConnectorStagedCreateSession {
         operation_id: ConnectorStagedCreateOperationId,
         table: ConnectorTableIdentity,
         columns: Vec<ConnectorColumnDefinition>,
-        stateless_output_declarations: Option<Vec<novarocks_type_contract::ValueTypeRef>>,
+        stateless_output_declarations: Option<Vec<novarocks_scalar_types::ValueTypeRef>>,
         visible_partition_sources: Vec<Arc<str>>,
         storage_properties: Arc<[(Arc<str>, DdlPropertyValue)]>,
         application_properties: BTreeMap<Arc<str>, Arc<str>>,

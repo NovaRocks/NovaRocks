@@ -25,7 +25,7 @@ use std::fmt;
 
 use arrow::array::{Array, ArrayRef};
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_types::largeint::LARGEINT_BYTE_WIDTH;
+use novarocks_scalar_types::LARGEINT_BYTE_WIDTH;
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -895,7 +895,7 @@ impl RuntimeOrderKey {
     pub fn value_type(&self) -> Option<&novarocks_functions::FunctionValueType> {
         self.complete_type.as_ref()
     }
-    pub fn temporal_type(&self) -> Option<novarocks_type_contract::TemporalType> {
+    pub fn temporal_type(&self) -> Option<novarocks_scalar_types::TemporalType> {
         self.value_type()
             .and_then(|value_type| value_type.value_type().temporal())
     }
@@ -2108,7 +2108,7 @@ fn value_domain_from_array(
                     contains_null = true;
                 } else {
                     let bytes = fixed_value::<16>(&data, row, expected)?;
-                    let value = novarocks_types::largeint::i128_from_be_bytes(&bytes)
+                    let value = novarocks_functions::largeint::i128_from_be_bytes(&bytes)
                         .map_err(|error| invalid_array(expected, error.to_string()))?;
                     collected.push(value);
                 }
@@ -2262,7 +2262,7 @@ fn decode_scalar(
 ) -> Result<OrderedScalar, ContributionCodecError> {
     if let Some(declaration) = key.temporal_type() {
         let bytes = r.array()?;
-        novarocks_type_contract::TemporalRelationKey::from_order_bytes(declaration, bytes)
+        novarocks_scalar_types::TemporalRelationKey::from_order_bytes(declaration, bytes)
             .map_err(|_| ContributionCodecError::NonCanonicalPayload)?;
         return Ok(OrderedScalar::Temporal(bytes));
     }
@@ -2297,7 +2297,7 @@ fn decode_scalar(
 fn scalar_ref_matches(value: OrderedScalarRef<'_>, key: &RuntimeOrderKey) -> bool {
     if let Some(declaration) = key.temporal_type() {
         return matches!(value, OrderedScalarRef::Temporal(bytes)
-            if novarocks_type_contract::TemporalRelationKey::from_order_bytes(declaration, bytes).is_ok());
+            if novarocks_scalar_types::TemporalRelationKey::from_order_bytes(declaration, bytes).is_ok());
     }
     match (value, key.data_type()) {
         (OrderedScalarRef::Boolean(_), DataType::Boolean)

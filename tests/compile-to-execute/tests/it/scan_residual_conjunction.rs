@@ -140,7 +140,7 @@ fn prepared_scan() -> (
 }
 #[test]
 fn scan_ordered_required_actual_indexed_roots_and_sparse_empty_slices() {
-    use novarocks_type_contract::EvaluationDemand;
+    use novarocks_scalar_types::EvaluationDemand;
     let (program, node) = prepared_scan();
     let ProgramNodeKind::Scan { residuals, .. } = program.graph().nodes()[node.index()].kind()
     else {
@@ -211,9 +211,9 @@ fn unsafe_decimal_join_keeps_the_closed_provider_equality_and_original_join_pred
     use arrow::datatypes::{DataType, Field};
     use novarocks_expression_types::ExprKind;
     use novarocks_physical_plan::NodeKind;
+    use novarocks_scalar_types::OperatorFunction;
     use novarocks_sql_testkit::sql_source_with_declared_fields;
     use novarocks_test_compile_to_execute::compiler_results::source_packages;
-    use novarocks_type_contract::OperatorFunction;
 
     let decimal = DataType::Decimal128(2, 1);
     let source = sql_source_with_declared_fields(

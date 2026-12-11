@@ -25,14 +25,14 @@ mod property_proof_tests;
 use crate::*;
 use arrow_schema::DataType;
 use novarocks_expression_types::RootOrdinal;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateFormatId, ArgumentControl, ControlShape, EvaluationRegionId,
     ExpressionControlFlow, ExpressionEvaluationRegion, ExpressionInvocation,
     FunctionArgumentEvaluation, FunctionFailureBehavior, FunctionId, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionOverloadId, FunctionVolatility,
     GuardKind, ObservableEffects, RegionGuard, SemanticParameterId, SemanticParameterKey,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, EvaluationDemand, ExpressionEffectContext, ExpressionUseId,
 };
 use std::sync::Mutex;
@@ -82,7 +82,7 @@ fn function(kind: FunctionKind, result_type: ValueType) -> BoundFunction {
         function_id: FunctionId::try_new("fixture/frozen-calls/exact-id").unwrap(),
         overload: FunctionOverloadId::try_new("fixture/frozen-calls/exact-overload").unwrap(),
         kind,
-        argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::default()),
+        argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::default()),
         result_type,
         legacy_metadata: Some(crate::LegacyBindingMetadata {
             volatility: FunctionVolatility::Immutable,
@@ -260,7 +260,7 @@ fn unit_limits() -> novarocks_expression_types::UnitLimits {
 // A borrowed membership view for already-authored dense local definitions.
 // It is not an arena, identity mint, source store or global adapter.
 struct FixtureDefinitions<'a>(&'a [novarocks_expression_types::ExprNode]);
-impl novarocks_type_contract::ExpressionDefinitionMembership<ExprId> for FixtureDefinitions<'_> {
+impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for FixtureDefinitions<'_> {
     fn definition_count(&self) -> usize {
         self.0.len()
     }
@@ -276,7 +276,7 @@ fn scalar_claim(
     novarocks_expression_types::ExpressionCallClaim {
         context: current,
         effects: declared_effects(FunctionKind::Scalar, CallProofScope::Region(current.region)),
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         temporal_source: None,
     }
 }
@@ -654,7 +654,7 @@ fn special_fixture_with_rows(
                 merge_state: Some(crate::AggregateMergeBinding {
                     state_interpretation: None,
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     intermediate_type: ValueType::new(DataType::Binary, false),
                     state_format: AggregateStateFormatId::try_new("fixture/count/state-v1")
                         .unwrap(),
@@ -729,9 +729,9 @@ fn special_fixture_with_rows(
                 function_id: fields.function_id,
                 overload: fields.overload,
                 argument_types: fields.argument_types,
-                result_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from(
-                    [integer()],
-                )),
+                result_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
+                    integer(),
+                ])),
                 legacy_metadata: fields.legacy_metadata,
             },
             arguments: Box::default(),
@@ -795,15 +795,15 @@ fn special_fixture_with_rows(
     let calls = sites
         .into_iter()
         .map(|(site, kind, id)| {
-            let current = novarocks_type_contract::RelationEffectContext::call(
-                novarocks_type_contract::RelationCallId::new(id),
+            let current = novarocks_scalar_types::RelationEffectContext::call(
+                novarocks_scalar_types::RelationCallId::new(id),
             );
             FrozenPhysicalCall {
                 site,
                 context: current,
                 materialized_writer_input: None,
                 effects: declared_effects(kind, CallProofScope::Relation(current.identity)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             }
         })
         .collect();
@@ -848,7 +848,7 @@ fn wide_relation_fixture(count: usize) -> Fixture {
                 merge_state: Some(crate::AggregateMergeBinding {
                     state_interpretation: None,
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     intermediate_type: ValueType::new(DataType::Binary, false),
                     state_format: AggregateStateFormatId::try_new("fixture/count/state-v1")
                         .unwrap(),
@@ -864,8 +864,8 @@ fn wide_relation_fixture(count: usize) -> Fixture {
             call: id,
         };
         requests.push((site, zero_argument_request()));
-        let context = novarocks_type_contract::RelationEffectContext::call(
-            novarocks_type_contract::RelationCallId::new(id),
+        let context = novarocks_scalar_types::RelationEffectContext::call(
+            novarocks_scalar_types::RelationCallId::new(id),
         );
         calls.push(FrozenPhysicalCall {
             site,
@@ -875,7 +875,7 @@ fn wide_relation_fixture(count: usize) -> Fixture {
                 FunctionKind::Aggregate,
                 CallProofScope::Relation(context.identity),
             ),
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         });
     }
     install_node(
@@ -1113,14 +1113,14 @@ fn relational_occurrences_require_fresh_ids_value_demand_actual_domain_and_kind(
     ));
     assert!(matches!(
         fixture.candidate_relations(|calls| calls[0].context.identity.role =
-            novarocks_type_contract::RelationEffectRole::MaterializedInput),
+            novarocks_scalar_types::RelationEffectRole::MaterializedInput),
         Err(FrozenCallError::WrongContext)
     ));
     assert!(matches!(
         fixture.candidate_relations(|calls| {
             calls[0].effects.proof_scope = CallProofScope::Relation(
-                novarocks_type_contract::RelationEffectContext::call(
-                    novarocks_type_contract::RelationCallId::new(123),
+                novarocks_scalar_types::RelationEffectContext::call(
+                    novarocks_scalar_types::RelationCallId::new(123),
                 )
                 .identity,
             );
@@ -1248,7 +1248,7 @@ fn call_count_preflight_rejects_over_budget_without_visiting_entries() {
 
 #[test]
 fn decimal_policy_is_independent_of_equal_effects_and_call_context() {
-    use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+    use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
     let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
     let mut fixture = scalar_fixture(1, 83, &mut constants);
     let before = fixture.claims()[&ExpressionUseId::new(0)].clone();
@@ -1272,7 +1272,7 @@ fn decimal_policy_is_independent_of_equal_effects_and_call_context() {
 
 #[test]
 fn shared_definition_occurrences_keep_distinct_decimal_policies_in_one_table() {
-    use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+    use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
     let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
     let mut fixture = scalar_fixture(2, 84, &mut constants);
     fixture.edit_unit(|parts| {
@@ -1318,7 +1318,7 @@ fn shared_definition_occurrences_keep_distinct_decimal_policies_in_one_table() {
 
 #[test]
 fn relational_and_window_sites_preserve_their_own_explicit_decimal_policy() {
-    use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+    use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
     let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
     let mut fixture = special_fixture(&mut constants);
     let policies = [ReportError, OutputNull, ReportError, OutputNull];

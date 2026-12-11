@@ -768,7 +768,7 @@ impl ParticipationHostRecord {
             .seal_task_roots(
                 self.identity,
                 generation,
-                novarocks_execution_contract::root_lifetime::RootRetentionClose::ParticipationAborted,
+                novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted,
                 author,
                 ports,
             )

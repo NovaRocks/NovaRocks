@@ -50,12 +50,12 @@ pub enum WorkerRuntimeFilterArtifactQuery {
         artifact: Arc<PhysicalArtifact>,
         data_type: DataType,
         null_semantics: RuntimeFilterNullSemantics,
-        temporal: Option<novarocks_type_contract::TemporalType>,
+        temporal: Option<novarocks_scalar_types::TemporalType>,
     },
     Ordered {
         artifact: Arc<PhysicalArtifact>,
         data_type: DataType,
-        temporal: Option<novarocks_type_contract::TemporalType>,
+        temporal: Option<novarocks_scalar_types::TemporalType>,
     },
 }
 
@@ -250,13 +250,13 @@ impl WorkerRuntimeFilterArtifactQuery {
 }
 
 impl RuntimeFilterArtifactQuery for WorkerRuntimeFilterArtifactQuery {
-    fn temporal_type(&self) -> Option<novarocks_type_contract::TemporalType> {
+    fn temporal_type(&self) -> Option<novarocks_scalar_types::TemporalType> {
         match self {
             Self::Membership { temporal, .. } | Self::Ordered { temporal, .. } => *temporal,
         }
     }
 
-    fn temporal_relation_key_type(&self) -> Option<novarocks_type_contract::TemporalType> {
+    fn temporal_relation_key_type(&self) -> Option<novarocks_scalar_types::TemporalType> {
         match self {
             Self::Ordered { temporal, .. }
             | Self::Membership {
@@ -556,13 +556,13 @@ fn connector_membership_probe<'a>(
 fn ordered_scalar_ref<'a>(
     value: RuntimeFilterScalarRef<'a>,
     expected: &DataType,
-    temporal: Option<novarocks_type_contract::TemporalType>,
+    temporal: Option<novarocks_scalar_types::TemporalType>,
 ) -> Result<OrderedScalarRef<'a>, RuntimeFilterArtifactQueryError> {
     if let Some(temporal) = temporal {
         let RuntimeFilterScalarRef::Temporal(bytes) = value else {
             return Err(RuntimeFilterArtifactQueryError::ContractViolation);
         };
-        novarocks_type_contract::TemporalRelationKey::from_order_bytes(temporal, bytes)
+        novarocks_scalar_types::TemporalRelationKey::from_order_bytes(temporal, bytes)
             .map_err(|_| RuntimeFilterArtifactQueryError::ContractViolation)?;
         return Ok(OrderedScalarRef::Temporal(bytes));
     }
@@ -767,7 +767,7 @@ mod tests {
             FilterMembershipSchemaError, FilterNullOrder, FilterSortDirection,
             single_key_ordered_filter_digests_observed, visit_ordered_filter_key_type,
         };
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             FunctionValueType, TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType,
             TemporalValue, TimeZoneKey, ValueKind, ValueLayout, ValueTypeRef,
             ValueTypeStorageLifetime,

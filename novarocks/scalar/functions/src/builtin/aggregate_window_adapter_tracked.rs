@@ -45,7 +45,7 @@ use arrow_array::{Array, ArrayRef, LargeBinaryArray, StringArray};
 use arrow_buffer::{Buffer, NullBufferBuilder, OffsetBuffer};
 use arrow_schema::DataType;
 use hashbrown::{HashMap, hash_map::DefaultHashBuilder, raw::RawTable};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, KeyComparison, KeyRelation, PureCompileControl,
     WindowFrameExclusion,
 };
@@ -232,7 +232,7 @@ pub(in crate::builtin) fn admit_known_frame_modifiers(
                     for _ in 0..units {
                         work.step()?;
                     }
-                    Ok::<(), novarocks_type_contract::CompileControlError>(())
+                    Ok::<(), novarocks_scalar_types::CompileControlError>(())
                 })?
                 .is_err()
         {

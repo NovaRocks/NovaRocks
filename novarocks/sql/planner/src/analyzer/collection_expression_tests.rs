@@ -117,9 +117,9 @@ fn collection_expression_names_each_unavailable_lambda_before_body_analysis() {
     }
 }
 
-fn json_list_target() -> novarocks_type_contract::FunctionValueType {
+fn json_list_target() -> novarocks_scalar_types::FunctionValueType {
     use arrow::datatypes::{DataType, Field};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -163,7 +163,7 @@ fn same_typed(
 fn null_child_arrays_cast_to_the_complete_json_list_declaration() {
     use crate::analysis::{ExprKind, LiteralValue};
     use arrow::datatypes::DataType;
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
     let control = SqlCompileControl::unbounded();
     let ctx = context(&control);
     let scope = ctx.new_scope();
@@ -253,7 +253,7 @@ fn root_null_keeps_the_explicit_array_boundary_and_original_null_source() {
     };
     assert_eq!(
         cast_mode,
-        Some(novarocks_type_contract::TrinoCastMode::Explicit)
+        Some(novarocks_scalar_types::TrinoCastMode::Explicit)
     );
     assert_eq!(target, json_list_target().data_type().clone());
     assert!(matches!(expr.kind, ExprKind::Literal(LiteralValue::Null)));
@@ -327,7 +327,7 @@ fn map_constructor_keeps_its_exact_overload_and_ordered_array_sources() {
 
 #[test]
 fn null_list_conversion_preserves_each_original_control_refusal() {
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use std::sync::Mutex;
     struct Control {
         trace: Mutex<Vec<(CompilePhase, u32)>>,
@@ -412,7 +412,7 @@ fn null_json_list_conversion_plan_retains_the_explicit_carrier_step() {
     assert_eq!(step.target(), &target);
     assert_eq!(
         step.cast_mode(),
-        novarocks_type_contract::TrinoCastMode::Implicit
+        novarocks_scalar_types::TrinoCastMode::Implicit
     );
     let text = ctx
         .analyze_expr(projection(&query("SELECT ['not json']")), &ctx.new_scope())
@@ -432,7 +432,7 @@ fn null_json_list_conversion_plan_retains_the_explicit_carrier_step() {
 #[test]
 fn explicit_array_cast_modes_preserve_independent_source_and_full_declared_target() {
     use crate::analysis::ExprKind;
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
     let control = SqlCompileControl::unbounded();
     let ctx = context(&control);
     let scope = ctx.new_scope();
@@ -498,14 +498,14 @@ fn array_cast_modes_have_distinct_semantic_and_scalar_identity_and_survive_rebui
     use crate::analysis::{ExprKind, TypedExpr};
     use crate::optimizer::scalar::ScalarArena;
     use crate::planner::optimizer_bridge::scalar::{intern_typed, materialize};
-    use novarocks_type_contract::{DecimalOverflowPolicy, TrinoCastMode};
+    use novarocks_scalar_types::{DecimalOverflowPolicy, TrinoCastMode};
     let control = SqlCompileControl::unbounded();
     let ctx = context(&control);
     let scope = ctx.new_scope();
     let source = ctx
         .analyze_expr(projection(&query("SELECT ['bad']")), &scope)
         .unwrap();
-    let target = novarocks_type_contract::FunctionValueType::new(
+    let target = novarocks_scalar_types::FunctionValueType::new(
         DataType::List(std::sync::Arc::new(arrow::datatypes::Field::new(
             "item",
             DataType::Int64,
@@ -581,7 +581,7 @@ fn array_cast_modes_have_distinct_semantic_and_scalar_identity_and_survive_rebui
 #[test]
 fn ordinary_array_common_targets_preserve_original_operands_and_use_trino_rules() {
     use crate::analysis::ExprKind;
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
     let control = SqlCompileControl::unbounded();
     let ctx = context(&control);
     let scope = ctx.new_scope();
@@ -1005,7 +1005,7 @@ fn map_concat_selects_full_common_map_type_before_ordered_control() {
     assert!(matches!(
         args[0].kind,
         ExprKind::Cast {
-            cast_mode: Some(novarocks_type_contract::TrinoCastMode::Implicit),
+            cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
             ..
         }
     ));
@@ -1022,7 +1022,7 @@ fn map_concat_selects_full_common_map_type_before_ordered_control() {
 #[test]
 fn result_types_admit_depth_d_and_reject_an_extra_logical_level() {
     use crate::analyze_error::AnalyzeErrorKind;
-    use novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
+    use novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
 
     let control = SqlCompileControl::unbounded();
     let ctx = context(&control);

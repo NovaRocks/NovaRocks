@@ -24,7 +24,7 @@ use crate::{
 };
 use arrow_schema::{IntervalUnit, TimeUnit, UnionFields, UnionMode};
 use bytes::Bytes;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{

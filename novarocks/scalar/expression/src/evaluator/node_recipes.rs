@@ -18,7 +18,7 @@
 //! Borrowed recipes for one expression node, independent of program traversal.
 use crate::CompiledExprSet;
 use novarocks_functions::*;
-use novarocks_type_contract::ExpressionUseId;
+use novarocks_scalar_types::ExpressionUseId;
 
 pub(super) trait NodeRecipes {
     fn case_comparison(&self, arm: u32) -> Option<&crate::primitives::PreparedNodeComparison>;

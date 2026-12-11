@@ -29,7 +29,7 @@ use crate::{
 };
 use arrow::datatypes::{DataType, Field};
 use novarocks_proto::{physical_type_v2 as wire, plan};
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 use std::{alloc::Layout, sync::Arc};
 
 type E = TypeCodecError;
@@ -72,7 +72,7 @@ impl RootStorage<'_> {
         match self {
             Self::OwnedCounts { values, fields } => Ok(array::<(
                 u32,
-                novarocks_type_contract::FunctionValueType,
+                novarocks_scalar_types::FunctionValueType,
             )>(*values)?
             .size()
             .max(array::<(u32, Arc<Field>)>(*fields)?.size())),
@@ -419,7 +419,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
     use std::{
         collections::HashMap,
         sync::{Arc, Mutex},
@@ -741,11 +741,11 @@ mod tests {
         let values = [
             (
                 0,
-                novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
             ),
             (
                 u32::MAX,
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             ),
         ];
         let field = Arc::new(Field::new("f", DataType::Int32, false));
@@ -756,7 +756,7 @@ mod tests {
         let field_sources = FieldRootSources::Borrowed(&borrowed_fields);
         // This is only the necessary root-slice payload floor. It does not
         // certify the complete invoice of the original reachable objects.
-        let floor = (2 * std::mem::size_of::<(u32, &novarocks_type_contract::FunctionValueType)>())
+        let floor = (2 * std::mem::size_of::<(u32, &novarocks_scalar_types::FunctionValueType)>())
             .max(2 * std::mem::size_of::<(u32, &Arc<Field>)>());
         assert!(Model::new_sources(floor, value_sources, field_sources, 0, 0, limits()).is_ok());
         assert!(matches!(
@@ -781,7 +781,7 @@ mod tests {
     }
     #[test]
     fn necessary_source_floors_use_shared_root_max_and_real_occupied_field_handles() {
-        let root_floor = std::mem::size_of::<(u32, novarocks_type_contract::FunctionValueType)>()
+        let root_floor = std::mem::size_of::<(u32, novarocks_scalar_types::FunctionValueType)>()
             .max(2 * std::mem::size_of::<(u32, Arc<Field>)>())
             .max(std::mem::size_of::<super::super::WriterTypeSource<'_>>())
             .max(3 * std::mem::size_of::<u32>());
@@ -818,7 +818,7 @@ mod tests {
     #[test]
     fn metadata_free_wide_execution_actual_encoder_does_not_multiply_whole_source_work() {
         use super::super::{TypeCodecError, encode_borrowed_type_namespaces_sources_in};
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         struct Control {
             stop: Option<(usize, CompileControlError)>,
             trace: Mutex<Vec<u32>>,

@@ -21,7 +21,7 @@ use super::*;
 use std::time::Duration;
 
 pub(super) fn original_input() -> novarocks_coordination_types::ExecutionFailureInput {
-    use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason};
+    use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason};
     // Same original fake producer's closed fact/site/detail as baseline p2:14.
     novarocks_coordination_types::ExecutionFailureInput::new(
         FailureFact::new(
@@ -31,7 +31,7 @@ pub(super) fn original_input() -> novarocks_coordination_types::ExecutionFailure
                 std::num::NonZeroU16::new(1).unwrap(),
             ),
         ),
-        novarocks_execution_contract::SafeDetail::truncating("injected Activation failure"),
+        novarocks_execution_types::SafeDetail::truncating("injected Activation failure"),
         novarocks_coordination_types::ExecutionFailureSite::Coordinator,
     )
 }
@@ -123,8 +123,8 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
     let execution = original_execution();
     let counts = Arc::new(Counts::default());
     let health = Arc::new(OriginalHealth(execution, counts.clone()));
-    let coordinator = CoordinatorProcessId::new_v7();
-    let backends = vec![WorkerProcessId::new_v7()];
+    let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+    let backends = vec![novarocks_cluster_types::testkit::worker_process_id()];
     let frozen = scheduling();
     let schedule = Arc::new(
         build_attempt_schedule(

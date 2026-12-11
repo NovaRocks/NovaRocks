@@ -17,7 +17,7 @@
 
 //! Trino 484 catalog type names and JDBC column facts.
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_type_contract::{CharacterKind, TemporalType, ValueKind, ValueTypeRef};
+use novarocks_scalar_types::{CharacterKind, TemporalType, ValueKind, ValueTypeRef};
 use std::fmt::{self, Display, Write};
 
 /// Uses the full recursive declaration, including names and semantic children.
@@ -230,8 +230,8 @@ impl JdbcColumnType {
 mod tests {
     use super::*;
     use arrow::datatypes::Field;
-    use novarocks_type_contract::{CharacterType, FunctionValueType, TemporalPrecision};
-    use novarocks_types::schema::SqlType;
+    use novarocks_catalog_types::schema::SqlType;
+    use novarocks_scalar_types::{CharacterType, FunctionValueType, TemporalPrecision};
     use std::sync::Arc;
 
     #[test]
@@ -261,13 +261,14 @@ mod tests {
             2000
         );
         let char_type = CharacterType::new(CharacterKind::Char, 5).unwrap();
-        let char_typed = novarocks_types::execution_value_type_from_declaration(
-            &SqlType::BoundedCharacter(char_type),
-            &DataType::Utf8,
-            true,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
-        )
-        .unwrap();
+        let char_typed =
+            novarocks_sql::execution_value_type::execution_value_type_from_declaration(
+                &SqlType::BoundedCharacter(char_type),
+                &DataType::Utf8,
+                true,
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+            )
+            .unwrap();
         assert_eq!(
             MetadataTypeName(char_typed.value_type()).to_string(),
             "char(5)"
@@ -283,11 +284,11 @@ mod tests {
             }
         );
         let zone = TemporalType::TimestampWithTimeZone(TemporalPrecision::MICROSECONDS);
-        let zoned = novarocks_types::execution_value_type_from_declaration(
+        let zoned = novarocks_sql::execution_value_type::execution_value_type_from_declaration(
             &SqlType::Temporal(zone),
             &zone.carrier(),
             true,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         assert_eq!(

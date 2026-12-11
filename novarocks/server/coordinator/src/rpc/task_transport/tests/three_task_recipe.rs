@@ -105,7 +105,7 @@ impl SingleRootLifecycle {
             CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
                 task,
                 TaskConvergenceVersion::FIRST,
-                novarocks_execution_contract::TaskExecutionCounters::default(),
+                novarocks_execution_types::TaskExecutionCounters::default(),
             )),
             Some(terminal.stopped),
         ));
@@ -172,12 +172,12 @@ impl SingleRootLifecycle {
     pub(super) fn cancel_other_task(
         &mut self,
         task: TaskIdentity,
-        reason: novarocks_execution_contract::CancelReason,
+        reason: novarocks_execution_types::CancelReason,
     ) -> Result<Vec<proto::TaskStatusStreamEvent>, Status> {
         self.other_tasks
             .get(&task)
             .ok_or_else(|| Status::failed_precondition("same original leaf"))?;
-        let detail = novarocks_execution_contract::TerminationDetail::Canceled(reason);
+        let detail = novarocks_execution_types::TerminationDetail::Canceled(reason);
         let preceding = TaskStatus::try_new(
             task,
             TaskStatusVersion::new(3).unwrap(),
@@ -361,7 +361,7 @@ impl Loopback {
     pub(crate) fn publish_three_task_terminal(
         &self,
         task: TaskIdentity,
-        failure: Option<novarocks_execution_contract::TaskFailure>,
+        failure: Option<novarocks_execution_types::TaskFailure>,
     ) -> Result<(), Status> {
         let mut state = self.peer.state.lock().expect("peer state");
         let PeerState {
@@ -378,7 +378,7 @@ impl Loopback {
         let (status, preceding) = match failure {
             None => (finished(task), None),
             Some(original) => {
-                let detail = novarocks_execution_contract::TerminationDetail::Failed(original);
+                let detail = novarocks_execution_types::TerminationDetail::Failed(original);
                 let preceding = TaskStatus::try_new(
                     task,
                     TaskStatusVersion::new(3).unwrap(),
@@ -554,7 +554,7 @@ impl TaskWirePeer {
                     TaskConvergenceReceipt::actual_stopped(
                         task,
                         TaskConvergenceVersion::FIRST,
-                        novarocks_execution_contract::TaskExecutionCounters::default(),
+                        novarocks_execution_types::TaskExecutionCounters::default(),
                     ),
                 );
                 sender
@@ -610,35 +610,32 @@ impl TaskWirePeer {
 // no Worker execution, exchange delivery or resource grant is claimed here.
 #[derive(Clone)]
 pub(super) struct ScriptedExchangeUpdates {
-    descriptor: novarocks_execution_contract::TaskDescriptor,
+    descriptor: novarocks_execution_types::TaskDescriptor,
     opened: std::collections::BTreeMap<
-        novarocks_execution_contract::EdgeOpenVersion,
-        std::collections::BTreeSet<novarocks_execution_contract::ExchangeEdgeId>,
+        novarocks_execution_types::EdgeOpenVersion,
+        std::collections::BTreeSet<novarocks_execution_types::ExchangeEdgeId>,
     >,
     closed: std::collections::BTreeMap<
-        novarocks_execution_contract::DomainVersion,
-        (novarocks_execution_contract::ExchangeEdgeId, TaskIdentity),
+        novarocks_execution_types::DomainVersion,
+        (novarocks_execution_types::ExchangeEdgeId, TaskIdentity),
     >,
 }
 impl ScriptedExchangeUpdates {
-    pub(super) fn new(descriptor: novarocks_execution_contract::TaskDescriptor) -> Self {
+    pub(super) fn new(descriptor: novarocks_execution_types::TaskDescriptor) -> Self {
         Self {
             descriptor,
             opened: std::collections::BTreeMap::new(),
             closed: std::collections::BTreeMap::new(),
         }
     }
-    pub(super) fn matches(
-        &self,
-        descriptor: &novarocks_execution_contract::TaskDescriptor,
-    ) -> bool {
+    pub(super) fn matches(&self, descriptor: &novarocks_execution_types::TaskDescriptor) -> bool {
         &self.descriptor == descriptor
     }
     pub(super) fn apply(
         &mut self,
         request: &UpdateTask,
-    ) -> Result<(novarocks_execution_contract::UpdateTaskReceipt, bool), Status> {
-        use novarocks_execution_contract::{DomainProgression as P, TaskDomainReceipt as R};
+    ) -> Result<(novarocks_execution_types::UpdateTaskReceipt, bool), Status> {
+        use novarocks_execution_types::{DomainProgression as P, TaskDomainReceipt as R};
         if request.identity() != self.descriptor.identity() {
             return Err(Status::failed_precondition(
                 "exchange update names a foreign Task",
@@ -773,7 +770,7 @@ impl ScriptedExchangeUpdates {
         }
         *self = pending;
         Ok((
-            novarocks_execution_contract::UpdateTaskReceipt::new(request.identity(), receipts),
+            novarocks_execution_types::UpdateTaskReceipt::new(request.identity(), receipts),
             applied,
         ))
     }
@@ -781,7 +778,7 @@ impl ScriptedExchangeUpdates {
 impl SingleRootLifecycle {
     pub(super) fn bind_exchange_descriptor(
         &mut self,
-        descriptor: &novarocks_execution_contract::TaskDescriptor,
+        descriptor: &novarocks_execution_types::TaskDescriptor,
     ) -> Result<(), Status> {
         if let Some(original) = self.exchange_updates.get(&descriptor.identity()) {
             if !original.matches(descriptor) {
@@ -800,7 +797,7 @@ impl SingleRootLifecycle {
     pub(super) fn update_exchange_domains(
         &mut self,
         request: &UpdateTask,
-    ) -> Result<(novarocks_execution_contract::UpdateTaskReceipt, bool), Status> {
+    ) -> Result<(novarocks_execution_types::UpdateTaskReceipt, bool), Status> {
         if !self.declares_task(request.identity()) || !self.established || self.released {
             return Err(Status::failed_precondition(
                 "exchange update has no original admitted Task",
@@ -825,7 +822,7 @@ impl SingleRootLifecycle {
 
 #[test]
 fn finite_exchange_update_uses_the_same_created_descriptor_and_idempotent_receipt() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         DomainProgression as P, EdgeOpenVersion, TaskDomainReceipt as R,
     };
     let descriptor = crate::task_execution::creation::tests::original_creation_seed()
@@ -835,7 +832,7 @@ fn finite_exchange_update_uses_the_same_created_descriptor_and_idempotent_receip
     assert!(!edges.is_empty());
     let mut actual = ScriptedExchangeUpdates::new(descriptor.clone());
     let request = UpdateTask::try_new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         descriptor.identity(),
         vec![TaskDomainUpdate::OpenExchangeEdges {
             version: EdgeOpenVersion::FIRST,
@@ -868,7 +865,7 @@ fn finite_exchange_update_uses_the_same_created_descriptor_and_idempotent_receip
 
 #[test]
 fn finite_exchange_update_rejects_foreign_members_without_partially_opening_a_domain() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         DomainProgression as P, EdgeOpenVersion, ExchangeEdgeId, TaskDomainReceipt as R,
     };
     let descriptor = crate::task_execution::creation::tests::original_creation_seed()
@@ -880,7 +877,7 @@ fn finite_exchange_update_rejects_foreign_members_without_partially_opening_a_do
     assert!(descriptor.topology().edge(foreign).is_none());
     let mut actual = ScriptedExchangeUpdates::new(descriptor.clone());
     let bad = UpdateTask::try_new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         descriptor.identity(),
         vec![
             TaskDomainUpdate::OpenExchangeEdges {
@@ -900,7 +897,7 @@ fn finite_exchange_update_rejects_foreign_members_without_partially_opening_a_do
         tonic::Code::FailedPrecondition
     );
     let valid = UpdateTask::try_new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         descriptor.identity(),
         vec![TaskDomainUpdate::OpenExchangeEdges {
             version: EdgeOpenVersion::FIRST,
@@ -927,7 +924,7 @@ fn finite_exchange_update_rejects_foreign_members_without_partially_opening_a_do
         destination: descriptor.identity(),
     };
     let bad = UpdateTask::try_new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         descriptor.identity(),
         vec![domain],
     )
@@ -936,7 +933,7 @@ fn finite_exchange_update_rejects_foreign_members_without_partially_opening_a_do
     let original = descriptor.topology().outbound().first().unwrap();
     let member = original.destinations().first().unwrap().task();
     let close = UpdateTask::try_new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         descriptor.identity(),
         vec![TaskDomainUpdate::CloseExchangeDestination {
             version: DomainVersion::FIRST,

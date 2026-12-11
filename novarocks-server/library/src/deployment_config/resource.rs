@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_cluster_types::ClusterRole;
 use novarocks_memory::protection::{self, ExecutionHost, MeteredMemory, ProtectionEnforcement};
-use novarocks_types::ClusterRole;
 
 pub use novarocks_config_declaration::{
     ConstraintKind, ProtectionMetric, ProtectionMode, ProtectionRequest, ProtectionScope,

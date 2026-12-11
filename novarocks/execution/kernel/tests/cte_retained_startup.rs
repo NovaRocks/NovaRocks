@@ -25,6 +25,7 @@ use novarocks_execution::runtime::{
     query_memory::QueryMemoryBinding,
     task::{LocalTaskLaunchStage, sink::prepare_retained_multicast_for_test},
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_failure_types::{
     FailureClass, FailureEvidence, FailureProjection, ResourceDimension, ResourceScope,
 };
@@ -32,7 +33,6 @@ use novarocks_memory::attribution::{
     ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES, AttributingAllocator,
 };
 use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,

@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     SafeDetail,
     failure::{FailureClass, FailureFact},
 };
@@ -806,16 +806,16 @@ fn catalog_placement_refusal_preserves_the_typed_reason_and_detail() {
 
 #[test]
 fn local_catalog_unavailability_has_a_distinct_standard_trino_code() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{
         TaskFailurePhase, TaskIdentity, descriptor::CATALOG_NOT_AVAILABLE_REASON,
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     let execution = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
     let task = TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let detail = "no static catalog is installed for lake";
     let input = ExecutionFailureInput::new(
@@ -877,7 +877,7 @@ fn dependency_refinements_do_not_change_foreign_classes() {
 
 #[test]
 fn already_exists_requires_the_original_connector_data_fact() {
-    use novarocks_execution_contract::failure::{FailureReason, domain};
+    use novarocks_execution_types::failure::{FailureReason, domain};
     use std::num::NonZeroU16;
 
     for (class, producer, reason, message, expected) in [
@@ -945,7 +945,7 @@ fn already_exists_requires_the_original_connector_data_fact() {
 
 #[test]
 fn integer_data_reasons_survive_execution_and_service_projection() {
-    use novarocks_execution_contract::failure::{FailureReason, domain};
+    use novarocks_execution_types::failure::{FailureReason, domain};
     use std::num::NonZeroU16;
 
     // Stable function facts, independently paired with the Trino oracle.
@@ -977,7 +977,7 @@ fn integer_data_reasons_survive_execution_and_service_projection() {
 
 #[test]
 fn invalid_cast_argument_keeps_the_original_fact_at_both_client_exits() {
-    use novarocks_execution_contract::failure::{FailureReason, domain};
+    use novarocks_execution_types::failure::{FailureReason, domain};
     use std::num::NonZeroU16;
     // Independent stable kernel identity and pinned StandardErrorCode oracle.
     let reason = FailureReason::new(domain::KERNEL, NonZeroU16::new(44).unwrap());
@@ -1006,7 +1006,7 @@ fn invalid_cast_argument_keeps_the_original_fact_at_both_client_exits() {
 
 #[test]
 fn invalid_cast_words_do_not_reclassify_other_facts() {
-    use novarocks_execution_contract::failure::{FailureReason, domain};
+    use novarocks_execution_types::failure::{FailureReason, domain};
     use std::num::NonZeroU16;
     let kernel = |code| FailureReason::new(domain::KERNEL, NonZeroU16::new(code).unwrap());
     for (class, reason, expected) in [
@@ -1053,7 +1053,7 @@ fn invalid_cast_words_do_not_reclassify_other_facts() {
 
 #[test]
 fn invalid_function_argument_keeps_the_original_fact_at_both_client_exits() {
-    use novarocks_execution_contract::failure::{FailureReason, domain};
+    use novarocks_execution_types::failure::{FailureReason, domain};
     use std::num::NonZeroU16;
     // Independent stable kernel identity and pinned StandardErrorCode oracle.
     let reason = FailureReason::new(domain::KERNEL, NonZeroU16::new(45).unwrap());
@@ -1082,7 +1082,7 @@ fn invalid_function_argument_keeps_the_original_fact_at_both_client_exits() {
 
 #[test]
 fn temporal_row_errors_keep_their_data_fact_at_both_client_exits() {
-    use novarocks_execution_contract::failure::{FailureReason, domain};
+    use novarocks_execution_types::failure::{FailureReason, domain};
     use std::num::NonZeroU16;
 
     for (code, expected) in [(53, "GENERIC_INTERNAL_ERROR"), (54, "NOT_SUPPORTED")] {
@@ -1113,7 +1113,7 @@ fn temporal_row_errors_keep_their_data_fact_at_both_client_exits() {
 
 #[test]
 fn invalid_function_words_do_not_reclassify_other_facts() {
-    use novarocks_execution_contract::failure::{FailureReason, domain};
+    use novarocks_execution_types::failure::{FailureReason, domain};
     use std::num::NonZeroU16;
     let kernel = |code| FailureReason::new(domain::KERNEL, NonZeroU16::new(code).unwrap());
     for (class, reason, expected) in [
@@ -2081,18 +2081,18 @@ mod iceberg_commit;
 
 #[test]
 fn root_local_memory_refusal_without_consumers_uses_the_standard_message() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{
         TaskIdentity,
         failure::{ResourceDimension, ResourceFacts, ResourceScope, memory_reason},
         local_memory::{LocalMemoryConsumer, LocalMemoryConsumerBytes, LocalMemoryConsumers},
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 
     let root = TaskIdentity::new(
         QueryExecutionId::new(QueryId::new(3, 7), AttemptId::new(1).unwrap()).unwrap(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let fact = FailureFact::new(
         FailureClass::Resource,
@@ -2142,7 +2142,7 @@ fn root_local_memory_refusal_without_consumers_uses_the_standard_message() {
 
 #[test]
 fn schema_not_empty_projects_its_typed_error_and_preserves_the_public_detail() {
-    use novarocks_execution_contract::failure::connector_reason::CatalogDdlFailure;
+    use novarocks_execution_types::failure::connector_reason::CatalogDdlFailure;
     use novarocks_failure_types::SharedFailureCause;
 
     for message in [

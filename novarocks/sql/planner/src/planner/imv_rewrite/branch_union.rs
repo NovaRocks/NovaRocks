@@ -243,7 +243,7 @@ fn branch_union_aggregate_change_stream_output_columns(
     columns.push(allocate_imv_output_column(
         ctx,
         &layout.row_id_column_name,
-        novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         true,
     )?);
     for column in &layout.visible_columns {
@@ -259,7 +259,7 @@ fn branch_union_aggregate_change_stream_output_columns(
             crate::compiler::mv_rewrite::SqlImvAggregateStateRole::Single
             | crate::compiler::mv_rewrite::SqlImvAggregateStateRole::AvgSum
             | crate::compiler::mv_rewrite::SqlImvAggregateStateRole::AvgCount => {
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     DataType::Binary,
                     column.value_type.nullable(),
                 )
@@ -278,7 +278,7 @@ fn branch_union_aggregate_change_stream_output_columns(
     columns.push(allocate_imv_output_column(
         ctx,
         BRANCH_ID_COLUMN_NAME,
-        novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         true,
     )?);
     // A row-delta publication's writer input is the provider's signed shape:
@@ -290,25 +290,25 @@ fn branch_union_aggregate_change_stream_output_columns(
     columns.push(allocate_imv_output_column(
         ctx,
         crate::common::ICEBERG_ROW_ID_COL,
-        novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         true,
     )?);
     columns.push(allocate_imv_output_column(
         ctx,
         crate::common::ICEBERG_LAST_UPDATED_SEQ_COL,
-        novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         true,
     )?);
     columns.push(allocate_imv_output_column(
         ctx,
         crate::common::ICEBERG_FILE_PATH_COL,
-        novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
         true,
     )?);
     columns.push(allocate_imv_output_column(
         ctx,
         crate::common::ICEBERG_ROW_POS_COL,
-        novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         true,
     )?);
     for field in super::position_metadata::target_file_metadata_columns(ctx) {
@@ -322,7 +322,7 @@ fn branch_union_aggregate_change_stream_output_columns(
     columns.push(allocate_imv_output_column(
         ctx,
         ImvActionColumn::NAME,
-        novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
         true,
     )?);
     Ok(columns)
@@ -361,7 +361,7 @@ mod tests {
     use crate::planner::payload::{AggregateCall, PlanFilterNode, PlanProjectNode, PlanScanNode};
     use crate::planner::table::{ScanSource, SqlScanKind, SqlScanSource, TableDef};
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     #[test]
     fn rewrites_top_union_of_aggregates_into_branch_scoped_merges() {
@@ -863,7 +863,7 @@ mod tests {
                 aggregates: vec![AggregateCall {
                     name: "sum".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -961,12 +961,12 @@ mod tests {
                     col_expr(column_id, column),
                     TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Int(0)),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int32,
                             false,
                         ),
                     },
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 ),
             }),
             vec![input],
@@ -988,7 +988,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 DataType::Int64,
                 name.eq_ignore_ascii_case("s"),
             ),
@@ -1004,7 +1004,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -1023,7 +1023,7 @@ mod tests {
             BinOp::Eq,
             col_expr(left_region_id, "region"),
             col_expr(right_region_id, "region"),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         LogicalPlanNode::new(
             LogicalPlanKind::Join(LogicalJoinNode {

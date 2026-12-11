@@ -13,6 +13,8 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-cluster-types.workspace = true
+novarocks-local-program.workspace = true
 novarocks-worker-decisions.workspace = true
 novarocks-control-runtime.workspace = true
 novarocks-control-runtime-core.workspace = true
@@ -21,14 +23,13 @@ arrow.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true
-novarocks-execution-contract.workspace = true
+novarocks-execution-types.workspace = true
 novarocks-execution.workspace = true
 novarocks-memory.workspace = true
 novarocks-memory-failure.workspace = true
 novarocks-result-types.workspace = true
 novarocks-spi.workspace = true
-novarocks-types.workspace = true
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
@@ -40,7 +41,6 @@ prost.workspace = true
 novarocks-connector-contract.workspace = true
 novarocks-functions.workspace = true
 novarocks-local-compiler.workspace = true
-novarocks-local-program.workspace = true
 novarocks-physical-plan.workspace = true
 
 [package.metadata.novarocks.test]

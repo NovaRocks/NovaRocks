@@ -181,7 +181,7 @@ mod tests {
     }
     fn event() -> TaskEvent {
         TaskEvent::Progress(TaskProgress::new(
-            novarocks_types::UniqueId::new(77, 88),
+            novarocks_cluster_types::UniqueId::new(77, 88),
             1,
             2,
             3,

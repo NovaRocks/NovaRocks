@@ -26,7 +26,7 @@
 
 use std::collections::HashSet;
 
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use crate::compiler::SqlCompileError;
 
@@ -286,7 +286,7 @@ mod tests {
                 qualifier: None,
                 column: format!("c{id}"),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -298,7 +298,7 @@ mod tests {
             BinOp::Eq,
             l,
             r,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -315,7 +315,7 @@ mod tests {
             vec![OutputColumn {
                 column_id: ColumnId::new_for_test(col_id),
                 name: format!("c{col_id}"),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -509,14 +509,14 @@ mod tests {
     }
     struct ObservedControl {
         units: std::sync::Mutex<Vec<u32>>,
-        stop: Option<(StopPoint, novarocks_type_contract::CompileControlError)>,
+        stop: Option<(StopPoint, novarocks_scalar_types::CompileControlError)>,
     }
     impl PureCompileControl for ObservedControl {
         fn checkpoint(
             &self,
             _: CompilePhase,
             units: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             let mut observations = self.units.lock().unwrap();
             observations.push(units);
             if let Some((point, error)) = self.stop.clone() {
@@ -533,7 +533,7 @@ mod tests {
         }
     }
     fn observed_control(
-        stop: Option<(StopPoint, novarocks_type_contract::CompileControlError)>,
+        stop: Option<(StopPoint, novarocks_scalar_types::CompileControlError)>,
     ) -> ObservedControl {
         ObservedControl {
             units: Default::default(),
@@ -565,7 +565,7 @@ mod tests {
     }
     #[test]
     fn pass_keeps_three_typed_controls_at_entry_mid_scan_and_finish() {
-        use novarocks_type_contract::CompileControlError as Error;
+        use novarocks_scalar_types::CompileControlError as Error;
         for error in [
             Error::Cancelled,
             Error::DeadlineExceeded,
@@ -674,7 +674,7 @@ mod tests {
     }
     #[test]
     fn candidate_dedup_compares_actual_alternatives_cooperatively() {
-        use novarocks_type_contract::CompileControlError as Error;
+        use novarocks_scalar_types::CompileControlError as Error;
         for error in [
             Error::Cancelled,
             Error::DeadlineExceeded,

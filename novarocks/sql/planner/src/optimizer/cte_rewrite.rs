@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::compiler::SqlCompileError;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use crate::common::CteId;
 use crate::common::{JoinKind, OutputColumn};
@@ -281,7 +281,7 @@ fn opt_expr_output_columns(
             vec![OutputColumn {
                 column_id: node.output_column_id,
                 name: node.column_name.clone(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -558,7 +558,7 @@ mod tests {
     use crate::optimizer::scalar::ScalarArena;
     use crate::planner::table::TableDef;
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     fn test_control() -> &'static dyn PureCompileControl {
         crate::optimizer::rewrite::context::unbounded_rewrite_test_control()
@@ -586,7 +586,7 @@ mod tests {
             columns: vec![OutputColumn {
                 column_id: ColumnId::new_for_test(1),
                 name: "id".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
                 is_internal: false,
             }],
@@ -600,7 +600,7 @@ mod tests {
         vec![OutputColumn {
             column_id: ColumnId::new_for_test(1),
             name: "id".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
             is_internal: false,
         }]
@@ -610,7 +610,7 @@ mod tests {
         vec![OutputColumn {
             column_id,
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
             is_internal: false,
         }]
@@ -796,21 +796,21 @@ mod tests {
         let producer_sort_column = OutputColumn {
             column_id: ColumnId::new_for_test(10),
             name: "sort_key".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
             is_internal: false,
         };
         let producer_join_column = OutputColumn {
             column_id: ColumnId::new_for_test(11),
             name: "join_key".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
             is_internal: false,
         };
         let consumer_join_column = OutputColumn {
             column_id: ColumnId::new_for_test(42),
             name: "join_key".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
             is_internal: false,
         };
@@ -968,14 +968,14 @@ mod tests {
     }
     struct ObservedControl {
         units: std::sync::Mutex<Vec<u32>>,
-        stop: Option<(StopPoint, novarocks_type_contract::CompileControlError)>,
+        stop: Option<(StopPoint, novarocks_scalar_types::CompileControlError)>,
     }
     impl PureCompileControl for ObservedControl {
         fn checkpoint(
             &self,
             _: CompilePhase,
             units: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             let mut observations = self.units.lock().unwrap();
             observations.push(units);
             if let Some((point, error)) = self.stop.clone() {
@@ -995,7 +995,7 @@ mod tests {
         }
     }
     fn observed_control(
-        stop: Option<(StopPoint, novarocks_type_contract::CompileControlError)>,
+        stop: Option<(StopPoint, novarocks_scalar_types::CompileControlError)>,
     ) -> ObservedControl {
         ObservedControl {
             units: Default::default(),
@@ -1028,7 +1028,7 @@ mod tests {
     }
     #[test]
     fn cte_count_and_inline_keep_three_control_categories_at_all_boundaries() {
-        use novarocks_type_contract::CompileControlError as Error;
+        use novarocks_scalar_types::CompileControlError as Error;
         let ctx = collect_cte_counts(&wide_multi_consume(), test_control()).unwrap();
         for error in [
             Error::Cancelled,
@@ -1069,7 +1069,7 @@ mod tests {
     }
     #[test]
     fn cte_replacement_clone_observes_control_inside_actual_child_traversal() {
-        use novarocks_type_contract::CompileControlError as Error;
+        use novarocks_scalar_types::CompileControlError as Error;
         for error in [
             Error::Cancelled,
             Error::DeadlineExceeded,
@@ -1105,12 +1105,12 @@ mod tests {
     }
     #[test]
     fn cte_adaptation_observes_control_during_wide_output_mapping() {
-        use novarocks_type_contract::CompileControlError as Error;
+        use novarocks_scalar_types::CompileControlError as Error;
         let columns = (0..320)
             .map(|ordinal| OutputColumn {
                 column_id: ColumnId::new_for_test(ordinal + 1),
                 name: format!("v{ordinal}"),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
                 is_internal: false,
             })
@@ -1175,7 +1175,7 @@ mod tests {
 
     #[test]
     fn cte_actual_replacement_insertion_propagates_original_control_without_publishing_id() {
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         struct RefuseSecondPositive {
             error: CompileControlError,
             observations: std::sync::Mutex<Vec<u32>>,

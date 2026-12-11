@@ -24,7 +24,7 @@ use novarocks_expression_types::{
     BoundExprSet, ControlExpansion, ExprId, ExprPort, ExprRoot, ValueId, ValueType,
 };
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, ExpressionUseId};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, ExpressionUseId};
 use std::mem::size_of;
 fn floor(source: usize, known: usize) -> Result<(), E> {
     if source < known {
@@ -88,7 +88,7 @@ pub(super) fn decode<H>(
     source: usize,
     limits: Option<NodeProjectionLimits>,
     admit: &mut impl FnMut(&NodeProjectionFacts) -> Result<(), CompileControlError>,
-    mut creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, H>>,
+    mut creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<NodeProjectionFacts, crate::host_projection_v2::ProjectionFailure<E, H>> {
     let expansions = unit.control_expansions.len();
@@ -118,7 +118,7 @@ pub(super) fn decode<H>(
         bytes::<wire::SourceControlExpansion>(unit.control_expansions.capacity())?,
     )?;
     let arc =
-        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
             BoundExprSet,
         >())
         .map_err(|_| E::Control(CompileControlError::ResourceExhausted))?;
@@ -179,7 +179,7 @@ fn observe_decode<H>(
     known: usize,
     limits: Option<NodeProjectionLimits>,
     admit: &mut impl FnMut(&NodeProjectionFacts) -> Result<(), CompileControlError>,
-    creation: &mut Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, H>>,
+    creation: &mut Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
     previous: &mut usize,
 ) -> Result<(), crate::host_projection_v2::ProjectionFailure<E, H>> {
     use crate::host_projection_v2::ProjectionFailure as Failure;
@@ -210,8 +210,8 @@ pub(super) fn admit_fragment_roots(
 ) -> Result<(), crate::physical_expression_v2::ExpressionCodecError> {
     let count = previous
         .checked_add(count)
-        .filter(|count| *count <= novarocks_type_contract::MAX_CONTROL_USE_REFERENCES)
-        .ok_or(novarocks_type_contract::ExpressionControlFlowError::TooManyItems)
+        .filter(|count| *count <= novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES)
+        .ok_or(novarocks_scalar_types::ExpressionControlFlowError::TooManyItems)
         .map_err(novarocks_expression_types::UnitError::from)?;
     *previous = count;
     Ok(())

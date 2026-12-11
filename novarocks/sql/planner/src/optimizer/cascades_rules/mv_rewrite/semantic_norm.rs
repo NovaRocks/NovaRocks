@@ -22,7 +22,7 @@ use crate::{
     optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode},
 };
 use novarocks_functions::{ConstantError, ConstantValue};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::{
@@ -52,8 +52,8 @@ pub(crate) enum NormExpr {
         distinct: bool,
         args: Vec<NormExpr>,
         binding: Option<crate::binding::SqlFunctionBinding>,
-        decimal_overflow_policy: Option<novarocks_type_contract::DecimalOverflowPolicy>,
-        cast_mode: Option<novarocks_type_contract::TrinoCastMode>,
+        decimal_overflow_policy: Option<novarocks_scalar_types::DecimalOverflowPolicy>,
+        cast_mode: Option<novarocks_scalar_types::TrinoCastMode>,
         order_by: Vec<NormSortKey>,
         argument_order: NormArgumentOrder,
     },
@@ -257,7 +257,7 @@ fn normalize_inner(
         } => NormExpr::Call {
             value_type: value_type.clone(),
             argument_order: NormArgumentOrder::Ordered,
-            name: if novarocks_type_contract::OperatorFunction::from_function_id(
+            name: if novarocks_scalar_types::OperatorFunction::from_function_id(
                 &binding.function_id,
             )
             .is_some()
@@ -299,12 +299,10 @@ fn normalize_inner(
             target,
             decimal_overflow_policy,
         } => {
-            if !novarocks_type_contract::arrow_data_types_exact_with_profile_observed::<
-                ConstantError,
-            >(
+            if !novarocks_scalar_types::arrow_data_types_exact_with_profile_observed::<ConstantError>(
                 target,
                 value_type.data_type(),
-                novarocks_type_contract::ArrowTypeProfile::CanonicalValue,
+                novarocks_scalar_types::ArrowTypeProfile::CanonicalValue,
                 || work.step().map_err(Into::into),
             )? {
                 return Ok(None);
@@ -422,9 +420,9 @@ fn fingerprint(
     hash.write_u8(ty.logical_type() as u8);
     hash.write_u8(u8::from(ty.nullable()));
     hash.write_u64(
-        novarocks_type_contract::arrow_data_type_fingerprint_with_profile_observed::<ConstantError>(
+        novarocks_scalar_types::arrow_data_type_fingerprint_with_profile_observed::<ConstantError>(
             ty.data_type(),
-            novarocks_type_contract::ArrowTypeProfile::CanonicalValue,
+            novarocks_scalar_types::ArrowTypeProfile::CanonicalValue,
             &mut || work.step().map_err(Into::into),
         )?,
     );
@@ -471,10 +469,10 @@ fn fingerprint(
             hash.write_u8(decimal_overflow_policy.map_or(0, |p| 1 + p as u8));
             hash.write_u8(match cast_mode {
                 None => 0,
-                Some(novarocks_type_contract::TrinoCastMode::Explicit) => 1,
-                Some(novarocks_type_contract::TrinoCastMode::Try) => 2,
-                Some(novarocks_type_contract::TrinoCastMode::Implicit) => 3,
-                Some(novarocks_type_contract::TrinoCastMode::StoreAssignment) => 4,
+                Some(novarocks_scalar_types::TrinoCastMode::Explicit) => 1,
+                Some(novarocks_scalar_types::TrinoCastMode::Try) => 2,
+                Some(novarocks_scalar_types::TrinoCastMode::Implicit) => 3,
+                Some(novarocks_scalar_types::TrinoCastMode::StoreAssignment) => 4,
             });
             hash.write_usize(args.len());
             hash.write_u8(u8::from(binding.is_some()));

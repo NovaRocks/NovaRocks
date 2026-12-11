@@ -22,7 +22,7 @@ use novarocks_execution::exec::pipeline::operator::input_construction::{
 };
 use novarocks_execution::runtime::task::{ExecutionFailure, ExecutionFailureCause};
 use novarocks_execution::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 #[test]
 fn close_failure_is_reported_while_sibling_exit_is_still_pending() {
@@ -215,7 +215,7 @@ fn preparation_unknown_reports_cleanup_and_health_before_later_required_and_real
 
 #[test]
 fn runtime_stream_requires_the_actual_task_source_before_construction() {
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
     let request = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
@@ -231,10 +231,10 @@ fn runtime_stream_requires_the_actual_task_source_before_construction() {
     let expected = super::super::TypedScanBindingFailure::MissingExecutionSource;
     assert_eq!(
         failure.failure_fact(),
-        novarocks_execution_contract::failure::FailureFact::new(
+        novarocks_execution_types::failure::FailureFact::new(
             FailureClass::Invariant,
-            novarocks_execution_contract::failure::FailureReason::new(
-                novarocks_execution_contract::failure::domain::WORKER,
+            novarocks_execution_types::failure::FailureReason::new(
+                novarocks_execution_types::failure::domain::WORKER,
                 std::num::NonZeroU16::new(14).unwrap(),
             ),
         )
@@ -364,12 +364,16 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
     };
     use arrow::datatypes::{DataType, Field, Int32Type};
     use futures::StreamExt;
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::connector::{SplitQueueKey, SplitQueueRegistry};
     use novarocks_execution::exec::chunk::ChunkSlotSchema;
     use novarocks_execution::exec::node::scan::{BoundScanRanges, ScanExitProof, ScanSource};
     use novarocks_execution::runtime_filter::{
         RuntimeFilterConsumerContract, RuntimeFilterContractViolation, RuntimeFilterSessionRef,
     };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_local_program::SlotId;
+    use novarocks_scalar_types::FunctionValueType;
     use novarocks_spi::connector::read_stack::{
         ColumnHandle, CompleteAllDynamicFilter, ConnectorPageStream, ConnectorReadDynamicFilter,
         ConnectorReadRelation, ConnectorReadRelationKind, ConnectorReadSplit, ConnectorSession,
@@ -382,8 +386,6 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
         ConnectorInstanceId, ConnectorProviderId, ConnectorRangeScope, ConnectorRequestContext,
         ConnectorStopOwner,
     };
-    use novarocks_type_contract::FunctionValueType;
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, SlotId, UniqueId};
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant, SystemTime};
 

@@ -34,7 +34,7 @@ enum Cause {
     Base64(base64::DecodeError),
     #[cfg(test)]
     DecimalParameters(arrow::error::ArrowError),
-    Bitmap(novarocks_types::value::bitmap::BitmapValueFailure),
+    Bitmap(novarocks_functions::bitmap_value::BitmapValueFailure),
 }
 impl LiteralFailure {
     #[cfg(test)]
@@ -59,8 +59,8 @@ impl LiteralFailure {
         Self(Box::new(Cause::Base64(source)))
     }
 }
-impl From<novarocks_types::value::bitmap::BitmapValueFailure> for LiteralFailure {
-    fn from(source: novarocks_types::value::bitmap::BitmapValueFailure) -> Self {
+impl From<novarocks_functions::bitmap_value::BitmapValueFailure> for LiteralFailure {
+    fn from(source: novarocks_functions::bitmap_value::BitmapValueFailure) -> Self {
         Self(Box::new(Cause::Bitmap(source)))
     }
 }

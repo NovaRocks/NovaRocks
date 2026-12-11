@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use novarocks_execution::runtime::task::LocalTaskTerminalFact;
-use novarocks_execution_contract::task_execution::identity::TaskIdentity;
+use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc};
 
@@ -40,7 +40,7 @@ const COMPLETION_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CompletionReservationError {
     ShuttingDown,
-    Unavailable(novarocks_execution_contract::failure::BoundedDetail),
+    Unavailable(novarocks_execution_types::failure::BoundedDetail),
     Duplicate(TaskIdentity),
     StatusIdentity {
         reserved: TaskIdentity,
@@ -63,10 +63,10 @@ impl fmt::Display for CompletionReservationError {
     }
 }
 impl std::error::Error for CompletionReservationError {}
-impl novarocks_execution_contract::failure::FailureProjection for CompletionReservationError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for CompletionReservationError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         match self {
             Self::ShuttingDown => FailureFact::stop_observation(R::CompletionShuttingDown.reason()),
             Self::Unavailable(_) => {
@@ -305,7 +305,7 @@ impl CompletionWork {
 
 struct CompletionSlot {
     ticket: Arc<()>,
-    expected_fragment: novarocks_types::UniqueId,
+    expected_fragment: novarocks_cluster_types::UniqueId,
     work: Arc<Mutex<CompletionWork>>,
     creation_committed: bool,
     fact_received: bool,
@@ -565,7 +565,7 @@ impl TaskCompletionReservation {
         let Some(slot) = state.slots.get_mut(&self.identity) else {
             return Err((
                 CompletionReservationError::Unavailable(
-                    novarocks_execution_contract::failure::BoundedDetail::truncating(
+                    novarocks_execution_types::failure::BoundedDetail::truncating(
                         "original completion slot retired before action binding",
                     ),
                 ),
@@ -766,7 +766,7 @@ impl TaskCompletionSupervisor {
     pub fn reserve(
         &self,
         identity: TaskIdentity,
-        expected_fragment: novarocks_types::UniqueId,
+        expected_fragment: novarocks_cluster_types::UniqueId,
         action: TaskCompletionAction,
     ) -> Result<TaskCompletionReservation, CompletionReservationError> {
         match self.reserve_empty(identity, expected_fragment, None, None, Some(action)) {
@@ -790,7 +790,7 @@ impl TaskCompletionSupervisor {
     pub fn reserve_task_slot(
         &self,
         identity: TaskIdentity,
-        expected_fragment: novarocks_types::UniqueId,
+        expected_fragment: novarocks_cluster_types::UniqueId,
         reporter: crate::TaskStatusReporter,
         exit: crate::task_lifecycle::CompletionExitNotice,
     ) -> Result<TaskCompletionReservation, TaskCompletionSlotRefusal> {
@@ -809,7 +809,7 @@ impl TaskCompletionSupervisor {
     fn reserve_empty(
         &self,
         identity: TaskIdentity,
-        expected_fragment: novarocks_types::UniqueId,
+        expected_fragment: novarocks_cluster_types::UniqueId,
         reporter: Option<crate::TaskStatusReporter>,
         exit: Option<crate::task_lifecycle::CompletionExitNotice>,
         standalone_action: Option<TaskCompletionAction>,
@@ -852,7 +852,7 @@ impl TaskCompletionSupervisor {
         }
         if let Some(detail) = &state.failure {
             return Err(rejected!(CompletionReservationError::Unavailable(
-                novarocks_execution_contract::failure::BoundedDetail::truncating(detail),
+                novarocks_execution_types::failure::BoundedDetail::truncating(detail),
             )));
         }
         if !state.accepting {
@@ -1009,16 +1009,14 @@ impl Drop for TaskCompletionSupervisor {
 mod admitted_exit_tests {
     use super::*;
     use crate::task_lifecycle::{CompletionExitCapability, CompletionExitNotice};
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime::task::{
         ExecutionFailure, LocalTaskExecutionError, LocalTaskExecutionErrorKind, LocalTaskOutcome,
     };
-    use novarocks_execution_contract::failure::{
+    use novarocks_execution_types::failure::{
         FailureClass, FailureFact, FailureProjection, FailureReason, domain,
     };
-    use novarocks_types::{
-        UniqueId,
-        identity::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId},
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn identity() -> TaskIdentity {
@@ -1027,7 +1025,7 @@ mod admitted_exit_tests {
                 .unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     struct Capture {
@@ -1294,12 +1292,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime::task::{LocalTaskOutcome, LocalTaskTerminalFact};
-    use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-    use novarocks_types::UniqueId;
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-    };
+    use novarocks_execution_types::task_execution::identity::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
     use super::TaskCompletionSupervisor;
 
@@ -1319,7 +1315,7 @@ mod tests {
             .expect("nonzero query"),
             StageId::new(1).expect("nonzero stage"),
             TaskId::new(task).expect("nonzero task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 

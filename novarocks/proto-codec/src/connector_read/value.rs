@@ -18,7 +18,7 @@ use super::{
 
 const MAX_DECIMAL_PRECISION: u32 = 38;
 
-use novarocks_type_contract::{TemporalMicros, TemporalType, TemporalValue, TimeZoneKey};
+use novarocks_scalar_types::{TemporalMicros, TemporalType, TemporalValue, TimeZoneKey};
 
 /// Decode a generated value type, enforcing that its parameters are present
 /// exactly for the kinds that require them.

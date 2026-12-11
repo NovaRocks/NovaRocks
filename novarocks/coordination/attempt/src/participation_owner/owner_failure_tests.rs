@@ -17,12 +17,12 @@
 
 use super::*;
 mod original_properties;
-use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
 fn owner() -> ParticipationOwner {
     let participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7101, 7102), AttemptId::new(1).unwrap()).unwrap(),
-        novarocks_types::identity::CoordinatorProcessId::try_from_bytes(
+        novarocks_cluster_types::CoordinatorProcessId::try_from_bytes(
             crate::test_support::backend(700).to_bytes(),
         )
         .unwrap(),
@@ -41,7 +41,7 @@ fn failed(id: TaskOperationId, kind: OperationKind) -> OperationAcknowledgement 
         operation_id: id,
         kind,
         result: crate::input::OperationReplyResult::Worker(
-            novarocks_execution_contract::operation::OperationResult::Verdict {
+            novarocks_execution_types::operation::OperationResult::Verdict {
                 outcome: OperationOutcome::OwnerFailed,
                 detail: None,
                 acknowledgement: None,
@@ -54,7 +54,7 @@ fn assert_owner_failure(error: TaskExecutionError) {
     assert!(matches!(
         error,
         TaskExecutionError::OperationFailed {
-            rejection: novarocks_execution_contract::operation::OperationResult::Verdict {
+            rejection: novarocks_execution_types::operation::OperationResult::Verdict {
                 outcome: OperationOutcome::OwnerFailed,
                 ..
             },

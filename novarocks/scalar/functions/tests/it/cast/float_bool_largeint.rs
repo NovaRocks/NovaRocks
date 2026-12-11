@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use arrow_array::{ArrayRef, BooleanArray, Float32Array, Float64Array};
 use novarocks_functions::{FunctionIntrinsicRowError, Selection};
-use novarocks_type_contract::DecimalOverflowPolicy;
+use novarocks_scalar_types::DecimalOverflowPolicy;
 
 use super::evaluate_to_largeint;
 

@@ -27,8 +27,8 @@ use hyper::http::{Request, Response};
 use hyper::rt::Executor;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use novarocks_cluster_types::RpcEndpoint;
 use novarocks_proto_codec::rpc::RpcMethod;
-use novarocks_types::{RpcEndpoint, WorkerProcessId};
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -158,7 +158,7 @@ async fn connection_id(channel: Channel, method: RpcMethod) -> usize {
 async fn unit_methods_reuse_one_exact_peer_connection_without_changing_the_rpc_path() {
     let runtime = test_worker_data_runtime();
     let server = Server::start(1).await;
-    let peer = WorkerProcessId::new_v7();
+    let peer = novarocks_cluster_types::testkit::worker_process_id();
     let methods = [
         RpcMethod::DeliverExchangeUnit,
         RpcMethod::RegisterExchangeDemand,
@@ -187,8 +187,8 @@ async fn actual_cached_channels_separate_process_endpoint_and_manifest_method() 
     let runtime = test_worker_data_runtime();
     let first = Server::start(1).await;
     let other = Server::start(100).await;
-    let old = WorkerProcessId::new_v7();
-    let replacement = WorkerProcessId::new_v7();
+    let old = novarocks_cluster_types::testkit::worker_process_id();
+    let replacement = novarocks_cluster_types::testkit::worker_process_id();
     let exchange = RpcMethod::DeliverExchangeUnit;
     let filter = RpcMethod::TransmitRuntimeFilterEnvelope;
     let old_exchange = RpcChannelKey::new(Some(old), first.endpoint.clone(), exchange).unwrap();
@@ -243,7 +243,7 @@ async fn actual_cached_channels_separate_process_endpoint_and_manifest_method() 
 #[test]
 fn channel_key_refuses_missing_or_foreign_peer_domains_and_coordinator_methods() {
     let endpoint = RpcEndpoint::from_host_port("127.0.0.1", 9010).unwrap();
-    let process = WorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     assert!(RpcChannelKey::new(None, endpoint.clone(), RpcMethod::DeliverExchangeUnit).is_err());
     assert!(
         RpcChannelKey::new(
@@ -307,8 +307,8 @@ async fn funded_singleflight_nine_real_callers_share_one_dial_and_exact_peer_key
     let funded = FundedRuntime::new();
     let first = Server::start(1).await;
     let other = Server::start(100).await;
-    let old = WorkerProcessId::new_v7();
-    let replacement = WorkerProcessId::new_v7();
+    let old = novarocks_cluster_types::testkit::worker_process_id();
+    let replacement = novarocks_cluster_types::testkit::worker_process_id();
     let exchange = RpcMethod::DeliverExchangeUnit;
     let filter = RpcMethod::TransmitRuntimeFilterEnvelope;
     let key = RpcChannelKey::new(Some(old), first.endpoint.clone(), exchange).unwrap();

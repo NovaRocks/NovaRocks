@@ -82,7 +82,7 @@ fn background_host_context(
     window: &novarocks_workload_control::ResultWindowGrant,
 ) -> crate::admitted_query_context::QueryExecutionContext {
     crate::admitted_query_context::QueryExecutionContext::new(
-        novarocks_types::ClusterRole::Coordinator,
+        novarocks_cluster_types::ClusterRole::Coordinator,
         crate::api::WorkerTopologySnapshot::try_new(1, Vec::new()).unwrap(),
         None,
         crate::cancellation::QueryCancellationView::governed(scope.cancellation().unwrap(), None),

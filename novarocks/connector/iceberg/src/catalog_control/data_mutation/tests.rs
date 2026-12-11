@@ -432,7 +432,7 @@ fn exact_runtime_truncate_commits_and_replays_without_a_catalog_registry() {
                 context: table_context(),
             },
             &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 &mut |_| Ok(()),
                 &mut |_| Ok(()),
             ),
@@ -481,7 +481,7 @@ fn missing_planned_truncate_target_preserves_operation_specific_failure() {
                     context: context.clone(),
                 },
                 &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-                    novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                    novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                     &mut |_| Ok(()),
                     &mut |_| Ok(()),
                 ),

@@ -306,10 +306,10 @@ impl BackendIngressDedupe {
 mod tests {
     use std::sync::{Arc, mpsc};
 
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime_filter::{
         PartitionId, RuntimeFilterBindingId, RuntimeFilterChannelId,
     };
-    use novarocks_types::UniqueId;
 
     use super::*;
     use crate::runtime_filter::domain::{

@@ -18,7 +18,7 @@
 use std::time::Instant;
 
 use crate::compiler::SqlCompileError;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::rewrite::context::{RewriteContext, RewriteFailurePolicy};
@@ -175,7 +175,7 @@ mod tests {
     use crate::optimizer::rewrite::rule::{LogicalRewriteRule, RewriteTraversal};
     use crate::optimizer::rewrite::trace::RewriteTraceEvent;
     use crate::planner::table::TableDef;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     struct RenameScanRule;
 
@@ -348,7 +348,7 @@ mod tests {
                 qualifier: None,
                 column: "c1".to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         };
         let expr_id = intern_typed(
             &mut arena,
@@ -403,7 +403,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(1),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -631,14 +631,14 @@ mod tests {
     }
     struct ObservedControl {
         units: std::sync::Mutex<Vec<u32>>,
-        stop: Option<(StopPoint, novarocks_type_contract::CompileControlError)>,
+        stop: Option<(StopPoint, novarocks_scalar_types::CompileControlError)>,
     }
-    impl novarocks_type_contract::PureCompileControl for ObservedControl {
+    impl novarocks_scalar_types::PureCompileControl for ObservedControl {
         fn checkpoint(
             &self,
-            _: novarocks_type_contract::CompilePhase,
+            _: novarocks_scalar_types::CompilePhase,
             work_units: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             self.units.lock().unwrap().push(work_units);
             if let Some((point, error)) = self.stop.clone() {
                 let stop = match point {
@@ -659,7 +659,7 @@ mod tests {
 
     #[test]
     fn one_shot_rule_control_failure_survives_successful_followup_checkpoint() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         struct OneShotControl {
@@ -711,7 +711,7 @@ mod tests {
             };
             let mut ctx = RewriteContext::for_query_with_settings(
                 Default::default(),
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 &control,
             );
             let input = OptExpr::leaf(Operator::LogicalValues(ValuesOp {
@@ -774,7 +774,7 @@ mod tests {
         };
         let mut ctx = RewriteContext::for_query_with_settings(
             Default::default(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             &control,
         );
         let rule = NeverMatches {
@@ -788,7 +788,7 @@ mod tests {
     }
     #[test]
     fn rewrite_keeps_all_control_categories_at_entry_batch_and_finish() {
-        use novarocks_type_contract::CompileControlError as Error;
+        use novarocks_scalar_types::CompileControlError as Error;
         for error in [
             Error::Cancelled,
             Error::DeadlineExceeded,
@@ -801,7 +801,7 @@ mod tests {
                 };
                 let mut ctx = RewriteContext::for_query_with_settings(
                     Default::default(),
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                     &control,
                 );
                 let rule = NeverMatches {
@@ -840,7 +840,7 @@ mod tests {
         let weak = std::sync::Arc::downgrade(&owner);
         let mut ctx = RewriteContext::for_query_with_settings(
             Default::default(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             owner.as_ref(),
         );
         let cloned = ctx.clone();
@@ -857,7 +857,7 @@ mod tests {
 
     #[test]
     fn actual_wide_structural_gate_stops_before_field_matching_or_rule_apply() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         struct StructuralRule {
@@ -924,7 +924,7 @@ mod tests {
             };
             let mut ctx = RewriteContext::for_query_with_settings(
                 Default::default(),
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 &control,
             );
             let rule = StructuralRule {

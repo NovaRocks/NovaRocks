@@ -19,7 +19,7 @@
 
 use super::{FrozenReadEncoding, wire_node_id};
 use crate::query_execution::attempt_plan_facts::StatementDetailNodes;
-use novarocks_execution_contract::PlanNodeId;
+use novarocks_execution_types::PlanNodeId;
 use novarocks_physical_plan::{
     FragmentSink, JoinDistribution, NodeId, NodeKind, PhysicalNode, PhysicalPlan,
     ProviderReadOccurrenceId,

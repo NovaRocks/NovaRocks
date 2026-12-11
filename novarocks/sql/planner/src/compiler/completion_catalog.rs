@@ -19,11 +19,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use novarocks_spi::connector::{ConnectorInstanceId, ConnectorProviderBindingKey};
-use novarocks_sql_parser::ast::{self, Visit};
-use novarocks_types::naming::{
+use novarocks_catalog_types::naming::{
     TableIdentity, normalize_catalog_name, normalize_identifier, resolve_catalog_table_name,
 };
+use novarocks_spi::connector::{ConnectorInstanceId, ConnectorProviderBindingKey};
+use novarocks_sql_parser::ast::{self, Visit};
 
 use super::completion::{
     CatalogLookupTarget, CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed,
@@ -565,7 +565,7 @@ fn same_view_version(
     right: &crate::catalog::SqlViewDefinition,
     control: &super::SqlCompileControl,
 ) -> Result<bool, SqlCompileError> {
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     work.flush()?;
     if left.origin != right.origin
@@ -611,7 +611,7 @@ struct CatalogNeedCollector<'a> {
     lookup_mode: TableLookupMode,
     exact_catalog: bool,
     defer_semantic_refusals: bool,
-    work: Option<novarocks_type_contract::CompileCheckpoints<'a>>,
+    work: Option<novarocks_scalar_types::CompileCheckpoints<'a>>,
     next_need_ordinal: u32,
     keys: HashSet<CatalogFactKey>,
     needs: Vec<CatalogRelationNeed>,
@@ -646,9 +646,9 @@ impl<'a> CatalogNeedCollector<'a> {
     }
 
     fn observed(mut self, control: &'a super::SqlCompileControl) -> Result<Self, SqlCompileError> {
-        self.work = Some(novarocks_type_contract::CompileCheckpoints::try_new(
+        self.work = Some(novarocks_scalar_types::CompileCheckpoints::try_new(
             control,
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
         )?);
         Ok(self)
     }
@@ -1113,7 +1113,7 @@ impl<'a> CatalogNeedCollector<'a> {
             .collect::<Vec<_>>();
         let relation = match resolve_catalog_table_name(
             &parts,
-            Some(novarocks_types::naming::DEFAULT_CATALOG),
+            Some(novarocks_catalog_types::naming::DEFAULT_CATALOG),
             self.current_database,
         ) {
             Ok(relation) => relation,
@@ -1171,7 +1171,7 @@ impl<'a> CatalogNeedCollector<'a> {
             &parts,
             Some(
                 self.current_catalog
-                    .unwrap_or(novarocks_types::naming::DEFAULT_CATALOG),
+                    .unwrap_or(novarocks_catalog_types::naming::DEFAULT_CATALOG),
             ),
             self.current_database,
         )
@@ -1529,7 +1529,7 @@ impl FactBackedCatalog {
             Some(
                 self.current_catalog
                     .as_deref()
-                    .unwrap_or(novarocks_types::naming::DEFAULT_CATALOG),
+                    .unwrap_or(novarocks_catalog_types::naming::DEFAULT_CATALOG),
             ),
             &self.current_database,
         )?;
@@ -1699,7 +1699,7 @@ impl FactBackedCatalog {
     > {
         let catalog_name = catalog
             .or(self.current_catalog.as_deref())
-            .unwrap_or(novarocks_types::naming::DEFAULT_CATALOG);
+            .unwrap_or(novarocks_catalog_types::naming::DEFAULT_CATALOG);
         if !crate::system_table::is_system_table_name(catalog_name, database) {
             return Ok(None);
         }
@@ -1813,7 +1813,7 @@ impl PlannerTableProvider for FactBackedCatalog {
                 *kind,
                 catalog
                     .or(self.current_catalog.as_deref())
-                    .unwrap_or(novarocks_types::naming::DEFAULT_CATALOG),
+                    .unwrap_or(novarocks_catalog_types::naming::DEFAULT_CATALOG),
                 database,
                 table,
                 span,
@@ -2467,7 +2467,7 @@ mod tests {
         )
         .planner;
         let table = ResolvedAnalyzerTable {
-            catalog: novarocks_types::schema::CatalogTable {
+            catalog: novarocks_catalog_types::schema::CatalogTable {
                 identity: need.relation().clone(),
                 columns: Vec::new(),
                 hidden_columns: Vec::new(),

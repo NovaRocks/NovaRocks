@@ -21,19 +21,19 @@ use super::{
 };
 use crate::{CompiledExprSet, EvaluationEnvironment, ScopeLayouts};
 use arrow::datatypes::{Field, Schema, SchemaRef};
-use novarocks_constant_contract::{ConstantPools, ConstantValidation};
+use novarocks_constant_types::{ConstantPools, ConstantValidation};
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprId, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
 };
 use novarocks_functions::{KernelEvaluationControl, KernelFailure, PureEngineFunctionCatalog};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     PureCompileControl, SemanticParameters,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-pub const POLICY: ConstantValidation = novarocks_constant_contract::ConstantValidation::bounded(
-    novarocks_constant_contract::ConstantPolicy {
+pub const POLICY: ConstantValidation = novarocks_constant_types::ConstantValidation::bounded(
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 16,
         max_array_nodes: 128,
         max_logical_elements: 1024,

@@ -39,8 +39,8 @@ use hashbrown::HashSet;
 
 use crate::exec::chunk::Chunk;
 use crate::exec::min_max_predicate::MinMaxPredicateValue;
-use novarocks_types::SlotId;
-use novarocks_types::largeint;
+use novarocks_functions::largeint;
+use novarocks_local_program::SlotId;
 
 #[derive(Clone, Debug)]
 /// Typed IN runtime filter storing exact candidate values for one expression.
@@ -1189,7 +1189,7 @@ impl RuntimeInFilter {
     /// Constructs an in-filter for owner-local tests and test adapters.
     pub fn new_for_test(
         filter_id: i32,
-        slot_id: novarocks_types::SlotId,
+        slot_id: novarocks_local_program::SlotId,
         data_type: &arrow::datatypes::DataType,
     ) -> Result<Self, crate::runtime::task::ExecutionFailure> {
         Ok(Self {
@@ -1288,7 +1288,7 @@ impl RuntimeInFilter {
 mod tests {
     use super::*;
     use crate::exec::min_max_predicate::MinMaxPredicateValue;
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     #[test]
     fn runtime_in_filter_discrete_values_are_bounded() {

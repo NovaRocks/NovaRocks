@@ -35,7 +35,7 @@ use crate::{
     },
     runtime::task::ExecutionResult,
 };
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{ops::Range, sync::Arc};
 
 pub(crate) struct NaaCandidateStore {

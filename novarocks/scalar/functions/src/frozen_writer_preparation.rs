@@ -25,7 +25,7 @@ use crate::{
     FunctionId, FunctionKind, FunctionSpecializationFailure, PureCallPreparation,
     PureCallSpecialization, ScopedRelationalEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallEffects, CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     FunctionValueType, PureCompileControl, RelationEffectContext, SemanticParameters,
 };
@@ -81,7 +81,7 @@ pub fn prepare_frozen_writer_aggregate_with_empty_order_keys(
 pub fn prepare_frozen_writer_aggregate_with_creator_in<H>(
     catalog: &EngineFunctionCatalog,
     source: FrozenWriterAggregatePreparation<'_>,
-    creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+    creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
     control: &dyn PureCompileControl,
 ) -> Result<PureCallSpecialization, CheckedCallPreparationFailure<H>> {
     prepare_frozen_writer_aggregate_core(catalog, source, None, control, Some(creation))
@@ -92,7 +92,7 @@ pub fn prepare_frozen_writer_aggregate_with_empty_order_keys_and_creator_in<H>(
     catalog: &EngineFunctionCatalog,
     source: FrozenWriterAggregatePreparation<'_>,
     order_keys: Arc<[crate::AggregateOrderKey]>,
-    creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+    creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
     control: &dyn PureCompileControl,
 ) -> Result<PureCallSpecialization, CheckedCallPreparationFailure<H>> {
     if !order_keys.is_empty() {
@@ -123,7 +123,7 @@ fn prepare_frozen_writer_aggregate_core<H>(
     source: FrozenWriterAggregatePreparation<'_>,
     order_keys: Option<Arc<[crate::AggregateOrderKey]>>,
     control: &dyn PureCompileControl,
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<PureCallSpecialization, CheckedCallPreparationFailure<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
     let result: Result<PureCallSpecialization, CheckedCallPreparationFailure<H>> = (|| {

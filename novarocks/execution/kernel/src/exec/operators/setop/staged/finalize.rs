@@ -57,7 +57,7 @@ use crate::{
         task::{ExecutionFailure, ExecutionResult},
     },
 };
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{num::NonZeroUsize, sync::Arc};
 
 pub(crate) struct SetOpFinalizeFactory {

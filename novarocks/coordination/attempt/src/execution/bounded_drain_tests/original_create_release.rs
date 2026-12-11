@@ -23,9 +23,7 @@ use crate::{
     effect::{EffectBody, QueuedInputPayload},
     input::{AckPayload, LocalDispatchResult, OperationObservation, OperationReplyResult},
 };
-use novarocks_execution_contract::{
-    CreateTaskReceipt, OperationOutcome, operation::OperationResult,
-};
+use novarocks_execution_types::{CreateTaskReceipt, OperationOutcome, operation::OperationResult};
 
 fn original_create_release(outcome: OperationOutcome) {
     let mut execution = many_tasks(1);

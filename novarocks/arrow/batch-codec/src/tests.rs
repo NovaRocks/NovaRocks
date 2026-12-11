@@ -31,7 +31,7 @@ use arrow::{
     datatypes::{DataType, Field, FieldRef, Schema},
 };
 use arrow_data::ByteView;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CarrierNullabilityPolicy, CompileControlError, FunctionValueType, ValueTypeError,
 };
 use std::{alloc::Layout, collections::HashMap, sync::Arc};
@@ -218,9 +218,9 @@ impl GeometryWork for Observed {
         self.checkpoint()
     }
     fn validate_root(&mut self, field: &Field) -> Result<(), Refusal> {
-        novarocks_type_contract::validate_arrow_layout_structure_with_profile_observed(
+        novarocks_scalar_types::validate_arrow_layout_structure_with_profile_observed(
             field.data_type(),
-            novarocks_type_contract::ArrowTypeProfile::Value,
+            novarocks_scalar_types::ArrowTypeProfile::Value,
             |_| self.checkpoint(),
         )
     }
@@ -876,13 +876,13 @@ fn logical_depth_64_maps_keep_entries_and_key_nodes() {
     let output = decode_unit(&recipe, &wire, &mut observer).unwrap();
     assert_eq!(input.columns(), output.columns());
     let mut nodes = 0;
-    novarocks_type_contract::validate_arrow_layout_structure_with_profile_observed::<Refusal>(
+    novarocks_scalar_types::validate_arrow_layout_structure_with_profile_observed::<Refusal>(
         output.column(0).data_type(),
-        novarocks_type_contract::ArrowTypeProfile::Value,
+        novarocks_scalar_types::ArrowTypeProfile::Value,
         |visit| {
             nodes += usize::from(matches!(
                 visit,
-                novarocks_type_contract::ValueTypeVisit::TypeNode(_)
+                novarocks_scalar_types::ValueTypeVisit::TypeNode(_)
             ));
             Ok(())
         },

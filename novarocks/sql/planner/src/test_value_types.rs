@@ -18,7 +18,7 @@
 //! Explicit semantic declarations for SQL type correspondence fixtures.
 
 use arrow::datatypes::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
     ValueTypeStorageLifetime,
 };

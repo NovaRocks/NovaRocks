@@ -18,7 +18,7 @@
 //! The expression evaluator and BooleanRows remain their sole existing authors.
 use super::boolean_region::BooleanRows;
 use super::*;
-use novarocks_type_contract::EvaluationDemand;
+use novarocks_scalar_types::EvaluationDemand;
 
 pub struct CompiledFilterConjunctionInstance {
     roots: Vec<CompiledExpressionInstance>,
@@ -43,7 +43,7 @@ fn same_input_scope(
     }
     if !Arc::ptr_eq(left.schema(), right.schema()) {
         for (expected, actual) in left.schema().fields().iter().zip(right.schema().fields()) {
-            if !novarocks_type_contract::arrow_fields_exact_observed(expected, actual, || {
+            if !novarocks_scalar_types::arrow_fields_exact_observed(expected, actual, || {
                 work.step()
             })? {
                 return Ok(false);
@@ -96,7 +96,7 @@ impl CompiledFilterConjunctionInstance {
                     return Err(invalid("Filter predicate is not a value"));
                 };
                 if *ty.data_type() != DataType::Boolean
-                    || ty.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
+                    || ty.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
                 {
                     return Err(invalid(
                         "Filter predicate is not its original physical Boolean",

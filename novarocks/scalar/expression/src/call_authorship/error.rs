@@ -19,13 +19,13 @@
 //! SQL maps each variant back to that category and embeds this text.
 
 use arrow::datatypes::DataType;
-use novarocks_constant_contract::ConstantError;
+use novarocks_constant_types::ConstantError;
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_functions::{
     CastPrepareError, ComparisonPrepareError, FunctionBindingError, FunctionSpecializationFailure,
     KernelFailure,
 };
-use novarocks_type_contract::{CompileControlError, ValueTypeError};
+use novarocks_scalar_types::{CompileControlError, ValueTypeError};
 use std::fmt;
 
 #[derive(Debug)]

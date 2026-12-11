@@ -16,7 +16,7 @@
 // under the License.
 
 use novarocks_local_program::FilterMembershipSchemaError;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 /// The comparator this plan's ordered runtime filter is compared under.
 ///
@@ -116,14 +116,14 @@ mod tests {
         #[derive(Debug, Eq, PartialEq)]
         enum Failure {
             Invalid(String),
-            Control(novarocks_type_contract::CompileControlError),
+            Control(novarocks_scalar_types::CompileControlError),
         }
         impl From<FilterMembershipSchemaError> for Failure {
             fn from(value: FilterMembershipSchemaError) -> Self {
                 Self::Invalid(value.detail().to_string())
             }
         }
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         let timezone = "UTC".repeat(80);
         let ty = FunctionValueType::new(
             DataType::Timestamp(
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn ordered_runtime_filter_digest_includes_the_temporal_declaration() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TemporalPrecision, TemporalType, ValueKind, ValueLayout, ValueTypeRef,
             ValueTypeStorageLifetime,
         };

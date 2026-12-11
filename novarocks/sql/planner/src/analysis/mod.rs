@@ -370,7 +370,7 @@ impl AggregateOccurrence {
 #[derive(Debug)]
 pub struct TypedExpr {
     pub kind: ExprKind,
-    pub value_type: novarocks_type_contract::FunctionValueType,
+    pub value_type: novarocks_scalar_types::FunctionValueType,
 }
 
 impl Clone for TypedExpr {
@@ -386,10 +386,10 @@ impl Clone for TypedExpr {
 pub(crate) fn function_argument(
     expr: &TypedExpr,
     policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<novarocks_functions::FunctionArgument, novarocks_functions::FunctionBindingError> {
     use novarocks_functions::FunctionArgument;
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
     let result = (|| {
         work.step()?;
@@ -402,7 +402,7 @@ pub(crate) fn function_argument(
                 }
                 FunctionArgument::Lambda {
                     parameter_types:
-                        novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                        novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                             parameter_types.into_boxed_slice(),
                         ),
                     result_type: body.value_type.clone(),
@@ -499,7 +499,7 @@ pub(crate) fn select_scalar_function(
     name: &str,
     args: &[TypedExpr],
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<novarocks_functions::ResolvedFunctionBinding, novarocks_functions::FunctionBindingError>
 {
     let arguments = args
@@ -537,20 +537,20 @@ pub(crate) fn test_function_binding(
                 volatility,
                 argument_evaluation: FunctionArgumentEvaluation::Eager,
                 failure_behavior: FunctionFailureBehavior::Propagate,
-                intrinsic_row_error: novarocks_type_contract::FunctionIntrinsicRowError::NoRowError,
+                intrinsic_row_error: novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError,
             },
             logical_argument_count: args.len(),
             selected: novarocks_functions::FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new(format!("test.scalar/{name}/overload-v1"))
                     .expect("test function overload identity"),
                 argument_types:
-                    novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                    novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                         args.iter()
                             .map(|argument| match &argument.kind {
                                 ExprKind::LambdaFunction { params, body } => {
                                     novarocks_functions::FunctionArgumentType::Lambda {
                                         parameter_types:
-                                            novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                                            novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                                                 params
                                                     .iter()
                                                     .map(|param| param.value_type.clone())
@@ -572,7 +572,7 @@ pub(crate) fn test_function_binding(
                 aggregate: None,
             },
         },
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
 }
 
@@ -598,13 +598,13 @@ pub(crate) fn test_window_binding(
         .expect("test window function identity");
     binding.kind = FunctionKind::Window;
     binding.semantics.intrinsic_row_error =
-        novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated;
+        novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated;
     binding.selected.overload =
         FunctionOverloadId::try_new(format!("test.window/{name}/overload-v1"))
             .expect("test window function overload identity");
     crate::binding::SqlFunctionBinding::from_test(
         binding,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
 }
 
@@ -677,10 +677,10 @@ pub enum ExprKind {
     },
     /// CAST expression.
     Cast {
-        cast_mode: Option<novarocks_type_contract::TrinoCastMode>,
+        cast_mode: Option<novarocks_scalar_types::TrinoCastMode>,
         expr: AstBox<TypedExpr>,
         target: DataType,
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+        decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     },
     /// IS [NOT] NULL.
     IsNull {
@@ -906,7 +906,7 @@ mod intrinsic_binding_helper_tests {
         assert_eq!(binding.kind, novarocks_functions::FunctionKind::Window);
         assert_eq!(
             binding.semantics.intrinsic_row_error,
-            novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated
+            novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated
         );
         assert!(
             binding

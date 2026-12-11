@@ -31,8 +31,8 @@ use crate::{
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
 #[cfg(test)]
-use novarocks_type_contract::CompilePhase;
-use novarocks_type_contract::{
+use novarocks_scalar_types::CompilePhase;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, FunctionValueType, PureCompileControl,
 };
 use std::mem::size_of;

@@ -21,7 +21,7 @@ use crate::physical_type_v2::{
     decode_source_field_table_input_derived_with_creator, decode_type_table,
     encode_source_field_table_pure_in, encode_type_table,
 };
-use novarocks_constant_contract::ConstantError;
+use novarocks_constant_types::ConstantError;
 
 fn table(
     field: &Arc<Field>,
@@ -36,21 +36,21 @@ fn table(
     let values = decode_type_table(&wire, limits, &Control::default()).unwrap();
     let encode_control = Control::default();
     let mut encode_work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&encode_control, CompilePhase::Encode)
+        novarocks_scalar_types::CompileCheckpoints::try_new(&encode_control, CompilePhase::Encode)
             .unwrap();
     let source =
         encode_source_field_table_pure_in(&[(0, field)], limits, &mut encode_work).unwrap();
     encode_work.finish().unwrap();
     let mut exact = |_: std::alloc::Layout| Ok::<(), ()>(());
     let mut opaque = |_: usize| Ok::<(), ()>(());
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut exact,
         &mut opaque,
     );
     let decode_control = Control::default();
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&decode_control, CompilePhase::Decode)
+        novarocks_scalar_types::CompileCheckpoints::try_new(&decode_control, CompilePhase::Decode)
             .unwrap();
     let fields = decode_source_field_table_input_derived_with_creator(
         &source,
@@ -152,7 +152,7 @@ fn borrowed_recursive_reader_retains_real_type_table_full_field_and_pool_values(
     let (types, source_fields) = table(&field, &ty);
     let decode_control = Control::default();
     let mut source_work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&decode_control, CompilePhase::Decode)
+        novarocks_scalar_types::CompileCheckpoints::try_new(&decode_control, CompilePhase::Decode)
             .unwrap();
     let field = source_fields
         .field_observed(0, &mut source_work)

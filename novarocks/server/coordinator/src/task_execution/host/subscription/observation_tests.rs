@@ -42,6 +42,7 @@ mod source_children_lifetime;
 
 use super::*;
 use novarocks_attempt::failure::AttemptFailure;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor::{ActorConfig, ActorStep},
     actor_turn::ActorRuntime,
@@ -57,9 +58,7 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_coordination_types::AttemptActivationIdentity;
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use std::{
     future::{Future, pending, ready},
     pin::Pin,
@@ -85,8 +84,8 @@ fn key() -> StreamKey {
     StreamKey {
         participation: ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ),
         generation: NonZeroU64::new(1).unwrap(),
     }
@@ -1733,7 +1732,7 @@ fn two_streams_decode_out_of_order_but_fill_their_original_ready_order_before_co
         participation: ParticipationRef::new(
             f.key.participation.query_execution_id(),
             f.key.participation.coordinator_process_id(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ),
         generation: f.key.generation,
     };
@@ -2550,7 +2549,7 @@ impl crate::control_runtime::actor::TestActor for ProtocolOrder {
         };
         use novarocks_control_runtime_core::effect::EffectKind;
         use novarocks_coordination_types::SelectedTaskTermination;
-        use novarocks_execution_contract::TaskState;
+        use novarocks_execution_types::TaskState;
 
         // The ordered observations and Seal run through Core. The fixture has
         // already bootstrapped it and records only custody of the neutral hints.
@@ -2778,7 +2777,7 @@ fn ordered_protocol_fixture(
     let mut start = start();
     let root = start.plan.graph.root;
     let root_task = start.plan.graph.tasks[&root.task_id()].clone();
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let sibling = TaskIdentity::new(
         root.query_execution_id(),
         StageId::new(root.stage_id().get() + 1).unwrap(),
@@ -2888,7 +2887,7 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
         transaction::RuntimeError,
     };
     use novarocks_control_runtime_core::{capacity::CapacityWaitTarget, effect::EffectKind};
-    use novarocks_execution_contract::RuntimeEndpoint;
+    use novarocks_execution_types::RuntimeEndpoint;
     use novarocks_query::api::{
         WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
     };
@@ -3356,7 +3355,7 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
     if let (Some(scenario), Some((sibling, other))) = (scenario, sibling) {
         use novarocks_attempt::{error::TaskExecutionError, root_control::RootSealRefusal};
         use novarocks_coordination_types::{AttemptRootFailure, SelectedTaskTermination};
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             AbortCause, SafeDetail, TaskFailure, TaskOutputFacts, TaskState, TaskStatus,
             TaskStatusVersion, TerminationDetail,
             failure::{FailureClass, FailureFact, FailureReason},

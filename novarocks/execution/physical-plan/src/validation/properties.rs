@@ -25,14 +25,14 @@ use crate::{
     Distribution, Fragment, FragmentCuts, NodeId, NodeKind, PhysicalNode, PhysicalPlan,
     RootOrdinal, RowMultiplicity, ValueId,
 };
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 
 #[cfg(test)]
 mod borrowed_properties_tests;
 
 pub(super) type PropertyResourceAdmission<'a> = dyn FnMut(
-        &novarocks_type_contract::ControlOwnedResourceFacts,
-    ) -> Result<(), novarocks_type_contract::CompileControlError>
+        &novarocks_scalar_types::ControlOwnedResourceFacts,
+    ) -> Result<(), novarocks_scalar_types::CompileControlError>
     + 'a;
 
 /// Local definition validation consumes sealed occurrence claims. The package
@@ -114,7 +114,7 @@ impl PropertyEffectSource<'_, '_, '_> {
 
 #[derive(Debug)]
 pub enum FragmentPropertyError {
-    Control(novarocks_type_contract::CompileControlError),
+    Control(novarocks_scalar_types::CompileControlError),
     Calls(FrozenCallError),
     Structure(ValidationErrors),
 }
@@ -126,16 +126,16 @@ impl From<FrozenCallError> for FragmentPropertyError {
         }
     }
 }
-impl From<novarocks_type_contract::CompileControlError> for FragmentPropertyError {
-    fn from(cause: novarocks_type_contract::CompileControlError) -> Self {
+impl From<novarocks_scalar_types::CompileControlError> for FragmentPropertyError {
+    fn from(cause: novarocks_scalar_types::CompileControlError) -> Self {
         Self::Control(cause)
     }
 }
-impl From<novarocks_type_contract::ControlResourceError> for FragmentPropertyError {
-    fn from(error: novarocks_type_contract::ControlResourceError) -> Self {
+impl From<novarocks_scalar_types::ControlResourceError> for FragmentPropertyError {
+    fn from(error: novarocks_scalar_types::ControlResourceError) -> Self {
         match error {
-            novarocks_type_contract::ControlResourceError::Control(cause) => Self::Control(cause),
-            novarocks_type_contract::ControlResourceError::SourceModel(message) => {
+            novarocks_scalar_types::ControlResourceError::Control(cause) => Self::Control(cause),
+            novarocks_scalar_types::ControlResourceError::SourceModel(message) => {
                 Self::Calls(FrozenCallError::ResourceSource(message))
             }
         }
@@ -166,7 +166,7 @@ pub fn validate_fragment_output_properties_observed(
     limits: PlanLimits,
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::PropertyProofProjectionFacts, FragmentPropertyError> {
     validate_fragment_output_properties_observed_with_admission(
         fragment,
@@ -180,10 +180,10 @@ pub(crate) fn validate_fragment_output_properties_observed_with_admission(
     fragment: &Fragment,
     limits: PlanLimits,
     admission: Option<(usize, crate::PropertyProofProjectionLimits)>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::PropertyProofProjectionFacts, FragmentPropertyError> {
     let mut work =
-        CompileCheckpoints::try_new(control, novarocks_type_contract::CompilePhase::Validate)?;
+        CompileCheckpoints::try_new(control, novarocks_scalar_types::CompilePhase::Validate)?;
     let result =
         validate_fragment_output_properties_core(fragment, limits, admission, None, &mut work);
     if matches!(&result, Err(FragmentPropertyError::Control(_))) {
@@ -202,8 +202,8 @@ pub fn validate_fragment_output_properties_in(
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
     admit: &mut dyn FnMut(
-        &novarocks_type_contract::ControlOwnedResourceFacts,
-    ) -> Result<(), novarocks_type_contract::CompileControlError>,
+        &novarocks_scalar_types::ControlOwnedResourceFacts,
+    ) -> Result<(), novarocks_scalar_types::CompileControlError>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<crate::PropertyProofProjectionFacts, FragmentPropertyError> {
     validate_fragment_output_properties_with_admission_in(
@@ -232,11 +232,11 @@ fn validate_fragment_output_properties_core(
     mut admit: Option<&mut PropertyResourceAdmission<'_>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<crate::PropertyProofProjectionFacts, FragmentPropertyError> {
-    let mut resources = novarocks_type_contract::ControlResourceCounter::default();
+    let mut resources = novarocks_scalar_types::ControlResourceCounter::default();
     (|| {
         work.flush()?;
         let proof = if let Some(parent) = admit.as_deref_mut() {
-            let mut contribution = novarocks_type_contract::ControlOwnedResourceFacts::default();
+            let mut contribution = novarocks_scalar_types::ControlOwnedResourceFacts::default();
             let proof = fragment.calls().property_proof_with_admission_in(
                 fragment,
                 &limits,
@@ -334,7 +334,7 @@ fn validate_fragment_output_properties_core(
 
 fn visit_property_graph(
     fragment: &Fragment,
-    resources: &mut novarocks_type_contract::ControlResourceCounter,
+    resources: &mut novarocks_scalar_types::ControlResourceCounter,
     admit: &mut Option<&mut PropertyResourceAdmission<'_>>,
     work: &mut CompileCheckpoints<'_>,
     mut observe: impl FnMut(
@@ -489,9 +489,9 @@ pub(crate) fn validate_partition_identities(plan: &PhysicalPlan, errors: &mut Va
 pub(crate) fn register_partition_identity(
     distribution: &Distribution,
     path: &str,
-    spaces: &mut BTreeMap<novarocks_type_contract::PartitionSpaceId, PartitionSpaceDefinition>,
+    spaces: &mut BTreeMap<novarocks_scalar_types::PartitionSpaceId, PartitionSpaceDefinition>,
     counts: &mut BTreeMap<
-        novarocks_type_contract::PartitionCountParameterId,
+        novarocks_scalar_types::PartitionCountParameterId,
         crate::PartitionCountDomain,
     >,
     errors: &mut ValidationContext,
@@ -540,11 +540,11 @@ pub(crate) fn validate_distribution(
         Distribution::Hash { keys, scheme } => {
             if !matches!(
                 scheme.definition.algorithm,
-                novarocks_type_contract::PartitionHashAlgorithm::ExchangeV1
-                    | novarocks_type_contract::PartitionHashAlgorithm::ExchangeV2
-                    | novarocks_type_contract::PartitionHashAlgorithm::VariantV1
-                    | novarocks_type_contract::PartitionHashAlgorithm::VariantGroupingV1
-                    | novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
+                novarocks_scalar_types::PartitionHashAlgorithm::ExchangeV1
+                    | novarocks_scalar_types::PartitionHashAlgorithm::ExchangeV2
+                    | novarocks_scalar_types::PartitionHashAlgorithm::VariantV1
+                    | novarocks_scalar_types::PartitionHashAlgorithm::VariantGroupingV1
+                    | novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1
             ) {
                 errors.push(ValidationError::new(
                     &path,
@@ -571,7 +571,7 @@ pub(crate) fn validate_distribution(
                 ));
             }
             if scheme.definition.algorithm
-                != novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
+                != novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1
             {
                 errors.push(ValidationError::new(
                     &path,
@@ -588,13 +588,13 @@ pub(crate) fn validate_distribution(
                     "bucket partition count must be within the supported bound",
                 ));
             }
-            if scheme.hash != novarocks_type_contract::PartitionHashAlgorithm::BucketCrc32V1 {
+            if scheme.hash != novarocks_scalar_types::PartitionHashAlgorithm::BucketCrc32V1 {
                 errors.push(ValidationError::new(
                     &path,
                     "bucket partitioning uses the wrong hash algorithm",
                 ));
             }
-            if scheme.layout != novarocks_type_contract::BucketLayoutAlgorithm::DenseZeroBasedV1
+            if scheme.layout != novarocks_scalar_types::BucketLayoutAlgorithm::DenseZeroBasedV1
                 || scheme.ordinal_domain.first_ordinal != 0
                 || scheme.ordinal_domain.ordinal_count != scheme.bucket_count
                 || scheme.ordinal_domain.evidence_digest == [0; 32]
@@ -621,7 +621,7 @@ pub(crate) fn validate_distribution(
         if algorithm.is_some_and(|algorithm| algorithm.is_variant())
             && !keys.iter().any(|key| {
                 fragment.values().get(key).is_some_and(|value| {
-                    novarocks_type_contract::contains_variant(value.ty.value_type())
+                    novarocks_scalar_types::contains_variant(value.ty.value_type())
                 })
             })
         {
@@ -982,7 +982,7 @@ pub fn derive_fragment_output_properties_observed(
     limits: PlanLimits,
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<
     (
         BTreeMap<NodeId, crate::PhysicalProperties>,
@@ -1004,7 +1004,7 @@ pub(crate) fn derive_fragment_output_properties_observed_with_admission(
     cuts: &FragmentCuts,
     limits: PlanLimits,
     admission: Option<(usize, crate::PropertyProofProjectionLimits)>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<
     (
         BTreeMap<NodeId, crate::PhysicalProperties>,
@@ -1013,7 +1013,7 @@ pub(crate) fn derive_fragment_output_properties_observed_with_admission(
     FragmentPropertyError,
 > {
     let mut work =
-        CompileCheckpoints::try_new(control, novarocks_type_contract::CompilePhase::Validate)?;
+        CompileCheckpoints::try_new(control, novarocks_scalar_types::CompilePhase::Validate)?;
     let result =
         derive_fragment_output_properties_core(fragment, cuts, limits, admission, None, &mut work);
     if matches!(&result, Err(FragmentPropertyError::Control(_))) {
@@ -1065,11 +1065,11 @@ fn derive_fragment_output_properties_core(
     ),
     FragmentPropertyError,
 > {
-    let mut resources = novarocks_type_contract::ControlResourceCounter::default();
+    let mut resources = novarocks_scalar_types::ControlResourceCounter::default();
     (|| {
         work.flush()?;
         let proof = if let Some(parent) = admit.as_deref_mut() {
-            let mut contribution = novarocks_type_contract::ControlOwnedResourceFacts::default();
+            let mut contribution = novarocks_scalar_types::ControlOwnedResourceFacts::default();
             let proof = fragment.calls().property_proof_with_admission_in(
                 fragment,
                 &limits,
@@ -1243,7 +1243,7 @@ pub fn derive_replica_sensitive_output_properties_observed(
     limits: PlanLimits,
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<
     Option<(
         crate::PhysicalProperties,
@@ -1252,7 +1252,7 @@ pub fn derive_replica_sensitive_output_properties_observed(
     FragmentPropertyError,
 > {
     let mut work =
-        CompileCheckpoints::try_new(control, novarocks_type_contract::CompilePhase::Validate)?;
+        CompileCheckpoints::try_new(control, novarocks_scalar_types::CompilePhase::Validate)?;
     let result = (|| {
         work.flush()?;
         let proof = fragment.calls().property_proof(
@@ -1754,7 +1754,7 @@ fn derive_node_output_properties_from(
                 .map(|input| match &input.distribution {
                     Distribution::Singleton => Distribution::Singleton,
                     Distribution::Hash { scheme, .. }
-                        if scheme.definition.algorithm == novarocks_type_contract::PartitionHashAlgorithm::VariantGroupingV1 =>
+                        if scheme.definition.algorithm == novarocks_scalar_types::PartitionHashAlgorithm::VariantGroupingV1 =>
                     {
                         Distribution::Unconstrained
                     }
@@ -1862,7 +1862,7 @@ fn derive_node_output_properties_from(
                 }
             };
             if keys.iter().any(|key| {
-                key.match_relation == novarocks_type_contract::JoinKeyMatch::JsonCanonical
+                key.match_relation == novarocks_scalar_types::JoinKeyMatch::JsonCanonical
             }) {
                 output_distribution =
                     crate::retain_join_distribution_keys(output_distribution, &node.output.columns);
@@ -2200,7 +2200,7 @@ fn supports_grouping_hash_identity(
     keys: &[ValueId],
     scheme: &crate::HashPartitionScheme,
 ) -> bool {
-    use novarocks_type_contract::PartitionHashAlgorithm;
+    use novarocks_scalar_types::PartitionHashAlgorithm;
     let expected = PartitionHashAlgorithm::for_grouping_keys(
         keys.iter()
             .filter_map(|key| fragment.values().get(key).map(|value| value.ty.data_type())),
@@ -2215,7 +2215,7 @@ fn grouping_distribution_colocates(
     distribution: &Distribution,
     grouping: &[ValueId],
 ) -> bool {
-    use novarocks_type_contract::PartitionHashAlgorithm;
+    use novarocks_scalar_types::PartitionHashAlgorithm;
     let algorithm = |keys: &[ValueId]| {
         PartitionHashAlgorithm::for_grouping_value_types(
             keys.iter()
@@ -2244,7 +2244,7 @@ pub(crate) fn distribution_colocates_by(distribution: &Distribution, keys: &[Val
         Distribution::Singleton => true,
         Distribution::Hash { scheme, .. }
             if scheme.definition.algorithm
-                == novarocks_type_contract::PartitionHashAlgorithm::VariantGroupingV1 =>
+                == novarocks_scalar_types::PartitionHashAlgorithm::VariantGroupingV1 =>
         {
             false
         }
@@ -2541,9 +2541,9 @@ mod conditional_requirement_tests {
                 applies: ValueId::new(applies),
                 keys: Box::new([ValueId::new(10)]),
                 scheme: crate::HashPartitionScheme {
-                    space: novarocks_type_contract::PartitionSpaceId::try_new([1; 32]).unwrap(),
+                    space: novarocks_scalar_types::PartitionSpaceId::try_new([1; 32]).unwrap(),
                     count: crate::PartitionCountParameter {
-                        id: novarocks_type_contract::PartitionCountParameterId::try_new([2; 32])
+                        id: novarocks_scalar_types::PartitionCountParameterId::try_new([2; 32])
                             .unwrap(),
                         admissible: crate::PartitionCountDomain {
                             min: 1,
@@ -2552,7 +2552,7 @@ mod conditional_requirement_tests {
                         },
                     },
                     definition: crate::HashDefinition {
-                        algorithm: novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1,
+                        algorithm: novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1,
                     },
                 },
             },

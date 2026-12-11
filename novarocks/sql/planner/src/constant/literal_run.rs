@@ -29,12 +29,12 @@ use arrow::{
     buffer::{Buffer, MutableBuffer},
     datatypes::{DataType, Field, TimeUnit, ToByteSlice},
 };
-use novarocks_constant_contract::{
+use novarocks_constant_types::{
     ConstantCreationFailure, ConstantError, ConstantPool, ConstantValidation,
     FlatConstantResourceInput, preflight_flat_pool_resources_input_derived_observed,
 };
 use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
 };
 use std::alloc::Layout;

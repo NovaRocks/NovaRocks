@@ -39,7 +39,7 @@ use std::fmt;
 /// containers) before a top-level type. Each further STRUCT adds type/fields/
 /// field (three); LIST/MAP and their defaults cannot exceed that path.
 /// Streaming confirmation views use this same complete table-response grammar.
-pub(crate) const MAX_DEPTH: usize = 6 + 3 * (novarocks_type_contract::MAX_VALUE_TYPE_DEPTH - 1);
+pub(crate) const MAX_DEPTH: usize = 6 + 3 * (novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH - 1);
 
 /// Longest object key compared against the sink's paths. Longer keys inside
 /// an interested object are reported as [`Key::Overlong`].

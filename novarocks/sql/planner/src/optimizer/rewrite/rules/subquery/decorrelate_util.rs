@@ -137,7 +137,7 @@ mod tests {
                 qualifier: None,
                 column: format!("col_{}", id.0),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -150,7 +150,7 @@ mod tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -165,7 +165,7 @@ mod tests {
 
         let lit_5 = TypedExpr {
             kind: ExprKind::Literal(crate::analysis::LiteralValue::Int(5)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         };
 
         // inner.k == OUTER  (correlated)

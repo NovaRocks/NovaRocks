@@ -24,7 +24,7 @@ use crate::{
 };
 use arrow_array::{ArrayRef, Int32Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallEffects, CallProofScope, CompileControlError, DecimalOverflowPolicy, ExpressionUseId,
     FunctionEffectDeclaration, FunctionFailureBehavior, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility, ObservableEffects,
@@ -77,7 +77,7 @@ impl Fixture {
             selected: Arc::new(FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new("fixture/aggregate/exact-logical-signature")
                     .unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     arguments
                         .iter()
                         .map(FunctionArgument::argument_type)
@@ -86,7 +86,7 @@ impl Fixture {
                 result_type: FunctionResultType::Scalar(i64_type(false)),
                 aggregate: order.is_empty().then(|| AggregateBindingSelection {
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     intermediate_type: state,
                     state_format: AggregateStateFormatIdentity::try_new(
                         "fixture/aggregate/state-v1",
@@ -114,8 +114,8 @@ impl Fixture {
     }
     fn input(&self) -> CallEffectInput<'_> {
         CallEffectInput {
-            context: (novarocks_type_contract::RelationEffectContext::call(
-                novarocks_type_contract::RelationCallId::new(0),
+            context: (novarocks_scalar_types::RelationEffectContext::call(
+                novarocks_scalar_types::RelationCallId::new(0),
             ))
             .into(),
             argument_uses: crate::CallArgumentUses::SelectedChannels(&self.argument_uses),
@@ -504,7 +504,7 @@ fn merge_nested_semantic_domain_ignores_annotations_but_preserves_input_carrier_
         )]);
         if let Some(value) = logical.metadata_value() {
             metadata.insert(
-                novarocks_type_contract::NR_LOGICAL_TYPE_KEY.into(),
+                novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.into(),
                 value.into(),
             );
         }
@@ -542,7 +542,7 @@ fn merge_nested_semantic_domain_ignores_annotations_but_preserves_input_carrier_
     let emitted = state("emission annotation", true, ValueLogicalType::Json);
     let input = state("input annotation", true, ValueLogicalType::Json);
     assert!(emitted.same_value_domain(&input));
-    assert!(novarocks_type_contract::arrow_data_types_exact(
+    assert!(novarocks_scalar_types::arrow_data_types_exact(
         emitted.data_type(),
         input.data_type()
     ));
@@ -956,7 +956,7 @@ struct ThresholdCompileControl {
 }
 impl PureCompileControl for ThresholdCompileControl {
     fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
         let mut work = self.work.lock().unwrap();
         work.push(units);
         if work.iter().sum::<u32>() >= self.fail_at {
@@ -981,7 +981,7 @@ fn wide_merge_semantic_comparison_preserves_mid_work_control_failures() {
         false,
     );
     let mut validation_units = 0u32;
-    novarocks_type_contract::validate_value_type_structure_observed::<KernelFailure>(
+    novarocks_scalar_types::validate_value_type_structure_observed::<KernelFailure>(
         state.data_type(),
         |_| {
             validation_units += 1;
@@ -989,7 +989,7 @@ fn wide_merge_semantic_comparison_preserves_mid_work_control_failures() {
         },
     )
     .unwrap();
-    let quantum = novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK;
+    let quantum = novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK;
     // With no logical channels or field metadata, this first failing quantum
     // is strictly after the input visitor and inside the shared domain check.
     let fail_at = (validation_units / quantum + 1) * quantum;
@@ -1039,7 +1039,7 @@ fn wide_merge_semantic_comparison_preserves_mid_work_control_failures() {
 
 #[test]
 fn call_preparation_accepts_names_and_timezones_beyond_former_limits() {
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
     for carrier in [
         DataType::Struct(
             vec![arrow_schema::Field::new(

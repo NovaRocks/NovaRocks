@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_connector_contract::PureProviderProgramCatalog;
 use novarocks_functions::PureKernelAbi;
 use novarocks_local_compiler::{
@@ -26,7 +27,6 @@ use novarocks_local_compiler::{
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::*;
-use novarocks_types::UniqueId;
 
 use super::aggregate_fixture::{
     CallSpec, add_aggregate, aggregate_catalog, bind, finish, packages, result_sink, try_run,
@@ -155,7 +155,7 @@ fn compiled_scan_root_override_gathers_the_parallel_consumers_to_one_terminal_dr
 
 fn mixed_phase_program() -> Arc<LocalProgram> {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+    let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     let catalog = aggregate_catalog(&[
         ("count", PureKernelAbi::AggregateWindowV1),

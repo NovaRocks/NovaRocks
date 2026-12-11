@@ -17,7 +17,7 @@
 
 //! Optional positive receipts emitted by the existing owned schema visitor.
 use crate::owned_copy::OwnedCopy;
-use novarocks_type_contract::owned_resources::metadata_materialization::{
+use novarocks_scalar_types::owned_resources::metadata_materialization::{
     MetadataFieldLoan, SchemaMetadataMaterializations, SharedMaterializedField,
     SharedMaterializedSchema,
 };
@@ -45,9 +45,9 @@ impl<'a, O: OwnedCopy> MetadataMaterializationCopy<'a, O> {
             schema, fields,
         ))
     }
-    pub(crate) fn finish_namespace(mut self) -> Result<novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace, O::Error>{
+    pub(crate) fn finish_namespace(mut self) -> Result<novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace, O::Error>{
         let fields = self.finish_fields()?;
-        Ok(novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace::from_original_loans(fields)
+        Ok(novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace::from_original_loans(fields)
             .with_storage_lifetime(self.inner.receipt_storage_lifetime()))
     }
     fn finish_fields(&mut self) -> Result<std::sync::Arc<[MetadataFieldLoan]>, O::Error> {
@@ -56,7 +56,7 @@ impl<'a, O: OwnedCopy> MetadataMaterializationCopy<'a, O> {
             return Err(self.inner.arithmetic());
         }
         self.inner.flush()?;
-        if let Some(layout) = novarocks_type_contract::owned_resources::vec::box_facts(&fields)
+        if let Some(layout) = novarocks_scalar_types::owned_resources::vec::box_facts(&fields)
             .map_err(|_| self.inner.arithmetic())?
             .requested_backing
         {
@@ -67,7 +67,7 @@ impl<'a, O: OwnedCopy> MetadataMaterializationCopy<'a, O> {
         self.inner.flush()?;
         let payload = Layout::array::<MetadataFieldLoan>(fields.len())
             .map_err(|_| self.inner.arithmetic())?;
-        let request = novarocks_type_contract::owned_resources::layout::arc_layout(payload)
+        let request = novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
             .map_err(|_| self.inner.arithmetic())?;
         self.inner.receipt_request(request, 1)?;
         let fields = fields.into();
@@ -86,12 +86,12 @@ impl<O: OwnedCopy> OwnedCopy for MetadataMaterializationCopy<'_, O> {
     }
     fn finish_field(
         &mut self,
-    ) -> Result<novarocks_type_contract::ValueTypeStorageLifetime, Self::Error> {
+    ) -> Result<novarocks_scalar_types::ValueTypeStorageLifetime, Self::Error> {
         self.inner.finish_field()
     }
     fn retain_shared_field(
         &mut self,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     ) -> Result<(), Self::Error> {
         self.inner.retain_shared_field(storage)
     }
@@ -107,10 +107,10 @@ impl<O: OwnedCopy> OwnedCopy for MetadataMaterializationCopy<'_, O> {
     fn receipt_request(&mut self, layout: Layout, copies: usize) -> Result<(), Self::Error> {
         self.inner.receipt_request(layout, copies)
     }
-    fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.inner.storage_lifetime()
     }
-    fn receipt_storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    fn receipt_storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.inner.receipt_storage_lifetime()
     }
     fn materializes(&self) -> bool {

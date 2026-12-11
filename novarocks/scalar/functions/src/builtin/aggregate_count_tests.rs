@@ -21,7 +21,7 @@ use arrow_array::{
     DictionaryArray, Int32Array, StringArray,
     types::{Int8Type, Int32Type},
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionInstanceState,
     FunctionNullBehavior, PureCompileControl, SemanticParameters,
@@ -71,9 +71,9 @@ impl KernelEvaluationControl for RuntimeControl {
         panic!("COUNT never waits")
     }
 }
-fn context() -> novarocks_type_contract::RelationEffectContext {
-    novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(0),
+fn context() -> novarocks_scalar_types::RelationEffectContext {
+    novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(0),
     )
 }
 fn ty(nullable: bool) -> FunctionValueType {
@@ -1141,7 +1141,7 @@ fn aggregate_count_all_actual_compile_and_runtime_prefixes_preserve_first_cause(
                 CompileControlError::Cancelled,
                 CompileControlError::DeadlineExceeded,
                 CompileControlError::ResourceExhausted,
-                CompileControlError::from_domain(novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel),
+                CompileControlError::from_domain(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel),
             ] {
                 let ctrl = CompileControl {
                     trace: Mutex::new(vec![]),

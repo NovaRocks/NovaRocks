@@ -59,7 +59,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::compiler::SqlCompileError;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use crate::optimizer::memo::{GroupId, MExpr, Memo};
 use crate::optimizer::operator::Operator;
@@ -661,13 +661,13 @@ mod tests {
     }
 
     struct Control {
-        error: novarocks_type_contract::CompileControlError,
+        error: novarocks_scalar_types::CompileControlError,
         stop: Stop,
         observations: std::sync::Mutex<Vec<u32>>,
     }
 
     impl Control {
-        fn new(error: novarocks_type_contract::CompileControlError, stop: Stop) -> Self {
+        fn new(error: novarocks_scalar_types::CompileControlError, stop: Stop) -> Self {
             Self {
                 error,
                 stop,
@@ -681,9 +681,9 @@ mod tests {
             &self,
             phase: CompilePhase,
             units: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             assert_eq!(phase, CompilePhase::Validate);
-            assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+            assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
             let mut observations = self.observations.lock().expect("observations");
             observations.push(units);
             let stop = match self.stop {
@@ -692,7 +692,7 @@ mod tests {
                 Stop::AtUnits(limit) => observations.iter().sum::<u32>() >= limit,
                 Stop::Finish => {
                     observations.len() > 1
-                        && units < novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK
+                        && units < novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK
                 }
             };
             if stop {
@@ -703,8 +703,8 @@ mod tests {
         }
     }
 
-    fn control_errors() -> [novarocks_type_contract::CompileControlError; 3] {
-        use novarocks_type_contract::CompileControlError;
+    fn control_errors() -> [novarocks_scalar_types::CompileControlError; 3] {
+        use novarocks_scalar_types::CompileControlError;
         [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,

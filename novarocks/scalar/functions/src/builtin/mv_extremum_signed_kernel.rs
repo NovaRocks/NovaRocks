@@ -23,7 +23,7 @@ use arrow_array::{
     builder::{BooleanBuilder, Int8Builder, Int16Builder, Int32Builder, Int64Builder},
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::{alloc::Layout, sync::Arc};
 
 use super::{ExtremaState, MvExtremumBuildKernel, Witness, fixed, observed};

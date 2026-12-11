@@ -39,12 +39,12 @@ use crate::optimizer::scalar::{self, ScalarArena, ScalarId, ScalarNode};
 /// Intern `const 1` (Int64) into the arena and return its `ScalarId`.
 fn intern_const_one(
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, SqlCompileError> {
     use crate::common::LiteralValue;
     arena.intern_observed(
         ScalarNode::Literal(scalar::HashableLiteral(LiteralValue::Int(1))),
-        novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         control,
     )
 }
@@ -157,7 +157,7 @@ mod tests {
     use crate::optimizer::scalar::{self, ScalarArena, ScalarNode};
     use crate::planner::table::TableDef;
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::cell::RefCell;
     use std::collections::HashSet;
     use std::rc::Rc;
@@ -202,7 +202,7 @@ mod tests {
                 OutputColumn {
                     column_id: id_a,
                     name: "a".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int32,
                         false,
                     ),
@@ -212,7 +212,7 @@ mod tests {
                 OutputColumn {
                     column_id: id_b,
                     name: "b".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int32,
                         false,
                     ),
@@ -222,7 +222,7 @@ mod tests {
                 OutputColumn {
                     column_id: id_c,
                     name: "c".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int32,
                         false,
                     ),
@@ -240,7 +240,7 @@ mod tests {
     fn col_ref_item(arena: &mut ScalarArena, id: ColumnId, name: &str) -> ScalarProjectItem {
         let expr = arena.intern(
             ScalarNode::ColumnRef(id),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         );
         ScalarProjectItem {
             expr,
@@ -254,7 +254,7 @@ mod tests {
         let mut ctx = RewriteContext::new(
             RewriteConsumer::Query,
             crate::optimizer::options::SessionOptimizerSettings::default(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
         );
         let factory = Rc::new(RefCell::new(ColumnRefFactory::new()));
@@ -452,7 +452,7 @@ mod tests {
             // x → out_x item
             let x_expr = arena.intern(
                 ScalarNode::ColumnRef(id_x),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
             );
             let x_item = ScalarProjectItem {
                 expr: x_expr,
@@ -465,7 +465,7 @@ mod tests {
                 ScalarNode::Literal(scalar::HashableLiteral(
                     crate::analysis::LiteralValue::Bool(true),
                 )),
-                novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
             );
             let control = crate::optimizer::test_optimizer_control();
             let argument =
@@ -481,7 +481,7 @@ mod tests {
                     crate::optimizer::BindingAuthority(()),
                 ),
                 selected,
-                novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             );
             let assert_expr = arena.intern(
                 ScalarNode::FunctionCall {
@@ -491,7 +491,7 @@ mod tests {
                     args: vec![true_lit],
                     distinct: false,
                 },
-                novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
             );
             let assert_item = ScalarProjectItem {
                 expr: assert_expr,
@@ -544,7 +544,7 @@ mod tests {
     #[test]
     fn unused_errorful_project_and_input_dependencies_survive_tagging_and_pruning() {
         use crate::analysis::BinOp;
-        use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+        use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
         let input = ColumnId::new_for_test(1);
         let unused_input = ColumnId::new_for_test(2);
         let third_input = ColumnId::new_for_test(3);
@@ -562,7 +562,7 @@ mod tests {
                 unreachable!()
             };
             scan_op.columns[1].value_type =
-                novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                     carrier.clone(),
                     scan_op.columns[1].value_type.nullable(),
                     scan_op.columns[1].value_type.logical_type(),
@@ -575,7 +575,7 @@ mod tests {
                 plain.output_column_id = kept;
                 let source = arena.intern(
                     ScalarNode::ColumnRef(unused_input),
-                    novarocks_type_contract::FunctionValueType::new(carrier.clone(), true),
+                    novarocks_scalar_types::FunctionValueType::new(carrier.clone(), true),
                 );
                 let expr = arena.test_intern_operator(op, source, source, policy);
                 vec![

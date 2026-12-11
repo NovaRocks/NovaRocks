@@ -53,7 +53,7 @@ impl PreparedEqualityDelete {
         source: &str,
         statement: &Arc<ast::TrinoTableExecute>,
         bound: novarocks_query::sql::table_procedure::BoundTableProcedure<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, novarocks_query::session_error::QueryServiceError> {
         use novarocks_query::{
             session_error::{QueryServiceError, QueryServiceErrorKind},
@@ -62,8 +62,8 @@ impl PreparedEqualityDelete {
                 TableProcedureKind, invalid_procedure_argument,
             },
         };
+        use novarocks_scalar_types::CompilePhase;
         use novarocks_spi::connector::DdlPropertyValue;
-        use novarocks_type_contract::CompilePhase;
 
         let invariant = || {
             QueryServiceError::new(
@@ -1034,19 +1034,19 @@ pub(in crate::query_execution) mod tests {
     /// type for the columns whose write encoding differs from the read one.
     fn loaded_table(
         fields: Vec<(Field, Option<DataType>)>,
-        declarations: Vec<novarocks_types::schema::SqlType>,
+        declarations: Vec<novarocks_catalog_types::schema::SqlType>,
     ) -> ConnectorTableMetadata {
         assert_eq!(fields.len(), declarations.len());
-        let bindings: Vec<novarocks_type_contract::FunctionValueType> = fields
+        let bindings: Vec<novarocks_scalar_types::FunctionValueType> = fields
             .iter()
             .zip(&declarations)
             .map(|((field, _), declaration)| {
-                novarocks_type_contract::FunctionValueType::try_from_typed_binding(
-                    novarocks_types::execution_value_type_from_declaration(
+                novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
+                    novarocks_sql::execution_value_type::execution_value_type_from_declaration(
                         declaration,
                         field.data_type(),
                         field.is_nullable(),
-                        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                     )
                     .unwrap(),
                 )
@@ -1133,9 +1133,9 @@ pub(in crate::query_execution) mod tests {
                 (Field::new("amount", DataType::Int64, true), None),
             ],
             vec![
-                novarocks_types::schema::SqlType::Int,
-                novarocks_types::schema::SqlType::String,
-                novarocks_types::schema::SqlType::BigInt,
+                novarocks_catalog_types::schema::SqlType::Int,
+                novarocks_catalog_types::schema::SqlType::String,
+                novarocks_catalog_types::schema::SqlType::BigInt,
             ],
         )
     }
@@ -1173,9 +1173,9 @@ pub(in crate::query_execution) mod tests {
         ] {
             let field = Field::new("n", data_type, true);
             let declaration = if field.data_type() == &DataType::Int8 {
-                novarocks_types::schema::SqlType::TinyInt
+                novarocks_catalog_types::schema::SqlType::TinyInt
             } else {
-                novarocks_types::schema::SqlType::SmallInt
+                novarocks_catalog_types::schema::SqlType::SmallInt
             };
             let table = loaded_table(vec![(field.clone(), None)], vec![declaration]);
             let names = vec!["n".to_string()];
@@ -1213,8 +1213,8 @@ pub(in crate::query_execution) mod tests {
                 ),
             ],
             vec![
-                novarocks_types::schema::SqlType::Int,
-                novarocks_types::schema::SqlType::Variant,
+                novarocks_catalog_types::schema::SqlType::Int,
+                novarocks_catalog_types::schema::SqlType::Variant,
             ],
         );
         let columns = vec!["payload".to_string()];
@@ -1240,8 +1240,8 @@ pub(in crate::query_execution) mod tests {
                 ),
                 None,
             )],
-            vec![novarocks_types::schema::SqlType::Array(Box::new(
-                novarocks_types::schema::SqlType::String,
+            vec![novarocks_catalog_types::schema::SqlType::Array(Box::new(
+                novarocks_catalog_types::schema::SqlType::String,
             ))],
         );
         let columns = vec!["tags".to_string()];
@@ -1342,7 +1342,7 @@ pub(in crate::query_execution) mod tests {
                 ),
                 None,
             )],
-            vec![novarocks_types::schema::SqlType::DateTime],
+            vec![novarocks_catalog_types::schema::SqlType::DateTime],
         );
 
         let delete_columns = super::equality_delete_key_columns(
@@ -1421,9 +1421,9 @@ pub(in crate::query_execution) mod tests {
         statement: &Arc<novarocks_sql_parser::ast::TrinoTableExecute>,
         prepared: &super::PreparedEqualityDelete,
     ) {
+        use novarocks_scalar_types::FunctionValueType;
         use novarocks_spi::connector::ConnectorWriteFieldRequest;
         use novarocks_sql_parser::ast::{Expr, LiteralKind, SelectItem, SetExpr, SyntaxEq};
-        use novarocks_type_contract::FunctionValueType;
 
         assert!(Arc::ptr_eq(&prepared.statement, statement));
         assert_eq!(prepared.columns, ["key"]);
@@ -1498,7 +1498,7 @@ pub(in crate::query_execution) mod tests {
             let fields = [
                 novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
                     field,
-                    novarocks_type_contract::FunctionValueType::new(data_type, true),
+                    novarocks_scalar_types::FunctionValueType::new(data_type, true),
                 )
                 .unwrap(),
             ];
@@ -1519,7 +1519,7 @@ pub(in crate::query_execution) mod tests {
             let fields = [
                 novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
                     Field::new("key", data_type.clone(), true),
-                    novarocks_type_contract::FunctionValueType::new(data_type.clone(), true),
+                    novarocks_scalar_types::FunctionValueType::new(data_type.clone(), true),
                 )
                 .unwrap(),
             ];
@@ -1547,8 +1547,8 @@ pub(in crate::query_execution) mod tests {
     #[test]
     fn equality_input_uses_signed_text_view_but_retains_fixed_storage_domain() {
         use novarocks_connector_contract::ConnectorReadExecutionSchema;
+        use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
         use novarocks_spi::connector::ConnectorWriteFieldRequest;
-        use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
 
         for (storage, read, write, expected, literal) in [
             (
@@ -1698,12 +1698,12 @@ pub(in crate::query_execution) mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         for (declaration, domain) in [
             (
-                novarocks_types::schema::SqlType::Uuid,
-                novarocks_type_contract::ValueLogicalType::Uuid,
+                novarocks_catalog_types::schema::SqlType::Uuid,
+                novarocks_scalar_types::ValueLogicalType::Uuid,
             ),
             (
-                novarocks_types::schema::SqlType::LargeInt,
-                novarocks_type_contract::ValueLogicalType::LargeInt,
+                novarocks_catalog_types::schema::SqlType::LargeInt,
+                novarocks_scalar_types::ValueLogicalType::LargeInt,
             ),
         ] {
             for kind in [
@@ -1751,7 +1751,7 @@ pub(in crate::query_execution) mod tests {
         }
         let metadata = loaded_table(
             vec![(Field::new("k", DataType::FixedSizeBinary(16), true), None)],
-            vec![novarocks_types::schema::SqlType::LargeInt],
+            vec![novarocks_catalog_types::schema::SqlType::LargeInt],
         );
         let released = Arc::new(AtomicUsize::new(0));
         let result = super::prepare_equality_delete_input(
@@ -1761,7 +1761,7 @@ pub(in crate::query_execution) mod tests {
             |fields| {
                 assert_eq!(
                     fields[0].execution_type().unwrap().logical_type(),
-                    novarocks_type_contract::ValueLogicalType::LargeInt
+                    novarocks_scalar_types::ValueLogicalType::LargeInt
                 );
                 Ok(Session(Arc::clone(&released)))
             },
@@ -1784,8 +1784,8 @@ pub(in crate::query_execution) mod tests {
                 ),
             ],
             vec![
-                novarocks_types::schema::SqlType::Int,
-                novarocks_types::schema::SqlType::Uuid,
+                novarocks_catalog_types::schema::SqlType::Int,
+                novarocks_catalog_types::schema::SqlType::Uuid,
             ],
         );
         let calls = AtomicUsize::new(0);

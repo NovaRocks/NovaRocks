@@ -17,7 +17,7 @@
 
 use arrow::datatypes::DataType;
 use novarocks_functions::FunctionResultType;
-use novarocks_type_contract::{OperatorFunction, ValueKind, ValueLogicalType, ValueTypeRef};
+use novarocks_scalar_types::{OperatorFunction, ValueKind, ValueLogicalType, ValueTypeRef};
 
 use crate::analysis::{ExprKind, TypedExpr};
 use crate::binding::SqlFunctionBinding;
@@ -204,7 +204,7 @@ fn comparison_kind(operator: OperatorFunction) -> Option<BinOp> {
 }
 
 pub(crate) fn permits_equality_substitution(
-    value_type: &novarocks_type_contract::FunctionValueType,
+    value_type: &novarocks_scalar_types::FunctionValueType,
 ) -> bool {
     !matches!(
         value_type.data_type(),
@@ -250,9 +250,9 @@ pub(crate) fn test_operator(
     op: impl Into<TestOperator>,
     left: TypedExpr,
     right: TypedExpr,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> TypedExpr {
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let operator = match op.into() {
         TestOperator::Call(operator) => operator,
@@ -288,7 +288,7 @@ pub(crate) fn test_predicate(operator: OperatorFunction, operands: Vec<TypedExpr
     let control = crate::optimizer::test_optimizer_control();
     let policy = crate::constant::test_constant_policy();
     let catalog = crate::functions::builtin_sql_function_catalog();
-    let overflow = novarocks_type_contract::DecimalOverflowPolicy::OutputNull;
+    let overflow = novarocks_scalar_types::DecimalOverflowPolicy::OutputNull;
     let binding = if operator == OperatorFunction::InList {
         let (probe, candidates) = operands.split_first().expect("test IN probe");
         let members = candidates
@@ -344,8 +344,8 @@ pub(crate) fn test_predicate(operator: OperatorFunction, operands: Vec<TypedExpr
 
 #[cfg(test)]
 pub(crate) fn test_inclusive_range(probe: TypedExpr, low: TypedExpr, high: TypedExpr) -> TypedExpr {
+    use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
     use novarocks_sql_parser::ast::AstBox;
-    use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType};
 
     // These optimizer fixtures include synthetic comparisons outside the
     // catalogue so that unrelated comparison-domain safeguards can be tested.

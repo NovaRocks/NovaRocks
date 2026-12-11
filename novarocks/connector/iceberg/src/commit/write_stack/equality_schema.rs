@@ -18,10 +18,10 @@
 //! One schema-binding algorithm for legacy equality writers and pure preparation.
 
 use arrow::datatypes::SchemaRef;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
+use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 
 use super::domain::IcebergEqualityDeleteRecipe;
 use crate::iceberg::arrow::schema_to_arrow_schema;

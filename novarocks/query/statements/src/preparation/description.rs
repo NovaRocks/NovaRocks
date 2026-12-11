@@ -116,7 +116,7 @@ impl OutputContract {
         match port {
             Some(result) if !result.fields.is_empty() => {
                 use novarocks_physical_plan::ResultValueDomain as D;
-                use novarocks_type_contract::ValueLogicalType as L;
+                use novarocks_scalar_types::ValueLogicalType as L;
                 for field in &result.fields {
                     let complete = field.ty.logical_type();
                     let agrees = match field.domain {
@@ -535,7 +535,7 @@ mod tests {
 
     #[tokio::test]
     async fn m07_completed_output_preserves_exact_producer_domains() {
-        use novarocks_type_contract::ValueLogicalType as T;
+        use novarocks_scalar_types::ValueLogicalType as T;
         for (sql, domain) in [
             (
                 "select JSON_OBJECT(KEY 'k' VALUE 1 RETURNING JSON) as value",
@@ -568,7 +568,7 @@ mod tests {
 
     #[tokio::test]
     async fn completed_output_preserves_nested_semantics_in_independent_schema() {
-        use novarocks_type_contract::{ValueKind, ValueLogicalType as L};
+        use novarocks_scalar_types::{ValueKind, ValueLogicalType as L};
         let completed = crate::completed_plan_fixture::completed_literal_query(
             [42; 16],
             "select [json_parse('{}')] as nested",

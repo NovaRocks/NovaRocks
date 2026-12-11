@@ -19,7 +19,7 @@ use super::*;
 use crate::test_constants as checked;
 use arrow::datatypes::DataType;
 use novarocks_expression_types::{BoundFunction, ExprKind, ValueType};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ExpressionDefinitionMembership, FunctionArgumentEvaluation, FunctionArgumentType,
     FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError, FunctionKind,
     FunctionOverloadId, FunctionVolatility, control_argument_semantics,
@@ -36,7 +36,7 @@ fn nullif_control_requires_the_frozen_equality_identity() {
     let Some(wire::control_shape::Kind::NullIf(frozen)) = shape.kind.as_mut() else {
         panic!("expected a NULLIF control shape");
     };
-    frozen.equality_function = novarocks_type_contract::OperatorFunction::NotEqual
+    frozen.equality_function = novarocks_scalar_types::OperatorFunction::NotEqual
         .function_id_text()
         .into();
     assert!(matches!(
@@ -59,7 +59,7 @@ struct Control {
 }
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
         self.observations.lock().unwrap().push((phase, units));
         if units > 0
             && let Some((failed_phase, failure)) = self.failure.clone()
@@ -76,13 +76,13 @@ impl PureCompileControl for Control {
 /// global root catalogue participates in this carrier-neutral grammar fixture.
 pub(super) struct Definitions {
     nodes: Vec<ExprNode>,
-    pools: novarocks_constant_contract::ConstantPools,
+    pools: novarocks_constant_types::ConstantPools,
 }
 impl Default for Definitions {
     fn default() -> Self {
         Self {
             nodes: Vec::new(),
-            pools: novarocks_constant_contract::ConstantPools::empty(),
+            pools: novarocks_constant_types::ConstantPools::empty(),
         }
     }
 }
@@ -166,13 +166,13 @@ fn invocation(
 pub(super) fn eager_pair(args: [ExprId; 2]) -> ExprKind {
     let boolean = ValueType::new(DataType::Boolean, false);
     let function = novarocks_expression_types::BoundFunction::from_exact_signature(
-        novarocks_type_contract::FunctionId::try_new("fixture/control-eager-pair").unwrap(),
-        novarocks_type_contract::FunctionOverloadId::try_new("fixture/control-eager-pair/v1")
+        novarocks_scalar_types::FunctionId::try_new("fixture/control-eager-pair").unwrap(),
+        novarocks_scalar_types::FunctionOverloadId::try_new("fixture/control-eager-pair/v1")
             .unwrap(),
-        novarocks_type_contract::FunctionKind::Scalar,
-        novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::new([
-            novarocks_type_contract::FunctionArgumentType::Value(boolean.clone()),
-            novarocks_type_contract::FunctionArgumentType::Value(boolean.clone()),
+        novarocks_scalar_types::FunctionKind::Scalar,
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::new([
+            novarocks_scalar_types::FunctionArgumentType::Value(boolean.clone()),
+            novarocks_scalar_types::FunctionArgumentType::Value(boolean.clone()),
         ])),
         boolean,
     );
@@ -277,7 +277,7 @@ fn branch_fixture(shape: ControlShape) -> (Definitions, ExpressionControlFlow<Ex
                 overload: FunctionOverloadId::try_new("fixture/control-codec/boolean-branch")
                     .unwrap(),
                 kind: FunctionKind::Scalar,
-                argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     vec![FunctionArgumentType::Value(ty.clone()); 3].into_boxed_slice(),
                 ),
                 result_type: ty.clone(),
@@ -580,12 +580,12 @@ fn every_control_and_guard_variant_roundtrips() {
         assert_eq!(decode_shape(&encode_shape(shape)).unwrap(), shape);
     }
     for shape in [
-        novarocks_type_contract::TemporalSourceShape::FormatOrdinary,
-        novarocks_type_contract::TemporalSourceShape::FormatUtf8Override,
-        novarocks_type_contract::TemporalSourceShape::SecondsDirect,
-        novarocks_type_contract::TemporalSourceShape::SecondsCastString,
-        novarocks_type_contract::TemporalSourceShape::SecondsCastOther,
-        novarocks_type_contract::TemporalSourceShape::SecondsRoundtrip,
+        novarocks_scalar_types::TemporalSourceShape::FormatOrdinary,
+        novarocks_scalar_types::TemporalSourceShape::FormatUtf8Override,
+        novarocks_scalar_types::TemporalSourceShape::SecondsDirect,
+        novarocks_scalar_types::TemporalSourceShape::SecondsCastString,
+        novarocks_scalar_types::TemporalSourceShape::SecondsCastOther,
+        novarocks_scalar_types::TemporalSourceShape::SecondsRoundtrip,
     ] {
         let shape = ControlShape::TemporalSource(shape);
         assert_eq!(decode_shape(&encode_shape(shape)).unwrap(), shape);
@@ -955,7 +955,7 @@ mod failure_tail_tests;
 
 #[test]
 fn json_path_control_keeps_input_count_and_both_guarded_defaults() {
-    use novarocks_type_contract::JsonPathControl;
+    use novarocks_scalar_types::JsonPathControl;
     let control = JsonPathControl::try_new(7, true, true).unwrap();
     let wire = encode_shape(ControlShape::JsonPath(control));
     assert_eq!(

@@ -540,22 +540,22 @@ fn mv_command_error(
     match error {
         novarocks_sql::compiler::SqlCompileError::Cancelled => {
             novarocks_query::api::CommandError::from_compile_control(
-                novarocks_type_contract::CompileControlError::Cancelled,
+                novarocks_scalar_types::CompileControlError::Cancelled,
             )
         }
         novarocks_sql::compiler::SqlCompileError::DeadlineExceeded => {
             novarocks_query::api::CommandError::from_compile_control(
-                novarocks_type_contract::CompileControlError::DeadlineExceeded,
+                novarocks_scalar_types::CompileControlError::DeadlineExceeded,
             )
         }
         novarocks_sql::compiler::SqlCompileError::ResourceExhausted => {
             novarocks_query::api::CommandError::from_compile_control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             )
         }
         novarocks_sql::compiler::SqlCompileError::CompilationSource(source) => {
             novarocks_query::api::CommandError::from_compile_control(
-                novarocks_type_contract::CompileControlError::Source(source),
+                novarocks_scalar_types::CompileControlError::Source(source),
             )
         }
         novarocks_sql::compiler::SqlCompileError::Analyze(error) => match error.control_error() {
@@ -689,11 +689,11 @@ mod refresh_refusal_projection_tests {
     use novarocks_functions::{FunctionBindingError, FunctionOverloadId};
     use novarocks_query::api::CommandErrorKind;
     use novarocks_query::api::ExecutionFailurePresentation;
+    use novarocks_scalar_types::CompileControlError;
     use novarocks_sql::{
         analyze_error::{AnalyzeError, AnalyzeErrorKind},
         compiler::SqlCompileError,
     };
-    use novarocks_type_contract::CompileControlError;
 
     fn prepare_failure(
         error: SqlCompileError,

@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -379,7 +379,7 @@ impl MapElementAtOwner {
                 || input.kind != FunctionKind::Scalar
                 || contract.function_id() != input.function_id
                 || !std::ptr::eq(contract.selected(), input.selected)
-                || novarocks_type_contract::CallEffectContext::from(contract.context())
+                || novarocks_scalar_types::CallEffectContext::from(contract.context())
                     != input.context
                 || contract.decimal_overflow_policy() != input.decimal_overflow_policy
                 || contract.effects() != &selected_effects
@@ -419,7 +419,7 @@ impl MapElementAtOwner {
                     .ok_or_else(|| invalid("MAP lookup lacks its frozen key declaration"))?;
                 let key = novarocks_value_arrays::hash_eq::PreparedKeyOperations::prepare_observed(
                     &key,
-                    novarocks_type_contract::KeyRelation::Equal,
+                    novarocks_scalar_types::KeyRelation::Equal,
                     &mut |steps| {
                         for _ in 0..steps {
                             work.step().map_err(compile_failure)?;

@@ -37,7 +37,7 @@ use novarocks_attempt::{
     effect::{EffectBody, OperationIntent as ProtocolIntent, TaskDomainIntent},
     start::PayloadRef,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     OperationEnvelope, SplitAssignmentIntent, TaskDomainUpdate, TaskIdentity, TaskOperationId,
     UpdateTask,
 };
@@ -676,22 +676,20 @@ mod tests {
         task_execution::sources::AttemptEstablishFacts,
     };
     use novarocks_attempt::port_output::AttemptAuthorization;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AdmissionTicketId, LeaseSequence, LeaseValidFor, OperationEnvelope, OperationKind,
         ParticipationRef, RenewParticipationLease, UpdateParticipation,
     };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use std::time::Duration;
 
     #[derive(Debug)]
     struct PreparationOnlyContent {
-        original: Arc<dyn novarocks_execution_contract::CodecOwnedContent>,
+        original: Arc<dyn novarocks_execution_types::CodecOwnedContent>,
         forbidden: Arc<std::sync::atomic::AtomicBool>,
     }
-    impl novarocks_execution_contract::CodecOwnedContent for PreparationOnlyContent {
-        fn fingerprint(&self) -> novarocks_execution_contract::ContentFingerprint {
+    impl novarocks_execution_types::CodecOwnedContent for PreparationOnlyContent {
+        fn fingerprint(&self) -> novarocks_execution_types::ContentFingerprint {
             assert!(
                 !self.forbidden.load(std::sync::atomic::Ordering::SeqCst),
                 "no opaque fingerprint getter on the Source poller"
@@ -726,7 +724,7 @@ mod tests {
                 Arc::new(PreparationOnlyContent {
                     original,
                     forbidden: self.forbidden.clone(),
-                }) as Arc<dyn novarocks_execution_contract::CodecOwnedContent>
+                }) as Arc<dyn novarocks_execution_types::CodecOwnedContent>
             };
             original.catalog_binding = wrap(original.catalog_binding);
             original.initial_runtime_filter = wrap(original.initial_runtime_filter);
@@ -743,9 +741,17 @@ mod tests {
         };
         let execution =
             QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap();
-        let coordinator = CoordinatorProcessId::new_v7();
-        let first = ParticipationRef::new(execution, coordinator, WorkerProcessId::new_v7());
-        let second = ParticipationRef::new(execution, coordinator, WorkerProcessId::new_v7());
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+        let first = ParticipationRef::new(
+            execution,
+            coordinator,
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
+        let second = ParticipationRef::new(
+            execution,
+            coordinator,
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
         let original_facts = AttemptEstablishFacts::freeze(
             Default::default(),
             [(first, 11), (second, 22)].map(|(participation, participant_id)| {
@@ -774,7 +780,7 @@ mod tests {
         assert_eq!(next_payload.get(), 14);
         let material = Arc::new(material);
         let requests = FrozenSendRequests::with_establish(material.clone());
-        let operation_id = TaskOperationId::new_v7();
+        let operation_id = novarocks_execution_types::testkit::task_operation_id();
         let intent = |payload: PayloadRef, ticket: u8| ProtocolIntent::EstablishParticipation {
             envelope: OperationEnvelope::with_default_wait(
                 operation_id,
@@ -840,11 +846,11 @@ mod tests {
     fn core_renewal_projects_inline_with_its_exact_wire_identity() {
         let participation = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let original = RenewParticipationLease::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation,
             LeaseSequence::INITIAL.next().unwrap(),
             LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
@@ -870,8 +876,8 @@ mod tests {
 
     #[test]
     fn core_exchange_updates_preserve_original_wire_request_on_replay() {
-        use novarocks_execution_contract::{DomainVersion, EdgeOpenVersion, ExchangeEdgeId};
-        use novarocks_types::{StageId, TaskId};
+        use novarocks_execution_types::{DomainVersion, EdgeOpenVersion, ExchangeEdgeId};
+        use novarocks_execution_types::{StageId, TaskId};
 
         let execution =
             QueryExecutionId::new(QueryId::new(0x7a5c, 7), AttemptId::new(1).unwrap()).unwrap();
@@ -880,7 +886,7 @@ mod tests {
                 execution,
                 StageId::new(ordinal).unwrap(),
                 TaskId::new(ordinal).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             )
         };
         let (producer, destination) = (task(1), task(2));
@@ -910,7 +916,7 @@ mod tests {
                 },
             ),
         ] {
-            let operation = TaskOperationId::new_v7();
+            let operation = novarocks_execution_types::testkit::task_operation_id();
             let original = UpdateTask::try_new(operation, producer, vec![original]).unwrap();
             let passive = ProtocolIntent::UpdateTask {
                 envelope: original.envelope(),
@@ -964,10 +970,10 @@ mod tests {
             identity::{ConsumerId, Generation},
             scope::{WorkAdmission, WorkKind},
         };
-        use novarocks_execution_contract::{PlanNodeId, SplitOffer};
+        use novarocks_execution_types::{PlanNodeId, SplitOffer};
+        use novarocks_execution_types::{StageId, TaskId};
         use novarocks_proto::connector_read::SplitAssignment;
         use novarocks_task_codec::domain::wire_split_assignment;
-        use novarocks_types::{StageId, TaskId};
 
         let ledger = RuntimeLedger::new(ResourceVector::default());
         let generation = Generation::new(1).unwrap();
@@ -1001,7 +1007,7 @@ mod tests {
             execution,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let node = PlanNodeId::new(7).unwrap();
         let original = wire_split_assignment(SplitAssignment {
@@ -1022,7 +1028,7 @@ mod tests {
         };
         let payload = store.install(&row).unwrap().unwrap();
         let envelope = OperationEnvelope::with_default_wait(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationKind::UpdateTask,
         );
         let passive = ProtocolIntent::UpdateTask {

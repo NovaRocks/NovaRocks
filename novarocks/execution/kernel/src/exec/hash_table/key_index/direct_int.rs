@@ -45,7 +45,7 @@ use novarocks_functions::{
         preflight_null_arrow_structure_observed, preflight_null_construction,
     },
 };
-use novarocks_type_contract::{FunctionValueType, ValueSchemaCreation, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueSchemaCreation, ValueTypeStorageLifetime};
 use novarocks_value_arrays::ValueViolation;
 use std::{
     alloc::Layout,
@@ -285,7 +285,7 @@ fn ceiling(value: usize, unit: usize) -> Option<usize> {
     (value / unit).checked_add(usize::from(!value.is_multiple_of(unit)))
 }
 fn arc_bytes<T>() -> Option<usize> {
-    novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<T>())
+    novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<T>())
         .ok()
         .map(|l| l.size())
 }
@@ -1542,7 +1542,7 @@ fn checkpoint(work: &DirectWork<'_>) -> ExecutionResult<()> {
 }
 fn arithmetic() -> ExecutionFailure {
     ConstructionFailure::from(
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
     )
     .into()
 }

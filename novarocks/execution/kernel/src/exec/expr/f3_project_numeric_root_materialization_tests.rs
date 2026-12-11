@@ -37,12 +37,9 @@ use crate::runtime::{
 use arrow::array::{Array, ArrayRef, Float64Array, Int64Array};
 use arrow::datatypes::{DataType, Field};
 use arrow::record_batch::RecordBatch;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, StaticSinkProgram};
 use novarocks_memory::{AccountKind, ExternalRef};
-use novarocks_types::{
-    QueryId,
-    identity::{AttemptId, QueryExecutionId},
-};
 use std::sync::Arc;
 
 // Preserve each SQL source declaration through the real package extraction and

@@ -35,7 +35,7 @@ use arrow_array::{
 };
 use arrow_buffer::Buffer;
 use arrow_schema::{DataType, Field, Schema};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArrowTypeProfile, ValueSchemaCreation, ValueTypeError, ValueTypeVisit,
     validate_arrow_layout_structure_with_profile_observed,
 };
@@ -47,7 +47,7 @@ pub enum IpcConstructionError<H, C> {
     Geometry(IpcGeometryError),
     Shape(ValueTypeError),
     Control(C),
-    HashMap(novarocks_type_contract::owned_resources::hashmap::HashMapResourceError),
+    HashMap(novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError),
 }
 impl<H, C> From<IpcGeometryError> for IpcConstructionError<H, C> {
     fn from(cause: IpcGeometryError) -> Self {
@@ -59,12 +59,10 @@ impl<H, C> From<ValueTypeError> for IpcConstructionError<H, C> {
         Self::Shape(cause)
     }
 }
-impl<H, C> From<novarocks_type_contract::owned_resources::hashmap::HashMapResourceError>
+impl<H, C> From<novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError>
     for IpcConstructionError<H, C>
 {
-    fn from(
-        cause: novarocks_type_contract::owned_resources::hashmap::HashMapResourceError,
-    ) -> Self {
+    fn from(cause: novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError) -> Self {
         Self::HashMap(cause)
     }
 }
@@ -866,7 +864,7 @@ pub fn observe_stream_writer_batch_construction<'a, H, W: ConstructionWork + ?Si
         1,
         &mut || work.step().map_err(IpcConstructionError::Control),
     )?;
-    let tracker = novarocks_type_contract::owned_resources::hashmap::
+    let tracker = novarocks_scalar_types::owned_resources::hashmap::
         incremental_insert_allocation_upper_bound_observed::<i64, arrow_data::ArrayData, IpcConstructionError<H, W::Error>>(
             schema.dictionaries, || work.step().map_err(IpcConstructionError::Control),
         )?;
@@ -952,7 +950,7 @@ pub fn observe_stream_logical_size_construction<H, W: ConstructionWork + ?Sized>
     // HashSet's exact locked table delegate is HashMap<usize, ()>. Its
     // occurrence bound comes from real visited source buffers, including
     // duplicate identities; it never claims the source retained capacity.
-    let table = novarocks_type_contract::owned_resources::hashmap::
+    let table = novarocks_scalar_types::owned_resources::hashmap::
         incremental_insert_allocation_upper_bound_observed::<usize, (), IpcConstructionError<H, W::Error>>(
             facts.buffer_slots_upper, || work.step().map_err(IpcConstructionError::Control),
         )?;

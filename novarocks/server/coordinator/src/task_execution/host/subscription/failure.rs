@@ -32,7 +32,7 @@ use novarocks_attempt::{
 use novarocks_coordination_types::{AttemptActionId, AttemptFailureClass};
 use novarocks_proto_codec::ProtocolError;
 use novarocks_query::execution_error::ExecutionFailureInput;
-use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 use std::{
     alloc::Layout,
     fmt,
@@ -262,12 +262,10 @@ impl BackendSubscriptionFailureCustody for SubscriptionFailureRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::{ParticipationRef, failure::FailureProjection};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_execution_types::{ParticipationRef, failure::FailureProjection};
     use novarocks_proto_codec::{FieldPath, ProtocolErrorKind};
     use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
 
     fn id(value: u64) -> NonZeroU64 {
         NonZeroU64::new(value).unwrap()
@@ -277,8 +275,8 @@ mod tests {
         StreamKey {
             participation: ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap(),
-                CoordinatorProcessId::new_v7(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             generation: id(1),
         }

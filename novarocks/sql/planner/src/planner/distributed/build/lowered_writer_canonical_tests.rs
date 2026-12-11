@@ -20,6 +20,7 @@ use super::super::lowered_draft::{
 };
 use super::tests::{column, dop, literal_int, values, version, write_handle};
 use super::*;
+use crate::column_value_type::ColumnValueType;
 use crate::compiler::{SqlAuthoredPhysicalPlan, SqlFunctionCatalog};
 use crate::planner::distributed::write::auxiliary::{
     WriterStatisticsTargetInput, plan_writer_statistics,
@@ -36,10 +37,10 @@ use novarocks_iceberg_functions::{
     ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_STATE_FORMAT_IDENTITY, iceberg_theta_registration,
 };
 use novarocks_physical_plan::{PhysicalCallSite, PhysicalNode};
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
 use novarocks_spi::connector::{
     StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
 };
-use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -537,8 +538,8 @@ enum LicensedWriterProjectionFixture {
 
 fn assert_licensed_nested_writer_projection(mode: LicensedWriterProjectionFixture) {
     use crate::analysis::{ExprKind, TypedExpr};
+    use novarocks_catalog_types::schema::ColumnDef;
     use novarocks_spi::connector::ConnectorWriteFieldToken;
-    use novarocks_types::schema::ColumnDef;
 
     let nested =
         |leaf, nullable| DataType::Struct(vec![Arc::new(Field::new("f", leaf, nullable))].into());

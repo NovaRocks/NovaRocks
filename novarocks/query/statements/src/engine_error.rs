@@ -17,9 +17,9 @@
 
 use std::fmt;
 
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
 
-pub use novarocks_types::EngineErrorCode;
+pub use crate::engine_error_codes::EngineErrorCode;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum InternalInvariantCode {

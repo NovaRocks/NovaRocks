@@ -231,8 +231,8 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         crate::query_execution::logical_execution_test_profile::process_with_statement_control(
             runtime.handle().clone(),
             Arc::new(StatisticsNoStart),
-            novarocks_types::identity::QueryProcessNamespace::new(0x9b1),
-            novarocks_types::identity::CoordinatorProcessId::new_v7(),
+            novarocks_execution_types::QueryProcessNamespace::new(0x9b1),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::MIN,
                 NonZeroUsize::MIN,

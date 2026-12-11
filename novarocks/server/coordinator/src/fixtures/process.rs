@@ -25,13 +25,13 @@ use crate::rpc::transport_capacity::RpcTransportCapacity;
 use crate::task_execution::host::observations::{
     ObservationBudget, backing::ObservationBackingQuote,
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{history::HistoryCapture, observation::RuntimeObservation};
-use novarocks_execution_contract::RuntimeEndpoint;
+use novarocks_execution_types::RuntimeEndpoint;
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
 };
 use novarocks_task_codec::TransportBudget;
-use novarocks_types::WorkerProcessId;
 use std::{collections::BTreeMap, num::NonZeroUsize};
 
 struct ScriptTopology;

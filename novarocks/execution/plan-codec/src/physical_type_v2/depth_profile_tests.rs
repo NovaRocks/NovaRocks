@@ -18,7 +18,7 @@
 use super::*;
 use arrow::datatypes::{DataType, Field};
 use novarocks_proto::physical_package_v2 as raw;
-use novarocks_type_contract::ArrowTypeProfile;
+use novarocks_scalar_types::ArrowTypeProfile;
 use std::sync::Arc;
 
 struct Control;
@@ -154,13 +154,13 @@ fn canonical_profile_does_not_turn_a_generic_struct_190_into_a_logical_value() {
         value = DataType::Struct(vec![Arc::new(Field::new("child", value, false))].into());
     }
     assert!(
-        novarocks_type_contract::validate_arrow_layout_structure_with_profile_observed::<
+        novarocks_scalar_types::validate_arrow_layout_structure_with_profile_observed::<
             ValueTypeError,
         >(&value, ArrowTypeProfile::Value, |_| Ok(()))
         .is_err()
     );
     assert!(
-        novarocks_type_contract::validate_arrow_layout_structure_with_profile_observed::<
+        novarocks_scalar_types::validate_arrow_layout_structure_with_profile_observed::<
             ValueTypeError,
         >(&value, ArrowTypeProfile::CanonicalValue, |_| Ok(()))
         .is_err()

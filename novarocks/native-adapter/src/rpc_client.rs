@@ -21,10 +21,10 @@ use std::io;
 use std::time::Duration;
 
 use hyper_util::rt::TokioIo;
+use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_proto::{filter, novarocks as proto};
 use novarocks_proto_codec::rpc::{RpcMethod, RpcTrafficClass};
 use novarocks_rpc_trust::{RpcClientAuthInterceptor, RpcTrust};
-use novarocks_types::{RpcEndpoint, WorkerProcessId};
 use tokio_util::sync::CancellationToken;
 use tonic::Request;
 use tonic::service::interceptor::InterceptedService;
@@ -430,7 +430,7 @@ mod tests {
         timeout: Duration,
         stop: CancellationToken,
     ) -> Result<(), ExchangeRpcFailure> {
-        use novarocks_execution_contract::ordered_retained_stream::exchange::{
+        use novarocks_execution_types::ordered_retained_stream::exchange::{
             ExchangeUnitRange, ExchangeUnitSequence,
         };
         use novarocks_task_codec::exchange_unit_codec::{
@@ -439,8 +439,8 @@ mod tests {
 
         let client = RpcClient::new_backend_endpoint(
             crate::worker_test_support::test_worker_data_runtime(),
-            novarocks_types::RpcEndpoint::from_host_port("127.0.0.1", port).unwrap(),
-            novarocks_types::WorkerProcessId::new_v7(),
+            novarocks_cluster_types::RpcEndpoint::from_host_port("127.0.0.1", port).unwrap(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let frame = DecodedExchangeUnitFrame {
             stream: crate::exchange_transmitter::tests::unit_frame()
@@ -612,12 +612,12 @@ mod exchange_unit_call_tests {
     async fn connection_refusal_before_dispatch_is_not_processed() {
         let endpoint = {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            novarocks_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap())
+            novarocks_cluster_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap())
         };
         let client = RpcClient::new_backend_endpoint(
             crate::worker_test_support::test_worker_data_runtime(),
             endpoint,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let result = client
             .deliver_exchange_unit_async(

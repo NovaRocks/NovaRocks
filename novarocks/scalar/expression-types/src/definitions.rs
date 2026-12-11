@@ -17,7 +17,7 @@
 
 use crate::{ExprId, ValueId, ValueType};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionArgumentEvaluation, FunctionArgumentTypes, FunctionFailureBehavior, FunctionId,
     FunctionKind, FunctionOverloadId, FunctionVolatility,
 };
@@ -28,7 +28,7 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExprUse {
     pub expr: ExprId,
-    pub demand: novarocks_type_contract::EvaluationDemand,
+    pub demand: novarocks_scalar_types::EvaluationDemand,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,10 +38,10 @@ pub struct LegacyBindingMetadata {
     pub volatility: FunctionVolatility,
     pub argument_evaluation: FunctionArgumentEvaluation,
     pub failure_behavior: FunctionFailureBehavior,
-    pub intrinsic_row_error: novarocks_type_contract::FunctionIntrinsicRowError,
+    pub intrinsic_row_error: novarocks_scalar_types::FunctionIntrinsicRowError,
     /// Legacy producer/v1 projection, not the new occurrence's environment.
     /// The unit's per-use call claims are the occurrence authority.
-    pub semantic_parameters: Box<[novarocks_type_contract::SemanticParameterRef]>,
+    pub semantic_parameters: Box<[novarocks_scalar_types::SemanticParameterRef]>,
 }
 
 /// Missing legacy provenance cannot be filled from a selected signature.
@@ -158,7 +158,7 @@ pub enum ExprKind {
     Cast {
         expr: ExprId,
         target: DataType,
-        cast_mode: novarocks_type_contract::TrinoCastMode,
+        cast_mode: novarocks_scalar_types::TrinoCastMode,
     },
     IsNull {
         expr: ExprId,
@@ -193,11 +193,11 @@ impl ExprKind {
     pub fn intrinsic_control_shape(
         &self,
     ) -> Result<
-        Option<novarocks_type_contract::ControlShape>,
-        novarocks_type_contract::ExpressionControlFlowError,
+        Option<novarocks_scalar_types::ControlShape>,
+        novarocks_scalar_types::ExpressionControlFlowError,
     > {
         use crate::ExprKind;
-        use novarocks_type_contract::ControlShape;
+        use novarocks_scalar_types::ControlShape;
         Ok(match self {
             ExprKind::Conjunction { .. } => Some(ControlShape::Conjunction),
             ExprKind::Let { .. } => Some(ControlShape::Let),
@@ -210,7 +210,7 @@ impl ExprKind {
             } => Some(ControlShape::Case {
                 simple: operand.is_some(),
                 arms: u32::try_from(when_then.len()).map_err(|_| {
-                    novarocks_type_contract::ExpressionControlFlowError::TooManyItems
+                    novarocks_scalar_types::ExpressionControlFlowError::TooManyItems
                 })?,
                 has_else: else_expr.is_some(),
             }),
@@ -296,12 +296,12 @@ pub fn boolean_connective_nullability_observed<'source, E>(
     definition: impl Fn(ExprId) -> Option<&'source ExprNode>,
     mut actual_constant: impl FnMut(
         &ExprNode,
-        &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Option<bool>, E>,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<bool, E>
 where
-    E: From<novarocks_type_contract::CompileControlError>,
+    E: From<novarocks_scalar_types::CompileControlError>,
 {
     let (args, deciding) = match &source.kind {
         ExprKind::Conjunction { args } => (args, false),
@@ -310,7 +310,7 @@ where
     };
     if args.len() < 2
         || source.ty.data_type() != &arrow_schema::DataType::Boolean
-        || source.ty.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
+        || source.ty.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
     {
         return Ok(false);
     }
@@ -322,7 +322,7 @@ where
         };
         work.step()?;
         if operand.ty.data_type() != &arrow_schema::DataType::Boolean
-            || operand.ty.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
+            || operand.ty.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
         {
             return Ok(false);
         }

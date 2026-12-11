@@ -215,7 +215,7 @@ fn decode_tuple(
             0 => None,
             1 => Some(if let Some(declaration) = key.temporal_type() {
                 let value = r.array()?;
-                novarocks_type_contract::TemporalRelationKey::from_order_bytes(declaration, value)
+                novarocks_scalar_types::TemporalRelationKey::from_order_bytes(declaration, value)
                     .map_err(|_| ArtifactCodecError::NonCanonicalPayload)?;
                 OrderedScalar::Temporal(value)
             } else {

@@ -17,14 +17,14 @@
 //! Carries the original query's memory scope and allocation observation.
 use super::execution_runtime::ExecutionRuntime;
 use super::task::{ExecutionFailure, ExecutionResult};
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::TaskIdentity;
 #[cfg(test)]
 use novarocks_memory::{Account, MemoryAuthority};
 use novarocks_memory::{
     CapacityError, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryScope,
     lane::CoverageError,
 };
-use novarocks_types::identity::QueryExecutionId;
 #[cfg(test)]
 use std::sync::Arc;
 

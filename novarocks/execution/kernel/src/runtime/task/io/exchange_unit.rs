@@ -21,9 +21,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use novarocks_execution_contract::ExchangeStreamIdentity;
-use novarocks_execution_contract::failure::FailureFact;
-pub use novarocks_execution_contract::ordered_retained_stream::exchange::{
+use novarocks_execution_types::ExchangeStreamIdentity;
+use novarocks_execution_types::failure::FailureFact;
+pub use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeBatchRange, ExchangeEnd,
     ExchangeStreamFacts, ExchangeUnitRange, ExchangeUnitSequence,
 };
@@ -34,8 +34,8 @@ use crate::runtime::endpoint::RuntimeEndpoint;
 /// Positive stop of an installed exact route. This fact is meaningful only
 /// inside a validated response to the original exchange request.
 pub const EXCHANGE_ROUTE_FAILURE_STOP: FailureFact =
-    FailureFact::stop_observation(novarocks_execution_contract::failure::FailureReason::new(
-        novarocks_execution_contract::failure::domain::EXCHANGE,
+    FailureFact::stop_observation(novarocks_execution_types::failure::FailureReason::new(
+        novarocks_execution_types::failure::domain::EXCHANGE,
         std::num::NonZeroU16::new(466).unwrap(),
     ));
 

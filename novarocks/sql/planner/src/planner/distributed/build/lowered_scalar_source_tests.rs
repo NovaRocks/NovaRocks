@@ -24,12 +24,12 @@ use crate::planner::distributed::build::lowered_draft::{
 };
 use crate::planner::payload::PlanProjectNode;
 use arrow::array::{Array, StringArray};
-use novarocks_constant_contract::ConstantPool;
+use novarocks_constant_types::ConstantPool;
 use novarocks_functions::{
     FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionKind,
     FunctionResultType,
 };
-use novarocks_type_contract::DecimalOverflowPolicy;
+use novarocks_scalar_types::DecimalOverflowPolicy;
 use std::sync::Mutex;
 
 #[path = "lowered_canonical_scalar_tests.rs"]
@@ -73,11 +73,11 @@ pub(in crate::planner::distributed::build) fn policy() -> novarocks_functions::C
     crate::constant::test_constant_policy()
 }
 pub(in crate::planner::distributed::build) fn nullable_bounded_character(
-    kind: novarocks_type_contract::CharacterKind,
+    kind: novarocks_scalar_types::CharacterKind,
     length: u32,
     carrier: DataType,
 ) -> ValueType {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CharacterType, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
 
@@ -242,9 +242,9 @@ impl novarocks_functions::FunctionBindingResolver for LambdaFixtureResolver {
             value_type.nullable(),
         );
         Ok(novarocks_functions::FunctionBindingSelection {
-            overload: novarocks_type_contract::FunctionOverloadId::try_new(LAMBDA_FIXTURE_OVERLOAD)
+            overload: novarocks_scalar_types::FunctionOverloadId::try_new(LAMBDA_FIXTURE_OVERLOAD)
                 .unwrap(),
-            argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+            argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                 vec![lambda.argument_type(), array.argument_type()].into_boxed_slice(),
             ),
             result_type: FunctionResultType::Scalar(result),
@@ -254,7 +254,7 @@ impl novarocks_functions::FunctionBindingResolver for LambdaFixtureResolver {
 
     fn select_at_overload_observed(
         &self,
-        overload: &novarocks_type_contract::FunctionOverloadId,
+        overload: &novarocks_scalar_types::FunctionOverloadId,
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<novarocks_functions::FunctionBindingSelection, FunctionBindingError> {
@@ -293,10 +293,10 @@ pub(in crate::planner::distributed::build) fn lambda_fixture_catalog()
             let mut builder = EngineFunctionCatalogBuilder::new();
             crate::functions::contribute_builtin_functions(&mut builder).unwrap();
             let declaration = FunctionBindingDeclaration::try_new(
-                novarocks_type_contract::FunctionId::try_new(LAMBDA_FIXTURE_ID).unwrap(),
+                novarocks_scalar_types::FunctionId::try_new(LAMBDA_FIXTURE_ID).unwrap(),
                 FunctionKind::Scalar,
                 [FunctionOverloadDeclaration {
-                    identity: novarocks_type_contract::FunctionOverloadId::try_new(
+                    identity: novarocks_scalar_types::FunctionOverloadId::try_new(
                         LAMBDA_FIXTURE_OVERLOAD,
                     )
                     .unwrap(),
@@ -307,7 +307,7 @@ pub(in crate::planner::distributed::build) fn lambda_fixture_catalog()
                         argument_evaluation: FunctionArgumentEvaluation::Eager,
                         failure_behavior: FunctionFailureBehavior::Propagate,
                         intrinsic_row_error:
-                            novarocks_type_contract::FunctionIntrinsicRowError::MayRaise,
+                            novarocks_scalar_types::FunctionIntrinsicRowError::MayRaise,
                     },
                     effects: None,
                     aggregate: None,
@@ -782,7 +782,7 @@ fn scalar_emission_elides_strict_lower_for_typed_and_cast_null() {
         value_type: ValueType::new(DataType::Null, true),
     };
     let target = nullable_bounded_character(
-        novarocks_type_contract::CharacterKind::Char,
+        novarocks_scalar_types::CharacterKind::Char,
         0,
         DataType::Utf8,
     );

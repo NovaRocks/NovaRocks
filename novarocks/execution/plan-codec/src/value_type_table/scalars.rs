@@ -16,7 +16,7 @@
 // under the License.
 
 use arrow::datatypes::{DataType, IntervalUnit, TimeUnit};
-use novarocks_type_contract::{CharacterKind, CharacterType, ValueKind, ValueLogicalType};
+use novarocks_scalar_types::{CharacterKind, CharacterType, ValueKind, ValueLogicalType};
 
 use super::{
     Failure,

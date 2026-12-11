@@ -1669,7 +1669,7 @@ mod tests {
     use crate::exec::pipeline::driver::{DriverState, PipelineDriver};
     use crate::exec::pipeline::operator::BlockedReason;
     use crate::runtime::runtime_state::RuntimeState;
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     #[derive(Debug)]
     struct TestWriteFailure(usize);
@@ -2053,7 +2053,7 @@ mod tests {
             control: Arc<RuntimeErrorState>,
             observed: Arc<Mutex<Option<ExecutionFailure>>>,
         }
-        impl novarocks_type_contract::ValueTypeStorageHold for ObserveInputDrop {}
+        impl novarocks_scalar_types::ValueTypeStorageHold for ObserveInputDrop {}
         impl Drop for ObserveInputDrop {
             fn drop(&mut self) {
                 *self.observed.lock().unwrap() = self.control.error();
@@ -2091,11 +2091,11 @@ mod tests {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let observed = Arc::new(Mutex::new(None));
         let marker =
-            novarocks_type_contract::ValueTypeStorageLifetime::held(Arc::new(ObserveInputDrop {
+            novarocks_scalar_types::ValueTypeStorageLifetime::held(Arc::new(ObserveInputDrop {
                 control: state.error_state(),
                 observed: observed.clone(),
             }));
-        let chunk = make_chunk(1).retaining_array_type_storage_observed::<novarocks_type_contract::owned_resources::layout::LayoutResourceError>(&marker, |_| Ok(())).unwrap();
+        let chunk = make_chunk(1).retaining_array_type_storage_observed::<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>(&marker, |_| Ok(())).unwrap();
         drop(marker);
         let backend = FailingCleanup {
             original: original.clone(),
@@ -2588,19 +2588,19 @@ mod tests {
         required: AtomicUsize,
         cleanup: Mutex<Vec<ExecutionFailure>>,
     }
-    impl novarocks_execution_contract::TaskConclusionPort<ExecutionFailure> for SinkPort {
-        fn identity(&self) -> novarocks_execution_contract::TaskIdentity {
+    impl novarocks_execution_types::TaskConclusionPort<ExecutionFailure> for SinkPort {
+        fn identity(&self) -> novarocks_execution_types::TaskIdentity {
             self.task.identity()
         }
         fn accepted(
             &self,
-        ) -> Option<Arc<novarocks_execution_contract::AcceptedTaskConclusion<ExecutionFailure>>>
+        ) -> Option<Arc<novarocks_execution_types::AcceptedTaskConclusion<ExecutionFailure>>>
         {
             self.task.accepted()
         }
         fn submit(
             &self,
-            proposal: novarocks_execution_contract::TaskConclusionProposal<ExecutionFailure>,
+            proposal: novarocks_execution_types::TaskConclusionProposal<ExecutionFailure>,
         ) {
             self.required.fetch_add(1, Ordering::AcqRel);
             self.task.submit(proposal)
@@ -2613,16 +2613,16 @@ mod tests {
         fn report_cleanup(
             &self,
             failure: &ExecutionFailure,
-            _: novarocks_execution_contract::TaskFailurePhase,
+            _: novarocks_execution_types::TaskFailurePhase,
         ) {
             self.cleanup.lock().unwrap().push(failure.clone());
         }
         fn report_unresolved_exit(
             &self,
             fact: novarocks_failure_types::FailureFact,
-            phase: novarocks_execution_contract::TaskFailurePhase,
+            phase: novarocks_execution_types::TaskFailurePhase,
         ) {
-            use novarocks_execution_contract::TaskConclusionPort;
+            use novarocks_execution_types::TaskConclusionPort;
             self.health.report_unresolved(
                 crate::runtime::execution_health::ExecutionExitOrigin::Task {
                     identity: self.identity(),
@@ -2642,7 +2642,7 @@ mod tests {
         }
     }
     fn task_binding() -> (Arc<SinkPort>, RuntimeState) {
-        use novarocks_execution_contract::{TaskConclusionPort, TaskFailurePhase};
+        use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
         let port = Arc::new(SinkPort {
             task: crate::runtime::task_control::test_support::Owner::new(),
             health: Arc::new(crate::runtime::execution_health::ExecutionHealth::default()),
@@ -2705,9 +2705,7 @@ mod tests {
     }
     #[test]
     fn cleanup_abort_close_never_refine_a_peer_or_reappear_during_exit_observation() {
-        use novarocks_execution_contract::{
-            AbortCause, TaskConclusionPort, TaskConclusionProposal,
-        };
+        use novarocks_execution_types::{AbortCause, TaskConclusionPort, TaskConclusionProposal};
         let (port, state) = task_binding();
         port.task
             .submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
@@ -2752,9 +2750,7 @@ mod tests {
     }
     #[test]
     fn finish_is_required_even_when_peer_abort_arrives_while_that_exact_operation_is_pending() {
-        use novarocks_execution_contract::{
-            AbortCause, TaskConclusionPort, TaskConclusionProposal,
-        };
+        use novarocks_execution_types::{AbortCause, TaskConclusionPort, TaskConclusionProposal};
         let (port, state) = task_binding();
         let original = ExecutionFailure::from_domain(TestWriteFailure(83));
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -3064,7 +3060,7 @@ mod tests {
     #[test]
     fn returned_required_error_is_accepted_before_unknown_future_drop_and_borrow_is_not_reentered()
     {
-        use novarocks_execution_contract::TaskConclusionPort;
+        use novarocks_execution_types::TaskConclusionPort;
         let (port, state) = task_binding();
         let original = ExecutionFailure::from_domain(TestWriteFailure(85));
         let future_drops = Arc::new(AtomicUsize::new(0));
@@ -3174,7 +3170,7 @@ mod tests {
         primary: Arc<AtomicUsize>,
         secondary: Arc<AtomicUsize>,
     }
-    impl novarocks_type_contract::ValueTypeStorageHold for AcceptedStorage {}
+    impl novarocks_scalar_types::ValueTypeStorageHold for AcceptedStorage {}
     impl Drop for AcceptedStorage {
         fn drop(&mut self) {
             std::panic::panic_any(SinkPrimary {
@@ -3194,12 +3190,12 @@ mod tests {
         let primary = Arc::new(AtomicUsize::new(0));
         let secondary = Arc::new(AtomicUsize::new(0));
         let hold =
-            novarocks_type_contract::ValueTypeStorageLifetime::held(Arc::new(AcceptedStorage {
+            novarocks_scalar_types::ValueTypeStorageLifetime::held(Arc::new(AcceptedStorage {
                 data: Some(data),
                 primary: primary.clone(),
                 secondary: secondary.clone(),
             }));
-        let chunk = make_chunk(3).retaining_array_type_storage_observed::<novarocks_type_contract::owned_resources::layout::LayoutResourceError>(&hold, |_| Ok(())).unwrap();
+        let chunk = make_chunk(3).retaining_array_type_storage_observed::<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>(&hold, |_| Ok(())).unwrap();
         drop(hold);
         let (backend, _, _, _) = TestAsyncSink::new(1);
         let mut op = AsyncSinkOperator::try_new("accepted cleanup", backend, 1).unwrap();
@@ -3403,12 +3399,12 @@ mod tests {
         op.consume_for_test(&state, make_chunk(3)).unwrap();
         receiver.recv_timeout(Duration::from_secs(5)).unwrap();
         let hold =
-            novarocks_type_contract::ValueTypeStorageLifetime::held(Arc::new(AcceptedStorage {
+            novarocks_scalar_types::ValueTypeStorageLifetime::held(Arc::new(AcceptedStorage {
                 data: Some(owner_data),
                 primary: owner_primary.clone(),
                 secondary: owner_secondary.clone(),
             }));
-        let chunk = make_chunk(2).retaining_array_type_storage_observed::<novarocks_type_contract::owned_resources::layout::LayoutResourceError>(&hold, |_| Ok(())).unwrap();
+        let chunk = make_chunk(2).retaining_array_type_storage_observed::<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>(&hold, |_| Ok(())).unwrap();
         drop(hold);
         let control = state.error_state();
         let mut work =
@@ -3716,7 +3712,7 @@ mod tests {
         data: Arc<Vec<u8>>,
         dropped: Arc<AtomicUsize>,
     }
-    impl novarocks_type_contract::ValueTypeStorageHold for SuccessfulStorage {}
+    impl novarocks_scalar_types::ValueTypeStorageHold for SuccessfulStorage {}
     impl Drop for SuccessfulStorage {
         fn drop(&mut self) {
             assert_eq!(self.data[0], 149);
@@ -3730,11 +3726,11 @@ mod tests {
         let weak = Arc::downgrade(&data);
         let dropped = Arc::new(AtomicUsize::new(0));
         let hold =
-            novarocks_type_contract::ValueTypeStorageLifetime::held(Arc::new(SuccessfulStorage {
+            novarocks_scalar_types::ValueTypeStorageLifetime::held(Arc::new(SuccessfulStorage {
                 data,
                 dropped: dropped.clone(),
             }));
-        let chunk = make_chunk(3).retaining_array_type_storage_observed::<novarocks_type_contract::owned_resources::layout::LayoutResourceError>(&hold, |_| Ok(())).unwrap();
+        let chunk = make_chunk(3).retaining_array_type_storage_observed::<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>(&hold, |_| Ok(())).unwrap();
         drop(hold);
         let (backend, _, _, _) = TestAsyncSink::new(1);
         let mut op = AsyncSinkOperator::try_new("real successful storage", backend, 1).unwrap();

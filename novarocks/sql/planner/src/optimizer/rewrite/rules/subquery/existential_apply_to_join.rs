@@ -88,7 +88,7 @@ fn apply_payload_after_pattern_gate(expr: &OptExpr) -> &ApplyOp {
 fn apply_expr(
     expr: OptExpr,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<OptExpr>, SqlCompileError> {
     let OptExpr {
         op,
@@ -182,7 +182,7 @@ mod tests {
         OutputColumn {
             column_id: id,
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, false),
 
             is_internal: false,
         }
@@ -222,14 +222,14 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
     fn bool_expr() -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Bool(true)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         }
     }
 
@@ -237,7 +237,7 @@ mod tests {
         OutputColumn {
             column_id: EXISTS_OUT,
             name: "exists".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             is_internal: true,
         }
@@ -248,7 +248,7 @@ mod tests {
             BinOp::Eq,
             col_ref(INNER_K, "k"),
             col_ref(OUTER_K, "k"),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -279,7 +279,7 @@ mod tests {
                 items: vec![ProjectItem {
                     expr: TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Int(1)),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),

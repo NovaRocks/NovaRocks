@@ -18,7 +18,7 @@
 use super::*;
 use crate::KernelFailure;
 use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{
     cell::Cell,
     sync::atomic::{AtomicUsize, Ordering},

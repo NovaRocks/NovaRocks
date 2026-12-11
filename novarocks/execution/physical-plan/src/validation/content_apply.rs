@@ -26,7 +26,7 @@ use crate::{
     RowMultiplicity, SummaryAuthor, SummaryKind, ValueId, ValueOrigin,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::PartitionHashAlgorithm;
+use novarocks_scalar_types::PartitionHashAlgorithm;
 use std::collections::BTreeSet;
 
 pub(super) fn validate_content_apply(

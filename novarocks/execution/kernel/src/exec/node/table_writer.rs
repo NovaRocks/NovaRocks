@@ -31,11 +31,11 @@ use std::sync::Arc;
 use arrow::array::Array;
 use arrow::array::ArrayRef;
 use arrow::datatypes::DataType;
-use novarocks_type_contract::{BorrowedTypedValueBinding, TypedValueBinding, ValueKind};
+use novarocks_scalar_types::{BorrowedTypedValueBinding, TypedValueBinding, ValueKind};
 use novarocks_value_arrays::{ValueError, ValueFailure, ValueViolation};
 
 use novarocks_connector_contract::ConnectorMutationContributionGroupId;
-use novarocks_execution_contract::descriptor::ExchangeSource;
+use novarocks_execution_types::descriptor::ExchangeSource;
 use novarocks_spi::connector::write_stack::{
     ConnectorPositionShardSource, ConnectorWriteExecution, ConnectorWriterHandle,
     ConnectorWriterPhysicalContext,
@@ -130,7 +130,7 @@ pub(crate) fn materialize_target_value(
             )
             .map_err(ExecutionFailure::from)
     };
-    let proof = novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+    let proof = novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
         source,
         target.requirement.borrowed(),
         target.storage,
@@ -445,7 +445,7 @@ fn validate_target_requiredness(
     let observed_work = |units| (callback.borrow_mut())(units);
     // Requiredness names one step per logical binding edge. Map entries and
     // encoding wrappers are handled by the reachability and NULL owners.
-    let mut path = [RequirementPathStep::Item; novarocks_type_contract::MAX_VALUE_TYPE_DEPTH];
+    let mut path = [RequirementPathStep::Item; novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH];
     for row in 0..array.len() {
         validate_target_row(
             array,
@@ -592,7 +592,7 @@ mod required_value_source_properties {
     use super::*;
     use novarocks_failure_types::{FailureClass, FailureProjection};
     fn assignment_owner(
-        required: &novarocks_type_contract::FunctionValueType,
+        required: &novarocks_scalar_types::FunctionValueType,
     ) -> Box<dyn crate::exec::pipeline::operator::InputConstructionOwner> {
         use arrow::datatypes::{Field, Schema};
         let tracker =
@@ -608,7 +608,7 @@ mod required_value_source_properties {
                 required.data_type().clone(),
                 required.nullable(),
             )])),
-            &[novarocks_types::SlotId(1)],
+            &[novarocks_local_program::SlotId(1)],
             std::slice::from_ref(required),
         );
         let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
@@ -618,7 +618,7 @@ mod required_value_source_properties {
     #[test]
     fn checked_assignment_preserves_fixed_bytes_and_rejects_only_unlicensed_conversion() {
         use arrow::array::{BinaryArray, FixedSizeBinaryArray};
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let source = FunctionValueType::new(DataType::FixedSizeBinary(4), true);
         let input = FunctionValueType::new(DataType::Binary, true);
         let storage = FunctionValueType::new(DataType::FixedSizeBinary(8), true);
@@ -675,7 +675,7 @@ mod required_value_source_properties {
         use arrow::array::{FixedSizeBinaryArray, StructArray};
         use arrow::buffer::NullBuffer;
         use arrow::datatypes::Field;
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let source = FunctionValueType::new(
             DataType::Struct(vec![Field::new("f", DataType::FixedSizeBinary(4), true)].into()),
             true,
@@ -784,7 +784,7 @@ mod required_value_source_properties {
         let schema = Schema::new(vec![field.clone()]);
         let column: ArrayRef = Arc::new(Int32Array::from(vec![Some(1), None]));
         let column_owner = Arc::downgrade(&column);
-        let required = novarocks_type_contract::FunctionValueType::new(DataType::Int32, false);
+        let required = novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false);
         let failure = validate_target_requiredness(
             &column,
             &TargetValueDeclaration {
@@ -824,7 +824,7 @@ mod required_value_source_properties {
 
     fn requiredness(
         array: &ArrayRef,
-        required: &novarocks_type_contract::FunctionValueType,
+        required: &novarocks_scalar_types::FunctionValueType,
         input_rows: Option<&[usize]>,
     ) -> crate::runtime::task::ExecutionResult<()> {
         validate_target_requiredness(
@@ -851,7 +851,7 @@ mod required_value_source_properties {
             vec![Arc::new(Int64Array::from(vec![Some(7), None, None]))],
             None,
         ));
-        let required = novarocks_type_contract::FunctionValueType::new(
+        let required = novarocks_scalar_types::FunctionValueType::new(
             DataType::Struct(vec![Field::new("child", DataType::Int64, false)].into()),
             true,
         );
@@ -877,7 +877,7 @@ mod required_value_source_properties {
             vec![Arc::new(Int64Array::from(vec![None::<i64>]))],
             Some(NullBuffer::from(vec![false])),
         ));
-        let required = novarocks_type_contract::FunctionValueType::new(
+        let required = novarocks_scalar_types::FunctionValueType::new(
             DataType::Struct(vec![Field::new("child", DataType::Int64, false)].into()),
             true,
         );
@@ -895,7 +895,7 @@ mod required_value_source_properties {
             Arc::new(Int64Array::from(vec![None, Some(7), None])),
             None,
         ));
-        let required = novarocks_type_contract::FunctionValueType::new(
+        let required = novarocks_scalar_types::FunctionValueType::new(
             DataType::List(Arc::new(Field::new("item", DataType::Int64, false))),
             true,
         );
@@ -930,7 +930,7 @@ mod required_value_source_properties {
             None,
             false,
         ));
-        let required = novarocks_type_contract::FunctionValueType::new(
+        let required = novarocks_scalar_types::FunctionValueType::new(
             DataType::Map(
                 Arc::new(Field::new(
                     "entries",
@@ -1113,10 +1113,9 @@ impl PositionShardWriterSources {
 mod position_shard_source_tests {
     use super::*;
     use crate::exec::chunk::Chunk;
-    use novarocks_execution_contract::identity::TaskIdentity;
-    use novarocks_types::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId, WorkerProcessId,
-    };
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::identity::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
     #[test]
     fn compact_source_retains_exact_roster_through_chunk_slice() {
@@ -1133,8 +1132,16 @@ mod position_shard_source_tests {
             )
         };
         let key = UniqueId::new(3, 4);
-        let source = ExchangeSource::new(task(WorkerProcessId::new_v7()), key, 0);
-        let other_process = ExchangeSource::new(task(WorkerProcessId::new_v7()), key, 0);
+        let source = ExchangeSource::new(
+            task(novarocks_cluster_types::testkit::worker_process_id()),
+            key,
+            0,
+        );
+        let other_process = ExchangeSource::new(
+            task(novarocks_cluster_types::testkit::worker_process_id()),
+            key,
+            0,
+        );
         let group = ConnectorMutationContributionGroupId::from_bytes([1; 32]);
         let width = NonZeroU32::new(4).unwrap();
         let roster = || {
@@ -1172,7 +1179,7 @@ mod runtime_projection_tests {
     use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
     use arrow::array::{Array, ArrayRef, BooleanArray, LargeBinaryArray};
     use arrow::datatypes::{DataType, Field, Schema};
-    use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
     use std::sync::Arc;
 
     #[test]

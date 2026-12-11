@@ -24,7 +24,7 @@ use crate::{
 };
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
     ValueTypeStorageLifetime,
 };
@@ -158,7 +158,7 @@ fn router_graph(projection: RouteProjection) -> Result<LocalProgramGraph, LocalP
             novarocks_expression_types::ValueId::new(2),
             FunctionValueType::new(DataType::Int64, false),
         )],
-        &[(0, novarocks_type_contract::EvaluationDemand::Value)],
+        &[(0, novarocks_scalar_types::EvaluationDemand::Value)],
     )];
     let nodes = vec![
         ProgramNode::new(
@@ -226,7 +226,7 @@ fn program_summary_table_rejects_duplicate_kinds_and_all_current_node_authors() 
                     novarocks_expression_types::ValueId::new(2),
                     FunctionValueType::new(DataType::Int64, false),
                 )],
-                &[(0, novarocks_type_contract::EvaluationDemand::Value)],
+                &[(0, novarocks_scalar_types::EvaluationDemand::Value)],
             )],
             graph.profile(),
             graph.requirements().clone(),

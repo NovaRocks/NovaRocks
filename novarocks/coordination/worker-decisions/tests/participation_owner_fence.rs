@@ -18,17 +18,16 @@
 //! Pure lifecycle decisions from the Participation's already-bound owner-fence
 //! input. Explicit model host facts prove no physical Backend/Scope exit.
 
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, AdmissionTicketId, CancelReason, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, LeaseValidFor, ParticipationRef, ParticipationState, TaskIdentity,
     TaskOperationId, TaskState, TerminationDetail,
 };
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_worker_decisions::{
     control::EstablishSemanticFacts,
     creation::{

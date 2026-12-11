@@ -22,7 +22,7 @@ use super::{
 };
 use arrow::datatypes::{DataType, Field, FieldRef, Fields, UnionFields, UnionMode};
 use logical_wire::logical_type_definition::Kind as L;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArrowTypeDepth, ArrowTypeProfile, ValueLayout, ValueSchemaCreationFactory,
     ValueTypeStorageLifetime,
 };
@@ -703,15 +703,15 @@ struct CreatedField {
 enum LoanFailure<H> {
     Caller(Failure<H>),
 }
-impl<H> From<novarocks_type_contract::CompileControlError> for LoanFailure<H> {
-    fn from(error: novarocks_type_contract::CompileControlError) -> Self {
+impl<H> From<novarocks_scalar_types::CompileControlError> for LoanFailure<H> {
+    fn from(error: novarocks_scalar_types::CompileControlError) -> Self {
         Self::Caller(error.into())
     }
 }
-impl<H> From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl<H> From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for LoanFailure<H>
 {
-    fn from(error: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::Caller(resources::layout_error(error))
     }
 }
@@ -943,7 +943,7 @@ pub(super) fn decode<H, F: ValueSchemaCreationFactory<H>>(
                             for _ in 0..union_entries.len() {
                                 physical.step()?;
                             }
-                            novarocks_type_contract::owned_resources::vec::original_fresh_push_allocation_requests_observed::<
+                            novarocks_scalar_types::owned_resources::vec::original_fresh_push_allocation_requests_observed::<
                                 (i8, FieldRef), Failure<H>,
                             >(
                                 union_entries.len(),

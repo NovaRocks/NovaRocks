@@ -28,6 +28,7 @@ use novarocks_spi::connector::{
     ConnectorInstanceId, ConnectorPropertyAuthority, ConnectorPropertyChange,
     ConnectorRequestContext, ConnectorSchemaChange, ConnectorTableIdentity,
 };
+use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 
 use crate::catalog_application::create_table_ddl::build_iceberg_create_table_ddl;
@@ -620,14 +621,14 @@ fn execute_admitted_table_mutation_on_pin(
 /// Copy the source's complete declaration. A shared Arrow carrier alone
 /// cannot distinguish Variant from binary, including inside nested columns.
 pub(crate) fn create_like_column(
-    column: &novarocks_types::schema::ColumnDef,
+    column: &novarocks_catalog_types::schema::ColumnDef,
 ) -> Result<TableColumnDef, String> {
     let declared = column
         .declared_value_type()
         .map_err(|error| error.to_string())?;
     Ok(TableColumnDef {
         name: column.name.clone(),
-        data_type: novarocks_types::sql_type_from_value_type(&declared)
+        data_type: novarocks_sql::column_value_type::sql_type_from_value_type(&declared)
             .map_err(|error| error.to_string())?,
         nullable: column.nullable,
         default: None,
@@ -1217,7 +1218,7 @@ mod tests {
     #[test]
     fn create_like_columns_preserve_variant_binary_and_nested_declarations() {
         use arrow::datatypes::{DataType, Field};
-        use novarocks_types::schema::{ColumnDef, SqlType};
+        use novarocks_catalog_types::schema::{ColumnDef, SqlType};
         use std::sync::Arc;
         let nested = SqlType::Struct(vec![
             ("variant".into(), SqlType::Variant),

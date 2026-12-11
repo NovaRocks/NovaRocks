@@ -185,7 +185,7 @@ async fn original_settlement_crosses_wire_after_last_result_window_alias_exits()
     use crate::task_execution::intent::TaskOperationSink;
     use novarocks_workload_control::WorkError;
 
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let mut peer = Loopback::start().await;
     let governed = GovernedWireRole::new(&peer);
     let authority = governed.authority();
@@ -303,7 +303,7 @@ async fn unpublished_paid_input_withdrawal_recycles_queue_but_keeps_retained_pay
     use novarocks_resource_contract::ExistingOwnerRetentionPin;
     use novarocks_workload_control::WorkloadShutdownError;
 
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let mut peer = Loopback::start().await;
     let governed = GovernedWireRole::new(&peer);
     let mut runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
@@ -442,7 +442,7 @@ async fn unpublished_paid_input_withdrawal_recycles_queue_but_keeps_retained_pay
 async fn same_sink_pending_preparations_keep_original_requests_without_quota_wait_futures() {
     use crate::task_execution::intent::TaskOperationSink;
     use futures::FutureExt;
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let mut peer = Loopback::start().await;
     let governed = GovernedWireRole::new(&peer);
     let mut runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());

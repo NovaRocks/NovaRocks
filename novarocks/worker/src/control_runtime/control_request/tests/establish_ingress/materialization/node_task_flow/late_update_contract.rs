@@ -22,7 +22,7 @@ mod closed_admission;
 mod finalize_admission;
 
 use super::*;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CodecOwnedContent, ContentFingerprint, DomainVersion, OperationOutcome, UpdateTask,
 };
 
@@ -217,7 +217,7 @@ fn real_node_late_update_after_normal_task_retirement_returns_original_terminal_
 
 fn original_update(
     task: TaskIdentity,
-    operation: novarocks_execution_contract::TaskOperationId,
+    operation: novarocks_execution_types::TaskOperationId,
     observed: Arc<DisposalObservation>,
     drop_gate: Option<Arc<PreparationGate>>,
 ) -> UpdateTask {
@@ -270,7 +270,7 @@ fn wait_original_update(
 fn record_original_terminal_reply(
     scene: &Scenario<TaskResources>,
     delivery: &crate::WorkerTaskDelivery,
-    operation: novarocks_execution_contract::TaskOperationId,
+    operation: novarocks_execution_types::TaskOperationId,
     deadline: MonotonicInstant,
     mismatches: &Mutex<Vec<String>>,
 ) {

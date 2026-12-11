@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_type_contract::{PICOS_PER_SECOND, TemporalMicros, TimeZoneKey};
+use novarocks_scalar_types::{PICOS_PER_SECOND, TemporalMicros, TimeZoneKey};
 
 const MATERIAL: &[u8] = include_bytes!("temporal_zone_rules.bin");
 const HEADER_BYTES: usize = 48;

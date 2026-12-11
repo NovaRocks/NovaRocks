@@ -341,8 +341,8 @@ async fn asynchronous_guard_provider_cause_survives_cleanup_product_and_service(
         runtime::MaintenanceJobState,
     };
     for control in [
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
-        novarocks_type_contract::CompileControlError::Cancelled,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::Cancelled,
     ] {
         for governed in [false, true] {
             let original = ConnectorError::from_domain_static(

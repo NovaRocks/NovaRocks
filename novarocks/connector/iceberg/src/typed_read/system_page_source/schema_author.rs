@@ -22,10 +22,10 @@ use super::*;
 use novarocks_connector_contract::{
     ConnectorReadExecutionSchema, ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape,
 };
+use novarocks_scalar_types::{ValueField, ValueKind, ValueLayout, ValueTypeRef};
 use novarocks_spi::connector::read_stack::{
     ConnectorReadPublicSchema, ConnectorReadSchemaCreation,
 };
-use novarocks_type_contract::{ValueField, ValueKind, ValueLayout, ValueTypeRef};
 use std::alloc::Layout;
 use std::fmt::Write;
 
@@ -51,7 +51,7 @@ pub(crate) fn statistics_fields(
         creation: &mut ConnectorReadSchemaCreation<'_>,
     ) -> Result<(), Failure> {
         creation.work(1)?;
-        if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+        if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
             return Err(extent());
         }
         match field.field_type.as_ref() {
@@ -136,8 +136,8 @@ enum LayoutError {
     Caller(Failure),
     Source,
 }
-impl From<novarocks_type_contract::ExecutionValueTypeError> for LayoutError {
-    fn from(_: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ExecutionValueTypeError> for LayoutError {
+    fn from(_: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::Source
     }
 }
@@ -176,7 +176,7 @@ fn primitive(
             };
             let text = creation.text(UTC_TIME_ZONE)?;
             creation.request(
-                novarocks_type_contract::owned_resources::layout::arc_layout(
+                novarocks_scalar_types::owned_resources::layout::arc_layout(
                     Layout::array::<u8>(text.len()).map_err(|_| extent())?,
                 )
                 .map_err(|_| extent())?,
@@ -1118,7 +1118,7 @@ fn private_identity_field(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Hold(Arc<AtomicUsize>);
     impl ValueTypeStorageHold for Hold {}

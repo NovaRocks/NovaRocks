@@ -19,14 +19,14 @@
 
 #[cfg(test)]
 use arrow::datatypes::{DataType, Field};
+use novarocks_catalog_types::schema::SqlType;
+#[cfg(test)]
+use novarocks_scalar_types::arrow_logical_type::LogicalType;
+#[cfg(test)]
+use novarocks_scalar_types::arrow_logical_type::field_with_logical_type;
 #[cfg(test)]
 use novarocks_sql_parser::Span;
 use novarocks_sql_parser::ast;
-#[cfg(test)]
-use novarocks_types::logical::LogicalType;
-#[cfg(test)]
-use novarocks_types::logical::field_with_logical_type;
-use novarocks_types::schema::SqlType;
 
 use super::{AnalyzerContext, scope::AnalyzerScope};
 #[cfg(test)]
@@ -39,11 +39,11 @@ use crate::analyze_error::AnalyzeError;
 mod container;
 
 enum OutputProjectionError {
-    Source(novarocks_types::ExecutionColumnTypeError),
-    Control(novarocks_type_contract::CompileControlError),
+    Source(crate::execution_value_type::ExecutionColumnTypeError),
+    Control(novarocks_scalar_types::CompileControlError),
 }
-impl From<novarocks_types::ExecutionColumnTypeError> for OutputProjectionError {
-    fn from(error: novarocks_types::ExecutionColumnTypeError) -> Self {
+impl From<crate::execution_value_type::ExecutionColumnTypeError> for OutputProjectionError {
+    fn from(error: crate::execution_value_type::ExecutionColumnTypeError) -> Self {
         Self::Source(error)
     }
 }
@@ -54,10 +54,10 @@ impl AnalyzerContext<'_> {
         expression: &TypedExpr,
         _scope: &AnalyzerScope,
     ) -> Result<Option<SqlType>, AnalyzeError> {
-        use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+        use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
         let mut work = CompileCheckpoints::try_new(self.control, CompilePhase::Validate)
             .map_err(AnalyzeError::control)?;
-        let result = novarocks_types::sql_type_from_execution_value_observed(
+        let result = crate::execution_value_type::sql_type_from_execution_value_observed(
             expression.value_type.typed_binding(),
             |units| {
                 for _ in 0..units {
@@ -76,8 +76,8 @@ impl AnalyzerContext<'_> {
             // SQL declarations have no NULL/Union/unsigned leaf vocabulary.
             // Absence of presentation never changes the complete bound type.
             Err(OutputProjectionError::Source(
-                novarocks_types::ExecutionColumnTypeError::UnrepresentableValue(_)
-                | novarocks_types::ExecutionColumnTypeError::UnrepresentableCarrier(_),
+                crate::execution_value_type::ExecutionColumnTypeError::UnrepresentableValue(_)
+                | crate::execution_value_type::ExecutionColumnTypeError::UnrepresentableCarrier(_),
             )) => Ok(None),
             Err(OutputProjectionError::Source(error)) => {
                 Err(AnalyzeError::internal(error.to_string()))
@@ -94,7 +94,7 @@ impl AnalyzerContext<'_> {
         expression: &TypedExpr,
         _scope: &AnalyzerScope,
     ) -> bool {
-        use novarocks_type_contract::{ValueKind, ValueLogicalType};
+        use novarocks_scalar_types::{ValueKind, ValueLogicalType};
         matches!(expression.value_type.value_type().kind(), ValueKind::List(item) if item.domain() == Some(ValueLogicalType::Json))
     }
 }
@@ -105,7 +105,7 @@ mod scalar_domain_tests {
     use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
     use crate::column_id::ColumnRefFactory;
     use crate::planner::table::{SqlScanKind, TableDef};
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::Arc;
@@ -268,11 +268,11 @@ mod scalar_domain_tests {
         for (sql, mode) in [
             (
                 "select cast(['plain'] as array<json>)",
-                novarocks_type_contract::TrinoCastMode::Explicit,
+                novarocks_scalar_types::TrinoCastMode::Explicit,
             ),
             (
                 "select try_cast(['plain'] as array<json>)",
-                novarocks_type_contract::TrinoCastMode::Try,
+                novarocks_scalar_types::TrinoCastMode::Try,
             ),
         ] {
             let expressions = output_expressions(sql);
@@ -299,7 +299,7 @@ mod scalar_domain_tests {
             assert_eq!(args.len(), 1);
             assert_eq!(
                 args[0].value_type.logical_type(),
-                novarocks_type_contract::ValueLogicalType::Physical
+                novarocks_scalar_types::ValueLogicalType::Physical
             );
             let novarocks_functions::FunctionResultType::Scalar(result) =
                 &binding.selected.result_type
@@ -318,11 +318,11 @@ mod scalar_domain_tests {
         let expressions = output_expressions(sql);
         for (expression, source_domain) in expressions
             .into_iter()
-            .zip([None, Some(novarocks_type_contract::ValueLogicalType::Json)])
+            .zip([None, Some(novarocks_scalar_types::ValueLogicalType::Json)])
         {
             assert_eq!(
                 domain_at(&expression, &[0]),
-                Some(novarocks_type_contract::ValueLogicalType::Json)
+                Some(novarocks_scalar_types::ValueLogicalType::Json)
             );
             let ExprKind::Cast {
                 expr, cast_mode, ..
@@ -332,7 +332,7 @@ mod scalar_domain_tests {
             };
             assert_eq!(
                 *cast_mode,
-                Some(novarocks_type_contract::TrinoCastMode::Explicit)
+                Some(novarocks_scalar_types::TrinoCastMode::Explicit)
             );
             assert_eq!(domain_at(expr, &[0]), source_domain);
             let ExprKind::FunctionCall { binding, .. } = &expr.kind else {
@@ -355,7 +355,7 @@ mod scalar_domain_tests {
     fn domain_at(
         expression: &TypedExpr,
         path: &[usize],
-    ) -> Option<novarocks_type_contract::ValueLogicalType> {
+    ) -> Option<novarocks_scalar_types::ValueLogicalType> {
         let mut value = expression.value_type.value_type();
         for &index in path {
             value = value.child_type_at(index).expect("actual semantic child");
@@ -431,7 +431,7 @@ mod scalar_domain_tests {
                 .unwrap();
             assert_eq!(
                 child.domain(),
-                json.then_some(novarocks_type_contract::ValueLogicalType::Json)
+                json.then_some(novarocks_scalar_types::ValueLogicalType::Json)
             );
             assert!(!child.nullable());
             let DataType::Struct(fields) = adapted.value_type.data_type() else {
@@ -604,7 +604,7 @@ mod scalar_domain_tests {
         let value = output_expressions("select cast('plain' as json)").remove(0);
         assert_eq!(
             value.value_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Json
+            novarocks_scalar_types::ValueLogicalType::Json
         );
         let ExprKind::Cast {
             expr, cast_mode, ..
@@ -614,17 +614,17 @@ mod scalar_domain_tests {
         };
         assert_eq!(
             *cast_mode,
-            Some(novarocks_type_contract::TrinoCastMode::Explicit)
+            Some(novarocks_scalar_types::TrinoCastMode::Explicit)
         );
         assert_eq!(
             expr.value_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Physical
+            novarocks_scalar_types::ValueLogicalType::Physical
         );
 
         let parsed = output_expressions("select json_parse('{}')").remove(0);
         assert_eq!(
             parsed.value_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Json
+            novarocks_scalar_types::ValueLogicalType::Json
         );
         let ExprKind::FunctionCall { binding, .. } = &parsed.kind else {
             panic!("real JSON parser owner");
@@ -634,7 +634,7 @@ mod scalar_domain_tests {
 
     #[test]
     fn m07_scalar_nullif_comparator_does_not_supply_the_returned_domain() {
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
 
         for sql in [
             "select nullif(h,b) from t",
@@ -767,10 +767,10 @@ mod scalar_domain_tests {
         let factory = Rc::new(RefCell::new(ColumnRefFactory::new()));
         let scope = AnalyzerScope::new(factory.clone());
         let context = context(factory);
-        let json = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+        let json = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,
-            novarocks_type_contract::ValueLogicalType::Json,
+            novarocks_scalar_types::ValueLogicalType::Json,
         )
         .unwrap();
         let expression = TypedExpr {
@@ -789,10 +789,10 @@ mod scalar_domain_tests {
         );
         for target in [DataType::Utf8, DataType::LargeUtf8] {
             assert!(
-                novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                     target.clone(),
                     true,
-                    novarocks_type_contract::ValueLogicalType::Json
+                    novarocks_scalar_types::ValueLogicalType::Json
                 )
                 .is_err()
             );
@@ -802,7 +802,7 @@ mod scalar_domain_tests {
                     qualifier: None,
                     column: "s".into(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(target, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(target, true),
             };
             assert_eq!(
                 context
@@ -925,7 +925,7 @@ mod scalar_domain_tests {
             assert!(output.metadata().as_arc().is_none());
             assert_eq!(
                 domain_at(&expression, &[0]),
-                Some(novarocks_type_contract::ValueLogicalType::Bitmap)
+                Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
             );
         }
         let expression =
@@ -938,7 +938,7 @@ mod scalar_domain_tests {
         assert!(fields[1].metadata().as_arc().is_none());
         assert_eq!(
             domain_at(&expression, &[1]),
-            Some(novarocks_type_contract::ValueLogicalType::Bitmap)
+            Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
         );
         assert_eq!(
             output_domains("select first_value(row(null,b)) over () from t"),
@@ -956,7 +956,7 @@ mod scalar_domain_tests {
         assert_eq!(&expression.value_type, result);
         assert_eq!(
             domain_at(&expression, &[0]),
-            Some(novarocks_type_contract::ValueLogicalType::Json)
+            Some(novarocks_scalar_types::ValueLogicalType::Json)
         );
         for (actual, formal) in args.iter().zip(binding.selected.argument_types.iter()) {
             let novarocks_functions::FunctionArgumentType::Value(formal) = formal else {
@@ -1037,7 +1037,7 @@ mod scalar_domain_tests {
             assert!(map_fields[1].metadata().as_arc().is_none());
             assert_eq!(
                 domain_at(&expression, &[1, 1]),
-                Some(novarocks_type_contract::ValueLogicalType::Bitmap)
+                Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
             );
         }
         assert_eq!(output_domains(sql), vec![None; 2]);
@@ -1108,7 +1108,7 @@ mod scalar_domain_tests {
                 1 => changed.kind = novarocks_functions::FunctionKind::Aggregate,
                 2 => {
                     changed.selected.result_type = novarocks_functions::FunctionResultType::Scalar(
-                        novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+                        novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
                     )
                 }
                 3 => changed.logical_argument_count = 0,
@@ -1175,7 +1175,7 @@ mod scalar_domain_tests {
     #[test]
     fn typed_wrapper_keeps_actual_sql_cancellation_and_deadline_without_tail() {
         use crate::compiler::{SqlCancellationObservation, SqlCompileControl};
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Observation {
             polls: AtomicUsize,
@@ -1237,7 +1237,7 @@ mod scalar_domain_tests {
     #[test]
     fn typed_display_projection_keeps_actual_sql_cancellation_and_deadline_without_tail() {
         use crate::compiler::{SqlCancellationObservation, SqlCompileControl};
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Observation {
             polls: AtomicUsize,
@@ -1297,7 +1297,7 @@ mod scalar_domain_tests {
     #[test]
     fn typed_wrapper_transparent_cast_cannot_wash_original_nominal_child() {
         let original = typed_list_source(true, false);
-        let target = novarocks_type_contract::FunctionValueType::new(
+        let target = novarocks_scalar_types::FunctionValueType::new(
             original.value_type.data_type().clone(),
             false,
         );
@@ -1306,7 +1306,7 @@ mod scalar_domain_tests {
                 cast_mode: None,
                 expr: novarocks_sql_parser::ast::AstBox::new(original),
                 target: target.data_type().clone(),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
             value_type: target,
         };
@@ -1334,7 +1334,7 @@ mod scalar_domain_tests {
         assert_eq!(result, &expression.value_type);
         assert_eq!(
             args[0].value_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Physical
+            novarocks_scalar_types::ValueLogicalType::Physical
         );
         assert_eq!(
             expression
@@ -1347,7 +1347,7 @@ mod scalar_domain_tests {
         );
         let ExprKind::Cast {
             expr: original,
-            cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+            cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
             target: DataType::Utf8View,
             ..
         } = &args[0].kind
@@ -1356,7 +1356,7 @@ mod scalar_domain_tests {
         };
         assert_eq!(
             original.value_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Json
+            novarocks_scalar_types::ValueLogicalType::Json
         );
         assert!(matches!(
             &original.kind,
@@ -1384,7 +1384,7 @@ mod scalar_domain_tests {
                 cast_mode: None,
                 expr: novarocks_sql_parser::ast::AstBox::new(original.clone()),
                 target: original.value_type.data_type().clone(),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
             value_type: original.value_type.clone(),
         };
@@ -1406,7 +1406,7 @@ mod scalar_domain_tests {
         assert!(fields[1].metadata().as_arc().is_none());
         assert_eq!(
             domain_at(&adapted, &[1]),
-            Some(novarocks_type_contract::ValueLogicalType::Bitmap)
+            Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
         );
         let ExprKind::WindowCall { args, binding, .. } = &original_window(&adapted).kind else {
             panic!("window");
@@ -1544,11 +1544,11 @@ mod scalar_domain_tests {
             let result = completed.plan().result_port().unwrap();
             assert_eq!(result.fields[0].domain, domain, "{sql}");
             let expected_domain = match domain {
-                D::Json => novarocks_type_contract::ValueLogicalType::Json,
-                D::Bitmap => novarocks_type_contract::ValueLogicalType::Bitmap,
-                D::Hll => novarocks_type_contract::ValueLogicalType::Hll,
-                D::Variant => novarocks_type_contract::ValueLogicalType::Variant,
-                D::Plain => novarocks_type_contract::ValueLogicalType::Physical,
+                D::Json => novarocks_scalar_types::ValueLogicalType::Json,
+                D::Bitmap => novarocks_scalar_types::ValueLogicalType::Bitmap,
+                D::Hll => novarocks_scalar_types::ValueLogicalType::Hll,
+                D::Variant => novarocks_scalar_types::ValueLogicalType::Variant,
+                D::Plain => novarocks_scalar_types::ValueLogicalType::Physical,
                 _ => panic!("unexpected regression domain"),
             };
             assert_eq!(
@@ -1623,7 +1623,7 @@ mod scalar_domain_tests {
                 "{sql}",
             );
             for (column, expected) in query.output_columns.iter().zip(&expected) {
-                let projected = novarocks_types::sql_type_from_execution_value(
+                let projected = crate::execution_value_type::sql_type_from_execution_value(
                     column.value_type.typed_binding(),
                 )
                 .unwrap();
@@ -1699,7 +1699,7 @@ mod scalar_domain_tests {
     #[test]
     fn m07_scalar_null_companion_retains_actual_null_and_independent_marker() {
         let expressions = output_expressions("select ROW(NULL,b),ROW(NULL,p) from t");
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
         assert_eq!(expressions.len(), 2);
         for (expression, marker) in expressions
             .iter()
@@ -1741,12 +1741,12 @@ mod scalar_domain_tests {
         let item = expression.value_type.value_type().child_type_at(0).unwrap();
         assert_eq!(
             item.domain(),
-            Some(novarocks_type_contract::ValueLogicalType::Bitmap)
+            Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
         );
         assert!(item.nullable());
         assert_eq!(
             args[0].value_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Bitmap
+            novarocks_scalar_types::ValueLogicalType::Bitmap
         );
         assert!(args[1].value_type.nullable());
         let DataType::List(field) = expression.value_type.data_type() else {
@@ -1850,7 +1850,7 @@ mod scalar_domain_tests {
         );
         assert_eq!(
             domain_at(&expression, &[0]),
-            Some(novarocks_type_contract::ValueLogicalType::Bitmap)
+            Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
         );
     }
 
@@ -1881,17 +1881,17 @@ mod scalar_domain_tests {
             (
                 &expressions[0],
                 "builtin.scalar/flatten/v1",
-                novarocks_type_contract::ValueLogicalType::Json,
+                novarocks_scalar_types::ValueLogicalType::Json,
             ),
             (
                 &expressions[1],
                 "builtin.scalar/repeat/v1",
-                novarocks_type_contract::ValueLogicalType::Bitmap,
+                novarocks_scalar_types::ValueLogicalType::Bitmap,
             ),
             (
                 &expressions[2],
                 "builtin.scalar/__array_struct_subfield/v1",
-                novarocks_type_contract::ValueLogicalType::Json,
+                novarocks_scalar_types::ValueLogicalType::Json,
             ),
         ] {
             let ExprKind::FunctionCall { binding, .. } = &original_transform(expression).kind
@@ -1970,7 +1970,7 @@ mod scalar_domain_tests {
         assert!(children[1].metadata().as_arc().is_none());
         assert_eq!(
             domain_at(&expression, &[0, 0, 1]),
-            Some(novarocks_type_contract::ValueLogicalType::Bitmap)
+            Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
         );
     }
 
@@ -1993,7 +1993,7 @@ mod scalar_domain_tests {
             assert!(fields[1].metadata().as_arc().is_none());
             assert_eq!(
                 domain_at(&expression, &[0, 1]),
-                Some(novarocks_type_contract::ValueLogicalType::Bitmap)
+                Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
             );
         }
         for sql in [
@@ -2005,7 +2005,10 @@ mod scalar_domain_tests {
             let DataType::List(item) = &expression.value_type.data_type() else {
                 panic!("ordinary List");
             };
-            assert_eq!(novarocks_types::logical::logical_type_of_field(item), None);
+            assert_eq!(
+                novarocks_scalar_types::arrow_logical_type::logical_type_of_field(item),
+                None
+            );
         }
         let expression = output_expressions("select repeat(null,2)").remove(0);
         let DataType::List(item) = &expression.value_type.data_type() else {
@@ -2024,7 +2027,7 @@ mod scalar_domain_tests {
         assert!(item.metadata().as_arc().is_none());
         assert_eq!(
             domain_at(&expression, &[0]),
-            Some(novarocks_type_contract::ValueLogicalType::Json)
+            Some(novarocks_scalar_types::ValueLogicalType::Json)
         );
         assert_eq!(
             output_domains(
@@ -2090,7 +2093,7 @@ mod scalar_domain_tests {
                 1 => changed.kind = novarocks_functions::FunctionKind::Aggregate,
                 2 => {
                     changed.selected.result_type = novarocks_functions::FunctionResultType::Scalar(
-                        novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+                        novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
                     )
                 }
                 3 => changed.logical_argument_count = 0,
@@ -2149,15 +2152,15 @@ mod scalar_domain_tests {
         assert_eq!(result, &output.value_type);
         assert_eq!(
             domain_at(&output, &[0]),
-            Some(novarocks_type_contract::ValueLogicalType::Json)
+            Some(novarocks_scalar_types::ValueLogicalType::Json)
         );
         assert_eq!(
             domain_at(&args[0], &[0, 0]),
-            Some(novarocks_type_contract::ValueLogicalType::Json)
+            Some(novarocks_scalar_types::ValueLogicalType::Json)
         );
         assert_eq!(
             domain_at(&args[0], &[0, 1]),
-            Some(novarocks_type_contract::ValueLogicalType::Bitmap)
+            Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
         );
         let original = binding.resolved().clone();
         let factory = Rc::new(RefCell::new(factory));
@@ -2271,7 +2274,7 @@ mod scalar_domain_tests {
                 .remove(0);
         assert_eq!(
             domain_at(&expression, &[0]),
-            Some(novarocks_type_contract::ValueLogicalType::Bitmap)
+            Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
         );
     }
 }

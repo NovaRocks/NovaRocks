@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{ExprKind, Fragment, NodeKind, PhysicalNode, RootScope, UnitLimits};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::collections::BTreeSet;
 
 pub(super) fn validate_node_unit_in(
@@ -85,7 +85,7 @@ pub(super) fn validate_node_unit_in(
                 .as_ref()
                 .and_then(|unit| unit.root(guarantee.predicate));
             if !root.is_some_and(|root| {
-                root.demand == novarocks_type_contract::EvaluationDemand::TruthOnly
+                root.demand == novarocks_scalar_types::EvaluationDemand::TruthOnly
                     && root.scope == RootScope::Port(0)
             }) {
                 errors.push(ValidationError::new(

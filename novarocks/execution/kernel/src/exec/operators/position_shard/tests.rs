@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arrow::datatypes::{DataType, Field, Fields, Schema};
 use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_type_contract::FunctionValueType;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
+use novarocks_scalar_types::FunctionValueType;
 
 use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
 use crate::exec::pipeline::test_driver::TestDriver;
@@ -295,7 +295,7 @@ fn shared_exchange_keeps_one_file_author_across_routes_and_waits_for_every_produ
     use crate::exec::hash_table::partition_keys::exchange_v1_hashes_observed;
     use crate::exec::operators::local_exchanger::{LocalExchangePartitionSpec, LocalExchanger};
     use crate::exec::pipeline::driver_step::DriverTurn;
-    use novarocks_type_contract::PartitionHashDomain;
+    use novarocks_scalar_types::PartitionHashDomain;
     use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
     use std::num::NonZeroU64;
 

@@ -42,7 +42,7 @@ impl PackageDecodeLimits {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
     struct Control;
     impl PureCompileControl for Control {
@@ -97,7 +97,7 @@ mod tests {
     fn input_derived_projection_accounts_for_wide_scalar_type_tables() {
         use crate::physical_type_v2::encode_borrowed_type_namespaces_sources_in;
         use arrow::datatypes::DataType;
-        use novarocks_type_contract::{CompileCheckpoints, CompilePhase, FunctionValueType};
+        use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, FunctionValueType};
         const ROOTS: u32 = 2000;
         let roots = (0..ROOTS)
             .map(|id| (id, FunctionValueType::new(DataType::Int64, true)))

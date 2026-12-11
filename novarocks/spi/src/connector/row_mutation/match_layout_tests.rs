@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 fn owner() -> ConnectorProviderBindingKey {
     let instance_id = super::super::ConnectorInstanceId::parse("iceberg").unwrap();

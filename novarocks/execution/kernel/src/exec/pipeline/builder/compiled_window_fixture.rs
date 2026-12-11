@@ -53,7 +53,7 @@ use novarocks_physical_plan::{
     PropertyProofProjectionLimits, ResultField, ResultPort, SortDirection, SortExpr, SortMode,
     StaticFunctionArgument, ValueOrigin, WindowCallSpec, WindowSpec,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompilePhase, DecimalOverflowPolicy,
     EvaluationDemand, ExpressionEffects, FunctionFailureBehavior, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionValueType, FunctionVolatility,
@@ -306,7 +306,7 @@ fn typed_literal_values(
                                 None,
                                 ty.clone(),
                                 ExprKind::Cast {
-                                    cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
+                                    cast_mode: novarocks_scalar_types::TrinoCastMode::Explicit,
                                     expr: source,
                                     target: ty.data_type().clone(),
                                 },
@@ -798,7 +798,7 @@ pub(super) fn package_typed(
         columns.as_slice()
     );
     let scalar_parameters = fragment.unit(WINDOW).map(|unit| {
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             &FixtureControl,
             CompilePhase::Validate,
         )
@@ -823,7 +823,7 @@ pub(super) fn package_typed(
             Arc::new(arrow::datatypes::Schema::new(fields)),
             Arc::from(types),
             Arc::from(canonical),
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut work,
         )
         .unwrap();

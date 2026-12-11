@@ -29,7 +29,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_constant_contract::{ConstantPools, ConstantValidation, ConstantValue};
+use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
 };
@@ -37,14 +37,14 @@ use novarocks_functions::{
     FunctionArgument, KernelEvaluationControl, KernelFailure, PureEngineFunctionCatalog,
     testkit::installed_builtin_owner_catalogue,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
     FunctionValueType, OperatorFunction, SemanticParameters, TrinoCastMode,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-const POLICY: ConstantValidation = novarocks_constant_contract::ConstantValidation::bounded(
-    novarocks_constant_contract::ConstantPolicy {
+const POLICY: ConstantValidation = novarocks_constant_types::ConstantValidation::bounded(
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 64,
         max_array_nodes: 1024,
         max_logical_elements: 4096,

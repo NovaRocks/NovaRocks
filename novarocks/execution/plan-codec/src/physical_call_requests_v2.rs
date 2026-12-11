@@ -25,7 +25,7 @@ use crate::{
     physical_type_v2::TypeCodecError,
 };
 use novarocks_physical_plan::{CallRequestError, ConstantReferenceError, PhysicalCallSite};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::fmt;
 
 mod encode;
@@ -104,9 +104,9 @@ impl From<ConstantReferenceError> for CallRequestCodecError {
     fn from(error: ConstantReferenceError) -> Self {
         match error {
             ConstantReferenceError::Control(cause)
-            | ConstantReferenceError::Constant(
-                novarocks_constant_contract::ConstantError::Control(cause),
-            ) => Self::Control(cause),
+            | ConstantReferenceError::Constant(novarocks_constant_types::ConstantError::Control(
+                cause,
+            )) => Self::Control(cause),
             other => Self::Constant(other),
         }
     }
@@ -212,15 +212,15 @@ fn finish<T>(
     result
 }
 
-impl From<novarocks_constant_contract::ConstantTableError> for CallRequestCodecError {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+impl From<novarocks_constant_types::ConstantTableError> for CallRequestCodecError {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(ConstantReferenceError::from(error))
     }
 }
-impl<H> From<novarocks_constant_contract::ConstantTableError>
+impl<H> From<novarocks_constant_types::ConstantTableError>
     for crate::host_projection_v2::ProjectionFailure<CallRequestCodecError, H>
 {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(ConstantReferenceError::from(error))
     }
 }

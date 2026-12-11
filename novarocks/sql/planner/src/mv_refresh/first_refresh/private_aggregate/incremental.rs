@@ -26,7 +26,7 @@ use crate::{
     },
 };
 use novarocks_functions::MvSketchKernel;
-use novarocks_type_contract::OperatorFunction;
+use novarocks_scalar_types::OperatorFunction;
 use std::collections::hash_map::Entry;
 
 mod append_extrema;

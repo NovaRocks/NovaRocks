@@ -22,7 +22,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression::{
     CompiledExprSet, CompiledExpressionInstance, CompiledFilterConjunctionInstance,
     EvaluationEnvironment, EvaluationInput, ExprEvaluationFailure, ScopeLayouts,
@@ -37,7 +37,7 @@ use novarocks_functions::{
     KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, SelectedValues, Selection,
     testkit::rng_subset,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType, SemanticParameters,
 };
 use std::{collections::BTreeMap, sync::Arc};

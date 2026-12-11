@@ -17,7 +17,7 @@
 
 use std::fmt;
 
-use novarocks_execution_contract::TaskState;
+use novarocks_execution_types::TaskState;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum StageState {

@@ -33,7 +33,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use novarocks_types::WORKER_STACK_SIZE_BYTES;
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
@@ -41,6 +40,9 @@ use crate::runtime::execution_runtime::ExecutionRuntimeConfig;
 use crate::runtime::task::ExecutionFailure;
 use crate::runtime::task::io::{TaskIoError, TaskIoErrorKind, TaskIoOperation};
 use crate::runtime::task_control::TaskExecutionControl;
+
+// Deep SQL planning and fragment building need more than the platform default stack.
+const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
 
 const SINK_IO_THREAD_NAME: &str = "novarocks-sink-io";
 
@@ -373,7 +375,7 @@ impl IoExecutor {
             make,
         )
         .map_err(task_actor_memory_failure)?;
-        let reporter = owner.in_phase(novarocks_execution_contract::TaskFailurePhase::Execution);
+        let reporter = owner.in_phase(novarocks_execution_types::TaskFailurePhase::Execution);
         Ok(self.spawn(owner, async move {
             if let Err(cause) = future.await {
                 reporter.report_failure(task_actor_memory_failure(cause));
@@ -503,7 +505,7 @@ fn build_runtime(
 #[cfg(test)]
 pub(crate) fn test_io_control() -> TaskExecutionControl {
     crate::runtime::task_control::test_support::Owner::new()
-        .view(novarocks_execution_contract::TaskFailurePhase::Execution)
+        .view(novarocks_execution_types::TaskFailurePhase::Execution)
 }
 
 #[cfg(test)]

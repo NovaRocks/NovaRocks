@@ -37,7 +37,7 @@ use novarocks_physical_plan::{
     FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
     ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, ControlShape,
     DecimalOverflowPolicy, EvaluationDemand, ExpressionUseId, FunctionInstanceState,
     FunctionNullBehavior, FunctionValueType, FunctionVolatility, GuardKind, PureCompileControl,
@@ -215,7 +215,7 @@ fn package(
     let fragment_id = FragmentId::new(u32::MAX);
     let source_node = NodeId::new(41);
     let project_node = NodeId::new(0);
-    let mut constants = novarocks_constant_contract::ConstantPools::empty();
+    let mut constants = novarocks_constant_types::ConstantPools::empty();
     let mut builder = FragmentBuilder::new(fragment_id);
     builder
         .add_values(source_node, Box::from([Box::default()]), Box::default())
@@ -317,7 +317,7 @@ fn package(
         .unwrap();
     let ports = builder.node_ports(project_node).unwrap();
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)?;
+        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)?;
     let sealed = builder
         .take_unit_builder(project_node)
         .unwrap()
@@ -615,7 +615,7 @@ fn structurally_checked_changed_control_facts_fail_exact_owner_frozen_compilatio
         assert!(matches!(
             package(&functions, name, Claims::WrongNullBehavior),
             Err(UnitError::Effects(
-                novarocks_type_contract::EffectContractError::ControlMismatch
+                novarocks_scalar_types::EffectContractError::ControlMismatch
             ))
         ));
         let source = package(&functions, name, Claims::WrongStability).unwrap();

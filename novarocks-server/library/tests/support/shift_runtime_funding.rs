@@ -26,7 +26,8 @@ use novarocks_execution::{
         query_memory::QueryMemoryBinding,
     },
 };
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
+use novarocks_execution_types::{StageId, TaskId};
 use novarocks_expression::{
     CallAuthorInputs, EvaluationEnvironment, author_call_controls, author_unit_calls,
 };
@@ -49,8 +50,7 @@ use novarocks_plan_codec::{
     physical_package_v2::{encode_fragment_package, test_support::decode_limits},
     resource_preflight_v2::FragmentDecodeResourceModel,
 };
-use novarocks_type_contract::*;
-use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
+use novarocks_scalar_types::*;
 use prost::Message;
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
@@ -151,7 +151,7 @@ pub(super) fn task(binding: &QueryMemoryBinding) -> TaskIdentity {
         binding.execution(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }
 
@@ -436,13 +436,13 @@ pub(super) fn batch_for_arguments(program: &LocalProgram, columns: Vec<ArrayRef>
     .unwrap()
 }
 fn preparation_identity(
-    execution: novarocks_types::identity::QueryExecutionId,
-) -> novarocks_execution_contract::TaskIdentity {
-    use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
-    novarocks_execution_contract::TaskIdentity::new(
+    execution: novarocks_execution_types::QueryExecutionId,
+) -> novarocks_execution_types::TaskIdentity {
+    use novarocks_execution_types::{StageId, TaskId};
+    novarocks_execution_types::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }

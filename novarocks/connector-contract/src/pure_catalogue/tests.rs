@@ -19,7 +19,7 @@ use super::*;
 use crate::*;
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},

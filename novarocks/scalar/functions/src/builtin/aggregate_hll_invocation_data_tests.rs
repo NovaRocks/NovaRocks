@@ -17,7 +17,7 @@
 
 //! Actual host-ledger and all checkpoint refusal probes for the NDV lifecycle.
 use super::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
     SemanticParameters,
@@ -136,8 +136,8 @@ fn kernel(name: &str, source: FunctionValueType, phase: AggregateKernelPhase) ->
         .resolve_bound_trusted(name, FunctionKind::Aggregate, request, &Compile)
         .unwrap();
     let selected = Arc::new(bound.selected);
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(331),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(331),
     );
     let parameters = SemanticParameters::try_new([]).unwrap();
     let uses = [Some(ExpressionUseId::new(332))];

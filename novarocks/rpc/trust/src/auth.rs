@@ -14,7 +14,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
 use http::HeaderMap;
-use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use serde::{Deserialize, Deserializer};
 use sha2::Sha256;
 use tonic::{Request, Status, service::Interceptor};

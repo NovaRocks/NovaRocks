@@ -155,9 +155,9 @@ impl ActorTransportWork {
 /// Backend binding and the distinct actor-result wrapper.
 pub(crate) fn actor_transport_layouts(
     send: bool,
-) -> Result<[Layout; 6], novarocks_type_contract::owned_resources::layout::LayoutResourceError> {
+) -> Result<[Layout; 6], novarocks_scalar_types::owned_resources::layout::LayoutResourceError> {
     use novarocks_control_runtime::exit_work::HandoffCell;
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     Ok([
         arc_layout(Layout::new::<AttemptEffectEnvelope>())?,
         arc_layout(Layout::new::<HandoffCell>())?,

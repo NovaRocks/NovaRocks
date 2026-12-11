@@ -27,7 +27,7 @@ use crate::{
 };
 use arrow_array::{ArrayRef, builder::*};
 use arrow_schema::{DataType, TimeUnit};
-use novarocks_type_contract::{FunctionValueType, TemporalCarrier};
+use novarocks_scalar_types::{FunctionValueType, TemporalCarrier};
 use std::sync::Arc;
 
 type ResultCell = PathScalarResult<OpaqueReservation>;
@@ -126,7 +126,7 @@ pub fn materialize_path_results(
             Arc::new(builder.finish())
         }};
     }
-    let temporal = |value: novarocks_type_contract::TemporalValue| {
+    let temporal = |value: novarocks_scalar_types::TemporalValue| {
         let temporal = target.value_type().temporal().ok_or_else(invalid_result)?;
         value.to_carrier(temporal).map_err(|_| invalid_result())
     };

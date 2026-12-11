@@ -41,9 +41,11 @@ use crate::query_execution::{
     maintenance::io_admission::MetadataIoAdmission,
 };
 use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{AttemptFailureClass, MonotonicClock};
-use novarocks_execution_contract::failure::FailureProjection;
-use novarocks_execution_contract::{
+use novarocks_execution_types::QueryProcessNamespace;
+use novarocks_execution_types::failure::FailureProjection;
+use novarocks_execution_types::{
     AdmissionEpochCapability, CatalogManagementMode, CatalogManifest, CatalogManifestCommitment,
     CatalogManifestProgress, CatalogManifestReader, RuntimeEndpoint, WorkerProcessDescriptor,
     failure::FailureEvidence,
@@ -59,7 +61,6 @@ use novarocks_query::{
     execution_error::{ExecutionFailureSite, QueryFailureReason},
 };
 use novarocks_task_codec::operation::{DecodedOperation, DecodedUpdateParticipation};
-use novarocks_types::{WorkerProcessId, identity::QueryProcessNamespace};
 use novarocks_workload_control::{ResultCapacityConfig, RootWork, WorkClass, WorkRequest};
 use std::{
     num::{NonZeroU32, NonZeroUsize},
@@ -467,7 +468,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
     let descriptors = peers
         .iter()
         .map(|peer| {
-            peer.bounded_root_descriptor(WorkerProcessId::new_v7())
+            peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id())
                 .with_catalog_manifest(commitment)
                 .unwrap()
         })
@@ -951,9 +952,9 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
                         next.tasks.contains(&status.identity())
                             && status.state()
                                 == if status.identity() == next.root {
-                                    novarocks_execution_contract::TaskState::Running
+                                    novarocks_execution_types::TaskState::Running
                                 } else {
-                                    novarocks_execution_contract::TaskState::Finished
+                                    novarocks_execution_types::TaskState::Finished
                                 }
                     })
                 {

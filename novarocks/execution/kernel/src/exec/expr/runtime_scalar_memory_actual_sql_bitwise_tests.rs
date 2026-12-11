@@ -42,11 +42,8 @@ use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthorit
 use novarocks_physical_plan::FunctionArgumentType;
 use novarocks_physical_plan::StaticFunctionArgument;
 
-use novarocks_type_contract::ValueLogicalType;
-use novarocks_types::{
-    QueryId,
-    identity::{AttemptId, QueryExecutionId},
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_scalar_types::ValueLogicalType;
 use std::{collections::BTreeMap, sync::Arc};
 
 const NAMES: [&str; 4] = ["bitwise_and", "bitwise_or", "bitwise_xor", "bitwise_not"];
@@ -183,7 +180,7 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
                     let ExprKind::Cast {
                         expr,
                         target: DataType::Int64,
-                        cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                        cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                     } = &unit.definition(*child).unwrap().kind
                     else {
                         panic!("the narrow SQL column is implicitly widened to BIGINT");

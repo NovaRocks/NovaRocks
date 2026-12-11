@@ -43,7 +43,7 @@ pub(crate) fn validate_package(
     input: &FragmentPackageInput,
     limits: PlanLimits,
     semantic_items: usize,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::FragmentPackageError> {
     validate_package_core(
         input,
@@ -60,11 +60,11 @@ pub(crate) fn validate_package_in(
     limits: PlanLimits,
     semantic_items: usize,
     source_retained_bytes: usize,
-    resources: &mut novarocks_type_contract::ControlResourceCounter,
+    resources: &mut novarocks_scalar_types::ControlResourceCounter,
     admit: &mut dyn FnMut(
-        &novarocks_type_contract::ControlOwnedResourceFacts,
-    ) -> Result<(), novarocks_type_contract::CompileControlError>,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        &novarocks_scalar_types::ControlOwnedResourceFacts,
+    ) -> Result<(), novarocks_scalar_types::CompileControlError>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::FragmentPackageError> {
     validate_package_core(
         input,
@@ -77,10 +77,10 @@ pub(crate) fn validate_package_in(
 }
 
 type PackageScratch<'a> = (
-    &'a mut novarocks_type_contract::ControlResourceCounter,
+    &'a mut novarocks_scalar_types::ControlResourceCounter,
     &'a mut dyn FnMut(
-        &novarocks_type_contract::ControlOwnedResourceFacts,
-    ) -> Result<(), novarocks_type_contract::CompileControlError>,
+        &novarocks_scalar_types::ControlOwnedResourceFacts,
+    ) -> Result<(), novarocks_scalar_types::CompileControlError>,
     usize,
 );
 
@@ -90,7 +90,7 @@ fn validate_package_core(
     semantic_items: usize,
     mode: crate::constants::ConstantValidationMode,
     mut scratch: Option<PackageScratch<'_>>,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::FragmentPackageError> {
     let mut errors = ValidationContext::for_construction(limits);
     let fragment = &input.fragment;
@@ -551,7 +551,7 @@ fn legacy_writer_field_difference(
     field: &arrow_schema::Field,
     target: &crate::ValueType,
 ) -> Option<&'static str> {
-    if novarocks_type_contract::field_logical_type(field) != Ok(target.logical_type()) {
+    if novarocks_scalar_types::field_logical_type(field) != Ok(target.logical_type()) {
         Some("logical_type")
     } else if !novarocks_connector_contract::arrow_data_types_exact(
         field.data_type(),

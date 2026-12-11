@@ -16,9 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::{
-    ValueSchemaCreation, ValueTypeStorageHold, ValueTypeStorageLifetime,
-};
+use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageHold, ValueTypeStorageLifetime};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

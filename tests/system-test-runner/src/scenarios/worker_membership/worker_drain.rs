@@ -25,7 +25,7 @@ use novarocks_cluster_harness::RoleTarget;
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
-use novarocks_execution_contract::{AdmissionEpochCapability, TaskOperationId};
+use novarocks_execution_types::{AdmissionEpochCapability, TaskOperationId};
 use novarocks_failpoint::observation_marker::{
     ObservationAction, WORKER_DRAIN_ACQUIRE_REFUSED, WORKER_DRAIN_ESTABLISH_DELIVERY,
 };

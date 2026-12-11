@@ -22,7 +22,7 @@ use crate::physical_type_v2::{
     PackageTypeProjectionLimits, decode_package_type_table_with_creator_in,
 };
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::sync::atomic::{AtomicUsize, Ordering};
 struct Control;
 impl PureCompileControl for Control {

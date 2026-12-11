@@ -28,11 +28,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 
 use crate::completion_facts::{StageState, derive_stage_state, parent_released_children};
-use novarocks_execution_contract::{
-    CancelReason, ExchangeEdgeId, StageRef, TaskIdentity, TaskState,
-};
-use novarocks_types::identity::StageId;
-use novarocks_types::identity::TaskId;
+use novarocks_execution_types::StageId;
+use novarocks_execution_types::TaskId;
+use novarocks_execution_types::{CancelReason, ExchangeEdgeId, StageRef, TaskIdentity, TaskState};
 
 use super::error::TaskExecutionError;
 use super::graph::TaskGraph;
@@ -444,16 +442,14 @@ impl EdgeOpenTracker {
         let must_drain = graph
             .edges()
             .filter(|edge| {
-                edge.delivery()
-                    == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                edge.delivery() == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
             })
             .map(|edge| edge.edge_id())
             .collect();
         let drain_tasks = graph
             .edges()
             .filter(|edge| {
-                edge.delivery()
-                    == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                edge.delivery() == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
             })
             .flat_map(|edge| edge.producers().iter().chain(edge.destinations()))
             .copied()
@@ -591,7 +587,7 @@ impl EdgeOpenTracker {
 #[cfg(test)]
 mod destination_close_tests {
     use super::*;
-    use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     fn identity(task: u32) -> TaskIdentity {
         TaskIdentity::new(
@@ -690,7 +686,7 @@ mod destination_close_tests {
     #[test]
     fn destination_reducer_bounded_interleavings() {
         use crate::conclusion::TerminationLatch;
-        use novarocks_execution_contract::{SafeDetail, TaskFailure, TerminationDetail};
+        use novarocks_execution_types::{SafeDetail, TaskFailure, TerminationDetail};
 
         #[derive(Clone, Copy, Debug)]
         enum Event {
@@ -715,9 +711,9 @@ mod destination_close_tests {
         let destinations = [identity(2), identity(3)];
         let failures = ["destination A failed", "destination B failed"].map(|detail| {
             TerminationDetail::Failed(TaskFailure::new(
-                novarocks_execution_contract::failure::FailureFact::new(
-                    novarocks_execution_contract::failure::FailureClass::Data,
-                    novarocks_execution_contract::failure::FailureReason::new(
+                novarocks_execution_types::failure::FailureFact::new(
+                    novarocks_execution_types::failure::FailureClass::Data,
+                    novarocks_execution_types::failure::FailureReason::new(
                         std::num::NonZeroU16::new(u16::MAX).unwrap(),
                         std::num::NonZeroU16::new(1).unwrap(),
                     ),
@@ -883,7 +879,7 @@ mod aggregate_tests {
 
     #[test]
     fn actual_task_mutation_returns_the_original_stage_counts_on_scope_exit() {
-        use novarocks_execution_contract::{TaskOutputFacts, TaskStatus, TaskStatusVersion};
+        use novarocks_execution_types::{TaskOutputFacts, TaskStatus, TaskStatusVersion};
         let task = crate::test_support::remote(1);
         let identity = task.identity();
         let mut stage = StageExecution::new(

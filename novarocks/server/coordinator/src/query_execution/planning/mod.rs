@@ -66,7 +66,7 @@ pub(crate) fn sql_compile_control_from_execution(
     if let Some(capacity) = execution.result_capacity() {
         let scope = capacity.scope().clone();
         let window = capacity.try_window_alias().map_err(|cause| {
-            novarocks_type_contract::CompileControlError::Source(
+            novarocks_scalar_types::CompileControlError::Source(
                 novarocks_failure_types::SharedFailureCause::new(cause),
             )
         });
@@ -124,8 +124,8 @@ pub(crate) struct QueryPlanningInputs<'a> {
 #[cfg(test)]
 mod tests {
     use super::sql_compile_control_from_connector_request;
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -164,8 +164,8 @@ mod dependency_projection_tests {
         api::WorkerTopologySnapshot,
         cancellation::{QueryCancellationReason, QueryCancellationSource},
     };
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_sql::compiler::{SessionOptimizerSettings, SqlFoldDependencyObserver};
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -177,7 +177,7 @@ mod dependency_projection_tests {
         let cancellation = QueryCancellationSource::new();
         let deadline = Instant::now() + Duration::from_secs(60);
         let context = QueryExecutionContext::new(
-            novarocks_types::ClusterRole::Coordinator,
+            novarocks_cluster_types::ClusterRole::Coordinator,
             WorkerTopologySnapshot::empty(3),
             Some(deadline),
             cancellation.view(),

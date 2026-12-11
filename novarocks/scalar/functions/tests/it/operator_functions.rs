@@ -20,7 +20,7 @@ use novarocks_functions::{
     PureCatalogError, builtin::catalogue::builtin_engine_function_catalog, testkit,
     validate_installed_operator_functions,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, OperatorFunction, PureCompileControl,
 };
 
@@ -161,7 +161,7 @@ fn selected_internal_wide_subtraction_keeps_negative_operands_and_exact_widths()
     use novarocks_functions::{
         EvaluatedArgument, FunctionArgument, FunctionBindingRequest, FunctionResultType, Selection,
     };
-    use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
     use std::sync::Arc;
 
     let nominal = FunctionValueType::try_with_logical_type(

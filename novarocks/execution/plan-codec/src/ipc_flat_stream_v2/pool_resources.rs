@@ -24,11 +24,11 @@ use super::{FlatConstantStream, ReaderResourceFailure, progress::Admission};
 use crate::ipc_flat_batch_v2::{Layout as FlatLayout, layout};
 use crate::physical_type_v2::TypeCodecError;
 use arrow::datatypes::DataType;
-use novarocks_constant_contract::{
+use novarocks_constant_types::{
     ConstantError, ConstantPolicy, FlatConstantResourceBounds, FlatConstantResourceInput,
     preflight_flat_pool_resources,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::{alloc::Layout, fmt};
@@ -38,8 +38,8 @@ pub enum FlatPoolResourceError {
     Shape(TypeCodecError),
     Constant(ConstantError),
     Control(CompileControlError),
-    ConstructionResource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
-    SourceMetadata(novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError),
+    ConstructionResource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
+    SourceMetadata(novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError),
 }
 impl From<TypeCodecError> for FlatPoolResourceError {
     fn from(error: TypeCodecError) -> Self {
@@ -85,26 +85,26 @@ impl std::error::Error for FlatPoolResourceError {
     }
 }
 
-impl From<novarocks_type_contract::ValueTypeError> for FlatPoolResourceError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for FlatPoolResourceError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::from(ConstantError::from(error))
     }
 }
-impl From<novarocks_type_contract::CarrierParameterError> for FlatPoolResourceError {
-    fn from(error: novarocks_type_contract::CarrierParameterError) -> Self {
+impl From<novarocks_scalar_types::CarrierParameterError> for FlatPoolResourceError {
+    fn from(error: novarocks_scalar_types::CarrierParameterError) -> Self {
         Self::from(ConstantError::from(error))
     }
 }
 pub(crate) fn flatten_constant_failure<E: super::ReaderResourceFailure>(
-    error: novarocks_constant_contract::ConstantCreationFailure<E>,
+    error: novarocks_constant_types::ConstantCreationFailure<E>,
 ) -> E {
     match error {
-        novarocks_constant_contract::ConstantCreationFailure::Creator(error) => error,
-        novarocks_constant_contract::ConstantCreationFailure::Constant(error) => error.into(),
-        novarocks_constant_contract::ConstantCreationFailure::Resource(error) => {
+        novarocks_constant_types::ConstantCreationFailure::Creator(error) => error,
+        novarocks_constant_types::ConstantCreationFailure::Constant(error) => error.into(),
+        novarocks_constant_types::ConstantCreationFailure::Resource(error) => {
             FlatPoolResourceError::ConstructionResource(error).into()
         }
-        novarocks_constant_contract::ConstantCreationFailure::SourceMetadata(error) => {
+        novarocks_constant_types::ConstantCreationFailure::SourceMetadata(error) => {
             FlatPoolResourceError::SourceMetadata(error).into()
         }
     }
@@ -280,7 +280,7 @@ impl FlatConstantStream<'_, '_> {
         };
         work.flush()?;
         let (constant, sealed) = if let Some(a) = admission {
-            let mut capture = |facts: &novarocks_constant_contract::ConstantOwnerResourceFacts| {
+            let mut capture = |facts: &novarocks_constant_types::ConstantOwnerResourceFacts| {
                 a.constant(
                     facts.allocation_request_bytes_upper_bound,
                     facts.allocation_requests_upper_bound,
@@ -288,7 +288,7 @@ impl FlatConstantStream<'_, '_> {
                 )
             };
             if let Some(policy) = policy {
-                novarocks_constant_contract::preflight_flat_pool_resources_observed(
+                novarocks_constant_types::preflight_flat_pool_resources_observed(
                     self.field(),
                     value_type,
                     input,
@@ -299,7 +299,7 @@ impl FlatConstantStream<'_, '_> {
                 .map(|bounds| (bounds, policy))
                 .map_err(flatten_constant_failure)?
             } else {
-                novarocks_constant_contract::preflight_flat_pool_resources_input_derived_observed(
+                novarocks_constant_types::preflight_flat_pool_resources_input_derived_observed(
                     self.field(),
                     value_type,
                     input,

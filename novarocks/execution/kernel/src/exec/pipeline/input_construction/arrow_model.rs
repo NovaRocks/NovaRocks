@@ -67,7 +67,7 @@ mod tests {
         assert_eq!(
             requests,
             vec![
-                novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
+                novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
                     arrow::array::StringArray,
                 >())
                 .unwrap()
@@ -80,7 +80,7 @@ mod tests {
             2 * novarocks_functions::array_projection::ARROW_BUFFER_OWNER_METADATA_BOUND
         );
         let original =
-            ConstructionFailure::Control(novarocks_type_contract::CompileControlError::Cancelled);
+            ConstructionFailure::Control(novarocks_scalar_types::CompileControlError::Cancelled);
         let refusal = model
             .observe(
                 ArrayNormalizationStep::ValueStructure {
@@ -164,7 +164,7 @@ mod tests {
         assert_eq!(
             requests,
             vec![
-                novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
+                novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
                     arrow::record_batch::RecordBatch,
                 >())
                 .unwrap()

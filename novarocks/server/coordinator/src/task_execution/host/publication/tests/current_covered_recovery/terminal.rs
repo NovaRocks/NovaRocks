@@ -22,7 +22,7 @@ use novarocks_attempt::port_output::AbortIssueSettlement;
 use novarocks_coordination_types::{
     AttemptStopReason, ExecutionFailure, ExecutionFailureSite, QueryFailureReason,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     OperationOutcome, ParticipationConvergenceReceipt, ParticipationConvergenceState,
     ParticipationConvergenceVersion,
 };

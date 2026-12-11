@@ -74,7 +74,7 @@ impl ClientQueryText {
     }
 
     fn retained_bytes(&self) -> Option<usize> {
-        use novarocks_type_contract::owned_resources::layout::arc_layout;
+        use novarocks_scalar_types::owned_resources::layout::arc_layout;
         let header = arc_layout(std::alloc::Layout::new::<TextBacking>()).ok()?;
         header.size().checked_add(self.0.value.capacity())
     }
@@ -303,8 +303,8 @@ impl ClientQueryRegistration {
     /// Reuse the display number assigned to this stage by its original attempt.
     pub fn stage_output_number(
         &self,
-        execution: novarocks_types::QueryExecutionId,
-        stage: novarocks_types::StageId,
+        execution: novarocks_execution_types::QueryExecutionId,
+        stage: novarocks_execution_types::StageId,
     ) -> Option<u32> {
         self.0
             .execution
@@ -315,8 +315,8 @@ impl ClientQueryRegistration {
     /// Read the latest exact observation without revising any exposed page.
     pub fn observed_task_convergence(
         &self,
-        task: novarocks_execution_contract::TaskIdentity,
-    ) -> Option<novarocks_execution_contract::TaskConvergenceReceipt> {
+        task: novarocks_execution_types::TaskIdentity,
+    ) -> Option<novarocks_execution_types::TaskConvergenceReceipt> {
         self.0.execution.upgrade()?.observed_task_convergence(task)
     }
 

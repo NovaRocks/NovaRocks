@@ -22,18 +22,15 @@
 mod count_handoff_tests {
     use super::*;
     use futures::FutureExt;
+    use novarocks_execution_types::QueryProcessNamespace;
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
     use novarocks_query::{
         api::{
-            LogicalExecutionBackendPort, LogicalBackendOpenRequest, LogicalBackendSession,
-            AttemptPreparationFailure, AttemptPreparationFuture,
-            AttemptPreparationPort, AttemptPreparationWork, QueryExecutionKind,
-            QueryExecutionRequest,
+            AttemptPreparationFailure, AttemptPreparationFuture, AttemptPreparationPort,
+            AttemptPreparationWork, LogicalBackendOpenRequest, LogicalBackendSession,
+            LogicalExecutionBackendPort, QueryExecutionKind, QueryExecutionRequest,
         },
-        coordination::{
-            LogicalExecutionRowsConfig,
-            LogicalExecutionSupervisorConfig,
-        },
+        coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
         execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
         preparation::{
             CompletedPhysicalPlanCandidate, ExecutionResourceRequirements, FrozenCostEstimate,
@@ -42,7 +39,6 @@ mod count_handoff_tests {
         session_error::QueryServiceError,
     };
     use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-    use novarocks_types::identity::{CoordinatorProcessId, QueryProcessNamespace};
     use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
         num::{NonZeroU32, NonZeroUsize},
@@ -99,7 +95,7 @@ mod count_handoff_tests {
                 Err(
                     AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
                         QueryFailureReason::PreparationFailed.failure_fact(),
-                        novarocks_execution_contract::SafeDetail::truncating(
+                        novarocks_execution_types::SafeDetail::truncating(
                             "original held preparation refused after actual release",
                         ),
                         ExecutionFailureSite::Coordinator,
@@ -134,8 +130,7 @@ mod count_handoff_tests {
                 StagePlacementPolicy::Singleton,
             )
             .unwrap();
-        let mut plan = PlanBuilder::new(
-            PlanVersionId::try_new([199; 16]).unwrap());
+        let mut plan = PlanBuilder::new(PlanVersionId::try_new([199; 16]).unwrap());
         plan.add_fragment(fragment).unwrap();
         let candidate = CompletedPhysicalPlanCandidate::for_program(
             plan.finish().unwrap(),
@@ -154,11 +149,7 @@ mod count_handoff_tests {
             ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
         )
         .unwrap();
-        QueryExecutionRequest::bind(
-            description,
-            None,
-            HeldOriginalPreparation(gate),
-        )
+        QueryExecutionRequest::bind(description, None, HeldOriginalPreparation(gate))
     }
     async fn wait_entered(gate: &PreparationGate) {
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -201,7 +192,7 @@ mod count_handoff_tests {
             tokio::runtime::Handle::current(),
             Arc::new(OriginalPort),
             QueryProcessNamespace::new(0x9c3),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::MIN,
                 NonZeroUsize::MIN,
@@ -258,8 +249,7 @@ mod count_handoff_tests {
                 "original count observation refused",
             ));
             let refusal = QueryServiceError::from_failure_cause(cause.clone());
-            let result =
-                helpers[0].transfer_tail_then(&mut target, || Err::<u64, _>(refusal));
+            let result = helpers[0].transfer_tail_then(&mut target, || Err::<u64, _>(refusal));
             let failure = result
                 .expect("domain refusal is not backend health")
                 .unwrap_err();
@@ -289,10 +279,10 @@ mod count_handoff_tests {
             );
             assert_eq!(calls.load(Ordering::SeqCst), 0);
             let panic = catch_unwind(AssertUnwindSafe(|| {
-                let _ = helpers[1].transfer_tail_then::<u64, QueryServiceError>(
-                    &mut second_target,
-                    || panic!("original count observer panicked"),
-                );
+                let _ = helpers[1]
+                    .transfer_tail_then::<u64, QueryServiceError>(&mut second_target, || {
+                        panic!("original count observer panicked")
+                    });
             }));
             assert!(panic.is_err());
             assert!(helpers[1].original.exit.is_none());

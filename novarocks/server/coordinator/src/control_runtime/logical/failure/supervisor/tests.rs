@@ -20,9 +20,9 @@
 
 use super::*;
 use novarocks_coordination_types::{MonotonicInstant, QueryExecutionErrorKind};
+use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_logical_execution::input::ObligationKind;
 use novarocks_query::coordination::executor::GovernanceObligationSnapshot;
-use novarocks_types::{QueryId, identity::AttemptId};
 use std::time::{Duration, Instant};
 
 fn activation(actor: u64, generation: u64) -> AttemptActivationIdentity {
@@ -244,13 +244,24 @@ fn repeated_or_later_cut_never_renews_the_original_absolute_window() {
 #[test]
 fn closure_requires_the_exact_duplicate_free_frozen_roster_for_either_disposition() {
     use novarocks_coordination_types::AttemptParticipationConvergence as C;
-    use novarocks_execution_contract::ParticipationRef;
-    use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_execution_types::ParticipationRef;
     let execution = activation(3, 19).execution();
-    let coordinator = CoordinatorProcessId::new_v7();
-    let a = ParticipationRef::new(execution, coordinator, WorkerProcessId::new_v7());
-    let b = ParticipationRef::new(execution, coordinator, WorkerProcessId::new_v7());
-    let foreign = ParticipationRef::new(execution, coordinator, WorkerProcessId::new_v7());
+    let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+    let a = ParticipationRef::new(
+        execution,
+        coordinator,
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let b = ParticipationRef::new(
+        execution,
+        coordinator,
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let foreign = ParticipationRef::new(
+        execution,
+        coordinator,
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
     for rows in [
         vec![a, b],
         vec![b, a],

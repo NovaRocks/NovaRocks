@@ -27,6 +27,8 @@ name = "publication-catalog-fixture"
 path = "src/bin/publication-catalog-fixture.rs"
 
 [dependencies]
+novarocks-catalog-types.workspace = true
+novarocks-cluster-types.workspace = true
 anyhow.workspace = true
 clap = { version = "4.5", features = ["derive"] }
 novarocks-test-trino-client.workspace = true
@@ -39,7 +41,6 @@ novarocks-test-support.workspace = true
 novarocks-failpoint.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-sql.workspace = true
-novarocks-types.workspace = true
 rayon = "1.10"
 regex.workspace = true
 serde = { workspace = true, features = ["derive"] }

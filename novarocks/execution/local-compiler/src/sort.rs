@@ -22,7 +22,7 @@ use novarocks_local_program::{
     LocalSortMode, PartitionRank, ProgramNodeId, ProgramNodeKind, SortExpression, StaticLayout,
 };
 use novarocks_physical_plan::{NodeKind, NullOrdering, PhysicalNode, SortDirection, SortMode};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::num::NonZeroUsize;
 
 pub(crate) fn lower_sort(

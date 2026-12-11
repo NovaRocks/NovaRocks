@@ -3,7 +3,7 @@
 //! These helpers construct adapter-owned participants and envelopes. Pure
 //! contract fixtures are Worker-owned in `runtime_filter::fixture`.
 
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
 use novarocks_worker::runtime_filter::domain::BackendParticipantIdentity;
 
 /// One installed, channel-less participant on a well-known attempt.
@@ -56,7 +56,7 @@ pub fn participant_for_test(
 
 /// The attempt `participant_for_test` installs on.
 pub fn participant_execution_id() -> novarocks_proto_codec::lifecycle::QueryExecutionId {
-    use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     QueryExecutionId::new(
         QueryId::new(0x51, 0x53),

@@ -22,7 +22,7 @@ use crate::{
     ControlExpansions, ExprId, ExprKind, ExprNode, ExprPort, ExprRoot, RootOrdinal, RootScope,
     UnitError, UnitLimits, ValueAddress,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, EvaluationDemand, MAX_CONTROL_DEFINITIONS,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,7 +60,7 @@ pub(crate) fn validate_core<'a, H>(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ValidationFailure<'a, H>> {
     if definitions.len() > MAX_CONTROL_DEFINITIONS {
-        return Err(novarocks_type_contract::ExpressionControlFlowError::TooManyItems.into());
+        return Err(novarocks_scalar_types::ExpressionControlFlowError::TooManyItems.into());
     }
     let mut has_local_values = false;
     for (ordinal, expression) in definitions.iter().enumerate() {

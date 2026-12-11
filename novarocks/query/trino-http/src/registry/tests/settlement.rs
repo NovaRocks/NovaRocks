@@ -16,7 +16,8 @@
 // under the License.
 
 use super::*;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{
     TaskExecutionCounters, TaskOutputFacts, TaskResourceFacts, TaskState, TaskStatus,
     TaskStatusVersion,
     identity::TaskIdentity,
@@ -25,7 +26,6 @@ use novarocks_execution_contract::{
 use novarocks_query::query_control::{
     StatementExecutionWriter, StatementStagePlan, StatementTaskAcceptance, StatementTaskObservation,
 };
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 use novarocks_workload_control::ResultWindowAlias;
 
 fn capture_observation_window(
@@ -47,7 +47,7 @@ fn accept_observed_task(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     (observe_task(fixture, window, state, task), task)
 }
@@ -115,7 +115,7 @@ fn observe_task(
 }
 
 pub(super) fn local_memory_limit_error(task: TaskIdentity) -> QueryServiceError {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         TaskFailurePhase,
         failure::{
             FailureClass, FailureFact, ResourceDimension, ResourceFacts, ResourceScope,
@@ -315,7 +315,7 @@ async fn local_memory_limit_uses_the_original_query_detail_stage_number() {
         QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap(),
         StageId::new(u32::MAX).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let fixture = Fixture::configured(
         true,

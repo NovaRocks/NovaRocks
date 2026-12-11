@@ -540,7 +540,6 @@ mod tests {
             ValidatedSharedSecret,
         };
         use novarocks_secret::SecretValue;
-        use novarocks_types::WorkerProcessId;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
@@ -551,7 +550,7 @@ mod tests {
             RpcCallerSubject::parse("test-worker").unwrap(),
             RpcTransportMode::Disabled,
         );
-        let worker = WorkerProcessId::new_v7();
+        let worker = novarocks_cluster_types::testkit::worker_process_id();
         trust
             .bind_process_identity(RpcProcessIdentity::Worker(worker))
             .unwrap();
@@ -586,9 +585,10 @@ mod tests {
             String::from_utf8(raw).unwrap()
         });
         let destination = AnnounceDestination::new(target.parse().unwrap(), None).unwrap();
-        let authority = novarocks_types::RpcEndpoint::from_host_port("0:0:0:0:0:0:0:1", 19081)
-            .unwrap()
-            .to_string();
+        let authority =
+            novarocks_cluster_types::RpcEndpoint::from_host_port("0:0:0:0:0:0:0:1", 19081)
+                .unwrap()
+                .to_string();
         let status = tokio::time::timeout(DEADLINE, destination.send(&trust, &authority))
             .await
             .unwrap()

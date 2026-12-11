@@ -21,7 +21,7 @@ use arrow::{
     array::Int64Array,
     datatypes::{DataType, Field, Schema},
 };
-use novarocks_constant_contract::*;
+use novarocks_constant_types::*;
 use novarocks_expression::*;
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
@@ -30,7 +30,7 @@ use novarocks_functions::{
     EngineFunctionCatalogBuilder, InstalledPureKernel, PureEngineFunctionCatalog,
     PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
 };
-use novarocks_type_contract::*;
+use novarocks_scalar_types::*;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -74,8 +74,8 @@ impl PureCompileControl for Control {
 fn policy() -> ConstantValidation {
     ConstantValidation::bounded(policy_fixture())
 }
-fn policy_fixture() -> novarocks_constant_contract::ConstantPolicy {
-    novarocks_constant_contract::ConstantPolicy {
+fn policy_fixture() -> novarocks_constant_types::ConstantPolicy {
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 1024,
         max_array_nodes: 4096,
         max_logical_elements: 1_000_000,
@@ -1270,8 +1270,8 @@ fn checked_sources_are_not_readmitted_under_a_different_caller_policy() {
     let u = finish(b, vec![]);
     let c = Control::good();
     let mut w = CompileCheckpoints::try_new(&c, CompilePhase::LowerProgram).unwrap();
-    let low = novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    let low = novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 0,
             max_retained_buffer_bytes: 0,
             ..policy_fixture()
@@ -1535,7 +1535,7 @@ fn each_intrinsic_recipe_keeps_its_actual_full_types_and_use_site() {
             None,
             int(true),
             ExprKind::Cast {
-                cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                 expr: a,
                 target: DataType::Int64,
             },
@@ -2555,7 +2555,7 @@ fn late_scope_clone_shares_source_columns_and_retains_only_their_original_owner(
         let storage = late.storage_lifetime();
         assert!(!storage.is_pure());
         storage
-            .retaining_observed::<novarocks_type_contract::owned_resources::layout::LayoutResourceError>(
+            .retaining_observed::<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>(
                 &scope.storage_lifetime(),
                 |_| panic!("scope clone must retain the same original storage"),
             )
@@ -3399,7 +3399,7 @@ fn zero_port_compiler_keeps_unsupported_cast_capabilities() {
     use arrow::array::{ArrayRef, Date32Array, TimestampSecondArray};
     use arrow::datatypes::TimeUnit;
     use novarocks_functions::CastPrepareError;
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
 
     let parameters = SemanticParameters::default();
     let result = zero_port::primitive(
@@ -3475,7 +3475,7 @@ fn null_list_json_carrier_compiles_live_and_unused_with_the_implicit_mode() {
                 ExprKind::Cast {
                     expr: child,
                     target: result.data_type().clone(),
-                    cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                    cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                 },
             )
             .unwrap();
@@ -3530,7 +3530,7 @@ fn null_list_json_carrier_compiles_live_and_unused_with_the_implicit_mode() {
             StaticExprKind::PreparedCast {
                 operation: novarocks_functions::CastOperation::Carrier,
                 child,
-                cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
             } if *child == local_child
         ));
         let root = &compiled.roots()[0];
@@ -3554,7 +3554,7 @@ fn null_list_json_carrier_compiles_live_and_unused_with_the_implicit_mode() {
             assert_eq!(recipe.result_type(), &result);
             assert_eq!(
                 recipe.cast_mode(),
-                Some(novarocks_type_contract::TrinoCastMode::Implicit)
+                Some(novarocks_scalar_types::TrinoCastMode::Implicit)
             );
         }
     }

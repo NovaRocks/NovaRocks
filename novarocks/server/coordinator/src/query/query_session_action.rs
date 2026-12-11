@@ -106,7 +106,7 @@ pub(super) struct QueryActionInputs {
     pub(super) planning_cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
     pub(super) principal: Option<Arc<str>>,
     pub(super) timing: Option<ClientQueryTiming>,
-    pub(super) statement_time: novarocks_type_contract::StatementTimeEnvironment,
+    pub(super) statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     #[cfg(novarocks_dev_controls)]
     pub(super) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
@@ -130,7 +130,7 @@ struct ScopedQueryAction {
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
     action: Option<Box<dyn GovernedStatementAction>>,
     principal: Arc<str>,
-    statement_time: novarocks_type_contract::StatementTimeEnvironment,
+    statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     #[cfg(novarocks_dev_controls)]
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
@@ -255,7 +255,7 @@ impl CoordinatorQuerySession {
         statement_source: TrinoStatementSource,
         parameters: Option<Arc<SqlPreparedParameters>>,
         action: novarocks_query::sql::trino_admission::TrinoQueryAction,
-        statement_time: novarocks_type_contract::StatementTimeEnvironment,
+        statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<StatementResult, QueryServiceError> {
         let family = QueryFamily::from_trino(action);
         use novarocks_query::{
@@ -286,7 +286,7 @@ impl CoordinatorQuerySession {
         parameters: Option<Arc<SqlPreparedParameters>>,
         family: QueryFamily,
         admitted: novarocks_query::session::StatementAdmission,
-        statement_time: novarocks_type_contract::StatementTimeEnvironment,
+        statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<StatementResult, QueryServiceError> {
         let source = statement_source.sql().clone();
         self.admission.publish(admitted);

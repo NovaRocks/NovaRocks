@@ -20,15 +20,16 @@
 //! This module carries catalog materialization and typed view-analysis facts;
 //! it does not expose a parser or planner implementation tree.
 
+use crate::column_value_type::ColumnValueType;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analyze_error::AnalyzeError;
 use crate::planner::table::TableDef;
+use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_catalog_types::schema::{CatalogTable, ColumnDef};
 #[cfg(test)]
 use novarocks_sql_parser::ast::SetExpr;
 use novarocks_sql_parser::ast::{Query, QueryPeriod};
-use novarocks_types::naming::TableIdentity;
-use novarocks_types::schema::{CatalogTable, ColumnDef};
 
 /// The frozen column contract for one metadata relation.
 ///
@@ -469,7 +470,7 @@ pub fn project_frozen_snapshot_sql_name(
 ) -> Result<crate::catalog::ResolvedAnalyzerTable, String> {
     use crate::planner::table::{ScanSource, SqlScanKind, SqlTableVersionSelector};
     for name in [&target.catalog, &target.namespace, &target.table] {
-        if novarocks_types::naming::normalize_identifier(name)? != *name {
+        if novarocks_catalog_types::naming::normalize_identifier(name)? != *name {
             return Err("snapshot SQL alias requires canonical catalog identifiers".into());
         }
     }
@@ -674,7 +675,7 @@ pub fn bind_derived_metadata_view(
     }
     let identity = &source.catalog.identity;
     source.derived_view = Some(std::sync::Arc::new(crate::catalog::SqlDerivedView {
-        identity: novarocks_types::naming::TableIdentity::new(
+        identity: novarocks_catalog_types::naming::TableIdentity::new(
             &identity.catalog,
             &identity.namespace,
             name,
@@ -870,7 +871,7 @@ mod tests {
     #[test]
     fn m07_external_view_rejects_complete_nested_private_type_without_top_domain() {
         use arrow::datatypes::{DataType, Field};
-        use novarocks_types::logical::{LogicalType, field_with_logical_type};
+        use novarocks_scalar_types::arrow_logical_type::{LogicalType, field_with_logical_type};
         use std::sync::Arc;
 
         let mut catalog = PlannerMemoryCatalog::default();
@@ -886,8 +887,8 @@ mod tests {
                 ))),
                 nullable: true,
                 write_default: None,
-                logical_type: Some(novarocks_types::schema::SqlType::Array(Box::new(
-                    novarocks_types::schema::SqlType::Percentile,
+                logical_type: Some(novarocks_catalog_types::schema::SqlType::Array(Box::new(
+                    novarocks_catalog_types::schema::SqlType::Percentile,
                 ))),
             }],
         )
@@ -1074,7 +1075,7 @@ mod tests {
     #[test]
     fn public_mv_storage_projects_mapping_without_changing_scan_names_or_binding() {
         use crate::planner::table::{ScanSource, SqlScanKind, SqlTableVersionSelector};
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
 
         let mut allocator = test_binding_allocator();
         let binding = allocator.allocate().unwrap();

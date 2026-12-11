@@ -19,7 +19,7 @@ use super::{BindingCodecError, BindingProjectionLimits, MaterializationModel, ad
 use crate::physical_type_v2::clone_value_type_observed;
 use novarocks_expression_types::BoundFunction;
 use novarocks_physical_plan::BoundTableFunction;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, FunctionArgumentType, FunctionId, FunctionKind, FunctionOverloadId,
     FunctionValueType,
 };
@@ -265,7 +265,7 @@ pub(crate) fn copy_scalar_signature_observed(
 }
 pub(crate) fn copy_scalar_signature_with_creator_observed<H>(
     source: &BoundFunction,
-    creator: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creator: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<BoundFunction, super::creation::Failure<H>> {
     header(source, work)?;

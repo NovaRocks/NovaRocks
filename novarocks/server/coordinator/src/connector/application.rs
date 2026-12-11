@@ -17,6 +17,7 @@
 
 use crate::connector::schema_creation::CoordinatorSchemaLoad;
 use novarocks_proto_codec::lifecycle::QueryOptions;
+use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -186,11 +187,11 @@ mod request_context_tests {
     use std::time::{Duration, Instant};
 
     use super::connector_request_context_for_execution;
+    use novarocks_cluster_types::ClusterRole;
     use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
     use novarocks_query::api::WorkerTopologySnapshot;
     use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
     use novarocks_sql::compiler::SessionOptimizerSettings;
-    use novarocks_types::ClusterRole;
 
     #[tokio::test]
     async fn connector_context_preserves_admitted_deadline_and_cancellation() {
@@ -460,7 +461,7 @@ pub(crate) fn metadata_load_connector_table_with_planning_pin_typed(
 
 pub(crate) fn sql_columns_from_connector_metadata(
     metadata: &novarocks_spi::connector::ConnectorTableMetadata,
-) -> Result<Vec<novarocks_types::schema::ColumnDef>, String> {
+) -> Result<Vec<novarocks_catalog_types::schema::ColumnDef>, String> {
     use novarocks_spi::connector::ConnectorTableColumnVisibility;
     metadata
         .schema()
@@ -543,8 +544,8 @@ pub(crate) fn connector_write_input(
 pub(crate) fn connector_write_column(
     metadata: &novarocks_spi::connector::ConnectorTableMetadata,
     ordinal: usize,
-    write_default: Option<novarocks_types::schema::ColumnDefault>,
-) -> Result<novarocks_types::schema::ColumnDef, String> {
+    write_default: Option<novarocks_catalog_types::schema::ColumnDefault>,
+) -> Result<novarocks_catalog_types::schema::ColumnDef, String> {
     require_current_write_authority(&metadata.planning_facts)?;
     let field = metadata
         .schema()
@@ -569,7 +570,7 @@ pub(crate) fn connector_write_column(
             .clone(),
         None => binding.clone(),
     };
-    novarocks_types::schema::ColumnDef::from_value_type(
+    novarocks_catalog_types::schema::ColumnDef::from_value_type(
         field.name().clone(),
         value_type,
         write_default,
@@ -581,12 +582,12 @@ pub(crate) fn connector_write_column(
 /// source Arrow schema is never a logical-domain author at this boundary.
 pub(crate) fn sql_column_from_connector_binding(
     name: &str,
-    binding: &novarocks_type_contract::FunctionValueType,
+    binding: &novarocks_scalar_types::FunctionValueType,
     planning_facts: &novarocks_spi::connector::ConnectorTablePlanningFacts,
     ordinal: usize,
-) -> Result<novarocks_types::schema::ColumnDef, String> {
+) -> Result<novarocks_catalog_types::schema::ColumnDef, String> {
+    use novarocks_scalar_types::ValueLogicalType;
     use novarocks_spi::connector::ConnectorTableColumnSemanticKind;
-    use novarocks_type_contract::ValueLogicalType;
     let declared = match planning_facts
         .column_facts()
         .get(ordinal)
@@ -604,7 +605,7 @@ pub(crate) fn sql_column_from_connector_binding(
             "connector column `{name}` value declaration conflicts with its semantic fact"
         ));
     }
-    novarocks_types::schema::ColumnDef::from_value_type(
+    novarocks_catalog_types::schema::ColumnDef::from_value_type(
         name.to_owned(),
         binding.clone(),
         connector_write_default_at(planning_facts, ordinal),
@@ -620,7 +621,7 @@ pub(crate) fn sql_column_from_connector_binding(
 pub fn connector_write_default_at(
     planning_facts: &novarocks_spi::connector::ConnectorTablePlanningFacts,
     ordinal: usize,
-) -> Option<novarocks_types::schema::ColumnDefault> {
+) -> Option<novarocks_catalog_types::schema::ColumnDefault> {
     planning_facts
         .column_facts()
         .get(ordinal)
@@ -635,9 +636,9 @@ pub fn connector_write_default_at(
 /// crate.
 pub fn connector_default_to_column_default(
     value: &novarocks_spi::connector::ConnectorColumnDefault,
-) -> novarocks_types::schema::ColumnDefault {
+) -> novarocks_catalog_types::schema::ColumnDefault {
+    use novarocks_catalog_types::schema::ColumnDefault;
     use novarocks_spi::connector::ConnectorColumnDefault as Spi;
-    use novarocks_types::schema::ColumnDefault;
 
     match value {
         Spi::Null => ColumnDefault::Null,
@@ -727,16 +728,17 @@ mod source_value_type_tests {
         test_request_context,
     };
     use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+    use novarocks_catalog_types::schema::{ColumnDefault, SqlType};
+    use novarocks_scalar_types::{
+        FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType as L, ValueTypeRef,
+        ValueTypeStorageLifetime as S,
+    };
     use novarocks_spi::connector::{
         ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
         ConnectorTableColumnSemanticKind as K, ConnectorTableColumnVisibility as V,
         ConnectorTablePlanningFacts,
     };
-    use novarocks_type_contract::{
-        FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType as L, ValueTypeRef,
-        ValueTypeStorageLifetime as S,
-    };
-    use novarocks_types::schema::{ColumnDefault, SqlType};
+    use novarocks_sql::column_value_type::ColumnValueType;
     use std::sync::Arc;
 
     fn facts(schema: &SchemaRef, kinds: &[K]) -> ConnectorTablePlanningFacts {

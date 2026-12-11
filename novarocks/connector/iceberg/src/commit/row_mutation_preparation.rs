@@ -606,7 +606,7 @@ pub(crate) fn preparation_for_test_source(
     };
     let base = ConnectorWriteBaseVersion::try_new(Bytes::from_static(b"test base")).unwrap();
     let field = schema.field(0).clone();
-    let value = novarocks_type_contract::FunctionValueType::new(
+    let value = novarocks_scalar_types::FunctionValueType::new(
         field.data_type().clone(),
         field.is_nullable(),
     );
@@ -1048,7 +1048,7 @@ mod tests {
             assert!(!after.execution_type().unwrap().nullable());
             assert_eq!(
                 after.storage_type(),
-                Some(&novarocks_type_contract::FunctionValueType::new(
+                Some(&novarocks_scalar_types::FunctionValueType::new(
                     DataType::FixedSizeBinary(4),
                     false
                 ))
@@ -1059,7 +1059,7 @@ mod tests {
     #[test]
     fn delete_keeps_nanos_instant_match_source_and_signed_execution_roles() {
         use arrow::datatypes::{Schema, TimeUnit};
-        use novarocks_type_contract::{TemporalPrecision, TemporalType};
+        use novarocks_scalar_types::{TemporalPrecision, TemporalType};
 
         let schema = IcebergSchema::builder()
             .with_fields(vec![

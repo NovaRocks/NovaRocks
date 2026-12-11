@@ -33,7 +33,7 @@ use novarocks_control_runtime::actor_turn::{
     ActorRegistration, ActorTurnError, StandingInputObligation,
 };
 use novarocks_control_runtime_core::identity::InputId;
-use novarocks_execution_contract::OperationKind;
+use novarocks_execution_types::OperationKind;
 use std::task::Poll;
 
 #[derive(Debug)]
@@ -250,7 +250,7 @@ mod tests {
         scope::{WorkAdmission, WorkKind},
     };
     use novarocks_coordination_types::AttemptActionId;
-    use novarocks_execution_contract::{OperationOutcome, TaskOperationId};
+    use novarocks_execution_types::OperationOutcome;
     use std::{
         num::NonZeroU64,
         sync::{Arc, Mutex},
@@ -323,7 +323,7 @@ mod tests {
                 source,
             )
             .unwrap_or_else(|(error, _)| panic!("{error}"));
-        let operation = TaskOperationId::new_v7();
+        let operation = novarocks_execution_types::testkit::task_operation_id();
         let kind = OperationKind::CreateTask;
         let key = |n| SendKey {
             operation,

@@ -45,7 +45,7 @@ mod unpivot_contract;
 
 #[test]
 fn cte_dependencies_keep_original_occurrences_and_first_partition_input() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
     };
     struct Control;
@@ -82,7 +82,7 @@ fn cte_dependencies_keep_original_occurrences_and_first_partition_input() {
 
 #[test]
 fn cte_multicast_admits_both_variant_hash_contracts() {
-    use novarocks_type_contract::PartitionHashAlgorithm;
+    use novarocks_scalar_types::PartitionHashAlgorithm;
 
     for algorithm in [
         PartitionHashAlgorithm::VariantV1,
@@ -222,7 +222,7 @@ fn literal_fragment(
     let expression = builder.root_definition(
         node,
         expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     let value = builder
@@ -451,7 +451,7 @@ fn finish_scan_predicate_contract(
     let predicate = builder.root_definition(
         scan,
         predicate,
-        novarocks_type_contract::EvaluationDemand::TruthOnly,
+        novarocks_scalar_types::EvaluationDemand::TruthOnly,
         crate::RootScope::Port(0),
     );
     let predicate_guarantees = guarantees
@@ -633,13 +633,13 @@ fn complete_plan_preserves_repeated_result_occurrences_and_exact_cuts() {
     let result_root_0 = destination_builder.root_definition(
         result_node,
         result_expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         RootScope::Port(0),
     );
     let result_root_1 = destination_builder.root_definition(
         result_node,
         result_expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         RootScope::Port(0),
     );
     destination_builder
@@ -1013,7 +1013,7 @@ fn broadcast_properties_cannot_claim_single_copy_rows() {
     let value_field_root_0 = builder.root_definition(
         node,
         expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     builder
@@ -1075,7 +1075,7 @@ fn non_empty_values_require_an_exact_singleton_or_replicated_broadcast_placement
         let value_field_root_0 = builder.root_definition(
             node,
             expression,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::AllPorts,
         );
         builder
@@ -1394,7 +1394,7 @@ fn boolean_source(
     let literal = builder.root_definition(
         values,
         literal,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     let value = builder
@@ -1465,7 +1465,7 @@ fn a_typed_constructor_refuses_before_a_node_exists() {
         let non_boolean = other.root_definition(
             other_filter,
             non_boolean,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             RootScope::Port(0),
         );
         assert!(matches!(
@@ -1487,7 +1487,7 @@ fn a_typed_constructor_refuses_before_a_node_exists() {
     let predicate = builder.root_definition(
         filter,
         predicate,
-        novarocks_type_contract::EvaluationDemand::TruthOnly,
+        novarocks_scalar_types::EvaluationDemand::TruthOnly,
         RootScope::Port(0),
     );
     builder
@@ -1535,7 +1535,7 @@ fn a_violated_contract_invariant_is_reported_as_a_producer_defect() {
     let value_field_root_0 = builder.root_definition(
         node,
         expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     builder
@@ -1605,7 +1605,7 @@ fn output_properties_cannot_name_a_value_absent_from_the_output_port() {
     let value_field_root_0 = builder.root_definition(
         node,
         expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     builder
@@ -1668,7 +1668,7 @@ fn project_cannot_publish_an_uncomputed_output() {
     let value_field_root_0 = builder.root_definition(
         source,
         source_expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     builder
@@ -1829,7 +1829,7 @@ fn left_outer_join_cannot_publish_the_original_build_value() {
     let value_field_root_0 = builder.root_definition(
         left_node,
         left_expr,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     builder
@@ -1959,7 +1959,7 @@ fn project_drops_ordering_when_its_key_is_not_projected() {
     let sort_key = builder.root_definition(
         sort,
         sort_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         RootScope::Port(0),
     );
     let sorted = PhysicalProperties {
@@ -2003,7 +2003,7 @@ fn project_drops_ordering_when_its_key_is_not_projected() {
     let project_b = builder.root_definition(
         project,
         project_b,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         RootScope::Port(0),
     );
     builder
@@ -2060,7 +2060,7 @@ fn repeat_publishes_a_distinct_nullable_grouping_value() {
     let value_field_root_0 = builder.root_definition(
         source,
         expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     builder
@@ -2120,7 +2120,7 @@ fn repeat_publishes_a_distinct_nullable_grouping_value() {
 
 #[test]
 fn arrow_data_type_depth_is_bounded_iteratively() {
-    use novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
+    use novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
     use std::sync::Arc;
 
     use arrow_schema::Field;
@@ -2133,10 +2133,10 @@ fn arrow_data_type_depth_is_bounded_iteratively() {
         ValueType::try_with_logical_type(
             data_type,
             true,
-            novarocks_type_contract::ValueLogicalType::Physical
+            novarocks_scalar_types::ValueLogicalType::Physical
         )
         .unwrap_err(),
-        novarocks_type_contract::ValueTypeError::TooDeep
+        novarocks_scalar_types::ValueTypeError::TooDeep
     );
 }
 
@@ -2153,7 +2153,7 @@ fn wide_arrow_data_type_has_no_recursive_node_budget() {
     let value = ValueType::try_with_logical_type(
         DataType::Struct(Fields::from(fields)),
         true,
-        novarocks_type_contract::ValueLogicalType::Physical,
+        novarocks_scalar_types::ValueLogicalType::Physical,
     )
     .unwrap();
     assert_eq!(value.value_type().expanded_nodes(), width + 1);
@@ -2171,7 +2171,7 @@ fn declared_value_type_author_rejects_invalid_carrier_parameters() {
             ValueType::try_with_logical_type(
                 data_type,
                 true,
-                novarocks_type_contract::ValueLogicalType::Physical
+                novarocks_scalar_types::ValueLogicalType::Physical
             )
             .is_err()
         );
@@ -2189,7 +2189,7 @@ fn declared_value_names_are_exact_and_provider_metadata_is_not_execution_semanti
     let structure = ValueType::try_with_logical_type(
         DataType::Struct(vec![Arc::new(field)].into()),
         true,
-        novarocks_type_contract::ValueLogicalType::Physical,
+        novarocks_scalar_types::ValueLogicalType::Physical,
     )
     .unwrap();
     let DataType::Struct(fields) = structure.data_type() else {

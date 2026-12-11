@@ -24,7 +24,7 @@ use novarocks_control_runtime::{
     transaction::{RuntimeError, ScopeHandle},
 };
 use novarocks_control_runtime_core::identity::WorkId;
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 use std::sync::{Arc, Mutex, Weak};
 
 pub(crate) type TaskReadSnapshot = TaskNeutralObservation;
@@ -211,14 +211,11 @@ mod tests {
         scope::{WorkAdmission, WorkKind},
     };
     use novarocks_execution::runtime::execution_health::ExecutionHealth;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{
         ParticipationRef, SafeDetail, TaskConclusionProposal, TaskFailurePhase, TaskIdentity,
         TaskOperationId,
         failure::{FailureClass, FailureFact, FailureProjection},
-    };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
     };
     use novarocks_worker_decisions::participation::{ParticipationEffect, PhysicalFact};
     use novarocks_worker_decisions::{
@@ -301,8 +298,8 @@ mod tests {
             }
             let participation = ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(551, 552), AttemptId::new(1).unwrap()).unwrap(),
-                CoordinatorProcessId::new_v7(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             );
             let task = TaskIdentity::new(
                 participation.query_execution_id(),
@@ -821,12 +818,12 @@ mod tests {
             let task = self.port().identity();
             self.command(ParticipationInput::CompletionIntent {
                 task,
-                completed_output: Some(novarocks_execution_contract::TaskOutputFacts::new(true)),
+                completed_output: Some(novarocks_execution_types::TaskOutputFacts::new(true)),
             });
             self.command(ParticipationInput::CompletionExited {
                 task,
                 operators: None,
-                counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+                counters: novarocks_execution_types::TaskExecutionCounters::default(),
             });
             for fact in [
                 PhysicalFact::LoaderExited,
@@ -1031,7 +1028,7 @@ mod tests {
         assert_eq!(*final_view, actual);
         assert_eq!(
             final_view.status.state(),
-            novarocks_execution_contract::TaskState::Finished
+            novarocks_execution_types::TaskState::Finished
         );
         assert!(final_view.convergence.retired());
         assert_eq!(final_view.diagnostics.entries().len(), 1);

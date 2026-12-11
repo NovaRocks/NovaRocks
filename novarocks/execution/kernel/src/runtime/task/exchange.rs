@@ -26,7 +26,7 @@ use crate::runtime::exchange::{ExchangeColumnBinding, ExchangeKey};
 use crate::runtime::task::io::{
     ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,
 };
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
 
 /// The receivers one compiled fragment instance registers before it runs,
 /// and the pipeline bindings its exchange sources pull from.
@@ -208,7 +208,7 @@ mod tests {
     use crate::runtime::task::handle::compiled_prepare::tests::sql_gather_receiver_program;
     use crate::runtime::task::instance::{ExchangeInputAssignment, ExchangeInputAssignments};
     use crate::runtime::task::io::UnavailableExchangeReceiverPort;
-    use novarocks_types::UniqueId;
+    use novarocks_cluster_types::UniqueId;
 
     #[test]
     fn exchange_binding_takes_sender_count_from_instance_and_key_from_finst_id() {

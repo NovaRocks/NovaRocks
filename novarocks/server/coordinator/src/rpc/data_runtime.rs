@@ -5,13 +5,13 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
+use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
+use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_native_adapter::rpc_lane::{RpcLaneChannel, coordinator_lane_connections};
 use novarocks_native_adapter::rpc_transport_admission::RpcTransportAdmission;
 use novarocks_proto_codec::rpc::CoordinatorRpcLane;
 use novarocks_rpc_trust::RpcTrust;
 use novarocks_task_codec::TransportBudget;
-use novarocks_types::{RpcEndpoint, WorkerProcessId};
 use tokio::runtime::Handle;
 
 use super::apply_send_owner::{ApplySendOwner, ApplySendPort, DrainObservation};
@@ -1029,12 +1029,12 @@ impl CoordinatorDataRuntime {
 mod tests {
     use std::sync::Arc;
 
+    use novarocks_cluster_types::RpcEndpoint;
     use novarocks_rpc_trust::{
         DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
     use novarocks_task_codec::TransportBudget;
-    use novarocks_types::RpcEndpoint;
 
     use super::{CoordinatorDataRuntime, RpcChannelKey, RpcChannelSlot};
     use novarocks_native_adapter::CoordinatorRpcTransport;
@@ -1187,7 +1187,7 @@ mod tests {
         let endpoint = RpcEndpoint::from_host_port("be.example", 19040).expect("endpoint");
         let key = slot(RpcChannelKey {
             endpoint: endpoint.clone(),
-            peer: novarocks_types::WorkerProcessId::new_v7().into(),
+            peer: novarocks_cluster_types::testkit::worker_process_id().into(),
             lane: novarocks_proto_codec::rpc::CoordinatorRpcLane::Submission,
         });
         first.cache_channel(key.clone(), channel);
@@ -1211,7 +1211,7 @@ mod tests {
             runtime.block_on(async { tonic::transport::Channel::balance_channel::<String>(1) });
         let key = slot(RpcChannelKey {
             endpoint: endpoint.clone(),
-            peer: novarocks_types::WorkerProcessId::new_v7().into(),
+            peer: novarocks_cluster_types::testkit::worker_process_id().into(),
             lane: novarocks_proto_codec::rpc::CoordinatorRpcLane::Submission,
         });
         let old =
@@ -1263,7 +1263,7 @@ mod tests {
         let runtime = data_runtime(tokio::runtime::Handle::current());
         let key = RpcChannelKey {
             endpoint: RpcEndpoint::from_host_port("be.example", 19040).unwrap(),
-            peer: novarocks_types::WorkerProcessId::new_v7().into(),
+            peer: novarocks_cluster_types::testkit::worker_process_id().into(),
             lane: novarocks_proto_codec::rpc::CoordinatorRpcLane::Submission,
         };
         let ready_slot = slot(key.clone());
@@ -1298,7 +1298,7 @@ mod tests {
         let runtime = data_runtime(tokio::runtime::Handle::current());
         let key = slot(RpcChannelKey {
             endpoint: RpcEndpoint::from_host_port("be.example", 19040).unwrap(),
-            peer: novarocks_types::WorkerProcessId::new_v7().into(),
+            peer: novarocks_cluster_types::testkit::worker_process_id().into(),
             lane: novarocks_proto_codec::rpc::CoordinatorRpcLane::Submission,
         });
         let old = runtime.begin_dial(key.clone()).unwrap();
@@ -1314,7 +1314,7 @@ mod tests {
             current.generation()
         ));
         let mut other = key.clone();
-        other.key.peer = novarocks_types::WorkerProcessId::new_v7().into();
+        other.key.peer = novarocks_cluster_types::testkit::worker_process_id().into();
         let cancelled = runtime.begin_dial(other.clone()).unwrap();
         assert!(!runtime.begin_dial(other.clone()).unwrap().is_leader());
         drop(cancelled);

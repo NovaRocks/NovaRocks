@@ -25,7 +25,7 @@ use crate::exec::operators::data_stream_sink::partition_chunk_by_hash_arrays_cre
 use crate::runtime::exchange::{ExchangeColumnBinding, ExchangePopResult, online_unit};
 use crate::runtime::task::io::exchange::test_support::Fixture;
 use crate::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverRegistration};
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
 
 pub(super) fn retain_received_buffer(
     input: &Chunk,

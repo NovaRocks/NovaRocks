@@ -16,12 +16,12 @@
 // under the License.
 
 use arrow_schema::{DataType, Field};
-use novarocks_constant_contract::{
+use novarocks_constant_types::{
     ConstantPolicy, ConstantPoolId, ConstantPools, ConstantReference, ConstantValue,
 };
 use novarocks_expression_types::*;
 use novarocks_function_types::FunctionArgument;
-use novarocks_type_contract::*;
+use novarocks_scalar_types::*;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},

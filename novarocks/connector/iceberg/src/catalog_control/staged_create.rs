@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use bytes::Bytes;
+use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_spi::connector::{
     ConnectorColumnDefinition, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
     ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorOperationControl,
@@ -43,7 +44,6 @@ use novarocks_spi::connector::{
     ConnectorVendedS3CredentialLeaseRefresher, DdlPropertyValue, ExternalMutationEffect,
     ExternalMutationEvidence, ExternalMutationFinalization, ProviderBindingEpoch,
 };
-use novarocks_types::naming::normalize_identifier;
 
 use crate::catalog::staged_metadata_path::{StagedMetadataPath, WRITE_METADATA_PATH};
 #[cfg(test)]
@@ -161,7 +161,7 @@ struct PreparedStagedTable {
 fn build_staged_schema(
     columns: &[ConnectorColumnDefinition],
     format_version: FormatVersion,
-    output_declarations: Option<&[novarocks_type_contract::ValueTypeRef]>,
+    output_declarations: Option<&[novarocks_scalar_types::ValueTypeRef]>,
     aggregate_state: bool,
 ) -> Result<Schema, ConnectorError> {
     let fields = if aggregate_state {
@@ -370,7 +370,7 @@ fn bind_typed_staged_table(
     storage_facts: crate::table_properties::PreparedCreateTableProperties,
     visible_sources: Option<&HashSet<String>>,
     final_metadata_path: Option<StagedMetadataPath>,
-    output_declarations: Option<&[novarocks_type_contract::ValueTypeRef]>,
+    output_declarations: Option<&[novarocks_scalar_types::ValueTypeRef]>,
     aggregate_state: bool,
 ) -> Result<PreparedStagedTable, ConnectorError> {
     let schema = Arc::new(build_staged_schema(

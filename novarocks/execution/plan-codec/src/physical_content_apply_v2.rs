@@ -18,7 +18,7 @@
 //! ContentApply payload within the original node projection and admission.
 
 use super::{Error, Model, add, boxed, bytes, p, required, reserve, wire};
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 
 pub(super) fn physical_shape(spec: &p::ContentApplySpec) -> Result<(usize, usize), Error> {
     let content = add(spec.weighted_content.len(), spec.target_content.len())?;

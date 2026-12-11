@@ -27,7 +27,7 @@ use arrow_array::builder::*;
 use arrow_array::*;
 use arrow_buffer::{NullBufferBuilder, OffsetBuffer, i256};
 use arrow_schema::{DataType, TimeUnit};
-use novarocks_type_contract::{TemporalType, TemporalValue, ValueTypeRef};
+use novarocks_scalar_types::{TemporalType, TemporalValue, ValueTypeRef};
 use novarocks_value_arrays::decode::PreparedTemporalArray;
 use std::sync::Arc;
 #[path = "aggregate_scalar/source_failure.rs"]

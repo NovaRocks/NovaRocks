@@ -21,7 +21,7 @@ use crate::{
     owned_copy::{ObservedCopy, WriterOwnedResourceFacts},
 };
 use arrow_schema::{IntervalUnit, TimeUnit, UnionFields, UnionMode};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::collections::HashMap;

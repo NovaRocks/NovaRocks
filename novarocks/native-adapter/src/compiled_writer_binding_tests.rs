@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field};
 use bytes::Bytes;
+use novarocks_cluster_types::UniqueId;
 use novarocks_connector_contract::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId,
@@ -33,9 +34,9 @@ use novarocks_connector_contract::{
     ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRecipeCompiler,
     ConnectorWriteRecipeDraft, PureProviderCompileError,
 };
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_spi::connector::ConnectorStopOwner;
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_types::{QueryExecutionId, UniqueId};
 
 use super::*;
 use crate::connector_write_test_support::{
@@ -92,7 +93,7 @@ fn recipe(binding: ConnectorWriteBinding, handle: &'static [u8]) -> ConnectorWri
                 ConnectorWriteFieldBinding::try_new_typed(
                     ConnectorWriteFieldToken::from_bytes([1; 32]),
                     Field::new("c1", DataType::Int64, false),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                 )
                 .unwrap(),
             ],
@@ -104,8 +105,8 @@ fn recipe(binding: ConnectorWriteBinding, handle: &'static [u8]) -> ConnectorWri
 
 fn execution_id() -> QueryExecutionId {
     QueryExecutionId::new(
-        novarocks_types::QueryId::new(5, 6),
-        novarocks_types::AttemptId::new(3).expect("attempt"),
+        novarocks_execution_types::QueryId::new(5, 6),
+        novarocks_execution_types::AttemptId::new(3).expect("attempt"),
     )
     .expect("execution id")
 }
@@ -125,7 +126,7 @@ fn bind(
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
             observation_controls: None,
-            worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
+            worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
             runtime,
             task_key: FINST,
             query_options: &options,
@@ -177,7 +178,7 @@ fn a_recipe_for_an_uninstalled_catalog_is_refused() {
             catalog: binding("other_catalog").catalog_handle().clone()
         }
     );
-    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_execution_types::failure::FailureProjection;
     assert_eq!(error.failure_fact(), actual.failure_fact());
 }
 
@@ -203,7 +204,7 @@ fn a_handle_the_installed_decoder_refuses_is_refused() {
         actual.path(),
         &ConnectorFieldPath::root("writer_handle").field("provider_payload")
     );
-    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_execution_types::failure::FailureProjection;
     assert_eq!(error.failure_fact(), actual.failure_fact());
 }
 
@@ -226,7 +227,7 @@ fn a_compiled_finish_binds_the_canonical_carrier_validator() {
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
             observation_controls: None,
-            worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
+            worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
             runtime: &runtime,
             task_key: FINST,
             query_options: &options,
@@ -281,8 +282,8 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
     use novarocks_physical_plan::*;
     use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
 
+    use novarocks_scalar_types::{CompileCheckpoints, EvaluationDemand};
     use novarocks_spi::connector::write_stack::{root_write_result_schema, writer_output_schema};
-    use novarocks_type_contract::{CompileCheckpoints, EvaluationDemand};
     use prost::Message;
     use std::collections::BTreeMap;
 

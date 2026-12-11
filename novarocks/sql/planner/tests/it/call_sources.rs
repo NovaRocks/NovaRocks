@@ -24,7 +24,7 @@ mod substring {
         novarocks_physical_plan::{FunctionArgumentType, StaticFunctionArgument},
     };
 
-    use novarocks_type_contract::{CharacterKind, CharacterType, ValueKind, ValueLogicalType};
+    use novarocks_scalar_types::{CharacterKind, CharacterType, ValueKind, ValueLogicalType};
     const SQL: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../tests/sql/correctness/project/sql/project_string_int_argument_semantics.sql"

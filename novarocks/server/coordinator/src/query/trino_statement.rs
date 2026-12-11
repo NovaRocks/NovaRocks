@@ -195,7 +195,7 @@ impl CoordinatorQuerySession {
         source: &Arc<str>,
         plan: CommandPlan,
         statement_started_at: std::time::SystemTime,
-        statement_time: novarocks_type_contract::StatementTimeEnvironment,
+        statement_time: novarocks_scalar_types::StatementTimeEnvironment,
         parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
     ) -> Result<CommandStart, QueryServiceError> {
         self.admission.publish(plan.admission);
@@ -857,7 +857,7 @@ impl CoordinatorQuerySession {
                 let CatalogSqlCommand::AlterIcebergTable(reference) = &mut command else {
                     unreachable!("DROP BRANCH produces its existing reference action");
                 };
-                match novarocks_types::naming::resolve_catalog_table_name(
+                match novarocks_catalog_types::naming::resolve_catalog_table_name(
                     &reference.table.parts,
                     input.request.session().current_catalog(),
                     input.request.session().current_database(),

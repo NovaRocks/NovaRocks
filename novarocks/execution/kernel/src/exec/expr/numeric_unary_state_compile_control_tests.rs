@@ -16,8 +16,8 @@
 // under the License.
 
 //! Every real compile checkpoint on one fresh source transaction preserves cause.
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql::compiler::{SqlCompileError, ordinary_union_source_for_test};
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::Mutex;
 struct Control {
     trace: Mutex<Vec<(CompilePhase, u32)>>,

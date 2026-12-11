@@ -157,7 +157,8 @@ impl ResultHandoffControl {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_execution_types::failure::FailureProjection;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_failpoint::{
         liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession},
         session::{DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole},
@@ -167,9 +168,6 @@ mod tests {
         execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
         session_control::SessionToken,
         test_support::ResultStreamTestProducer,
-    };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
     };
     use novarocks_workload_control::ResourceConfig;
     use std::{
@@ -216,9 +214,11 @@ mod tests {
             let prepared = PreparedRoleSession::read_and_claim(&path, role).unwrap();
             let runner = RunnerSession::start(declaration).unwrap();
             let process = if backend {
-                ProcessBinding::Worker(WorkerProcessId::new_v7())
+                ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id())
             } else {
-                ProcessBinding::Coordinator(CoordinatorProcessId::new_v7())
+                ProcessBinding::Coordinator(
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
+                )
             };
             Self {
                 role: prepared.bind(process).unwrap(),
@@ -321,7 +321,7 @@ mod tests {
     fn original() -> QueryExecutionError {
         QueryExecutionError::from_execution(ExecutionFailureInput::new(
             QueryFailureReason::ResultProtocol.failure_fact(),
-            novarocks_execution_contract::SafeDetail::truncating(
+            novarocks_execution_types::SafeDetail::truncating(
                 "original query-owner result failure",
             ),
             ExecutionFailureSite::Coordinator,

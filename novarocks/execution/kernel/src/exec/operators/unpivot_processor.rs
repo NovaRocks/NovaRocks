@@ -130,7 +130,7 @@ use arrow_data::transform::MutableArrayData;
 use crate::exec::chunk::Chunk;
 use crate::runtime::mem_tracker::MemTracker;
 use novarocks_functions::array_projection::ArrayNormalizationStep;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 /// Strong caller entry to the SAME expansion budget search. The caller's
 /// constructor must return a fully typed immutable Chunk and retain its own
@@ -369,7 +369,7 @@ pub(crate) fn concat_owned_with_construction(
     use novarocks_functions::selected_copy::{
         ExtendSegment, preflight_extend_multi_structure_construction,
     };
-    use novarocks_type_contract::ValueSchemaCreation;
+    use novarocks_scalar_types::ValueSchemaCreation;
     use std::alloc::Layout;
     let capacity = parts
         .iter()

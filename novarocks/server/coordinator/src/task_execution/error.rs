@@ -22,13 +22,14 @@
 //! default, and no message-text classification anywhere in this module.
 
 #[cfg(test)]
-use novarocks_execution_contract::OperationOutcome;
+use novarocks_execution_types::OperationOutcome;
 use std::fmt;
 #[cfg(test)]
 use std::time::Duration;
 
 #[cfg(test)]
 use crate::task_execution::operation::OperationDispatchResult;
+use novarocks_cluster_types::WorkerProcessId;
 #[cfg(test)]
 use novarocks_execution::task_execution::IdentityMismatch;
 use novarocks_execution::task_execution::{DescriptorError, RequestError};
@@ -36,7 +37,6 @@ use novarocks_execution::task_execution::{DescriptorError, RequestError};
 use novarocks_execution::task_execution::{
     DomainConflict, OperationKind, ParticipationRef, TaskOperationId,
 };
-use novarocks_types::identity::WorkerProcessId;
 
 /// Why a task-status subscription can no longer represent its frozen
 /// participant. Identity violations are not transport uncertainty and must
@@ -101,8 +101,7 @@ pub enum TaskExecutionError {
     PreReadyEstablishRejected {
         participation: ParticipationRef,
         operation_id: TaskOperationId,
-        rejection:
-            novarocks_execution_contract::operation::OperationResult<std::convert::Infallible>,
+        rejection: novarocks_execution_types::operation::OperationResult<std::convert::Infallible>,
     },
     /// An acknowledgement named an operation this owner never sent, or named
     /// one that is already settled.
@@ -130,8 +129,7 @@ pub enum TaskExecutionError {
         participation: ParticipationRef,
         operation_id: TaskOperationId,
         kind: OperationKind,
-        rejection:
-            novarocks_execution_contract::operation::OperationResult<std::convert::Infallible>,
+        rejection: novarocks_execution_types::operation::OperationResult<std::convert::Infallible>,
     },
     /// A settled local or rpc-ingress failure has no Worker receipt.
     #[cfg(test)]
@@ -168,9 +166,9 @@ pub enum CapacityBound {
 
 /// Facts belong to the exact FE bound that refused this request. A numeric
 /// limit alone does not reveal the request size or the aggregate live usage.
-impl novarocks_execution_contract::failure::FailureProjection for CapacityBound {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{
+impl novarocks_execution_types::failure::FailureProjection for CapacityBound {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, ResourceDimension as D, ResourceFacts,
             ResourceScope as S, domain,
         };
@@ -384,10 +382,10 @@ impl TaskExecutionError {
         // nor changes the canonical client failure.
         #[cfg(test)]
         eprintln!("original TaskExecutionError before safe preparation projection: {self:?}");
-        use novarocks_execution_contract::SafeDetail;
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::SafeDetail;
+        use novarocks_execution_types::failure::FailureProjection;
         #[cfg(test)]
-        use novarocks_execution_contract::operation::OperationResult;
+        use novarocks_execution_types::operation::OperationResult;
         use novarocks_query::execution_error::{
             ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
         };
@@ -559,8 +557,8 @@ impl TaskExecutionError {
 #[cfg(test)]
 mod canonical_input_tests {
     use super::*;
-    use novarocks_execution_contract::failure::FailureProjection;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::failure::FailureProjection;
+    use novarocks_execution_types::{
         SafeDetail,
         failure::{
             FailureClass, FailureFact, FailureReason, ResourceDimension, ResourceFacts,
@@ -572,11 +570,11 @@ mod canonical_input_tests {
     use novarocks_query::api::ExecutionFailurePresentation;
     use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
     fn participation() -> ParticipationRef {
-        use novarocks_types::{AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId};
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
         ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(51, 52), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 
@@ -646,7 +644,7 @@ mod canonical_input_tests {
         let scan = ScanNodeKey::new(1, 7);
         let target = AssignmentTarget {
             backend_idx: 0,
-            task_key: novarocks_types::UniqueId::new(11, 12),
+            task_key: novarocks_cluster_types::UniqueId::new(11, 12),
         };
         let raw = "BackendLost: private provider token must never be a recovery signal";
         for error in [
@@ -702,7 +700,7 @@ mod canonical_input_tests {
     #[test]
     fn domain_operation_keeps_original_fact_detail_and_exact_operation_identity() {
         let participation = participation();
-        let operation_id = TaskOperationId::new_v7();
+        let operation_id = novarocks_execution_types::testkit::task_operation_id();
         let fact = FailureFact::new(
             FailureClass::Resource,
             FailureReason::new(domain::WORKER, std::num::NonZeroU16::new(30).unwrap()),
@@ -742,7 +740,7 @@ mod canonical_input_tests {
     #[test]
     fn establish_rejection_keeps_request_participation_and_operation_without_fake_task_phase() {
         let participation = participation();
-        let operation_id = TaskOperationId::new_v7();
+        let operation_id = novarocks_execution_types::testkit::task_operation_id();
         let input = TaskExecutionError::PreReadyEstablishRejected {
             participation,
             operation_id,
@@ -773,7 +771,7 @@ mod canonical_input_tests {
         use novarocks_query::api::AttemptTopologyRequirement;
         let input = TaskExecutionError::OperationFailed {
             participation: participation(),
-            operation_id: TaskOperationId::new_v7(),
+            operation_id: novarocks_execution_types::testkit::task_operation_id(),
             kind: OperationKind::ReleaseParticipation,
             rejection: OperationResult::Verdict {
                 outcome: OperationOutcome::OwnerFailed,
@@ -798,7 +796,7 @@ mod canonical_input_tests {
     fn ordinary_resource_verdict_is_a_protocol_fact_without_fabricated_resource_measurements() {
         let input = TaskExecutionError::OperationFailed {
             participation: participation(),
-            operation_id: TaskOperationId::new_v7(),
+            operation_id: novarocks_execution_types::testkit::task_operation_id(),
             kind: OperationKind::CreateTask,
             rejection: OperationResult::Verdict {
                 outcome: OperationOutcome::ResourceExhausted,
@@ -821,7 +819,7 @@ mod canonical_input_tests {
         ] {
             let input = TaskExecutionError::OperationFailed {
                 participation: participation(),
-                operation_id: TaskOperationId::new_v7(),
+                operation_id: novarocks_execution_types::testkit::task_operation_id(),
                 kind: OperationKind::CreateTask,
                 rejection: OperationResult::Verdict {
                     outcome,
@@ -839,7 +837,7 @@ mod canonical_input_tests {
     fn only_original_covered_connection_loss_requests_exact_process_recovery() {
         use novarocks_coordination_types::AttemptFailureClass;
         use novarocks_query::api::AttemptTopologyRequirement;
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let actual = TaskExecutionError::ParticipantUnobservable {
             backend,
             state: ParticipantObservationFailure::ConnectionLost,
@@ -884,7 +882,7 @@ mod canonical_input_tests {
 
     #[test]
     fn unknown_establish_and_expired_local_queue_do_not_invent_backend_loss() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let unknown =
             TaskExecutionError::PreReadyEstablishTransportUnknown { backend }.preparation_input();
         assert_eq!(
@@ -896,7 +894,7 @@ mod canonical_input_tests {
             ExecutionFailureSite::Backend { process: backend }
         );
         let expired = TaskExecutionError::QueueResidenceExpired {
-            operation_id: TaskOperationId::new_v7(),
+            operation_id: novarocks_execution_types::testkit::task_operation_id(),
             kind: OperationKind::CreateTask,
             waited: Duration::from_millis(5),
         }
@@ -931,7 +929,7 @@ mod canonical_input_tests {
 #[cfg(test)]
 mod capacity_projection_tests {
     use super::*;
-    use novarocks_execution_contract::failure::{
+    use novarocks_execution_types::failure::{
         FailureClass, FailureProjection, ResourceDimension, ResourceScope,
     };
     #[test]
@@ -977,7 +975,7 @@ mod capacity_projection_tests {
 
     #[test]
     fn descriptor_and_request_boundaries_delegate_the_original_owner_fact() {
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         let descriptor = DescriptorError::SenderOrdinalOutOfRange {
             ordinal: 1,
             count: 1,

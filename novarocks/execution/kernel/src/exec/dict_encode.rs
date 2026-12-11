@@ -25,7 +25,7 @@ use arrow::array::{Array, ArrayRef, Int32Builder, LargeStringArray, ListArray, S
 use arrow::compute::cast;
 use arrow::datatypes::{DataType, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::info;
@@ -318,7 +318,7 @@ mod tests {
     use std::sync::Arc;
 
     use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     #[test]
     fn file_read_dictionary_adapter_maps_utf8_to_ids() {

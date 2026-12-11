@@ -17,4 +17,4 @@
 
 //! The shared std source author; caller model and codec errors stay local.
 
-pub(crate) use novarocks_type_contract::owned_resources::hashmap::HashMapResourceError;
+pub(crate) use novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError;

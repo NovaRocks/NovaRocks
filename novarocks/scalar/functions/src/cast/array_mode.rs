@@ -21,7 +21,7 @@ use super::*;
 use crate::{SelectedValues, Selection, opaque_memory::OpaqueRetainedCharge, selected_copy};
 use arrow_array::{ArrayRef, ListArray, new_empty_array, new_null_array};
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
-use novarocks_type_contract::{ArrayCastFailureMode, ValueKind};
+use novarocks_scalar_types::{ArrayCastFailureMode, ValueKind};
 use std::{alloc::Layout, sync::Arc};
 
 fn recipe(
@@ -55,7 +55,7 @@ pub(super) fn prepare(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<PreparedCastRecipe, CastPrepareError> {
     work.step()?;
-    if !novarocks_type_contract::array_cast_mode_types_valid_observed(source, result, mode, || {
+    if !novarocks_scalar_types::array_cast_mode_types_valid_observed(source, result, mode, || {
         work.step()
     })? {
         return Err(CastPrepareError::TypeMismatch);
@@ -94,7 +94,7 @@ pub(super) fn prepare_common(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<PreparedCastRecipe, CastPrepareError> {
     work.step()?;
-    if !novarocks_type_contract::array_common_coercion_types_valid_observed(source, result, || {
+    if !novarocks_scalar_types::array_common_coercion_types_valid_observed(source, result, || {
         work.step()
     })? {
         return Err(CastPrepareError::TypeMismatch);
@@ -389,7 +389,7 @@ pub(super) fn evaluate<'a>(
                 "array CAST constant differs from its frozen complete type",
             ));
         }
-        if !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+        if !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
             argument.array().data_type(),
             recipe.source.data_type(),
             || work.step(),

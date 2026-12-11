@@ -324,7 +324,7 @@ fn extract_union_chain(expr: &SetExpr) -> Result<Option<UnionChain<'_>>, Analyze
         return Ok(None);
     }
     let exhausted =
-        |_| AnalyzeError::control(novarocks_type_contract::CompileControlError::ResourceExhausted);
+        |_| AnalyzeError::control(novarocks_scalar_types::CompileControlError::ResourceExhausted);
     let distinct = root.distinct;
     let mut operands = Vec::new();
     let mut mixed_quantifiers = false;

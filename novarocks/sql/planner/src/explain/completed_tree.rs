@@ -48,7 +48,7 @@ use novarocks_expression_types::{BoundExprSet, ExprId, ExprKind, RootOrdinal};
 pub fn render_completed_plan_tree(
     plan: &PhysicalPlan,
     level: ExplainLevel,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<String>, SqlCompileError> {
     render_tree_with_budget_observed(plan, level, ExplainRenderBudget::default(), control)
 }
@@ -57,7 +57,7 @@ fn render_tree_with_budget_observed(
     plan: &PhysicalPlan,
     level: ExplainLevel,
     budget: ExplainRenderBudget,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<String>, SqlCompileError> {
     let mut out = ExplainRenderOutput::new_observed(budget, control)?;
     let mut path = Vec::new();
@@ -437,7 +437,7 @@ impl<'a> TreeContext<'a> {
         plan: &'a PhysicalPlan,
         level: ExplainLevel,
         out: &mut ExplainRenderOutput<'_>,
-        diagnostic_control: Option<&'a dyn novarocks_type_contract::PureCompileControl>,
+        diagnostic_control: Option<&'a dyn novarocks_scalar_types::PureCompileControl>,
         path: &mut Vec<TreeFrame<'a>>,
     ) -> Result<Self, SqlCompileError> {
         let mut node_count = 0usize;
@@ -1071,9 +1071,9 @@ impl ExprText<'_> {
                 write!(formatter, "NOT ({})", inner(*argument))
             }
             ExprKind::FunctionCall { function, args }
-                if novarocks_type_contract::OperatorFunction::from_function_id(
+                if novarocks_scalar_types::OperatorFunction::from_function_id(
                     &function.function_id,
-                ) == Some(novarocks_type_contract::OperatorFunction::Like) =>
+                ) == Some(novarocks_scalar_types::OperatorFunction::Like) =>
             {
                 match args.as_ref() {
                     [input, pattern] => {
@@ -1090,9 +1090,9 @@ impl ExprText<'_> {
                 }
             }
             ExprKind::FunctionCall { function, args }
-                if novarocks_type_contract::OperatorFunction::from_function_id(
+                if novarocks_scalar_types::OperatorFunction::from_function_id(
                     &function.function_id,
-                ) == Some(novarocks_type_contract::OperatorFunction::InList) =>
+                ) == Some(novarocks_scalar_types::OperatorFunction::InList) =>
             {
                 let Some((probe, candidates)) = args.split_first() else {
                     return Err(fmt::Error);
@@ -1102,7 +1102,7 @@ impl ExprText<'_> {
                 write!(formatter, ")")
             }
             ExprKind::FunctionCall { function, args }
-                if novarocks_type_contract::OperatorFunction::from_function_id(
+                if novarocks_scalar_types::OperatorFunction::from_function_id(
                     &function.function_id,
                 )
                 .is_some_and(|operator| operator.is_infix()) =>
@@ -1110,7 +1110,7 @@ impl ExprText<'_> {
                 let [left, right] = args.as_ref() else {
                     return Err(fmt::Error);
                 };
-                let operator = novarocks_type_contract::OperatorFunction::from_function_id(
+                let operator = novarocks_scalar_types::OperatorFunction::from_function_id(
                     &function.function_id,
                 )
                 .ok_or(fmt::Error)?;
@@ -1136,7 +1136,7 @@ impl ExprText<'_> {
 }
 
 fn needs_operand_group(kind: &ExprKind) -> bool {
-    use novarocks_type_contract::OperatorFunction;
+    use novarocks_scalar_types::OperatorFunction;
 
     match kind {
         ExprKind::FunctionCall { function, .. } => {

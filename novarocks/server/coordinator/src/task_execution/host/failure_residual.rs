@@ -492,12 +492,12 @@ mod tests {
         transport::SingleSendError,
     };
     use futures::FutureExt;
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime_core::{identity::Tick, mailbox::InputClass};
     use novarocks_coordination_types::{IdSeed, OperationIds};
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AbortCause, AbortParticipation, ParticipationRef, RuntimeEndpoint,
     };
-    use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
     use std::{
         panic::AssertUnwindSafe,
         sync::atomic::{AtomicUsize, Ordering},

@@ -14,7 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 use super::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, ValueKind, ValueLayout, ValueTypeRef,
     ValueTypeStorageLifetime,
 };
@@ -211,7 +211,7 @@ struct ScopeFacts {
     exits: std::sync::atomic::AtomicUsize,
 }
 struct RequestLifetime(std::sync::Arc<ScopeFacts>);
-impl novarocks_type_contract::ValueTypeStorageHold for RequestLifetime {}
+impl novarocks_scalar_types::ValueTypeStorageHold for RequestLifetime {}
 impl Drop for RequestLifetime {
     fn drop(&mut self) {
         self.0.held.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -256,7 +256,7 @@ impl RequestScope {
         Ok(())
     }
 }
-impl novarocks_type_contract::ValueSchemaCreationScope<CreatedRefusal> for RequestScope {
+impl novarocks_scalar_types::ValueSchemaCreationScope<CreatedRefusal> for RequestScope {
     fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
         ValueTypeStorageLifetime::held(self.life.clone())
     }
@@ -545,12 +545,12 @@ struct RefusalAtControl<'a> {
     control: &'a Trace,
     at: Option<usize>,
 }
-impl novarocks_type_contract::ValueSchemaCreationScope<CreatedRefusal> for RefusalAtControl<'_> {
+impl novarocks_scalar_types::ValueSchemaCreationScope<CreatedRefusal> for RefusalAtControl<'_> {
     fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
-        novarocks_type_contract::ValueSchemaCreationScope::storage_lifetime(&self.inner)
+        novarocks_scalar_types::ValueSchemaCreationScope::storage_lifetime(&self.inner)
     }
     fn request_layout(&mut self, layout: std::alloc::Layout) -> Result<(), CreatedRefusal> {
-        let result = novarocks_type_contract::ValueSchemaCreationScope::request_layout(
+        let result = novarocks_scalar_types::ValueSchemaCreationScope::request_layout(
             &mut self.inner,
             layout,
         );
@@ -560,7 +560,7 @@ impl novarocks_type_contract::ValueSchemaCreationScope<CreatedRefusal> for Refus
         result
     }
     fn observe_opaque_upper_bound(&mut self, bytes: usize) -> Result<(), CreatedRefusal> {
-        let result = novarocks_type_contract::ValueSchemaCreationScope::observe_opaque_upper_bound(
+        let result = novarocks_scalar_types::ValueSchemaCreationScope::observe_opaque_upper_bound(
             &mut self.inner,
             bytes,
         );
@@ -891,7 +891,7 @@ fn borrowed_conversion_created_validation_keeps_exact_domains_and_original_contr
 
 #[test]
 fn factory_validation_keeps_original_headers_before_scope_and_primary_refusal_without_tail() {
-    use novarocks_type_contract::{ValueSchemaCreationFactory, ValueSchemaScopeBeginFailure};
+    use novarocks_scalar_types::{ValueSchemaCreationFactory, ValueSchemaScopeBeginFailure};
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct RefusingFactory(AtomicUsize);
     impl ValueSchemaCreationFactory<CreatedRefusal> for RefusingFactory {
@@ -930,7 +930,7 @@ fn factory_validation_keeps_original_headers_before_scope_and_primary_refusal_wi
     ));
     assert_eq!(factory.0.load(Ordering::SeqCst), 0);
     let mut malformed = bound.selected.clone();
-    malformed.argument_types = novarocks_type_contract::FunctionArgumentTypes::default();
+    malformed.argument_types = novarocks_scalar_types::FunctionArgumentTypes::default();
     assert!(matches!(
         catalog.validate_frozen_selection_with_factory_in(
             &bound.function_id,

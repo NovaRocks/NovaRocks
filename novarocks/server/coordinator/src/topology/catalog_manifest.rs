@@ -25,7 +25,8 @@ use std::time::{Duration, Instant};
 
 use futures::future::{AbortHandle, Abortable};
 use futures::stream::{FuturesUnordered, StreamExt};
-use novarocks_execution_contract::{
+use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
+use novarocks_execution_types::{
     CatalogManagementMode, CatalogManifestCommitment, CatalogManifestProgress,
     CatalogManifestReader, RuntimeEndpoint, VerifiedCatalogManifest,
     result_support::ResultSupportGeometry,
@@ -33,7 +34,6 @@ use novarocks_execution_contract::{
 use novarocks_proto_codec::catalog_manifest::{
     CatalogManifestPageRequest, CatalogManifestPageResponse,
 };
-use novarocks_types::{RpcEndpoint, WorkerProcessId};
 
 use super::{
     ClusterWorkerService, Registration, advance_if_membership_changed, revision_members,

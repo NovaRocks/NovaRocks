@@ -27,7 +27,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use arrow_schema::{DECIMAL128_MAX_PRECISION, DECIMAL128_MAX_SCALE, DataType, TimeUnit};
-use novarocks_types::largeint::LARGEINT_BYTE_WIDTH;
+use novarocks_scalar_types::LARGEINT_BYTE_WIDTH;
 use sha2::{Digest, Sha256};
 
 #[path = "runtime_filter/order_keys.rs"]
@@ -57,7 +57,7 @@ pub enum FilterNullOrder {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FilterOrderKey {
-    pub value_type: novarocks_type_contract::FunctionValueType,
+    pub value_type: novarocks_scalar_types::FunctionValueType,
     pub direction: FilterSortDirection,
     pub null_order: FilterNullOrder,
 }
@@ -106,13 +106,13 @@ pub fn single_key_ordered_filter_digests_observed<E>(
 /// array provenance, allocation capacity, or interpretation of nominal values.
 /// Preparation and optional planner placement must use this same contract.
 pub fn is_ordered_filter_flat_payload_type(
-    value_type: &novarocks_type_contract::FunctionValueType,
+    value_type: &novarocks_scalar_types::FunctionValueType,
 ) -> bool {
     if value_type.value_type().temporal().is_some() {
         return true;
     }
-    use novarocks_type_contract::ValueKind;
-    if value_type.logical_type() == novarocks_type_contract::ValueLogicalType::LargeInt {
+    use novarocks_scalar_types::ValueKind;
+    if value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::LargeInt {
         return matches!(value_type.data_type(), DataType::FixedSizeBinary(16));
     }
     matches!(
@@ -157,11 +157,11 @@ pub fn is_aggregate_topn_key_carrier(data_type: &DataType) -> bool {
 
 /// Installed single-key Aggregate TopN domain. A 16-byte carrier alone never
 /// establishes LARGEINT; the complete declared semantic identity is required.
-pub fn is_aggregate_topn_key_type(value_type: &novarocks_type_contract::FunctionValueType) -> bool {
+pub fn is_aggregate_topn_key_type(value_type: &novarocks_scalar_types::FunctionValueType) -> bool {
     if value_type.value_type().temporal().is_some() {
         return true;
     }
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
     match value_type.logical_type() {
         ValueLogicalType::Physical => {
             is_aggregate_topn_key_carrier(value_type.data_type())
@@ -178,7 +178,7 @@ pub fn is_aggregate_topn_key_type(value_type: &novarocks_type_contract::Function
 pub enum StaticFilterContract {
     Membership {
         canonical: FilterMembershipSchema,
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
     },
     Ordered {
         keys: FilterOrderKeys,
@@ -262,7 +262,7 @@ impl StaticFilterContract {
     /// canonical membership schema. This is the only way a compiler obtains
     /// the digest a runtime consumer and producer verify.
     pub fn membership(
-        value_type: &novarocks_type_contract::FunctionValueType,
+        value_type: &novarocks_scalar_types::FunctionValueType,
         null_semantics: FilterNullSemantics,
     ) -> Result<Self, FilterMembershipSchemaError> {
         if !is_semantic_filter_key_type(value_type) {
@@ -279,7 +279,7 @@ impl StaticFilterContract {
     /// No canonical bytes or type tree are rebuilt here.
     pub fn membership_from_canonical(
         canonical: FilterMembershipSchema,
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
     ) -> Result<Self, StaticFilterError> {
         let contract = Self::Membership {
             canonical,
@@ -330,7 +330,7 @@ pub enum FilterMembershipSchemaError {
     InvalidTimezoneMetadata,
     InvalidDecimal,
     UnsupportedTypeTag,
-    Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
 }
 
 impl FilterMembershipSchemaError {
@@ -423,10 +423,10 @@ impl novarocks_failure_types::FailureProjection for FilterMembershipSchemaError 
     }
 }
 impl novarocks_failure_types::OuterFailureProjection for FilterMembershipSchemaError {}
-impl From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for FilterMembershipSchemaError
 {
-    fn from(error: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::Resource(error)
     }
 }
@@ -439,7 +439,7 @@ pub struct FilterMembershipSchema {
     null_semantics: FilterNullSemantics,
     canonical_bytes: Arc<[u8]>,
     digest: [u8; 32],
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl PartialEq for FilterMembershipSchema {
     fn eq(&self, other: &Self) -> bool {
@@ -475,12 +475,12 @@ impl FilterMembershipSchema {
     ) -> Result<Self, E>
     where
         E: From<FilterMembershipSchemaError>
-            + From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>,
+            + From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>,
     {
         Self::try_new_with_storage_observed(
             data_type,
             null_semantics,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             request,
             work,
         )
@@ -491,15 +491,15 @@ impl FilterMembershipSchema {
     pub fn try_new_with_storage_observed<E>(
         data_type: &DataType,
         null_semantics: FilterNullSemantics,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
         mut request: impl FnMut(std::alloc::Layout) -> Result<(), E>,
         mut work: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Self, E>
     where
         E: From<FilterMembershipSchemaError>
-            + From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>,
+            + From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>,
     {
-        use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+        use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
         let data_type = membership_value_encoding(data_type);
         let mut length = MEMBERSHIP_SCHEMA_DOMAIN
             .len()
@@ -575,7 +575,7 @@ impl FilterMembershipSchema {
             null_semantics,
             canonical_bytes: Arc::from(canonical),
             digest,
-            _storage: novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            _storage: novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         })
     }
 
@@ -650,9 +650,7 @@ pub fn encode_filter_key_type(
 /// Whether the canonical membership schema can represent this physical key.
 /// Planner placement and preparation share the canonical encoder's domain.
 // Design: ADR-0236 (docs/adr/ADR-0236-installed-optimization-domains-and-partition-rank-retention.md)
-pub fn is_semantic_filter_key_type(
-    value_type: &novarocks_type_contract::FunctionValueType,
-) -> bool {
+pub fn is_semantic_filter_key_type(value_type: &novarocks_scalar_types::FunctionValueType) -> bool {
     if matches!(
         value_type.data_type(),
         DataType::FixedSizeBinary(10 | 12 | 14)
@@ -668,8 +666,8 @@ pub fn is_filter_key_type(data_type: &DataType) -> bool {
 
 /// Typed ordered comparators have a separate nominal tag. Equal-width
 /// timestamp, time and interval payloads never share a comparator identity.
-pub fn temporal_order_key_type_bytes(temporal: novarocks_type_contract::TemporalType) -> [u8; 5] {
-    use novarocks_type_contract::TemporalType;
+pub fn temporal_order_key_type_bytes(temporal: novarocks_scalar_types::TemporalType) -> [u8; 5] {
+    use novarocks_scalar_types::TemporalType;
     match temporal {
         TemporalType::Time(p) => [14, 1, p.digits(), 0, 0],
         TemporalType::TimeWithTimeZone(p) => [14, 2, p.digits(), 0, 0],
@@ -687,7 +685,7 @@ pub fn temporal_order_key_type_bytes(temporal: novarocks_type_contract::Temporal
 
 pub fn visit_ordered_filter_key_type<E: From<FilterMembershipSchemaError>>(
     data_type: &DataType,
-    temporal: Option<novarocks_type_contract::TemporalType>,
+    temporal: Option<novarocks_scalar_types::TemporalType>,
     mut write: impl FnMut(&[u8]) -> Result<(), E>,
 ) -> Result<(), E> {
     match temporal {
@@ -1043,7 +1041,7 @@ mod tests {
 
     #[test]
     fn ordered_filter_flat_payload_keeps_the_declared_scalar_domain() {
-        use novarocks_type_contract::{FunctionValueType as V, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType as V, ValueLogicalType};
         let accepted = [
             DataType::Boolean,
             DataType::Int8,
@@ -1100,7 +1098,7 @@ mod tests {
 
     #[test]
     fn complete_domain_and_original_canonical_are_paired_without_semantic_inference() {
-        use novarocks_type_contract::{FunctionValueType as V, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType as V, ValueLogicalType};
         let canonical = FilterMembershipSchema::try_new(
             &DataType::FixedSizeBinary(16),
             FilterNullSemantics::NeverMatches,
@@ -1133,7 +1131,7 @@ mod tests {
     #[test]
     fn rejects_role_mismatch_before_binding_a_session() {
         let contract = StaticFilterContract::membership(
-            &novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            &novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             FilterNullSemantics::NeverMatches,
         )
         .unwrap();
@@ -1174,12 +1172,12 @@ mod tests {
         );
         assert_eq!(
             StaticFilterContract::membership(
-                &novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+                &novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
                 FilterNullSemantics::NullSafeEqual
             ),
             Ok(StaticFilterContract::Membership {
                 canonical: schema.clone(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
             })
         );
     }
@@ -1227,7 +1225,7 @@ mod tests {
 #[cfg(test)]
 mod typed_creation_tests {
     use super::*;
-    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 
     #[derive(Debug, PartialEq)]
     enum Refusal {
@@ -1272,7 +1270,7 @@ mod typed_creation_tests {
         assert_eq!(requests[0], bytes);
         assert_eq!(
             requests[1],
-            novarocks_type_contract::owned_resources::layout::arc_layout(bytes).unwrap()
+            novarocks_scalar_types::owned_resources::layout::arc_layout(bytes).unwrap()
         );
         assert!(work_units >= 3 * 600);
     }
@@ -1372,7 +1370,7 @@ mod failure_fact_tests {
 #[cfg(test)]
 mod aggregate_topn_key_tests {
     use super::*;
-    use novarocks_type_contract::{FunctionValueType as V, ValueLogicalType as L};
+    use novarocks_scalar_types::{FunctionValueType as V, ValueLogicalType as L};
     #[test]
     fn ordered_utf8_view_keeps_the_original_text_tag() {
         let ty = V::new(DataType::Utf8View, false);

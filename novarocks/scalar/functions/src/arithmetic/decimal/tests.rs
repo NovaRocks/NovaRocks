@@ -18,8 +18,8 @@
 use super::*;
 use crate::{KernelDiagnostic, KernelEvaluationControl};
 use arrow_array::{ArrayRef, Float64Array, builder::FixedSizeBinaryBuilder};
-use novarocks_type_contract::arithmetic_result_value_type_with_op;
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::arithmetic_result_value_type_with_op;
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,

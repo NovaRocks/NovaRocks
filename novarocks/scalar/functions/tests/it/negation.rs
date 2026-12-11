@@ -34,7 +34,7 @@ use novarocks_functions::{
     PureCallPreparation, PureKernelAbi, ScalarEvaluationInstance, ScopedExpressionEffects,
     SelectedValues, Selection, largeint, testkit,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionNullBehavior,
     FunctionValueType, OperatorFunction, PureCompileControl, SemanticParameters, ValueLogicalType,

@@ -16,7 +16,7 @@
 // under the License.
 
 use super::{EffectContractError, ScopedExpressionEffects};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, ControlShape, EvaluationDemand, EvaluationRegionId,
     ExpressionControlFlow, ExpressionDefinitionMembership, ExpressionEffectContext,
     ExpressionEffects, ExpressionEvaluationRegion, ExpressionInvocation, ExpressionUseId,

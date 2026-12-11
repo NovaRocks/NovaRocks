@@ -30,15 +30,15 @@ use std::sync::Arc;
 // same actual unit table through LocalProgram's original final author.
 fn operator_program(source: &Program) -> novarocks_local_program::LocalProgram {
     use novarocks_local_program::*;
-    use novarocks_type_contract::{FunctionArgumentType, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{FunctionArgumentType, ValueTypeStorageLifetime};
     use std::{collections::BTreeSet, num::NonZeroUsize};
     let root = source.unit.root(source.roots[0]).unwrap();
     let scope = source.unit.scope(root.scope).unwrap();
     let input = StaticLayout::try_new_typed_for_compile(
         scope.schema().clone(),
         Arc::from([
-            novarocks_types::SlotId::new(333),
-            novarocks_types::SlotId::new(901),
+            novarocks_local_program::SlotId::new(333),
+            novarocks_local_program::SlotId::new(901),
         ]),
         scope
             .ordinal_types()
@@ -71,7 +71,7 @@ fn operator_program(source: &Program) -> novarocks_local_program::LocalProgram {
         Arc::new(arrow::datatypes::Schema::new(vec![
             output_type.try_to_field("result").unwrap(),
         ])),
-        Arc::from([novarocks_types::SlotId::new(77)]),
+        Arc::from([novarocks_local_program::SlotId::new(77)]),
         vec![(output_type.typed_binding().clone(), None)],
         ValueTypeStorageLifetime::pure(),
         |_| Ok(()),
@@ -97,7 +97,7 @@ fn operator_program(source: &Program) -> novarocks_local_program::LocalProgram {
                 is_subordinate: false,
                 validate_final_result_input: false,
                 exprs: vec![site],
-                expr_slot_ids: vec![novarocks_types::SlotId::new(77)],
+                expr_slot_ids: vec![novarocks_local_program::SlotId::new(77)],
                 expr_slot_schemas: None,
                 output_indices: None,
             },

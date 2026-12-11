@@ -18,7 +18,7 @@
 use super::*;
 use crate::test_support::*;
 use novarocks_coordination_types::{QueryFailureReason, SelectedTaskTermination};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, SafeDetail, TaskFailure, TaskOutputFacts, TaskStatus, TaskStatusVersion,
     TerminationDetail, failure::FailureProjection,
 };
@@ -207,8 +207,8 @@ fn failed_control_reply_does_not_grant_success_or_create_an_unrequested_retry() 
 fn finished_root_retains_original_non_root_producer_failure_from_same_attempt() {
     let producer = TaskIdentity::new(
         activation(1).execution(),
-        novarocks_types::StageId::new(2).unwrap(),
-        novarocks_types::TaskId::new(3).unwrap(),
+        novarocks_execution_types::StageId::new(2).unwrap(),
+        novarocks_execution_types::TaskId::new(3).unwrap(),
         root(1).worker_process_id(),
     );
     let selected = SelectedTaskTermination::new(producer, selected().detail().clone());

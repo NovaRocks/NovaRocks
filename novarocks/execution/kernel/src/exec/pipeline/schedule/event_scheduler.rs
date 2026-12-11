@@ -1668,7 +1668,7 @@ mod tests {
         park: OwnerStopPark,
         stop_before_parking: bool,
     ) {
-        use novarocks_execution_contract::{AbortCause, TaskConclusionProposal, TaskFailurePhase};
+        use novarocks_execution_types::{AbortCause, TaskConclusionProposal, TaskFailurePhase};
         let state = Arc::new(RuntimeState::new(
             None,
             None,
@@ -2301,7 +2301,7 @@ mod tests {
         .expect("record batch");
         let chunk_schema = crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
             batch.schema().as_ref(),
-            &[novarocks_types::SlotId::new(1)],
+            &[novarocks_local_program::SlotId::new(1)],
         )
         .expect("chunk schema");
         Chunk::new_with_chunk_schema(batch, chunk_schema)

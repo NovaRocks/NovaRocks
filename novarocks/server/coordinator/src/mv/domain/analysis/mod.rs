@@ -19,12 +19,12 @@
 
 pub mod refresh_property;
 
+use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_sql::planning::mv::{
     SqlMvOutputColumnFacts, SqlResolvedMvRefreshInput, strip_catalog_from_three_part_names,
 };
 use novarocks_sql::semantic::{ObjectName, TableColumnDef};
 use novarocks_sql_parser::ast::{Ident, Query, Relation, SetExpr};
-use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ResolvedTableRef {
@@ -512,7 +512,7 @@ pub(crate) fn output_column_to_table_column(
 ) -> Result<TableColumnDef, String> {
     Ok(TableColumnDef {
         name: column.name.clone(),
-        data_type: novarocks_types::sql_type_from_value_type(&column.value_type)
+        data_type: novarocks_sql::column_value_type::sql_type_from_value_type(&column.value_type)
             .map_err(|error| error.to_string())?,
         nullable: column.value_type.nullable(),
         default: None,

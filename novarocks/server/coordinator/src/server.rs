@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_contract::membership::NodeVersion;
+use novarocks_cluster_types::NodeVersion;
+use novarocks_cluster_types::{ReferenceHost, RpcEndpoint};
 use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole, NodeInfo, NodeInfoLifecycle};
 use novarocks_rpc_trust::RpcTrust;
-use novarocks_types::{ReferenceHost, RpcEndpoint};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[cfg(test)]
@@ -133,7 +133,7 @@ struct CoordinatorRoleProducts {
         Arc<dyn crate::query_execution::logical_execution::LogicalExecutionLauncher>,
     mv_execution_services: crate::query::mv_action::MvExecutionServices,
     topology: novarocks_query::api::WorkerTopologyService,
-    role: novarocks_types::ClusterRole,
+    role: novarocks_cluster_types::ClusterRole,
     view_service: Arc<dyn novarocks_query::view::ViewService>,
     system_relations: Arc<novarocks_query::system_tables::SystemTableRegistry>,
     dml_service: Arc<crate::dml::DmlService>,
@@ -1478,7 +1478,7 @@ mod tests {
 
         let control = QueryControlService::new(Arc::new(
             novarocks_query::query_control::QueryApplicationControl::new(
-                novarocks_types::CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
             ),
         ));
         let access = novarocks_http_access::HttpAccess::local_client(
@@ -1684,9 +1684,8 @@ mod tests {
 
     fn coordinator_backend_open_config() -> ClusterWorkerOpenConfig {
         ClusterWorkerOpenConfig::new(
-            novarocks_types::ClusterRole::Coordinator,
-            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
-                .unwrap(),
+            novarocks_cluster_types::ClusterRole::Coordinator,
+            novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             Duration::from_secs(1),
             3,
         )

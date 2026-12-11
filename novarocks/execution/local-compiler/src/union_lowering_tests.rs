@@ -36,7 +36,7 @@ use novarocks_physical_plan::{
     PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, RequiredInputs,
     ResultField, ResultPort, SetOperationKind, ValueDef, ValueId, ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, ControlShape, FunctionArgumentType, FunctionValueType,
     PureCompileControl, SemanticParameters,
 };
@@ -51,7 +51,7 @@ use std::{
 
 use novarocks_expression_types::{RootOrdinal, RootScope};
 use novarocks_local_program::ProgramRootRef;
-use novarocks_type_contract::EvaluationDemand;
+use novarocks_scalar_types::EvaluationDemand;
 
 trait PureFixtureUnit {
     fn fixture_root(
@@ -81,7 +81,7 @@ impl PureFixtureUnit for FragmentBuilder {
         let ports = self.node_ports(node).unwrap();
         let draft = self.take_unit_builder(node).unwrap();
         let mut work =
-            novarocks_type_contract::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
+            novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
                 .unwrap();
         let unit = draft
             .seal(ports, &mut work)

@@ -26,7 +26,7 @@ use novarocks_expression::testkit::numeric_fixtures::{
     signed_values, sliced_batch,
 };
 use novarocks_functions::{KernelFailure, Selection};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, DecimalOverflowPolicy, ExpressionEffectContext, ExpressionUseId,
     FunctionValueType,
 };

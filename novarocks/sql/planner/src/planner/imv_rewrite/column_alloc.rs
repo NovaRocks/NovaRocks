@@ -15,25 +15,26 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_type_contract::FunctionValueType;
+use crate::column_value_type::ColumnValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 use crate::analysis::OutputColumn;
 use crate::column_id::ColumnId;
 use crate::optimizer::rewrite::context::RewriteContext;
 
 enum DeclaredColumnError {
-    Source(novarocks_types::ColumnValueTypeError),
-    Control(novarocks_type_contract::CompileControlError),
+    Source(crate::column_value_type::ColumnValueTypeError),
+    Control(novarocks_scalar_types::CompileControlError),
 }
 
-impl From<novarocks_types::ColumnValueTypeError> for DeclaredColumnError {
-    fn from(error: novarocks_types::ColumnValueTypeError) -> Self {
+impl From<crate::column_value_type::ColumnValueTypeError> for DeclaredColumnError {
+    fn from(error: crate::column_value_type::ColumnValueTypeError) -> Self {
         Self::Source(error)
     }
 }
 
-impl From<novarocks_type_contract::ValueTypeError> for DeclaredColumnError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for DeclaredColumnError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Source(error.into())
     }
 }
@@ -41,11 +42,11 @@ impl From<novarocks_type_contract::ValueTypeError> for DeclaredColumnError {
 /// Project the catalog owner's complete declaration under the same request.
 /// Allocation and the remaining legacy IMV helpers are separate obligations.
 pub(crate) fn declared_imv_column_value_type(
-    column: &novarocks_types::schema::ColumnDef,
+    column: &novarocks_catalog_types::schema::ColumnDef,
     ctx: &RewriteContext,
 ) -> Result<FunctionValueType, crate::compiler::SqlCompileError> {
     use crate::compiler::SqlCompileError;
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase, ValueTypeError};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, ValueTypeError};
 
     let control = ctx.control_view();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate)?;
@@ -53,7 +54,7 @@ pub(crate) fn declared_imv_column_value_type(
         .declared_value_type_observed(|| work.step().map_err(DeclaredColumnError::Control))
         .map_err(|error| match error {
             DeclaredColumnError::Control(error) => SqlCompileError::from(error),
-            DeclaredColumnError::Source(novarocks_types::ColumnValueTypeError::Type(
+            DeclaredColumnError::Source(crate::column_value_type::ColumnValueTypeError::Type(
                 ValueTypeError::TooDeep | ValueTypeError::TooManyNodes,
             )) => SqlCompileError::ResourceExhausted,
             DeclaredColumnError::Source(error) => SqlCompileError::Compilation(format!(
@@ -110,7 +111,7 @@ mod tests {
         let err = allocate_imv_column(
             &ctx,
             "__imv_probe",
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )
         .expect_err("missing factory should be a hard IMV rewrite error");
 
@@ -129,7 +130,7 @@ mod tests {
         let output = allocate_imv_output_column(
             &ctx,
             "__imv_branch",
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
             true,
         )
         .expect("factory-backed allocation should succeed");
@@ -150,7 +151,7 @@ mod tests {
     #[test]
     fn allocation_preserves_full_logical_and_nested_field_source() {
         use arrow::datatypes::Field;
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
 
         let factory = Rc::new(RefCell::new(ColumnRefFactory::new()));
         let mut ctx = RewriteContext::for_mv_refresh(Vec::<String>::new());
@@ -189,10 +190,10 @@ mod tests {
         use crate::compiler::SqlCompileError;
         use crate::optimizer::rewrite::context::RewriteConsumer;
         use arrow::datatypes::Field;
-        use novarocks_type_contract::{
+        use novarocks_catalog_types::schema::{ColumnDef, SqlType};
+        use novarocks_scalar_types::{
             CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
         };
-        use novarocks_types::schema::{ColumnDef, SqlType};
         use std::sync::atomic::{AtomicBool, Ordering};
 
         struct Stop {
@@ -263,7 +264,7 @@ mod tests {
                 let ctx = RewriteContext::new(
                     RewriteConsumer::MaterializedViewRefresh,
                     Default::default(),
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                     &stop,
                 );
                 assert_eq!(

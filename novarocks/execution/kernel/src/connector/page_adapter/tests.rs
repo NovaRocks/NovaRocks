@@ -20,11 +20,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
 use arrow::array::{Array, ArrayRef, Int64Array};
 use arrow::datatypes::Field;
+use novarocks_local_program::SlotId;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorExecutionResources, ConnectorReservationBackend,
     ConnectorResourceCheckpoint, ConnectorResourceClass, ConnectorResourceLedger,
 };
-use novarocks_types::SlotId;
 
 use super::*;
 use crate::runtime::mem_tracker::MemTracker;
@@ -35,7 +35,7 @@ fn declared_schema(with_column: bool) -> ChunkSchemaRef {
 
 fn declared_schema_at(with_column: bool, slot: SlotId) -> ChunkSchemaRef {
     use arrow::datatypes::DataType;
-    use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let slots = if with_column {
         let declaration = FunctionValueType::new(DataType::Int64, false);
@@ -358,7 +358,7 @@ fn frozen_map_schema(value_type: arrow::datatypes::DataType) -> ChunkSchemaRef {
         )),
         false,
     );
-    use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let declaration = FunctionValueType::new(map_type, true);
     let slot = ChunkSlotSchema::try_new_typed(
@@ -484,8 +484,8 @@ fn frozen_zero_channel_scan_preserves_count_and_output_contract() {
 
 #[test]
 fn shared_page_backing_survives_early_page_and_source_exit() {
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     use novarocks_spi::connector::read_stack::PageOutputCustody;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
 
     let retained = Arc::new(AtomicU64::new(0));
     let resources = ConnectorExecutionResources::from_admitted_ledger(Arc::new(OutputLedger {
@@ -548,7 +548,7 @@ fn shared_page_backing_survives_early_page_and_source_exit() {
         .unwrap();
     let projection = slice.into_batch_projection();
     let escape = projection.clone().into_chunk().source_storage_lifetime_observed::<
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     >(ValueTypeStorageLifetime::pure(), |_| Ok(())).unwrap();
     let copy: ArrayRef = Arc::new(Int64Array::from(vec![10_i64, 11]));
     let copy_bytes = copy.get_array_memory_size() as u64;
@@ -585,7 +585,7 @@ fn shared_page_backing_survives_early_page_and_source_exit() {
 fn dictionary_pages_reconcile_both_frozen_string_layouts_without_rebuilding_values() {
     use arrow::array::{DictionaryArray, Int32Array, StringArray};
     use arrow::datatypes::{DataType, Int32Type};
-    use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let values: ArrayRef = Arc::new(StringArray::from(vec![Some("abc"), None]));
     let tracker = MemTracker::new_root("dictionary source");

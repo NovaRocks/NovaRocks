@@ -19,8 +19,8 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use novarocks_functions::{ConstantValue, PureEngineFunctionCatalog};
+use novarocks_scalar_types::PureCompileControl;
 use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::PureCompileControl;
 
 use super::{CompileNeedId, PreparedRequiredConstant, SqlCompileControl, SqlCompileError};
 use crate::analyze_error::AnalyzeError;
@@ -64,7 +64,7 @@ impl TableSequenceArgumentFact {
         if !value
             .value_type()
             .exactly_equals_checked_observed(expected, || {
-                control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 1)
+                control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
             })?
         {
             return Err(SqlCompileError::InvalidRequest(

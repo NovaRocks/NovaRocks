@@ -36,7 +36,7 @@ pub struct StatisticsFailure {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct StatisticsPublicationFailure {
     fact: novarocks_failure_types::FailureFact,
-    compile_control: Option<novarocks_type_contract::CompileControlProvenance>,
+    compile_control: Option<novarocks_scalar_types::CompileControlProvenance>,
     diagnostic: [u8; novarocks_failure_types::DIAGNOSTIC_MAX_BYTES],
     diagnostic_len: u16,
 }
@@ -55,7 +55,7 @@ impl StatisticsPublicationFailure {
     /// outcome. Formatting is diagnostic only and cannot change its facts.
     pub fn capture(
         fact: novarocks_failure_types::FailureFact,
-        compile_control: Option<novarocks_type_contract::CompileControlProvenance>,
+        compile_control: Option<novarocks_scalar_types::CompileControlProvenance>,
         diagnostic: &dyn fmt::Display,
     ) -> Self {
         struct Writer<'a> {
@@ -98,7 +98,7 @@ impl StatisticsPublicationFailure {
     }
     pub const fn compile_control(
         &self,
-    ) -> Option<novarocks_type_contract::CompileControlProvenance> {
+    ) -> Option<novarocks_scalar_types::CompileControlProvenance> {
         self.compile_control
     }
     /// Private process diagnostics. Never pass this text to SHOW or SQL errors.
@@ -183,7 +183,7 @@ mod tests {
             FailureClass, FailureFact, FailureProjection, FailureReason, FailureRowPosition,
             OuterFailureProjection, ResourceDimension, ResourceFacts,
         };
-        use novarocks_type_contract::{CompileControlError, CompileControlProvenance};
+        use novarocks_scalar_types::{CompileControlError, CompileControlProvenance};
         use std::num::NonZeroU16;
         #[derive(Debug)]
         struct Original {
@@ -279,7 +279,7 @@ mod tests {
                 panic!("diagnostic formatter failure")
             }
         }
-        let original = novarocks_type_contract::CompileControlError::DeadlineExceeded;
+        let original = novarocks_scalar_types::CompileControlError::DeadlineExceeded;
         let record = StatisticsPublicationFailure::capture(
             original.failure_fact(),
             Some(original.provenance()),

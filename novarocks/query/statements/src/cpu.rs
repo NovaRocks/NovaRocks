@@ -44,6 +44,9 @@ pub use preserving_cpu::{
 };
 pub use queue_slots::CpuQueueWaitError;
 
+// Deep SQL planning and fragment building need more than the platform default stack.
+const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
+
 type CpuResult = Box<dyn Any + Send>;
 
 /// Original opaque failure custody. No formatter or destructor is invoked when
@@ -86,9 +89,9 @@ impl ExecutorJobFailure {
     /// backing outside its public inline layout. No capacity is granted.
     pub fn payload_holder_layout() -> Result<
         std::alloc::Layout,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
-        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
             ExecutorFailurePayload,
         >())
     }
@@ -358,7 +361,7 @@ impl ElasticWorkerPool {
         )]
         std::thread::Builder::new()
             .name(format!("{}-{id}", self.thread_prefix))
-            .stack_size(novarocks_types::WORKER_STACK_SIZE_BYTES)
+            .stack_size(WORKER_STACK_SIZE_BYTES)
             .spawn(move || worker_loop(pool, id, sender, receiver))
     }
 
@@ -1454,7 +1457,7 @@ impl CoordinatorCpuExecutor {
         &self,
     ) -> Result<
         CpuQueueGeometry,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
         Self::queue_geometry_for_composition()
     }
@@ -1463,7 +1466,7 @@ impl CoordinatorCpuExecutor {
     /// reserved, or certified finite by reading this value.
     pub fn queue_geometry_for_composition() -> Result<
         CpuQueueGeometry,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
         Ok(CpuQueueGeometry {
             reservation_inline: std::alloc::Layout::new::<CpuQueueReservation>(),
@@ -1475,7 +1478,7 @@ impl CoordinatorCpuExecutor {
             retirement_failure_box: std::alloc::Layout::new::<
                 bounded_worker::WorkerRetirementFailure,
             >(),
-            actual_exit_header: novarocks_type_contract::owned_resources::layout::arc_layout(
+            actual_exit_header: novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<bounded_worker::BoundedWorkerActualExit>(),
             )?,
         })

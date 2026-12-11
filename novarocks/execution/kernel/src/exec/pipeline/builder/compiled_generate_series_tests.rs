@@ -31,9 +31,7 @@ use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentId, FragmentPackage, NodeId,
     ValueOrigin,
 };
-use novarocks_type_contract::{
-    CompilePhase, EvaluationDemand, FunctionValueType, ValueLogicalType,
-};
+use novarocks_scalar_types::{CompilePhase, EvaluationDemand, FunctionValueType, ValueLogicalType};
 use std::sync::Arc;
 
 pub(super) const SOURCE: NodeId = NodeId::new(0xf1234567);
@@ -532,7 +530,7 @@ fn compiled_generate_series_compile_three_causes_return_at_original_callback_pre
         FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
     };
     use novarocks_local_program::KernelAbiVersion;
-    use novarocks_type_contract::{CompileControlError, PureCompileControl};
+    use novarocks_scalar_types::{CompileControlError, PureCompileControl};
     use std::{num::NonZeroUsize, sync::Mutex};
     struct Observe {
         trace: Mutex<Vec<(CompilePhase, u32)>>,

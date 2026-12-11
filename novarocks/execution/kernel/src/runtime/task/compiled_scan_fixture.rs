@@ -44,10 +44,10 @@ use novarocks_local_compiler::{
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::*;
-use novarocks_spi::connector::read_stack::ConnectorTurn;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
+use novarocks_spi::connector::read_stack::ConnectorTurn;
 
 use crate::exec::chunk::Chunk;
 use crate::exec::node::scan::{
@@ -191,7 +191,7 @@ fn typed_frozen_read_with_distribution(
     .unwrap();
     // Independent provider facts keep their original attributes; only complete
     // declarations author the metadata-free execution schema.
-    let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+    let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
     let schema = Arc::new(Schema::new(
         ["v0", "v1"]
             .into_iter()
@@ -367,7 +367,7 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
         );
         let predicate = builder.operator(
             SCAN,
-            novarocks_type_contract::OperatorFunction::GreaterThan,
+            novarocks_scalar_types::OperatorFunction::GreaterThan,
             [column, literal],
         );
         residuals.push(
@@ -477,7 +477,7 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
             .collect::<Vec<_>>();
         assert_eq!(
             guards,
-            [novarocks_type_contract::GuardKind::OrderedNullAfterArgument { ordinal: 0 }]
+            [novarocks_scalar_types::GuardKind::OrderedNullAfterArgument { ordinal: 0 }]
         );
     }
     let fragment = builder

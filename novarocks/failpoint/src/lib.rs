@@ -595,7 +595,8 @@ static NEXT_CLAIM: AtomicU64 = AtomicU64::new(1);
 #[cfg(feature = "typed")]
 mod typed {
     use super::*;
-    use novarocks_types::{AttemptId, QueryExecutionId, WorkerProcessId};
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId};
     use std::collections::BTreeMap;
     use std::io::Write;
 
@@ -876,9 +877,9 @@ mod typed {
         let root = super::tests::unique_temp_root("replaced-trigger");
         fs::create_dir_all(&root).unwrap();
         let kind = QueryLifecycleFaultKind::ConnectorWriteAppendHold;
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let execution = QueryExecutionId::new(
-            novarocks_types::QueryId::new(7, 9),
+            novarocks_execution_types::QueryId::new(7, 9),
             AttemptId::new(1).unwrap(),
         )
         .unwrap();
@@ -920,7 +921,7 @@ mod typed {
     }
     fn parse_scope(contents: &str) -> Result<QueryLifecycleFaultScope, String> {
         let fields = parse_fields(contents)?;
-        let query_id = novarocks_types::QueryId::new(
+        let query_id = novarocks_execution_types::QueryId::new(
             required_i64(&fields, "execution_hi")?,
             required_i64(&fields, "execution_lo")?,
         );
@@ -1181,7 +1182,8 @@ mod tests {
     #[cfg(feature = "typed")]
     #[test]
     fn typed_scope_keeps_the_existing_token_text_and_identity_contract() {
-        use novarocks_types::{AttemptId, QueryExecutionId, WorkerProcessId};
+        use novarocks_cluster_types::WorkerProcessId;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId};
 
         let root = unique_temp_root("scope");
         std::fs::create_dir_all(&root).expect("create root");
@@ -1189,7 +1191,7 @@ mod tests {
         std::fs::write(arm_path(&root, 1, kind), "token=abc-123\nbackend_index=1\n")
             .expect("write arm");
         let execution_id = QueryExecutionId::new(
-            novarocks_types::QueryId::new(7, 9),
+            novarocks_execution_types::QueryId::new(7, 9),
             AttemptId::new(1).expect("attempt"),
         )
         .expect("execution id");
@@ -1215,13 +1217,13 @@ mod tests {
     #[cfg(feature = "typed")]
     #[test]
     fn concurrent_binders_cannot_republish_a_consumed_token() {
-        use novarocks_types::{AttemptId, QueryExecutionId, QueryId, WorkerProcessId};
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
         use std::sync::{Arc, Barrier};
 
         let root = unique_temp_root("concurrent-bind");
         std::fs::create_dir_all(&root).unwrap();
         let kind = QueryLifecycleFaultKind::ConnectorWriteAppendHold;
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         for round in 0..32 {
             let execution =
                 QueryExecutionId::new(QueryId::new(7, round), AttemptId::new(1).unwrap()).unwrap();
@@ -1260,14 +1262,14 @@ mod tests {
     #[cfg(feature = "typed")]
     #[test]
     fn failed_binding_restores_the_arm_without_overwriting_a_trigger() {
-        use novarocks_types::{AttemptId, QueryExecutionId, QueryId, WorkerProcessId};
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
         let root = unique_temp_root("refused-bind");
         std::fs::create_dir_all(&root).unwrap();
         let kind = QueryLifecycleFaultKind::ConnectorWriteAppendHold;
         let execution =
             QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap();
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let arm = arm_path(&root, 0, kind);
         let trigger = trigger_path(&root, 0, kind);
         std::fs::write(&arm, "token=next\nbackend_index=0\n").unwrap();
@@ -1294,7 +1296,8 @@ mod tests {
     #[cfg(feature = "typed")]
     #[test]
     fn receiver_agnostic_contribution_fault_claims_once_for_the_exact_execution() {
-        use novarocks_types::{AttemptId, QueryExecutionId, WorkerProcessId};
+        use novarocks_cluster_types::WorkerProcessId;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId};
 
         let root = unique_temp_root("receiver-agnostic");
         std::fs::create_dir_all(&root).expect("create root");
@@ -1305,12 +1308,12 @@ mod tests {
         )
         .expect("write arm");
         let execution_id = QueryExecutionId::new(
-            novarocks_types::QueryId::new(7, 9),
+            novarocks_execution_types::QueryId::new(7, 9),
             AttemptId::new(1).expect("attempt"),
         )
         .expect("execution id");
         let other_execution_id = QueryExecutionId::new(
-            novarocks_types::QueryId::new(7, 10),
+            novarocks_execution_types::QueryId::new(7, 10),
             AttemptId::new(1).expect("attempt"),
         )
         .expect("other execution id");

@@ -154,7 +154,7 @@ fn prepared_registry(
 ) -> Arc<TrinoQueryRegistry> {
     let control = QueryControlService::new(Arc::new(
         novarocks_query::query_control::QueryApplicationControl::new(
-            novarocks_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
         ),
     ));
     TrinoQueryRegistry::new(factory, control, "root".into(), timeout)
@@ -464,7 +464,7 @@ async fn original_info_uri_is_local_and_uses_authenticated_owner_lookup() {
 
     let control = QueryControlService::new(Arc::new(
         QueryApplicationControl::with_client_query_history(
-            novarocks_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             ClientQueryHistoryConfig::default(),
         ),
     ));

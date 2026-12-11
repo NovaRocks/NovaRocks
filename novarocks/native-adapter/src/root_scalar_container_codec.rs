@@ -32,7 +32,7 @@ use novarocks_result_types::{
     BorrowedScalarLeaf, RootProfileV1, SCALAR_RECORD_MAX_BYTES, ScalarField, ScalarLeafCursor,
     ScalarRecordWriter, ScalarSchema, ScalarValueType,
 };
-use novarocks_type_contract::result_scalar_type::{
+use novarocks_scalar_types::result_scalar_type::{
     scalar_field_matches_binding, scalar_field_matches_carrier,
 };
 

@@ -23,7 +23,7 @@ use crate::{
     task_port::TaskExecutionView,
 };
 use novarocks_execution::runtime::task::ExecutionFailure;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, CancelReason, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
     TaskIdentity, TaskStatus,
 };

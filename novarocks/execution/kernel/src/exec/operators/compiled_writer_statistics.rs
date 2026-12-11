@@ -54,12 +54,12 @@ use novarocks_functions::{
     EvaluatedArgument, KernelEvaluationControl, KernelFailure, PreparedAggregateHandle,
     SelectedAggregateMergeInput, SelectedAggregateUpdateInput, Selection,
 };
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     LocalProgram, ProgramCallSite, ProgramNodeId, ProgramNodeKind, ProgramRootRef,
     ProgramStateTemplate, StaticLayout, UnpivotConstant, WriterGroupedUnpivotPlan,
 };
 use novarocks_spi::connector::write_stack::{target_ordinal_from_wire, target_ordinal_to_wire};
-use novarocks_types::SlotId;
 
 use super::compiled_expression::{RuntimeKernelControl, evaluate_projected_chunk_all, instances};
 use super::compiled_unpivot::{
@@ -88,7 +88,7 @@ use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::InputColumnProjection;
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 /// Target bytes of one state backing block of the finish's target groups.
 const STATE_BLOCK_BYTES: usize = 64 * 1024;
@@ -180,16 +180,16 @@ fn statistics_work(
     )
 }
 fn writer_binding_matches(
-    expected: &novarocks_type_contract::FunctionValueType,
-    actual: &novarocks_type_contract::FunctionValueType,
+    expected: &novarocks_scalar_types::FunctionValueType,
+    actual: &novarocks_scalar_types::FunctionValueType,
     owner: &dyn InputConstructionOwner,
 ) -> ExecutionResult<bool> {
     enum Failure {
-        Source(novarocks_type_contract::ValueTypeError),
+        Source(novarocks_scalar_types::ValueTypeError),
         Creator(ConstructionFailure),
     }
-    impl From<novarocks_type_contract::ValueTypeError> for Failure {
-        fn from(value: novarocks_type_contract::ValueTypeError) -> Self {
+    impl From<novarocks_scalar_types::ValueTypeError> for Failure {
+        fn from(value: novarocks_scalar_types::ValueTypeError) -> Self {
             Self::Source(value)
         }
     }
@@ -223,15 +223,13 @@ fn project_statistics_schema(
     owner.request(
         Layout::array::<ChunkSlotSchema>(positions.len()).map_err(|_| {
             ConstructionFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?,
     )?;
     let mut slots = Vec::new();
     slots.try_reserve_exact(positions.len()).map_err(|_| {
-        ConstructionFailure::Control(
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
-        )
+        ConstructionFailure::Control(novarocks_scalar_types::CompileControlError::ResourceExhausted)
     })?;
     for index in positions {
         statistics_work(owner, 3)?;
@@ -265,7 +263,7 @@ fn project_statistics_schema(
         |units| statistics_work(owner, units),
     )?;
     owner.request(
-        novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<ChunkSchema>())
+        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<ChunkSchema>())
             .map_err(ConstructionFailure::Resource)?,
     )?;
     Ok(Arc::new(schema))
@@ -287,7 +285,7 @@ fn final_statistics_schema(
     slots: impl ExactSizeIterator<Item = SlotId>,
     owner: &dyn InputConstructionOwner,
 ) -> ExecutionResult<ChunkSchemaRef> {
-    use novarocks_type_contract::{TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef};
+    use novarocks_scalar_types::{TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef};
     if slots.len() != calls.len() + 1 {
         return Err(ConstructionFailure::InvalidSource(
             "writer final statistics declaration arity differs".into(),
@@ -316,14 +314,12 @@ fn final_statistics_schema(
     })?;
     owner.request(Layout::array::<ChunkSlotSchema>(slots.len()).map_err(|_| {
         ConstructionFailure::Resource(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         )
     })?)?;
     let mut output = Vec::new();
     output.try_reserve_exact(slots.len()).map_err(|_| {
-        ConstructionFailure::Control(
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
-        )
+        ConstructionFailure::Control(novarocks_scalar_types::CompileControlError::ResourceExhausted)
     })?;
     for (at, slot) in slots.enumerate() {
         statistics_work(owner, 1)?;
@@ -359,13 +355,13 @@ fn final_statistics_schema(
         let len = prefix.len() + digits.len() - start;
         owner.request(Layout::array::<u8>(len).map_err(|_| {
             ConstructionFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?)?;
         let mut name = String::new();
         name.try_reserve_exact(len).map_err(|_| {
             ConstructionFailure::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             )
         })?;
         name.push_str(prefix);
@@ -374,7 +370,7 @@ fn final_statistics_schema(
         }
         statistics_work(owner, len)?;
         owner.request(
-            novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<Field>())
+            novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<Field>())
                 .map_err(ConstructionFailure::Resource)?,
         )?;
         let field = Arc::new(Field::new(
@@ -401,7 +397,7 @@ fn final_statistics_schema(
         |units| statistics_work(owner, units),
     )?;
     owner.request(
-        novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<ChunkSchema>())
+        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<ChunkSchema>())
             .map_err(ConstructionFailure::Resource)?,
     )?;
     Ok(Arc::new(schema))
@@ -545,7 +541,7 @@ impl CompiledWriterPartialFactory {
         const NAME: &str = "COMPILED_WRITER_PARTIAL_AGGREGATE";
         owner.request(Layout::array::<u8>(NAME.len()).map_err(|_| {
             ConstructionFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?)?;
         let name = NAME.to_owned();
@@ -629,10 +625,10 @@ impl CompiledWriterPartialFactory {
                     ))
                 })?;
             let declared =
-                novarocks_type_contract::FunctionValueType::try_from_typed_binding(binding.clone())
+                novarocks_scalar_types::FunctionValueType::try_from_typed_binding(binding.clone())
                     .map_err(ExecutionFailure::from_domain)?;
             let intermediate = prepared.contract.intermediate_type();
-            if !intermediate.same_physical_binding_ignoring_root_nullability_observed::<novarocks_type_contract::ValueTypeError>(
+            if !intermediate.same_physical_binding_ignoring_root_nullability_observed::<novarocks_scalar_types::ValueTypeError>(
                 &declared, || Ok(()),
             ).map_err(ExecutionFailure::from_domain)?
                 || (intermediate.nullable() && !declared.nullable())
@@ -737,7 +733,7 @@ impl CompiledWriterPartialProcessor {
         for (call, column) in self.calls.iter().zip(states.iter_mut()) {
             let values = chunk.column_by_slot_id(call.input)?;
             let arguments = [EvaluatedArgument::Column(&values)];
-            let source = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+            let source = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                 chunk
                     .chunk_schema()
                     .slot(call.input)
@@ -782,13 +778,13 @@ impl CompiledWriterPartialProcessor {
         let owner = self.control.construction_owner(output.as_ref())?;
         owner.request(Layout::array::<ArrayRef>(states.len()).map_err(|_| {
             ConstructionFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?)?;
         let mut columns = Vec::new();
         columns.try_reserve_exact(states.len()).map_err(|_| {
             ConstructionFailure::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             )
         })?;
         for column in states {
@@ -841,7 +837,7 @@ impl OperatorLifecycle for CompiledWriterPartialProcessor {
                         )
                     })?;
                 let actual_input =
-                    novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+                    novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                         actual_input.clone(),
                     )
                     .map_err(|cause| {
@@ -872,7 +868,7 @@ impl OperatorLifecycle for CompiledWriterPartialProcessor {
                             "writer prepared output lacks its complete channel".into(),
                         )
                     })?;
-                let output = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+                let output = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                     output.clone(),
                 )
                 .map_err(|cause| {
@@ -1353,7 +1349,7 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
             temporary.as_ref(),
         )?;
         let table =
-            novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<u32, ()>(
+            novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<u32, ()>(
                 groups.len(),
             )
             .map_err(grouped_hashmap_error)?;
@@ -1422,7 +1418,7 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
                             self.constant_sites[*root],
                         )?;
                         let expected =
-                            novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+                            novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                                 expected.typed_binding().clone(),
                             )
                             .map_err(ExecutionFailure::from_domain)?;
@@ -1438,8 +1434,8 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
                     }
                     LiteralSource::Int32List(_) => {
                         if !matches!(expected.typed_binding().value_type().kind(),
-                            novarocks_type_contract::ValueKind::List(item)
-                                if item.kind() == &novarocks_type_contract::ValueKind::Scalar(DataType::Int32))
+                            novarocks_scalar_types::ValueKind::List(item)
+                                if item.kind() == &novarocks_scalar_types::ValueKind::Scalar(DataType::Int32))
                         {
                             return Err(ExecutionFailure::from(FragmentBindingError::new(
                                 FragmentBindingTarget::Program,
@@ -1450,9 +1446,9 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
                     }
                     LiteralSource::Utf8Map(_) => {
                         if !matches!(expected.typed_binding().value_type().kind(),
-                            novarocks_type_contract::ValueKind::Map {key,value}
-                                if key.kind() == &novarocks_type_contract::ValueKind::String
-                                    && value.kind() == &novarocks_type_contract::ValueKind::String)
+                            novarocks_scalar_types::ValueKind::Map {key,value}
+                                if key.kind() == &novarocks_scalar_types::ValueKind::String
+                                    && value.kind() == &novarocks_scalar_types::ValueKind::String)
                         {
                             return Err(ExecutionFailure::from(FragmentBindingError::new(
                                 FragmentBindingTarget::Program,
@@ -1538,11 +1534,11 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
                         "grouped Unpivot final value declaration is absent",
                     ))
                 })?;
-            let source = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+            let source = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                 source.typed_binding().clone(),
             )
             .map_err(ExecutionFailure::from_domain)?;
-            let expected = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+            let expected = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                 expected_value.typed_binding().clone(),
             )
             .map_err(ExecutionFailure::from_domain)?;
@@ -1599,7 +1595,7 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
                 )?;
             }
             owner.request(
-                novarocks_type_contract::owned_resources::layout::arc_layout(
+                novarocks_scalar_types::owned_resources::layout::arc_layout(
                     Layout::array::<Producer>(producers.len())
                         .map_err(|_| KernelFailure::ResourceExhausted)?,
                 )
@@ -1853,7 +1849,7 @@ impl CompiledWriterFinalAggregate {
             ConstructionFailure::InvalidSource("writer final grouping occurrence is absent".into())
         })?;
         if grouping.typed_binding().value_type().kind()
-            != &novarocks_type_contract::ValueKind::Scalar(DataType::Int32)
+            != &novarocks_scalar_types::ValueKind::Scalar(DataType::Int32)
         {
             return Err(ConstructionFailure::InvalidSource(
                 "writer final grouping domain changed".into(),
@@ -1864,7 +1860,7 @@ impl CompiledWriterFinalAggregate {
             let slot = chunk.chunk_schema().slot(call.input).ok_or_else(|| {
                 ConstructionFailure::InvalidSource("writer final state occurrence is absent".into())
             })?;
-            let actual = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+            let actual = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                 slot.typed_binding().clone(),
             )
             .map_err(|_| {
@@ -1932,13 +1928,13 @@ impl CompiledWriterFinalAggregate {
         let owner = self.control.construction_owner(output.as_ref())?;
         owner.request(Layout::array::<i32>(count).map_err(|_| {
             ConstructionFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?)?;
         let mut targets = Vec::new();
         targets.try_reserve_exact(count).map_err(|_| {
             ConstructionFailure::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             )
         })?;
         // Group indices are temporary; their real allocator releases them after
@@ -1959,7 +1955,7 @@ impl CompiledWriterFinalAggregate {
         }
         let mut request = |layout| owner.request(layout);
         let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-        let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
+        let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
             owner.storage_lifetime(),
             &mut request,
             &mut opaque,
@@ -1970,7 +1966,7 @@ impl CompiledWriterFinalAggregate {
         )
         .map_err(statistics_copy_failure)?;
         owner.request(
-            novarocks_type_contract::owned_resources::layout::arc_layout(
+            novarocks_scalar_types::owned_resources::layout::arc_layout(
                 Layout::new::<Int32Array>(),
             )
             .map_err(ConstructionFailure::Resource)?,
@@ -1978,7 +1974,7 @@ impl CompiledWriterFinalAggregate {
         owner.request(
             Layout::array::<ArrayRef>(self.calls.len() + 1).map_err(|_| {
                 ConstructionFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
             })?,
         )?;
@@ -1987,7 +1983,7 @@ impl CompiledWriterFinalAggregate {
             .try_reserve_exact(self.calls.len() + 1)
             .map_err(|_| {
                 ConstructionFailure::Control(
-                    novarocks_type_contract::CompileControlError::ResourceExhausted,
+                    novarocks_scalar_types::CompileControlError::ResourceExhausted,
                 )
             })?;
         columns.push(Arc::new(Int32Array::from(targets)) as ArrayRef);
@@ -2034,7 +2030,7 @@ impl OperatorLifecycle for CompiledWriterFinalAggregate {
                 ConstructionFailure::InvalidSource("writer final grouping source is absent".into())
             })?;
             if grouping.typed_binding().value_type().kind()
-                != &novarocks_type_contract::ValueKind::Scalar(DataType::Int32)
+                != &novarocks_scalar_types::ValueKind::Scalar(DataType::Int32)
             {
                 return Err(ConstructionFailure::InvalidSource(
                     "writer final grouping source is not declared Int32".into(),
@@ -2052,7 +2048,7 @@ impl OperatorLifecycle for CompiledWriterFinalAggregate {
                 let source = input.slot(call.input).ok_or_else(|| {
                     ConstructionFailure::InvalidSource("writer final state input is absent".into())
                 })?;
-                let actual = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+                let actual = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                     source.typed_binding().clone(),
                 )
                 .map_err(|_| {
@@ -2137,15 +2133,15 @@ struct GroupedConstants {
 }
 fn grouped_arc<T>(owner: &dyn InputConstructionOwner) -> ExecutionResult<()> {
     owner.request(
-        novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<T>())
+        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<T>())
             .map_err(ConstructionFailure::Resource)?,
     )?;
     Ok(())
 }
 fn grouped_hashmap_error(
-    error: novarocks_type_contract::owned_resources::hashmap::HashMapResourceError,
+    error: novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError,
 ) -> ExecutionFailure {
-    use novarocks_type_contract::owned_resources::hashmap::HashMapResourceError;
+    use novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError;
     match error {
         HashMapResourceError::SourceModel(message) => {
             ConstructionFailure::InvalidSource(message.to_owned()).into()
@@ -2159,7 +2155,7 @@ pub(crate) fn grouped_primitive_adoption(
 ) -> ExecutionResult<()> {
     let mut request = |layout| owner.request(layout);
     let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
         owner.storage_lifetime(),
         &mut request,
         &mut opaque,
@@ -2171,14 +2167,14 @@ pub(crate) fn grouped_primitive_adoption(
     .map_err(super::unpivot_processor::unpivot_copy_failure)
 }
 pub(crate) fn grouped_null_array(
-    layout: &novarocks_type_contract::ValueLayout,
+    layout: &novarocks_scalar_types::ValueLayout,
     rows: usize,
     owner: &dyn InputConstructionOwner,
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<ArrayRef> {
     let mut request = |layout| owner.request(layout);
     let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
         owner.storage_lifetime(),
         &mut request,
         &mut opaque,

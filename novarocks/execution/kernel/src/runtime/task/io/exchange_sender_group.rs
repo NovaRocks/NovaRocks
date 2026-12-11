@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
+use novarocks_execution_types::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
 
 use crate::runtime::observable::{Observable, ObserverSubscription};
@@ -648,7 +648,7 @@ impl ExchangeFrameTransmitter for MeasuredTransmitter {
                 }
                 if let super::exchange_unit::ExchangeCallOutcome::Observed(receipt) = &outcome
                     && receipt.facts.receiver_closed
-                        != Some(novarocks_execution_contract::ExchangeCloseDisposition::Withdrawn)
+                        != Some(novarocks_execution_types::ExchangeCloseDisposition::Withdrawn)
                 {
                     super::exchange_metrics::observe_exchange_shuffle_bytes(bytes);
                 }
@@ -702,7 +702,7 @@ mod tests {
     use super::super::{ExchangeReceiverKey, ExchangeReceiverRegistration};
     use super::*;
     use crate::task_execution::domain::{EdgeOpenVersion, ExchangeEdgeId};
-    use novarocks_types::UniqueId;
+    use novarocks_cluster_types::UniqueId;
 
     #[test]
     fn gate_withdrawal_between_driver_snapshot_and_publication_is_not_a_failure() {
@@ -750,7 +750,7 @@ mod tests {
                 destination: crate::runtime::endpoint::RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
                 sender_count: 1, sender_id: 0, backend_number: 1,
                 delivery: ExchangeDeliveryRequirement::DemandDriven,
-                max_unit_bytes: novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                max_unit_bytes: novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
                 retry_delay: std::time::Duration::from_millis(10),
             }],
             fixture.transport.clone(), fixture.runtime.exchange_unit_scheduler(), gates.clone(), None,

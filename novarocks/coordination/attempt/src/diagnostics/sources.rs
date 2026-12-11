@@ -25,7 +25,7 @@ use crate::{
     start::PayloadRef,
 };
 use novarocks_coordination_types::MonotonicInstant;
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use std::{
     collections::BTreeMap,
     num::NonZeroU64,
@@ -145,7 +145,7 @@ impl DiagnosticSourcesState {
 pub(crate) struct DiagnosticSourceAssembly {
     frontier: DiagnosticSourceFrontier,
     after: Option<ParticipationRef>,
-    output: Vec<(novarocks_types::WorkerProcessId, NonZeroU64)>,
+    output: Vec<(novarocks_cluster_types::WorkerProcessId, NonZeroU64)>,
     done: bool,
 }
 impl DiagnosticSourceAssembly {
@@ -212,7 +212,7 @@ impl DiagnosticSourceAssembly {
 mod tests {
     use super::*;
     use crate::{capacity::QueueStage, config::DispatchLane};
-    use novarocks_types::WorkerProcessId;
+    use novarocks_cluster_types::WorkerProcessId;
     use std::time::Duration;
 
     struct Turn(usize);

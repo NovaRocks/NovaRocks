@@ -18,7 +18,7 @@
 use std::collections::BTreeSet;
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use novarocks_execution_contract::FragmentContractVersion;
+use novarocks_execution_types::FragmentContractVersion;
 
 /// Every layout-dependent local specialization receives the effective DOP and
 /// root sink width explicitly. The profile carries no task or process state.

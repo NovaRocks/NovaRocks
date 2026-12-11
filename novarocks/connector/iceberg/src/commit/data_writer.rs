@@ -1382,7 +1382,7 @@ mod tests {
         use parquet::arrow::arrow_writer::ArrowWriterOptions;
         use parquet::arrow::{ARROW_SCHEMA_META_KEY, ArrowWriter, PARQUET_FIELD_ID_META_KEY};
 
-        let depth = novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
+        let depth = novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
         let mut declared = Type::Primitive(PrimitiveType::Long);
         let mut values: ArrayRef = Arc::new(Int64Array::from(vec![Some(41), None, Some(-8)]));
         for index in (2..=depth).rev() {

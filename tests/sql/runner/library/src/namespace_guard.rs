@@ -226,7 +226,7 @@ impl NamespaceGuard {
         Ok(self
             .target(name, false)?
             .is_some_and(|(catalog, schema, view)| {
-                catalog == novarocks_types::naming::DEFAULT_CATALOG
+                catalog == novarocks_catalog_types::naming::DEFAULT_CATALOG
                     && view
                         .is_some_and(|view| self.local_views.contains(&(schema, view, operation)))
             }))
@@ -382,8 +382,10 @@ impl NamespaceGuard {
         use TrinoStatement::*;
         let (name, database) = match parsed {
             CreateCatalog(value) => {
-                let name = novarocks_types::naming::normalize_identifier(&value.catalog_name.value)
-                    .map_err(anyhow::Error::msg)?;
+                let name = novarocks_catalog_types::naming::normalize_identifier(
+                    &value.catalog_name.value,
+                )
+                .map_err(anyhow::Error::msg)?;
                 // A conditional attachment cannot overwrite an already known effective fact.
                 if value.not_exists && self.catalog_fact(&name)?.is_some() {
                     return Ok(PreparedTrinoNamespace::None);

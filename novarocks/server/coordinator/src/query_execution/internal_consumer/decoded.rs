@@ -18,7 +18,7 @@
 //! Statistics consumers; domain algorithms remain with their original authors.
 
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect, RecoveryMode};
-use novarocks_execution_contract::{TaskIdentity, root_result::RootResultEnd};
+use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{
@@ -215,11 +215,11 @@ impl StatisticsComputationOutput {
             .clone()
             .into_statement_retention()
             .map_err(|error| {
-                use novarocks_execution_contract::failure::FailureProjection;
+                use novarocks_execution_types::failure::FailureProjection;
                 QueryExecutionError::from_execution(
                     novarocks_query::execution_error::ExecutionFailureInput::new(
                         error.failure_fact(),
-                        novarocks_execution_contract::SafeDetail::truncating(
+                        novarocks_execution_types::SafeDetail::truncating(
                             "statistics result could not retain its original statement payload",
                         ),
                         novarocks_query::execution_error::ExecutionFailureSite::Coordinator,
@@ -722,7 +722,7 @@ async fn wait_read_only_completion(
 }
 
 pub(super) fn cancelled(reason: QueryCancellationReason) -> QueryExecutionError {
-    use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
     use novarocks_query::execution_error::{
         ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
     };

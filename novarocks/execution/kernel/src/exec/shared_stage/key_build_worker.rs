@@ -30,7 +30,7 @@ use crate::{
     },
     runtime::{observable::Observable, task::ExecutionResult},
 };
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 /// The original K graph bounds actual retained routes/workspaces and merge
 /// positions. This container adds no count, byte, queue or scheduling quota.

@@ -19,7 +19,7 @@
 
 use super::*;
 use crate::port_output::AttemptAuthorization;
-use novarocks_execution_contract::{AdmissionTicketId, ParticipationAdmissionTicketReceipt};
+use novarocks_execution_types::{AdmissionTicketId, ParticipationAdmissionTicketReceipt};
 
 #[test]
 fn original_participation_waits_for_its_own_acquire_receipt_before_establish() {

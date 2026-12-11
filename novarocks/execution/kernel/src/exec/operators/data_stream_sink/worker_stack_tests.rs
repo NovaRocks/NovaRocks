@@ -36,11 +36,11 @@ use crate::runtime::{
 };
 use arrow::array::{Int64Array, ListArray, MapArray, StructArray};
 use arrow::buffer::{Buffer, OffsetBuffer, ScalarBuffer};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CancelReason, TaskConclusion, TaskConclusionPort, TaskConclusionProposal, TerminationDetail,
 };
 use novarocks_failure_types::FailureProjection;
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use std::ptr::NonNull;
 
 #[path = "worker_stack_hash.rs"]
@@ -145,13 +145,13 @@ fn source_chunk(shape: Shape, trace: Trace) -> Chunk {
     if matches!(shape, Shape::Struct | Shape::List | Shape::Map) {
         assert_eq!(value.value_type().depth(), 64);
         let mut nodes = 0;
-        novarocks_type_contract::validate_arrow_layout_structure_with_profile_observed::<
-            novarocks_type_contract::ValueTypeError,
+        novarocks_scalar_types::validate_arrow_layout_structure_with_profile_observed::<
+            novarocks_scalar_types::ValueTypeError,
         >(
             value.data_type(),
-            novarocks_type_contract::ArrowTypeProfile::CanonicalValue,
+            novarocks_scalar_types::ArrowTypeProfile::CanonicalValue,
             |visit| {
-                if matches!(visit, novarocks_type_contract::ValueTypeVisit::TypeNode(_)) {
+                if matches!(visit, novarocks_scalar_types::ValueTypeVisit::TypeNode(_)) {
                     nodes += 1;
                 }
                 Ok(())
@@ -660,7 +660,7 @@ fn run_worker_with_input(
     let input = DataStreamSinkFactoryInput::try_from_static_program(
         1,
         partition,
-        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+        novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
         Vec::new(),
         dests,
     )

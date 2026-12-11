@@ -21,7 +21,7 @@ use novarocks_functions::{
     FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionValueType, PureCallLifecycle,
     ResolvedFunctionBinding,
 };
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
 struct Control;
 impl PureCompileControl for Control {
@@ -140,7 +140,7 @@ use novarocks_functions::{
     PureCallPreparation, ScopedRelationalEffects, SelectedAggregateUpdateInput, Selection,
     UnaccountedAggregateStateAllocator,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, DecimalOverflowPolicy, ExpressionUseId, RelationCallId, RelationEffectContext,
     SemanticParameters,
 };

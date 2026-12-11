@@ -26,7 +26,7 @@ use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunc
 use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::QueryLifecycleStructuredSnapshot;
-use novarocks_execution_contract::failure::{
+use novarocks_execution_types::failure::{
     FailureClass, FailureEvidence, RepresentationBoundary, domain,
 };
 use std::{path::Path, time::Instant};

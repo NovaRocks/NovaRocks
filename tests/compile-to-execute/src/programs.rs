@@ -30,12 +30,12 @@ use novarocks_local_compiler::{
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::*;
-use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
     ValueSchemaCreationFactory, ValueSchemaCreationScope, ValueSchemaScopeBeginFailure,
     ValueTypeStorageHold, ValueTypeStorageLifetime,
 };
+use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
 use std::{
     alloc::Layout, cell::RefCell, collections::BTreeMap, num::NonZeroUsize, sync::Arc,
     time::Duration,
@@ -431,7 +431,7 @@ impl ValueSchemaCreationFactory<&'static str> for FixtureCreationFactory {
         &self,
         observe: &mut dyn FnMut(Layout) -> Result<(), O>,
     ) -> Result<FixtureCreationScope, ValueSchemaScopeBeginFailure<O, &'static str>> {
-        let layout = novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
+        let layout = novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
             FixtureCreationHold,
         >())
         .map_err(|_| ValueSchemaScopeBeginFailure::Creator("invalid fixture lifetime layout"))?;
@@ -484,7 +484,7 @@ pub fn producer_root(
                 for &root in exprs {
                     let unit = program.unit(root.unit).expect("actual Project unit exists");
                     let compiled = unit.root(root.root).expect("actual Project root exists");
-                    let novarocks_type_contract::FunctionArgumentType::Value(_) =
+                    let novarocks_scalar_types::FunctionArgumentType::Value(_) =
                         &unit.types()[compiled.definition.index()]
                     else {
                         panic!("actual producer Project root has a complete scalar type")
@@ -559,10 +559,10 @@ pub fn compiled_roots(
 /// A positive IN call can stand alone or be the exact operand of the selected NOT.
 pub fn membership_use(
     unit: &novarocks_expression::CompiledExprSet,
-    root: novarocks_type_contract::ExpressionUseId,
-) -> Option<novarocks_type_contract::ExpressionUseId> {
+    root: novarocks_scalar_types::ExpressionUseId,
+) -> Option<novarocks_scalar_types::ExpressionUseId> {
     use novarocks_functions::PreparedPureKernel;
-    use novarocks_type_contract::OperatorFunction;
+    use novarocks_scalar_types::OperatorFunction;
     let call = unit.calls().get(&root)?;
     if matches!(call.prepared(), PreparedPureKernel::Membership(_)) {
         return Some(root);
@@ -604,8 +604,8 @@ pub fn compiled_signed_inlist_root(
 pub fn project_input_slot_for_use(
     program: &novarocks_local_program::LocalProgram,
     site: novarocks_local_program::ProgramRootRef,
-    use_id: novarocks_type_contract::ExpressionUseId,
-) -> novarocks_types::SlotId {
+    use_id: novarocks_scalar_types::ExpressionUseId,
+) -> novarocks_local_program::SlotId {
     let unit = program.unit(site.unit).unwrap();
     let root = unit.root(site.root).unwrap();
     let binding = unit.input(use_id).expect("actual compiled Input use");

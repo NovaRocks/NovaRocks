@@ -22,7 +22,7 @@
 use super::{SemanticsCodecError, finish_projection, parameters};
 use crate::btree_resources_v2;
 use novarocks_proto::physical_semantics_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, MAX_SEMANTIC_PARAMETERS,
     PureCompileControl, SemanticParameterError, SemanticParameterId, SemanticParameterValue,
     SemanticParameters,

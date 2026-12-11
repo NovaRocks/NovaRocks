@@ -18,10 +18,11 @@
 use crate::analysis::cte::{CTERegistry, CteDefinitionKind};
 use crate::analysis::*;
 use crate::column_id::ColumnRefFactory;
+use crate::column_value_type::ColumnValueType;
 use crate::compiler::SqlCompileError;
 use crate::planner::logical::*;
 use crate::planner::payload::*;
-use novarocks_type_contract::PureCompileControl;
+use novarocks_scalar_types::PureCompileControl;
 
 use super::output::{adapt_plan_output, adapt_plan_output_with_qualifier, plan_output_columns};
 use super::query::plan_scoped_query;
@@ -224,7 +225,7 @@ pub(super) fn plan_relation_scoped(
             {
                 // Emit the original private recipe exactly at its use. An
                 // ordinary CTE producer would own a separately demanded stream.
-                control.checkpoint(novarocks_type_contract::CompilePhase::LowerProgram, 1)?;
+                control.checkpoint(novarocks_scalar_types::CompilePhase::LowerProgram, 1)?;
                 let input = plan_scoped_query(
                     input.resolved_query.clone(),
                     cte_registry,
@@ -558,7 +559,7 @@ fn project_recursion_probe(
     let mut delivered = plan_output_columns(&input)?;
     factory.try_reserve_columns(delivered.len())?;
     for column in &mut delivered {
-        control.checkpoint(novarocks_type_contract::CompilePhase::LowerProgram, 1)?;
+        control.checkpoint(novarocks_scalar_types::CompilePhase::LowerProgram, 1)?;
         let original = column.column_id;
         column.column_id = factory.create(None, column.name.clone(), column.value_type.clone());
         factory

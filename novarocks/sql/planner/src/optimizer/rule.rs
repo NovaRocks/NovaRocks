@@ -58,7 +58,7 @@ pub(crate) trait Rule: Send + Sync {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError>;
 
     /// Declarative match shape for the Memo binder. Default = root-only wildcard
@@ -80,7 +80,7 @@ pub(crate) trait Rule: Send + Sync {
         &self,
         binding: &crate::optimizer::binder::Binding,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let root = binding.root_mexpr(memo).clone();
         self.apply(&root, memo, control)
@@ -105,7 +105,7 @@ mod trait_default_tests {
             &self,
             _expr: &MExpr,
             _memo: &mut Memo,
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
             let _ = control;
 

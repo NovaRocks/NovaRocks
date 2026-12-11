@@ -25,7 +25,7 @@ use crate::{
     CompiledExprSet, CompiledExpressionInstance, EvaluationEnvironment, ScopeLayout, ScopeLayouts,
 };
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
-use novarocks_constant_contract::{ConstantPools, ConstantValidation, ConstantValue};
+use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
 };
@@ -34,7 +34,7 @@ use novarocks_functions::{
     InstalledPureKernel, KernelDiagnostic, KernelEvaluationControl, KernelFailure,
     PureEngineFunctionCatalog, PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, EvaluationDemand, FunctionValueType,
     SemanticParameters,
 };
@@ -148,8 +148,8 @@ pub fn catalogue(shape: Shape) -> PureEngineFunctionCatalog {
 }
 
 pub fn fixture_constant_policy() -> ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 16,
             max_array_nodes: 128,
             max_logical_elements: 1024,
@@ -229,7 +229,7 @@ fn random(
             None,
             FunctionValueType::new(DataType::Float64, true),
             ExprKind::Cast {
-                cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
+                cast_mode: novarocks_scalar_types::TrinoCastMode::Explicit,
                 expr: sample,
                 target: DataType::Float64,
             },

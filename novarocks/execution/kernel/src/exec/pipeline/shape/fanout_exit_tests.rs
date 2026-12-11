@@ -39,7 +39,7 @@ use crate::runtime::{
     task::{ExecutionFailure, ExecutionResult},
     task_control::{TaskExecutionControl, TaskExecutionPort, test_support::Owner as TaskOwner},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, AcceptedTaskConclusion, TaskConclusionPort, TaskConclusionProposal,
     TaskFailurePhase, TaskIdentity,
 };

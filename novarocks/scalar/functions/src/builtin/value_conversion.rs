@@ -26,15 +26,15 @@
 
 use super::binding_control;
 mod typed;
-use novarocks_type_contract::{CompileCheckpoints, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, PureCompileControl};
 use std::sync::Arc;
 
 use arrow_schema::DataType;
 #[cfg(test)]
 use arrow_schema::Field;
 #[cfg(test)]
-use novarocks_type_contract::NR_LOGICAL_TYPE_KEY;
-use novarocks_type_contract::{
+use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
+use novarocks_scalar_types::{
     ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
     ObservableEffects, ValueLogicalType, arrow_data_types_exact,
 };
@@ -157,7 +157,7 @@ pub fn temporal_cast_overload(
 /// authors before the unit projects the original parameter IDs.
 pub fn temporal_cast_dependencies(
     id: &str,
-) -> &'static [novarocks_type_contract::SemanticParameterKey] {
+) -> &'static [novarocks_scalar_types::SemanticParameterKey] {
     temporal_overload(id).map_or(&[], |(dependencies, _)| dependencies.keys())
 }
 
@@ -388,7 +388,7 @@ fn selection(
     Ok(FunctionBindingSelection {
         overload: FunctionOverloadId::try_new(id)
             .map_err(|_| invalid("invalid conversion overload identity"))?,
-        argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+        argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
             vec![FunctionArgumentType::Value(source.clone())].into_boxed_slice(),
         ),
         result_type: FunctionResultType::Scalar(target.clone()),
@@ -429,7 +429,7 @@ pub fn conversion_intermediate_type(
         source,
         target,
         &mut super::scalar_construction::ScalarConstruction::<std::convert::Infallible>::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
         ),
     )
@@ -749,7 +749,7 @@ fn pair_matches_observed(
         );
     }
     if id == ARRAY_COMMON_COERCION {
-        return novarocks_type_contract::array_common_coercion_types_valid_observed(
+        return novarocks_scalar_types::array_common_coercion_types_valid_observed(
             source,
             target,
             || work.step().map_err(FunctionBindingError::from),
@@ -787,7 +787,7 @@ pub fn is_default_percentile_binary_keep(
         && target.logical_type() == ValueLogicalType::Physical
         && matches!(
             target.value_type().kind(),
-            novarocks_type_contract::ValueKind::Binary
+            novarocks_scalar_types::ValueKind::Binary
         )
         && target.data_type() == &DataType::Binary
         && source.nullable() == target.nullable()

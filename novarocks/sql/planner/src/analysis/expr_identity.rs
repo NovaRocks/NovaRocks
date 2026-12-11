@@ -20,7 +20,7 @@
 use super::{ExprKind, LambdaParam, SortItem, SubqueryKind, TypedExpr};
 use crate::column_id::ColumnId;
 use crate::compiler::SqlCompileError;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 pub(crate) fn typed_expr_semantically_eq(
     left: &TypedExpr,
@@ -126,7 +126,7 @@ fn typed_expr_semantically_eq_with(
                 (&left.value_type, left_value.value_type()),
                 (&right.value_type, right_value.value_type()),
             ] {
-                if !declared.exactly_equals_observed::<novarocks_constant_contract::ConstantError>(
+                if !declared.exactly_equals_observed::<novarocks_constant_types::ConstantError>(
                     source,
                     || work.step().map_err(Into::into),
                 )? {
@@ -404,7 +404,7 @@ fn lambda_parameters_semantically_eq_with(
             || left.name != right.name
             || !left
                 .value_type
-                .exactly_equals_observed::<novarocks_constant_contract::ConstantError>(
+                .exactly_equals_observed::<novarocks_constant_types::ConstantError>(
                     &right.value_type,
                     || work.step().map_err(Into::into),
                 )?
@@ -473,7 +473,7 @@ fn sort_item_slices_semantically_eq_with(
 mod tests {
     use super::*;
     use arrow::datatypes::{DataType, Field};
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     use std::sync::Arc;
 
     #[test]

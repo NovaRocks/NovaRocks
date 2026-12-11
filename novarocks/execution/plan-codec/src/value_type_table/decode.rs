@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ValueField, ValueKind, ValueTypeRef, ValueTypeStorageLifetime, ValueUnionField,
 };
 
@@ -40,7 +40,7 @@ fn child<H>(
         .map(|(value, _)| value.clone())
         .ok_or_else(|| invalid("logical materialization order is incomplete"))
 }
-fn field<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn field<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     source: &wire::NamedValueField,
     factory: Option<&F>,
     graph: &PreparedGraph<'_>,
@@ -77,7 +77,7 @@ pub(super) fn decode<H>(
     decode_with_factory::<H, NoFactory>(definitions, limits, storage, None, context)
 }
 
-pub(crate) fn decode_with_factory<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+pub(crate) fn decode_with_factory<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     definitions: &[wire::LogicalTypeDefinition],
     limits: LogicalTypeTableLimits,
     storage: ValueTypeStorageLifetime,

@@ -21,7 +21,7 @@ use super::*;
 use arrow::buffer::{OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::{Field, Schema, i256};
 use novarocks_result_types::{NamedRenderField, RenderPresentation as P, TrinoJsonFacts};
-use novarocks_type_contract::TemporalValue;
+use novarocks_scalar_types::TemporalValue;
 fn field(render_type: N, nullable: bool) -> RenderField {
     RenderField {
         render_type,
@@ -561,7 +561,7 @@ fn nested_decimal256_map_keys_keep_their_declared_scale() {
 }
 #[test]
 fn number_payloads_are_canonical_strings_in_both_capability_modes() {
-    use novarocks_type_contract::Number;
+    use novarocks_scalar_types::Number;
 
     let wide = "1234567890".repeat(19) + "1234567891";
     let finite: Number = wide.parse().unwrap();
@@ -1148,7 +1148,7 @@ fn date32_full_range_uses_trino_sqldate_wire_year_format_and_original_bounded_en
 }
 
 fn exact_temporal_array(ty: TemporalType, values: &[TemporalValue]) -> ArrayRef {
-    use novarocks_type_contract::TemporalCarrier;
+    use novarocks_scalar_types::TemporalCarrier;
     let DataType::FixedSizeBinary(width) = ty.carrier() else {
         panic!("test requires the canonical fixed-width temporal carrier");
     };
@@ -1167,7 +1167,7 @@ fn exact_temporal_array(ty: TemporalType, values: &[TemporalValue]) -> ArrayRef 
 #[test]
 fn exact_time_offsets_and_timestamp_zones_survive_presentation() {
     use novarocks_result_types::RenderTemporalType as R;
-    use novarocks_type_contract::{PICOS_PER_DAY, TemporalMicros as M, TimeZoneKey};
+    use novarocks_scalar_types::{PICOS_PER_DAY, TemporalMicros as M, TimeZoneKey};
     let time = R::TimeWithTimeZone(12);
     let timestamp = R::TimestampWithTimeZone(12);
     let times = exact_temporal_array(

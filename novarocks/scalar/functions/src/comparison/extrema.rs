@@ -21,7 +21,7 @@ use crate::{
 };
 use arrow_array::{Array, ListArray, StructArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::{CharacterKind, ValueKind, ValueLogicalType, ValueTypeRef};
+use novarocks_scalar_types::{CharacterKind, ValueKind, ValueLogicalType, ValueTypeRef};
 use std::cmp::Ordering;
 
 /// Borrowed comparison over an exact selected value layout. Only the winning
@@ -186,7 +186,7 @@ enum Rule<'a> {
     Flat(FlatLeaf),
     List(&'a ValueTypeRef, &'a DataType),
     Row(
-        &'a [novarocks_type_contract::ValueField],
+        &'a [novarocks_scalar_types::ValueField],
         &'a arrow_schema::Fields,
     ),
 }

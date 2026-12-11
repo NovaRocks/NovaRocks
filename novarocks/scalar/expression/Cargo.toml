@@ -30,8 +30,8 @@ doctest = false
 [dependencies]
 novarocks-expression-types.workspace = true
 novarocks-functions.workspace = true
-novarocks-type-contract.workspace = true
-novarocks-constant-contract.workspace = true
+novarocks-scalar-types.workspace = true
+novarocks-constant-types.workspace = true
 novarocks-function-types.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-sql-parser.workspace = true

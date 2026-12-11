@@ -38,10 +38,10 @@ use crate::{
 };
 use arrow::datatypes::{DataType, Field};
 use novarocks_arrow_ipc_frame::VerifierOptions;
-use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
+use novarocks_constant_types::{ConstantPolicy, ConstantPool};
 use novarocks_physical_plan::ConstantPoolId;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::{fmt, sync::Arc};
@@ -64,7 +64,7 @@ pub struct ConstantWriteProjectionLimits {
 pub enum PhysicalConstantCodecError {
     InvalidShape(&'static str),
     JsonValue(novarocks_functions::json_value::JsonValueError),
-    NumberValue(novarocks_type_contract::NumberError),
+    NumberValue(novarocks_scalar_types::NumberError),
     Control(CompileControlError),
     Type(TypeCodecError),
     Reader(FlatReaderError),
@@ -109,8 +109,8 @@ impl From<TypeCodecError> for PhysicalConstantCodecError {
         }
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for PhysicalConstantCodecError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for PhysicalConstantCodecError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Type(TypeCodecError::ValueType(error))
     }
 }
@@ -124,8 +124,8 @@ impl From<FlatReaderError> for PhysicalConstantCodecError {
         }
     }
 }
-impl From<novarocks_constant_contract::ConstantError> for PhysicalConstantCodecError {
-    fn from(error: novarocks_constant_contract::ConstantError) -> Self {
+impl From<novarocks_constant_types::ConstantError> for PhysicalConstantCodecError {
+    fn from(error: novarocks_constant_types::ConstantError) -> Self {
         Self::from(FlatReaderError::from(error))
     }
 }
@@ -134,8 +134,8 @@ impl From<FlatPoolResourceError> for PhysicalConstantCodecError {
         Self::from(FlatReaderError::from(error))
     }
 }
-impl From<novarocks_type_contract::CarrierParameterError> for PhysicalConstantCodecError {
-    fn from(error: novarocks_type_contract::CarrierParameterError) -> Self {
+impl From<novarocks_scalar_types::CarrierParameterError> for PhysicalConstantCodecError {
+    fn from(error: novarocks_scalar_types::CarrierParameterError) -> Self {
         Self::from(FlatReaderError::from(error))
     }
 }
@@ -153,24 +153,24 @@ impl<H> From<FlatPoolResourceError>
         Self::Codec(PhysicalConstantCodecError::from(error))
     }
 }
-impl<H> From<novarocks_constant_contract::ConstantError>
+impl<H> From<novarocks_constant_types::ConstantError>
     for crate::host_projection_v2::ProjectionFailure<PhysicalConstantCodecError, H>
 {
-    fn from(error: novarocks_constant_contract::ConstantError) -> Self {
+    fn from(error: novarocks_constant_types::ConstantError) -> Self {
         Self::Codec(PhysicalConstantCodecError::from(error))
     }
 }
-impl<H> From<novarocks_type_contract::CarrierParameterError>
+impl<H> From<novarocks_scalar_types::CarrierParameterError>
     for crate::host_projection_v2::ProjectionFailure<PhysicalConstantCodecError, H>
 {
-    fn from(error: novarocks_type_contract::CarrierParameterError) -> Self {
+    fn from(error: novarocks_scalar_types::CarrierParameterError) -> Self {
         Self::Codec(PhysicalConstantCodecError::from(error))
     }
 }
-impl<H> From<novarocks_type_contract::ValueTypeError>
+impl<H> From<novarocks_scalar_types::ValueTypeError>
     for crate::host_projection_v2::ProjectionFailure<PhysicalConstantCodecError, H>
 {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Codec(PhysicalConstantCodecError::from(error))
     }
 }
@@ -380,7 +380,7 @@ pub(crate) fn validate_nominal_binary_constant(
             let bytes = match value {
                 NominalBinaryValue::Json(bytes) => bytes,
                 NominalBinaryValue::Number(bytes) => {
-                    return novarocks_type_contract::NumberRef::decode(bytes)
+                    return novarocks_scalar_types::NumberRef::decode(bytes)
                         .map(|_| ())
                         .map_err(PhysicalConstantCodecError::NumberValue);
                 }
@@ -777,10 +777,10 @@ pub use record_scopes::{
     prepare_constant_record_from_sources_input_derived_with_factory_in,
 };
 
-impl<H> From<novarocks_constant_contract::ConstantTableError>
+impl<H> From<novarocks_constant_types::ConstantTableError>
     for crate::host_projection_v2::ProjectionFailure<PhysicalConstantCodecError, H>
 {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(novarocks_physical_plan::ConstantReferenceError::from(error))
     }
 }

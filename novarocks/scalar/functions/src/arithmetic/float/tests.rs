@@ -18,7 +18,7 @@
 use super::*;
 use crate::PreparedArithmeticRecipe;
 use arrow_array::{Array, ArrayRef, Float32Array, Float64Array};
-use novarocks_type_contract::{CompileControlError, CompilePhase};
+use novarocks_scalar_types::{CompileControlError, CompilePhase};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -328,7 +328,7 @@ fn float_arithmetic_recipe_three_compile_and_seven_runtime_causes_have_no_tail()
 #[test]
 fn canonical_float_target_actual_factory_precedes_construction_and_survives_last_cast_loan() {
     use crate::{ArithmeticCreationFailure, ArithmeticTypeCreationFailure};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueConstructionFailure, ValueSchemaCreationFactory, ValueSchemaCreationScope,
         ValueSchemaScopeBeginFailure, ValueTypeStorageHold, ValueTypeStorageLifetime,
     };
@@ -412,7 +412,7 @@ fn canonical_float_target_actual_factory_precedes_construction_and_survives_last
             Self: 'a;
         fn begin_scope(&self) -> Result<Self::Scope<'_>, Arc<()>> {
             let layout =
-                novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<Hold>())
+                novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<Hold>())
                     .unwrap();
             self.quote(layout)?;
             let hold = Arc::new(Hold {
@@ -430,7 +430,7 @@ fn canonical_float_target_actual_factory_precedes_construction_and_survives_last
             observe: &mut dyn FnMut(Layout) -> Result<(), O>,
         ) -> Result<Self::Scope<'_>, ValueSchemaScopeBeginFailure<O, Arc<()>>> {
             let layout =
-                novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<Hold>())
+                novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<Hold>())
                     .unwrap();
             observe(layout).map_err(ValueSchemaScopeBeginFailure::Observer)?;
             self.begin_scope()

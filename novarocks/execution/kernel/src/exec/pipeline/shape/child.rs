@@ -1024,7 +1024,7 @@ mod tests {
     #[test]
     fn returned_cleanup_keeps_peer_and_real_pending_sibling_while_required_refines_once() {
         use crate::runtime::task_control::test_support::Owner;
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             AbortCause, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1273,7 +1273,7 @@ mod tests {
     #[test]
     fn public_visit_keeps_original_event_unconsumed_until_outer_worker_and_rebinding_is_rejected() {
         use crate::runtime::task_control::test_support::Owner;
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             AbortCause, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()

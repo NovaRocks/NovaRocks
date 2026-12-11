@@ -21,10 +21,10 @@ use crate::{
         decode_semantic_parameter_reference_in, encode_semantic_parameter_reference_in,
     },
 };
-use novarocks_constant_contract::{ConstantPoolId, ConstantReference};
+use novarocks_constant_types::{ConstantPoolId, ConstantReference};
 use novarocks_function_types::json_path::*;
 use novarocks_proto::call_request as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, FunctionId, FunctionOverloadId, FunctionValueType,
     SemanticParameterRef, ValueTypeStorageLifetime,
 };
@@ -710,6 +710,6 @@ pub(super) fn decode(
     JsonPathCall::try_new(parts, storage.clone(), work).map_err(Into::into)
 }
 
-fn layout_error(_: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Error {
+fn layout_error(_: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Error {
     CompileControlError::ResourceExhausted.into()
 }

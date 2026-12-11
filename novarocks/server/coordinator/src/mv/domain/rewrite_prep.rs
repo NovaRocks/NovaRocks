@@ -31,6 +31,7 @@ use crate::catalog_application::query_catalog::CatalogResolutionError;
 use crate::mv::domain::readiness::MvCandidateReader;
 use crate::mv::domain::refresh::definition::read_stored_mv_query;
 use crate::query_execution::completion_facts::CoordinatorCatalogFacts;
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_mv::persistence::{
     documents::MvDocumentError, exact_revision::restore_exact_query_revision,
@@ -42,7 +43,6 @@ use novarocks_sql::compiler::{
     SqlMvRewritePublicationInput, SqlMvRewritePublicationRelation, SqlMvRewriteSelectionFacts,
     SqlMvRewriteSourceOccurrenceFacts,
 };
-use novarocks_types::naming::TableIdentity;
 
 /// Freeze the optional rewrite facts for exactly one SQL completion need.
 ///
@@ -88,7 +88,7 @@ pub(crate) async fn freeze_materialized_view_fact_with_ports_async(
     let requested_relations = need
         .referenced_relations()
         .iter()
-        .map(novarocks_types::naming::TableIdentity::fqn)
+        .map(novarocks_catalog_types::naming::TableIdentity::fqn)
         .collect::<HashSet<_>>();
     let mut requested_physical = requested_relations.clone();
     {
@@ -559,7 +559,11 @@ mod tests {
             SqlMvViewDependency, SqlViewColumn, SqlViewDefinition, SqlViewDialect, SqlViewOrigin,
         };
         let stored = SqlViewDefinition {
-            identity: novarocks_types::naming::TableIdentity::new("ice", "sales", "orders_view"),
+            identity: novarocks_catalog_types::naming::TableIdentity::new(
+                "ice",
+                "sales",
+                "orders_view",
+            ),
             origin: SqlViewOrigin::Iceberg {
                 uuid: [7; 16],
                 version_id: 1,
@@ -571,7 +575,7 @@ mod tests {
             default_database: "sales".into(),
             columns: Arc::from([SqlViewColumn {
                 name: "id".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -718,8 +722,11 @@ mod tests {
     #[test]
     fn unreadable_stored_definition_is_skipped_with_a_typed_warn_event() {
         let source = "SELECT\n  1 + )";
-        let target =
-            novarocks_types::naming::TableIdentity::new("iceberg", "published", "broken_mv");
+        let target = novarocks_catalog_types::naming::TableIdentity::new(
+            "iceberg",
+            "published",
+            "broken_mv",
+        );
         let error = crate::mv::domain::refresh::definition::read_stored_mv_query(source, &target)
             .expect_err("stored query must fail in the real parser");
         let parser = novarocks_sql_parser::parser::parse_query(source)

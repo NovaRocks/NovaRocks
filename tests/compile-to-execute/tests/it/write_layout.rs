@@ -29,11 +29,11 @@ use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
 use novarocks_local_program::{DataStreamPartitionType, ProgramNodeKind, StaticSinkProgram};
 use novarocks_physical_plan::*;
-use novarocks_test_compile_to_execute::compiler_results::compile_options;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
     SemanticParameters,
 };
+use novarocks_test_compile_to_execute::compiler_results::compile_options;
 use std::{collections::BTreeMap, sync::Arc};
 
 struct Control;

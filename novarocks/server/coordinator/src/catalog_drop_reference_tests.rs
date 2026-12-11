@@ -302,7 +302,7 @@ impl DevelopmentCatalogs {
         );
         let source = CatalogDesiredStateSource::from_input(
             CatalogDesiredStateSourceInput::DevMemory,
-            novarocks_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
         )
         .expect("development catalog source");
         let publisher = Arc::new(RuntimePublisher::default());

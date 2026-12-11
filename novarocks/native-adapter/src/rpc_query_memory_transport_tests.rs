@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 use super::*;
+use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager};
-use novarocks_types::{AttemptId, QueryId};
 
 fn execution(attempt: u64) -> QueryExecutionId {
     QueryExecutionId::new(

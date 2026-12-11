@@ -18,7 +18,7 @@
 //! Synchronous metadata construction under the original preparation Work.
 
 use super::task::{ExecutionFailure, ExecutionResult};
-use novarocks_execution_contract::task_execution::status::{AbortCause, CancelReason};
+use novarocks_execution_types::task_execution::status::{AbortCause, CancelReason};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

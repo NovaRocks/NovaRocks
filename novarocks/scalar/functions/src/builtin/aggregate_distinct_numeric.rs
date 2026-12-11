@@ -22,7 +22,7 @@ use arrow_array::*;
 use arrow_buffer::i256;
 use arrow_schema::DataType;
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
-use novarocks_type_contract::{canonical_f32_bits, canonical_f64_bits};
+use novarocks_scalar_types::{canonical_f32_bits, canonical_f64_bits};
 use std::sync::Arc;
 /// The numeric aggregate owns arithmetic and canonical-state failures. It
 /// preserves control and allocation causes supplied by their actual owners.

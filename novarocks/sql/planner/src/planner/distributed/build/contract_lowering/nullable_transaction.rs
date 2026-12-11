@@ -465,34 +465,35 @@ impl ContractLoweringVisitor<'_> {
             });
             self.work.step()?;
         }
-        let scalar_schema =
-            match (&original.scalar_schema, fields.as_slice()) {
-                (Some(schema), [result]) => {
-                    self.work.flush()?;
-                    let mut field = schema.field().clone();
-                    field.nullable = result.ty.nullable();
-                    if !result.domain.matches_scalar(&field.value_type)
-                    || !novarocks_type_contract::result_scalar_type::scalar_field_matches_storage(
+        let scalar_schema = match (&original.scalar_schema, fields.as_slice()) {
+            (Some(schema), [result]) => {
+                self.work.flush()?;
+                let mut field = schema.field().clone();
+                field.nullable = result.ty.nullable();
+                if !result.domain.matches_scalar(&field.value_type)
+                    || !novarocks_scalar_types::result_scalar_type::scalar_field_matches_storage(
                         &field,
                         result.ty.data_type(),
                         result.ty.nullable(),
                     )
                 {
-                    return Err(invalid("computed result differs from its captured scalar shape"));
-                }
-                    self.work.step()?;
-                    Some(
-                        novarocks_result_types::ScalarSchema::try_new(field)
-                            .map_err(|_| invalid("computed scalar schema is invalid"))?,
-                    )
-                }
-                (Some(_), _) => {
                     return Err(invalid(
-                        "computed scalar result changed its occurrence count",
+                        "computed result differs from its captured scalar shape",
                     ));
                 }
-                (None, _) => None,
-            };
+                self.work.step()?;
+                Some(
+                    novarocks_result_types::ScalarSchema::try_new(field)
+                        .map_err(|_| invalid("computed scalar schema is invalid"))?,
+                )
+            }
+            (Some(_), _) => {
+                return Err(invalid(
+                    "computed scalar result changed its occurrence count",
+                ));
+            }
+            (None, _) => None,
+        };
         Ok(ResultPort {
             scalar_schema,
             fragment: original.fragment,
@@ -918,7 +919,7 @@ impl ContractLoweringVisitor<'_> {
                     // retain their own request and original compatibility law.
                     let own_source = producer.identity.same_revision(captured.logical_identity());
                     self.work.step()?;
-                    if binding.merge_state.as_ref().is_none_or(|state| state.state_argument_contract != novarocks_type_contract::AggregateStateArgumentContract::ValueRootNullabilityIndependent)
+                    if binding.merge_state.as_ref().is_none_or(|state| state.state_argument_contract != novarocks_scalar_types::AggregateStateArgumentContract::ValueRootNullabilityIndependent)
                         && !own_source
                     {
                         continue;

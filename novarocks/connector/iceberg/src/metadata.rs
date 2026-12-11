@@ -245,7 +245,7 @@ impl IcebergMetadata {
         let mut request_observer = |_: std::alloc::Layout| pure_catalog_control(&context);
         let mut work_observer = |_: usize| pure_catalog_control(&context);
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request_observer,
             &mut work_observer,
         );
@@ -299,7 +299,7 @@ impl IcebergMetadata {
         let mut request_observer = |_: std::alloc::Layout| pure_catalog_control(&context);
         let mut work_observer = |_: usize| pure_catalog_control(&context);
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request_observer,
             &mut work_observer,
         );
@@ -468,7 +468,7 @@ impl ConnectorMetadata for IcebergMetadata {
         &self,
         table: &ConnectorTableMetadata,
         columns: &[novarocks_spi::connector::ConnectorColumnDefinition],
-        output_types: &[novarocks_type_contract::ValueTypeRef],
+        output_types: &[novarocks_scalar_types::ValueTypeRef],
         context: &novarocks_spi::connector::ConnectorRequestContext,
     ) -> Result<(), ConnectorError> {
         crate::catalog_control::staged_create::validate_mv_storage_properties(
@@ -1171,7 +1171,8 @@ impl ConnectorMetadata for IcebergMetadata {
     }
 
     fn can_probe_discovery_name(&self, name: &str) -> bool {
-        novarocks_types::naming::normalize_identifier(name).is_ok_and(|name_key| name_key == name)
+        novarocks_catalog_types::naming::normalize_identifier(name)
+            .is_ok_and(|name_key| name_key == name)
     }
 
     fn discover_table_async(
@@ -2091,11 +2092,11 @@ pub(crate) fn build_table_metadata(
 
 enum CatalogTemporalLayoutError {
     Creation(novarocks_connector_contract::PureProviderCompileError<ConnectorError>),
-    Layout(novarocks_type_contract::ValueTypeError),
+    Layout(novarocks_scalar_types::ValueTypeError),
 }
 
-impl From<novarocks_type_contract::ValueTypeError> for CatalogTemporalLayoutError {
-    fn from(cause: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for CatalogTemporalLayoutError {
+    fn from(cause: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Layout(cause)
     }
 }
@@ -2619,24 +2620,24 @@ fn projected_metadata_schema(
     // memory grant or FE byte budget is minted by this source author.
     let mut request = |_: std::alloc::Layout| {
         if context.is_cancelled() {
-            Err(novarocks_type_contract::CompileControlError::Cancelled)
+            Err(novarocks_scalar_types::CompileControlError::Cancelled)
         } else if Instant::now() >= context.deadline() {
-            Err(novarocks_type_contract::CompileControlError::DeadlineExceeded)
+            Err(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
         } else {
             Ok(())
         }
     };
     let mut work = |_: usize| {
         if context.is_cancelled() {
-            Err(novarocks_type_contract::CompileControlError::Cancelled)
+            Err(novarocks_scalar_types::CompileControlError::Cancelled)
         } else if Instant::now() >= context.deadline() {
-            Err(novarocks_type_contract::CompileControlError::DeadlineExceeded)
+            Err(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
         } else {
             Ok(())
         }
     };
     let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut work,
     );
@@ -3819,7 +3820,7 @@ mod plan_splits_pruning_tests {
     fn catalog_metadata_composes_fixed_and_temporal_projections_in_one_row() {
         use crate::iceberg::spec::StructType;
         use arrow::datatypes::DataType;
-        use novarocks_type_contract::{TemporalPrecision, TemporalType, ValueKind};
+        use novarocks_scalar_types::{TemporalPrecision, TemporalType, ValueKind};
 
         let (_executor, _warehouse, provider) = provider();
         let schema = Schema::builder()
@@ -4521,7 +4522,7 @@ mod plan_splits_pruning_tests {
         let mut request = |_: std::alloc::Layout| Ok(());
         let mut work = |_: usize| Ok(());
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,
         );
@@ -5645,12 +5646,12 @@ mod plan_splits_pruning_tests {
         fn request(
             &self,
             _: std::alloc::Layout,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             Ok(())
         }
 
-        fn retention(self: Arc<Self>) -> novarocks_type_contract::ValueTypeStorageLifetime {
-            novarocks_type_contract::ValueTypeStorageLifetime::pure()
+        fn retention(self: Arc<Self>) -> novarocks_scalar_types::ValueTypeStorageLifetime {
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure()
         }
     }
 
@@ -6055,11 +6056,11 @@ pub(crate) fn metadata_creation_error(
 
 pub(crate) fn pure_catalog_control(
     context: &novarocks_spi::connector::ConnectorRequestContext,
-) -> Result<(), novarocks_type_contract::CompileControlError> {
+) -> Result<(), novarocks_scalar_types::CompileControlError> {
     if context.is_cancelled() {
-        Err(novarocks_type_contract::CompileControlError::Cancelled)
+        Err(novarocks_scalar_types::CompileControlError::Cancelled)
     } else if Instant::now() >= context.deadline() {
-        Err(novarocks_type_contract::CompileControlError::DeadlineExceeded)
+        Err(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
     } else {
         Ok(())
     }
@@ -6076,7 +6077,7 @@ pub(crate) fn with_pure_schema_creation<T>(
     let mut request = |_: std::alloc::Layout| pure_catalog_control(context);
     let mut work = |_: usize| pure_catalog_control(context);
     let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut work,
     );

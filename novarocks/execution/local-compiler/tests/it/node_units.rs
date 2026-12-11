@@ -20,7 +20,7 @@
 //! source-owned pools. No SQL, provider runtime or execution dependency is needed.
 use arrow_schema::DataType;
 use novarocks_connector_contract::PureProviderProgramCatalog;
-use novarocks_constant_contract::{ConstantPoolId, ConstantPools, ConstantReference};
+use novarocks_constant_types::{ConstantPoolId, ConstantPools, ConstantReference};
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::{ConstantValidation, ConstantValue, EngineFunctionCatalogBuilder};
 use novarocks_local_compiler::{
@@ -28,7 +28,7 @@ use novarocks_local_compiler::{
 };
 use novarocks_local_program::{KernelAbiVersion, ProgramNodeKind};
 use novarocks_physical_plan::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     PureCompileControl, SemanticParameters,
 };

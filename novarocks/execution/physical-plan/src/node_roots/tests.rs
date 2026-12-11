@@ -22,7 +22,7 @@ use crate::*;
 use arrow_schema::DataType;
 use novarocks_connector_contract::*;
 use novarocks_expression_types::BoundFunction;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateArgumentContract, AggregateStateFormatId, FunctionId, FunctionKind,
     FunctionOverloadId, OrderedComparisonAlgorithm, TypedFactSlice,
 };
@@ -84,9 +84,9 @@ fn source(kind: NodeKind, inputs: usize, values: BTreeMap<ValueId, ValueDef>) ->
 type Projection = (RootOrdinal, EvaluationDemand, RootScope, bool);
 fn projected(fragment: &Fragment) -> Result<Vec<Projection>, CompileControlError> {
     let mut actual = Vec::new();
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &Control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )?;
     visit_node_roots(&fragment.nodes()[&id()], &mut work, |root, _work| {
         actual.push((root.root, root.demand, root.scope, root.constant_only));
@@ -266,13 +266,13 @@ fn ordinary_hash_join_keys_keep_each_side_and_residual_truth_scope() {
                         left: r(9),
                         right: r(3),
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     },
                     JoinKey {
                         left: r(2),
                         right: r(8),
                         null_safe: true,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     },
                 ]),
                 residual: Some(r(5)),
@@ -311,13 +311,13 @@ fn naa_value_keys_scope_keys_and_eligibility_keep_separate_order_and_value_deman
                     left: r(9),
                     right: r(2),
                     null_safe: false,
-                    match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                    match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                 }]),
                 scope_keys: Box::new([JoinKey {
                     left: r(7),
                     right: r(3),
                     null_safe: true,
-                    match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                    match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                 }]),
                 eligibility: Some(r(5)),
             },
@@ -669,19 +669,19 @@ fn scan_residual_fields_do_not_enumerate_provider_guarantees() {
 }
 
 struct Control;
-impl novarocks_type_contract::PureCompileControl for Control {
+impl novarocks_scalar_types::PureCompileControl for Control {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }
 #[test]
 fn actual_scan_unit_checks_residual_occurrence_and_ordinal() {
     use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort, UnitLimits};
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     let mut parts = scan().into_parts();
     let node = parts.nodes.get_mut(&id()).unwrap();
     let NodeKind::Scan {

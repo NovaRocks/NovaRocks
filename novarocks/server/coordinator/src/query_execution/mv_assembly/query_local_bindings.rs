@@ -17,9 +17,11 @@
 
 //! Request-local IMV table bindings assembled from already captured facts.
 
+use novarocks_sql::column_value_type::ColumnValueType;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_spi::connector::{
     ConnectorControlRegistry, ConnectorReadSelector, ConnectorRequestContext,
     MvExactPartitionField, MvExactPartitionTransform,
@@ -29,7 +31,6 @@ use novarocks_spi::connector::{
         MAX_MV_TARGET_PARTITION_VALUE_BYTES,
     },
 };
-use novarocks_types::naming::TableIdentity;
 
 use crate::catalog_application::query_bindings::{
     MvTargetReadAdmission, QueryScanMaterialization, QueryTableBinding, QueryTableBindingKey,
@@ -288,7 +289,7 @@ pub(crate) fn bind_private_aggregate_content_target(
             ) {
                 demand.push(mapped.output_ordinal);
             }
-            let column = novarocks_types::schema::ColumnDef::from_value_type(
+            let column = novarocks_catalog_types::schema::ColumnDef::from_value_type(
                 physical.name.clone(),
                 declaration.clone(),
                 None,
@@ -368,7 +369,7 @@ pub(crate) fn bind_private_aggregate_state_target(
             {
                 return Err("Aggregate state physical read differs from its bound field".to_owned());
             }
-            let column = novarocks_types::schema::ColumnDef::from_value_type(
+            let column = novarocks_catalog_types::schema::ColumnDef::from_value_type(
                 physical.name.clone(),
                 declaration.clone(),
                 None,

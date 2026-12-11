@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 use crate::column_id::ColumnId;
 use crate::common::OutputColumn;
@@ -46,7 +46,7 @@ impl Rule for SplitAggregateRule {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let Operator::LogicalAggregate(agg) = &expr.op else {
             return Ok(Vec::new());
@@ -129,7 +129,7 @@ fn remember_group_key_output_displays(
 fn is_eligible(
     agg: &LogicalAggregateOp,
     arena: &ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<bool, crate::compiler::SqlCompileError> {
     use crate::agg_mergeability::{AggMergeability, scalar_aggregate_mergeability};
 
@@ -245,7 +245,7 @@ pub(crate) fn aggregate_group_key_output_ref(
     arena: &mut ScalarArena,
     local_output_columns: &[OutputColumn],
     group_by_len: usize,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<ScalarId>, crate::compiler::SqlCompileError> {
     local_output_columns
         .iter()
@@ -294,7 +294,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, false),
 
             is_internal: false,
         }
@@ -311,7 +311,7 @@ mod tests {
                 qualifier: Some("t".to_string()),
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, nullable),
         }
     }
 
@@ -319,7 +319,7 @@ mod tests {
         AggregateCall {
             name: "count".to_string(),
             distinct,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             output_column_id: ColumnId::new_for_test(3),
             source: crate::binding::AggregateArgumentSource::uncertified(
                 vec![col_ref(2, "v")],
@@ -595,7 +595,7 @@ mod tests {
                 vec![OutputColumn {
                     column_id: group_output_id,
                     name: "k".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -605,7 +605,7 @@ mod tests {
                 vec![OutputColumn {
                     column_id: sum_output_id,
                     name: "sum(v)".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -616,7 +616,7 @@ mod tests {
             vec![OutputColumn {
                 column_id: sum_output_id,
                 name: "sum(v)".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: false,
             }],
@@ -704,7 +704,7 @@ mod tests {
         AggregateCall {
             name: "avg".to_string(),
             distinct: false,
-            result_type: novarocks_type_contract::FunctionValueType::new(
+            result_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Float64,
                 true,
             ),
@@ -721,7 +721,7 @@ mod tests {
     fn split_preserves_actual_selected_value_domains_through_local_and_global() {
         use arrow::datatypes::Field;
         use novarocks_functions::FunctionArgument;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileCheckpoints, CompilePhase, JSON_GROUP_REPRESENTATIVE_ID,
             JSON_GROUP_REPRESENTATIVE_NAME, ValueLogicalType,
         };
@@ -797,7 +797,7 @@ mod tests {
                     crate::optimizer::BindingAuthority(()),
                 ),
                 resolved,
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             );
             let result = crate::functions::aggregate_result_type(&resolved).clone();
             let aggregate_selection = crate::functions::aggregate_selection(&resolved);

@@ -730,7 +730,7 @@ fn selected_source_schema_observation(
         validate_context(context)?;
         let actual = admitted.schema().field(ordinal);
         let expected = expected.field(ordinal);
-        let expected_type = novarocks_type_contract::FunctionValueType::try_from_field(expected)
+        let expected_type = novarocks_scalar_types::FunctionValueType::try_from_field(expected)
             .map_err(|cause| {
                 ConnectorError::from_domain_static(
                     ConnectorErrorKind::CorruptData,
@@ -738,7 +738,7 @@ fn selected_source_schema_observation(
                     "selected source schema has an invalid complete type",
                 )
             })?;
-        let actual_type = novarocks_type_contract::FunctionValueType::try_from_field(actual)
+        let actual_type = novarocks_scalar_types::FunctionValueType::try_from_field(actual)
             .map_err(|cause| {
                 ConnectorError::from_domain_static(
                     ConnectorErrorKind::CorruptData,

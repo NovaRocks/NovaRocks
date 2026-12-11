@@ -48,9 +48,9 @@ use arrow::{
     array::{Array, Int64Array},
     datatypes::{DataType, Field},
 };
-use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
+use novarocks_constant_types::{ConstantPolicy, ConstantPool};
 use novarocks_proto::physical_control_v2::Empty;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
 };
 use std::sync::{Arc, Mutex};
@@ -262,7 +262,7 @@ impl Fixture {
             .iter()
             .map(|node| novarocks_expression_types::ExprRoot {
                 definition: node.id,
-                demand: novarocks_type_contract::EvaluationDemand::Value,
+                demand: novarocks_scalar_types::EvaluationDemand::Value,
                 scope: novarocks_expression_types::RootScope::AllPorts,
             })
             .collect::<Vec<_>>()

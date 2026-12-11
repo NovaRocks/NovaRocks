@@ -18,7 +18,7 @@
 use super::*;
 use crate::physical_type_v2::{TypeProjectionLimits, encode_type_table_sources};
 use arrow::datatypes::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionArgumentEvaluation, FunctionArgumentType, FunctionFailureBehavior, FunctionId,
     FunctionIntrinsicRowError, FunctionKind, FunctionOverloadId, FunctionValueType,
     FunctionVolatility, SemanticParameterId, SemanticParameterKey, SemanticParameterRef,
@@ -82,7 +82,7 @@ fn scalar(
         function_id: FunctionId::try_new("builtin/test-signature/v1").unwrap(),
         overload: FunctionOverloadId::try_new("builtin/test-signature/exact-v1").unwrap(),
         kind,
-        argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+        argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
             arguments.into_boxed_slice(),
         ),
         result_type: result,
@@ -103,10 +103,10 @@ fn table(
     BoundTableFunction {
         function_id: FunctionId::try_new("builtin/table-signature/v1").unwrap(),
         overload: FunctionOverloadId::try_new("builtin/table-signature/exact-v1").unwrap(),
-        argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+        argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
             arguments.into_boxed_slice(),
         ),
-        result_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+        result_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
             results.into_boxed_slice(),
         ),
 
@@ -165,7 +165,7 @@ fn exact_signature_wire_covers_all_kinds_lambda_relation_and_sparse_namespaces()
     let b = scalar(
         FunctionKind::Aggregate,
         vec![FunctionArgumentType::Lambda {
-            parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+            parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                 vec![int.clone(), text.clone()].into_boxed_slice(),
             ),
             result_type: int.clone(),
@@ -514,10 +514,10 @@ fn signature_comparison_ignores_five_legacy_fields_but_keeps_full_ordered_contra
             1 => other.kind = FunctionKind::Window,
             2 => {
                 other.argument_types =
-                    novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                    novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                         vec![FunctionArgumentType::Lambda {
                             parameter_types:
-                                novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                                novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                                     Box::new([]),
                                 ),
                             result_type: int.clone(),

@@ -22,7 +22,7 @@
 //! context or task.  Keeping the vocabulary here prevents an adapter-local
 //! error type from becoming a second runtime-filter authority.
 
-use novarocks_execution_contract::failure::{BoundedDetail, SharedFailureCause};
+use novarocks_execution_types::failure::{BoundedDetail, SharedFailureCause};
 
 /// Why a runtime-filter contract path refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -112,10 +112,10 @@ mod tests {
     }
 }
 
-impl novarocks_execution_contract::failure::FailureProjection for RuntimeFilterContractError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for RuntimeFilterContractError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+        use novarocks_execution_types::failure::{FailureClass, FailureFact};
         if let Some(cause) = &self.memory_failure {
             return cause.failure_fact();
         }
@@ -135,7 +135,7 @@ impl novarocks_execution_contract::failure::FailureProjection for RuntimeFilterC
 #[cfg(test)]
 mod projection_tests {
     use super::*;
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection, domain};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection, domain};
     #[test]
     fn real_rf_codes_survive_scan_resolution_and_host_rejection_without_text_classification() {
         use std::error::Error;
@@ -156,7 +156,7 @@ mod projection_tests {
                 std::sync::Arc::new(move || Err(original.clone()));
             let original = resolver().err().unwrap();
             let rejection = crate::HostRejection::from_domain(
-                novarocks_execution_contract::TaskFailureCategory::Protocol,
+                novarocks_execution_types::TaskFailureCategory::Protocol,
                 original,
             );
             let execution = rejection

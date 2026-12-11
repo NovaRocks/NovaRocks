@@ -30,7 +30,7 @@ use crate::{
     create_aggregate_state_with_allocator,
 };
 use arrow_array::ArrayRef;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::{
     alloc::Layout, cell::Cell, fmt, marker::PhantomData, mem::MaybeUninit, ptr::NonNull, sync::Arc,
 };

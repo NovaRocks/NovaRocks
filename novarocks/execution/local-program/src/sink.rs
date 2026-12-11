@@ -22,11 +22,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_execution_contract::{DataStreamPartitionType, ExchangeEdgeId};
-use novarocks_type_contract::{
+use crate::SlotId;
+use novarocks_execution_types::{DataStreamPartitionType, ExchangeEdgeId};
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
-use novarocks_types::SlotId;
 
 use crate::{ProgramRootRef, StaticLayout};
 use novarocks_expression::CompiledExprSet;
@@ -99,7 +99,7 @@ impl StaticSummaryBranch {
     ) -> Result<(), E> {
         let valid = self.branch.contract.role == ProgramOutputRole::Summary(self.kind)
             && self.branch.contract.delivery
-                == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
             && self.branch.multicast().is_none()
             && self.branch.partition_type == DataStreamPartitionType::Unpartitioned
             && matches!(self.branch.contract.routing, StaticStreamRouting::Ordinary)
@@ -150,7 +150,7 @@ pub(crate) fn validate_summary_layout_core<E: From<StaticSinkError>>(
         let valid = actual.data_type() == &ty && !actual.is_nullable()
             && layout.value_binding_at(ordinal).is_some_and(|binding| {
                 !binding.value_type().nullable()
-                    && matches!(binding.value_type().kind(), novarocks_type_contract::ValueKind::Scalar(actual) if actual == &ty)
+                    && matches!(binding.value_type().kind(), novarocks_scalar_types::ValueKind::Scalar(actual) if actual == &ty)
             });
         observe()?;
         if !valid {
@@ -166,7 +166,7 @@ pub(crate) fn validate_summary_layout_core<E: From<StaticSinkError>>(
 pub enum StaticStreamRouting {
     Ordinary,
     OrdinaryHash {
-        algorithm: novarocks_type_contract::PartitionHashAlgorithm,
+        algorithm: novarocks_scalar_types::PartitionHashAlgorithm,
     },
     HierarchicalHashV1,
     ConditionalKeyV1 {
@@ -177,7 +177,7 @@ pub enum StaticStreamRouting {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StaticStreamContract {
     pub role: ProgramOutputRole,
-    pub delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+    pub delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     pub routing: StaticStreamRouting,
 }
 
@@ -342,7 +342,7 @@ impl StaticStreamBranch {
         }
         if contract.role != ProgramOutputRole::Relational
             && contract.delivery
-                != novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                != novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
         {
             return Err(StaticSinkError::InvalidDeliveryRequirement);
         }
@@ -591,7 +591,7 @@ fn validate_router_core<E: From<StaticSinkError>>(
         let valid = covered.insert(index)
             && target_matches
             && branch.contract.delivery
-                == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
             && !route.accepted_effects.is_empty();
         observe()?;
         if !valid {
@@ -650,7 +650,7 @@ fn validate_multicast_core<E: From<StaticSinkError>>(
         if !edges.insert(multicast.edge())
             || branch.contract().role != ProgramOutputRole::Relational
             || branch.contract().delivery
-                != novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven
+                != novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven
         {
             return Err(StaticSinkError::InvalidMulticast.into());
         }
@@ -711,7 +711,7 @@ fn validate_branch_core<E: From<StaticSinkError>>(
             && crate::unit_refs::root_has_demand(
                 units,
                 applies,
-                novarocks_type_contract::EvaluationDemand::TruthOnly,
+                novarocks_scalar_types::EvaluationDemand::TruthOnly,
             );
         observe()?;
         if !valid {
@@ -722,9 +722,9 @@ fn validate_branch_core<E: From<StaticSinkError>>(
         let valid = crate::unit_refs::root_has_demand(
             units,
             *id,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
         ) && crate::unit_refs::root_type(units, *id).is_some_and(|node| {
-            use novarocks_type_contract::PartitionHashAlgorithm;
+            use novarocks_scalar_types::PartitionHashAlgorithm;
             match branch.contract.routing {
                 StaticStreamRouting::Ordinary => true,
                 StaticStreamRouting::OrdinaryHash { algorithm } => {
@@ -771,7 +771,7 @@ mod tests {
     use arrow_schema::DataType;
 
     use super::*;
-    use novarocks_type_contract::EvaluationDemand;
+    use novarocks_scalar_types::EvaluationDemand;
 
     fn fixture_units() -> Vec<Arc<CompiledExprSet>> {
         let layout = StaticLayout::try_new(
@@ -807,7 +807,7 @@ mod tests {
             vec![SlotId::new(1)],
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
             },
         )
@@ -834,7 +834,7 @@ mod tests {
             vec![SlotId::new(1), SlotId::new(1)],
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
             },
         );
@@ -849,7 +849,7 @@ mod tests {
             vec![SlotId::new(1)],
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
             },
         )
@@ -872,7 +872,7 @@ mod tests {
                     crate::StaticStreamContract {
                         role: crate::ProgramOutputRole::Relational,
                         delivery:
-                            novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                            novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                         routing: crate::StaticStreamRouting::Ordinary
                     }
                 )
@@ -884,7 +884,7 @@ mod tests {
     }
     struct Control {
         trace: std::sync::Mutex<Vec<u32>>,
-        stop: Option<(usize, novarocks_type_contract::CompileControlError)>,
+        stop: Option<(usize, novarocks_scalar_types::CompileControlError)>,
     }
     impl Control {
         fn new(stop: Option<(usize, CompileControlError)>) -> Self {
@@ -920,7 +920,7 @@ mod tests {
             Vec::new(),
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
             },
         )
@@ -1058,7 +1058,7 @@ mod tests {
             vec![SlotId::new(9), SlotId::new(3)],
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
             },
         )
@@ -1167,7 +1167,7 @@ mod router_contract_tests {
             .iter()
             .map(|field| {
                 (
-                    novarocks_type_contract::FunctionValueType::new(
+                    novarocks_scalar_types::FunctionValueType::new(
                         field.data_type().clone(),
                         false,
                     )
@@ -1183,7 +1183,7 @@ mod router_contract_tests {
                 .map(|i| SlotId::new(10 + i as u32))
                 .collect(),
             bindings,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             |_| Ok(()),
             &Control,
         )
@@ -1197,7 +1197,7 @@ mod router_contract_tests {
             columns,
             StaticStreamContract {
                 role,
-                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain,
                 routing: StaticStreamRouting::Ordinary,
             },
         )

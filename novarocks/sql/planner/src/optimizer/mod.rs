@@ -68,7 +68,7 @@ use crate::optimizer::scalar::ScalarArena;
 use crate::optimizer::statistics::TableStatistics;
 use crate::optimizer::stats_input::{OptimizerStatsInput, QueryStatsSnapshot};
 use memo::MExpr;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use rule::Rule;
@@ -96,7 +96,7 @@ pub(crate) struct OptimizerEnvironment<'a> {
 
     function_catalog: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     fold_dependency_observer: Option<Arc<dyn crate::compiler::SqlFoldDependencyObserver>>,
     json_path_fold_allocator: Option<Arc<crate::compiler::SqlJsonPathFoldAllocator>>,
 }
@@ -107,7 +107,7 @@ impl<'a> OptimizerEnvironment<'a> {
 
         function_catalog: Arc<dyn crate::compiler::SqlFunctionCatalog>,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+        decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
         control: &'a dyn PureCompileControl,
     ) -> Self {
         Self {
@@ -221,7 +221,7 @@ pub(crate) fn optimize_with_test_table_statistics(
             &settings,
             crate::functions::test_function_catalog_snapshot(),
             novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             test_optimizer_control(),
         ),
     )
@@ -255,7 +255,7 @@ pub(crate) fn optimize_with_root_distribution_and_test_table_statistics(
             &settings,
             crate::functions::test_function_catalog_snapshot(),
             novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             test_optimizer_control(),
         ),
     )
@@ -503,7 +503,7 @@ fn optimizer_rejects_unbound_scan_stats() {
         columns: vec![OutputColumn {
             column_id: crate::column_id::ColumnId::new_for_test(1),
             name: "k".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }],
@@ -904,7 +904,7 @@ mod is_known_rule_name_tests {
             &self,
             expr: &MExpr,
             memo: &mut Memo,
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
             let _ = control;
 
@@ -953,7 +953,7 @@ mod is_known_rule_name_tests {
             &self,
             expr: &MExpr,
             _memo: &mut Memo,
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
             let _ = control;
 
@@ -996,7 +996,7 @@ mod is_known_rule_name_tests {
         let key_id = crate::column_id::ColumnId::new_for_test(9001);
         let key = memo.scalars.intern(
             crate::optimizer::scalar::ScalarNode::ColumnRef(key_id),
-            novarocks_type_contract::FunctionValueType::new(
+            novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int32,
                 false,
             ),
@@ -1004,7 +1004,7 @@ mod is_known_rule_name_tests {
         let output = crate::analysis::OutputColumn {
             column_id: key_id,
             name: "k".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int32,
                 false,
             ),
@@ -1217,7 +1217,7 @@ mod is_known_rule_name_tests {
     use crate::planner::table::{
         ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
     };
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::num::{NonZeroU32, NonZeroU64};
 
     use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarNode};
@@ -1344,7 +1344,7 @@ mod is_known_rule_name_tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }
@@ -1364,7 +1364,7 @@ mod is_known_rule_name_tests {
     fn scalar_int(arena: &mut ScalarArena, value: i64) -> crate::optimizer::scalar::ScalarId {
         arena.intern(
             ScalarNode::Literal(HashableLiteral(crate::common::LiteralValue::Int(value))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )
     }
 
@@ -1379,7 +1379,7 @@ mod is_known_rule_name_tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -1392,9 +1392,9 @@ mod is_known_rule_name_tests {
                 cast_mode: None,
                 child,
                 target: DataType::Int64,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         )
     }
 
@@ -1409,7 +1409,7 @@ mod is_known_rule_name_tests {
                 op: crate::common::BooleanOp::Or,
                 right,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
         )
     }
 
@@ -1592,7 +1592,7 @@ mod is_known_rule_name_tests {
                 ),
                 crate::functions::test_function_catalog_snapshot(),
                 novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 test_optimizer_control(),
             ),
         )
@@ -1688,7 +1688,7 @@ mod is_known_rule_name_tests {
                         qualifier: None,
                         column: "sq".to_string(),
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -1696,7 +1696,7 @@ mod is_known_rule_name_tests {
                 output_column: OutputColumn {
                     column_id: ColumnId(5),
                     name: "sq".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -1751,7 +1751,7 @@ mod is_known_rule_name_tests {
         use crate::optimizer::property::DistributionSpec;
         use crate::planner::logical::LogicalPlanKind;
         use crate::planner::table::TableDef;
-        use novarocks_types::schema::ColumnDef;
+        use novarocks_catalog_types::schema::ColumnDef;
 
         struct MinimalCatalog;
         impl MinimalCatalog {
@@ -1847,7 +1847,7 @@ mod is_known_rule_name_tests {
         use crate::optimizer::operator::Operator;
         use crate::optimizer::optimized_tree::OptimizedOperatorNode;
         use crate::planner::table::TableDef;
-        use novarocks_types::schema::ColumnDef;
+        use novarocks_catalog_types::schema::ColumnDef;
 
         struct RankingCatalog;
         impl RankingCatalog {
@@ -1986,7 +1986,7 @@ mod is_known_rule_name_tests {
         use crate::catalog::PlannerTableProvider;
         use crate::column_id::ColumnRefFactory;
         use crate::planner::table::TableDef;
-        use novarocks_types::schema::ColumnDef;
+        use novarocks_catalog_types::schema::ColumnDef;
 
         // Minimal catalog providing t1(k1, k2) and t2(k1, k2) — the same
         // shape the planner and analyzer test modules use.

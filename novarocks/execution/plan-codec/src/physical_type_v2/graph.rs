@@ -20,7 +20,7 @@
 
 use super::{TypeCodecError, TypeProjectionLimits};
 use novarocks_proto::physical_type_v2 as wire;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::collections::BTreeMap;
 use wire::carrier_type_definition::Kind;
 type E = TypeCodecError;

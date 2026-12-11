@@ -18,7 +18,7 @@
 use super::*;
 use crate::{FunctionArgument, FunctionBindingRequest, PreparedPureKernel};
 use arrow_schema::DataType;
-use novarocks_type_contract::{CallProofScope, CompileControlError, EvaluationRegionId};
+use novarocks_scalar_types::{CallProofScope, CompileControlError, EvaluationRegionId};
 use std::sync::Mutex;
 #[derive(Default)]
 struct Control {
@@ -60,9 +60,9 @@ impl Source {
             value_type: ty.clone(),
             constant: None,
         }];
-        let call = RelationEffectContext::call(novarocks_type_contract::RelationCallId::new(41));
+        let call = RelationEffectContext::call(novarocks_scalar_types::RelationCallId::new(41));
         let input = RelationEffectContext::materialized_input(
-            novarocks_type_contract::RelationCallId::new(41),
+            novarocks_scalar_types::RelationCallId::new(41),
         );
         let parameters = SemanticParameters::try_new([]).unwrap();
         let request = FunctionBindingRequest {
@@ -215,14 +215,14 @@ fn frozen_writer_rejects_plain_binary_for_json_and_keeps_independent_complete_eq
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         true,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     let source = Source::with_type(json);
     let equal = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         true,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     let binary = FunctionValueType::new(DataType::LargeBinary, true);
@@ -254,8 +254,8 @@ impl Default for RefusingScope {
         }
     }
 }
-impl novarocks_type_contract::ValueSchemaCreationScope<Arc<RequestRefusal>> for RefusingScope {
-    fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+impl novarocks_scalar_types::ValueSchemaCreationScope<Arc<RequestRefusal>> for RefusingScope {
+    fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         panic!("borrow-only Count must not request type storage lifetime")
     }
     fn request_layout(&mut self, _: std::alloc::Layout) -> Result<(), Arc<RequestRefusal>> {

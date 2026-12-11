@@ -19,14 +19,14 @@
 use novarocks_query::api::ExecutionFailurePresentation;
 
 use crate::diagnostics::{self, BoundedMessage};
-use novarocks_execution_contract::failure::connector_reason::{
+use novarocks_execution_types::failure::connector_reason::{
     DDL_CATALOG_NOT_FOUND, DDL_COLUMN_NOT_FOUND, DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND,
     DDL_MATERIALIZED_VIEW_ALREADY_EXISTS, DDL_NOT_SUPPORTED, DDL_RELATION_ALREADY_EXISTS,
     DDL_RELATION_NOT_FOUND, DDL_SCHEMA_NOT_EMPTY, ICEBERG_COMMIT_ERROR,
     ICEBERG_DUPLICATE_ROW_FIELD_NAME, ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
     ICEBERG_TABLE_ALREADY_EXISTS,
 };
-use novarocks_execution_contract::failure::{
+use novarocks_execution_types::failure::{
     FailureClass, FailureEvidence, FailureProjection, domain,
 };
 use novarocks_query::{
@@ -802,7 +802,7 @@ fn row_match_message_for_code(code: &str) -> Option<&'static str> {
 }
 
 fn open_partition_limit(input: &ExecutionFailureInput) -> Option<(u64, u64)> {
-    use novarocks_execution_contract::failure::{
+    use novarocks_execution_types::failure::{
         ResourceDimension, connector_reason::ICEBERG_TOO_MANY_OPEN_PARTITIONS,
     };
     let fact = input.fact();
@@ -815,7 +815,7 @@ fn open_partition_limit(input: &ExecutionFailureInput) -> Option<(u64, u64)> {
 }
 
 fn add_files_execution_code(input: &ExecutionFailureInput, registration: bool) -> Option<Code> {
-    use novarocks_execution_contract::failure::connector_reason::*;
+    use novarocks_execution_types::failure::connector_reason::*;
     let fact = input.fact();
     if matches!(fact.class(), FailureClass::Resource | FailureClass::Control) {
         return None;
@@ -835,7 +835,7 @@ fn add_files_execution_code(input: &ExecutionFailureInput, registration: bool) -
 }
 
 fn commit_failure_code(input: &ExecutionFailureInput) -> Option<Code> {
-    use novarocks_execution_contract::failure::connector_reason::{
+    use novarocks_execution_types::failure::connector_reason::{
         COMMIT_TRANSACTION_CONFLICT, ICEBERG_COMMIT_STATE_UNKNOWN,
         ICEBERG_COMMIT_VALIDATION_CONFLICT,
     };
@@ -926,7 +926,7 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     let fact = input.fact();
     if fact.class() == FailureClass::Dependency
         && fact.evidence() == FailureEvidence::Originating
-        && fact.reason() == novarocks_execution_contract::descriptor::CATALOG_NOT_AVAILABLE_REASON
+        && fact.reason() == novarocks_execution_types::descriptor::CATALOG_NOT_AVAILABLE_REASON
         && matches!(
             input.site(),
             ExecutionFailureSite::Task { .. } | ExecutionFailureSite::Operation { .. }
@@ -934,7 +934,7 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     {
         return Code::CatalogNotAvailable;
     }
-    use novarocks_execution_contract::failure::kernel_reason::{
+    use novarocks_execution_types::failure::kernel_reason::{
         JSON_INPUT_CONVERSION_ERROR, JSON_OUTPUT_CONVERSION_ERROR, JSON_VALUE_RESULT_ERROR,
         PATH_EVALUATION_ERROR,
     };
@@ -1300,7 +1300,7 @@ mod effect_projection_tests {
 #[cfg(test)]
 mod legacy_interval_map_projection_tests {
     use super::*;
-    use novarocks_execution_contract::{SafeDetail, failure::FailureFact};
+    use novarocks_execution_types::{SafeDetail, failure::FailureFact};
     use novarocks_query::execution_error::ExecutionFailureSite;
 
     #[test]
@@ -1392,7 +1392,7 @@ mod session_property_projection_tests {
 #[cfg(test)]
 mod add_files_projection_tests {
     use super::*;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail,
         failure::{FailureFact, connector_reason::*},
     };

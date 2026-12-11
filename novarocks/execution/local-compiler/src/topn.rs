@@ -39,7 +39,7 @@
 use crate::{lowering::FragmentCompileError, sort::lower_sort_keys};
 use novarocks_local_program::{LocalSortMode, ProgramNodeId, ProgramNodeKind, StaticLayout};
 use novarocks_physical_plan::{NodeKind, PhysicalNode, TopNPhase, TopNReduction};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 pub(crate) fn lower_topn(
     node: &PhysicalNode,
@@ -145,9 +145,9 @@ pub(crate) fn lower_grouped_topn_with_creation<H>(
     node: &PhysicalNode,
     input: ProgramNodeId,
     expressions: &crate::expressions::RootMap,
-    slots: &[novarocks_types::SlotId],
+    slots: &[novarocks_local_program::SlotId],
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = (|| -> Result<_, crate::FragmentCreationError<H>> {

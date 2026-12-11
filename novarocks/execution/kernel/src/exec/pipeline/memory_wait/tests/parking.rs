@@ -31,8 +31,8 @@ use crate::runtime::{
     runtime_state::RuntimeState,
     task::{ExecutionFailure, TaskCancelDetail},
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 use std::sync::{Arc, atomic::Ordering};
 
 // Observe the frozen decision before the scheduler borrows the driver's own

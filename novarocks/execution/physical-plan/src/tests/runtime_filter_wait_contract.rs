@@ -147,7 +147,7 @@ fn append_single_copy_literal(
     let value_field_root_0 = builder.root_definition(
         node,
         expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     builder
@@ -254,13 +254,13 @@ fn append_broadcast_join(
     let left_key = builder.root_definition(
         node,
         left_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let right_key = builder.root_definition(
         node,
         right_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(1),
     );
     builder
@@ -282,7 +282,7 @@ fn append_broadcast_join(
                         left: left_key,
                         right: right_key,
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }]),
                     residual: None,
                 },
@@ -1052,7 +1052,7 @@ fn blocking_runtime_filter_accepts_an_acyclic_recursive_build_dependency() {
 #[test]
 fn remote_execution_growth_does_not_expand_local_boundary_facts() {
     use novarocks_expression_types::{BoundExprSet, BoundExprSetBuilder, UnitLimits};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand,
         PureCompileControl, ValueTypeStorageHold, ValueTypeStorageLifetime,
     };
@@ -1190,7 +1190,7 @@ fn local_validation_rejects_an_unattached_runtime_filter() {
 #[test]
 fn caller_observed_complete_plan_waits_keep_the_original_three_control_causes() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1254,7 +1254,7 @@ fn caller_observed_complete_plan_waits_keep_the_original_three_control_causes() 
 #[test]
 fn observed_complete_plan_validation_retains_acyclic_frozen_blocking_activations() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct ObserveWork(AtomicUsize);

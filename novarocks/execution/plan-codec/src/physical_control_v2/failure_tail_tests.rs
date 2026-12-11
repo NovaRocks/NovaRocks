@@ -29,7 +29,7 @@ impl PureCompileControl for PrefixControl {
             !*self.refused.lock().unwrap(),
             "callback after primary refusal"
         );
-        assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
         let mut trace = self.trace.lock().unwrap();
         let index = trace.len();
         trace.push((phase, units));

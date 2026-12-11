@@ -13,7 +13,8 @@ default = ["typed"]
 typed = []
 
 [dependencies]
-novarocks-types.workspace = true
+novarocks-cluster-types.workspace = true
+novarocks-execution-types.workspace = true
 
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

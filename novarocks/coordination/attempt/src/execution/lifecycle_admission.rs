@@ -29,9 +29,7 @@ use crate::{
     start::FrozenEstablish,
 };
 use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
-use novarocks_execution_contract::{
-    OperationKind, ParticipationRef, TaskIdentity, TaskOperationId,
-};
+use novarocks_execution_types::{OperationKind, ParticipationRef, TaskIdentity, TaskOperationId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
@@ -335,7 +333,7 @@ impl QueryTaskExecution {
 
     pub(crate) fn begin_stage_cancel_admission(
         &mut self,
-        request: novarocks_execution_contract::CancelTask,
+        request: novarocks_execution_types::CancelTask,
         effect: AttemptActionId,
     ) -> Result<Option<AttemptEffect>, TaskExecutionError> {
         let operation = request.envelope().operation_id();
@@ -374,7 +372,7 @@ impl QueryTaskExecution {
         Ok(allowed
             .then(|| {
                 task.cancel_intent(
-                    novarocks_execution_contract::CancelReason::UpstreamNoLongerNeeded,
+                    novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
                     &mut self.ids,
                 )
             })

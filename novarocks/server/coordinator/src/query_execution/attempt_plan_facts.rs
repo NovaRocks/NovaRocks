@@ -35,7 +35,7 @@ use super::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PlanOutputColumn {
     pub(crate) name: String,
-    pub(crate) ty: novarocks_type_contract::FunctionValueType,
+    pub(crate) ty: novarocks_scalar_types::FunctionValueType,
 }
 
 #[cfg(test)]
@@ -48,7 +48,7 @@ impl PlanOutputColumn {
         self.ty.nullable()
     }
 
-    pub(crate) fn logical_type(&self) -> novarocks_type_contract::ValueLogicalType {
+    pub(crate) fn logical_type(&self) -> novarocks_scalar_types::ValueLogicalType {
         self.ty.logical_type()
     }
 }
@@ -60,10 +60,10 @@ pub(crate) fn declared_test_value(
     data_type: arrow::datatypes::DataType,
     nullable: bool,
     domain: novarocks_physical_plan::ResultValueDomain,
-) -> Result<novarocks_type_contract::FunctionValueType, novarocks_type_contract::ValueTypeError> {
+) -> Result<novarocks_scalar_types::FunctionValueType, novarocks_scalar_types::ValueTypeError> {
     use novarocks_physical_plan::ResultValueDomain as D;
-    use novarocks_type_contract::ValueLogicalType as L;
-    novarocks_type_contract::FunctionValueType::try_with_logical_type(
+    use novarocks_scalar_types::ValueLogicalType as L;
+    novarocks_scalar_types::FunctionValueType::try_with_logical_type(
         data_type,
         nullable,
         match domain {
@@ -117,7 +117,7 @@ pub(crate) struct AttemptEdgeFacts {
     pub(crate) target_fragment_id: FragmentId,
     pub(crate) target_exchange_node_id: i32,
     pub(crate) partition_kind: AttemptPartitionKind,
-    pub(crate) delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+    pub(crate) delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
 }
 
 /// The transport topology choice needed by Task placement for one edge.

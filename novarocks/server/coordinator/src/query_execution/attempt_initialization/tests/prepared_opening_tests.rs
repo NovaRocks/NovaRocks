@@ -596,7 +596,7 @@ fn prepared_recipe(probe: &Arc<Probe>, plan_node_id: i32) -> RoundSplitSourceRec
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn internal_production_opening_cancellation_preserves_original_mio_child_and_close_cause() {
-    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_execution_types::failure::FailureProjection;
     use novarocks_workload_control::ResultWindowClass;
     use std::error::Error;
     use std::num::NonZeroUsize;
@@ -956,12 +956,13 @@ mod required_scope_opening {
         },
     };
     use crate::task_execution::error::TaskExecutionError;
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime_filter::{
         contribution::{MembershipValues, ValueDomainDelta},
         feedback_domain::RuntimeFilterFeedbackDomain,
     };
-    use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-    use novarocks_types::{StageId, TaskId, UniqueId, WorkerProcessId};
+    use novarocks_execution_types::task_execution::identity::TaskIdentity;
+    use novarocks_execution_types::{StageId, TaskId};
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
 
@@ -1149,7 +1150,7 @@ mod required_scope_opening {
             .unwrap();
 
         let execution = execution_id(1);
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let stage = StageId::new(1).unwrap();
         let producer = TaskIdentity::new(execution, stage, TaskId::new(1).unwrap(), process);
         let wrong_task = TaskIdentity::new(execution, stage, TaskId::new(2).unwrap(), process);

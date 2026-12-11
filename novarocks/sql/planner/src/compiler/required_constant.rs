@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use arrow::datatypes::DataType;
 use novarocks_functions::{ConstantValidation, ConstantValue};
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::FunctionValueType;
 
 use super::{SqlCatalogSnapshot, SqlCompileControl, SqlCompileError, SqlFunctionCatalog};
 
@@ -65,7 +65,7 @@ impl RequiredConstantTarget {
     /// UNKNOWN values. An UNKNOWN key has no resident values, so the property
     /// projection must verify that such a map is empty after evaluation.
     pub fn admits_map_source(self, source: &FunctionValueType) -> bool {
-        use novarocks_type_contract::{CharacterKind, ValueKind, ValueLogicalType};
+        use novarocks_scalar_types::{CharacterKind, ValueKind, ValueLogicalType};
 
         let varchar = |kind: &ValueKind| match kind {
             ValueKind::String => true,
@@ -163,7 +163,7 @@ impl SqlAuthoredScalarUnit {
     pub fn constants(&self) -> &novarocks_physical_plan::ConstantPools {
         self.emission.constants()
     }
-    pub fn parameters(&self) -> &novarocks_type_contract::SemanticParameters {
+    pub fn parameters(&self) -> &novarocks_scalar_types::SemanticParameters {
         self.emission.parameters()
     }
     pub fn function_catalog(&self) -> &Arc<dyn SqlFunctionCatalog> {
@@ -185,8 +185,8 @@ pub enum RequiredConstantEligibility {
 }
 
 impl RequiredConstantEligibility {
-    pub fn allows_call(self, call: &novarocks_type_contract::CallEffects) -> bool {
-        use novarocks_type_contract::FunctionInstanceState;
+    pub fn allows_call(self, call: &novarocks_scalar_types::CallEffects) -> bool {
+        use novarocks_scalar_types::FunctionInstanceState;
         let effects = call.observable_effects;
         if self == Self::TableArgument && effects.rng_sampling {
             return !effects.controlled_wait

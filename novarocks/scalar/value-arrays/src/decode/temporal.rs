@@ -17,7 +17,7 @@
 
 use arrow_array::{Array, FixedSizeBinaryArray, Int32Array, Int64Array, TimestampMicrosecondArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::{TemporalRelationKey, TemporalType, TemporalValue};
+use novarocks_scalar_types::{TemporalRelationKey, TemporalType, TemporalValue};
 
 use crate::{ValueError, ValueViolation};
 

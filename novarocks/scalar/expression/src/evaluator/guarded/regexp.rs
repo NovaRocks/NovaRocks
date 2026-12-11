@@ -20,7 +20,7 @@ use super::*;
 use arrow::array::{Int32Array, Int64Array, StringArray, StringViewArray};
 use novarocks_functions::{PreparedRegexp, RegexpArgument, ScalarInvocationActivation};
 
-pub(super) use novarocks_type_contract::ORDERED_REGEXP_PATTERN_ORDINAL as PATTERN_ORDINAL;
+pub(super) use novarocks_scalar_types::ORDERED_REGEXP_PATTERN_ORDINAL as PATTERN_ORDINAL;
 
 pub(super) enum Cell<'a> {
     Null,

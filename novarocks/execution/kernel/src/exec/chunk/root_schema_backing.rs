@@ -25,11 +25,11 @@ use std::alloc::Layout;
 use std::sync::atomic::AtomicUsize;
 
 use arrow::datatypes::{DataType, FieldRef, Fields, SchemaRef, TimeUnit};
+use novarocks_local_program::arrow_metadata_owner::{FieldMetadataOrigins, MetadataOwnedSchema};
 use novarocks_result_types::RootProfileV1;
-use novarocks_type_contract::owned_resources::metadata_materialization::{
+use novarocks_scalar_types::owned_resources::metadata_materialization::{
     MetadataFieldLoan, MetadataMaterializationError, SharedMaterializedSchema,
 };
-use novarocks_types::arrow_metadata_owner::{FieldMetadataOrigins, MetadataOwnedSchema};
 
 /// Borrowed, positively authored namespaces. No content equality or numerical
 /// conversion between independent construction receipts establishes identity.
@@ -117,12 +117,12 @@ impl From<MetadataMaterializationError> for RootSchemaBackingError {
         match error {
             MetadataMaterializationError::Arithmetic
             | MetadataMaterializationError::BTree(
-                novarocks_type_contract::owned_resources::btree::BTreeResourceError::Arithmetic(_),
+                novarocks_scalar_types::owned_resources::btree::BTreeResourceError::Arithmetic(_),
             ) => Self::CapacityExceeded,
             // This boundary deliberately has allocation-free coarse receipts;
             // detailed BTree sources remain on upstream numerical envelopes.
             MetadataMaterializationError::BTree(
-                novarocks_type_contract::owned_resources::btree::BTreeResourceError::SourceModel(_),
+                novarocks_scalar_types::owned_resources::btree::BTreeResourceError::SourceModel(_),
             ) => Self::UnknownFieldMetadataOwner,
             _ => Self::UnknownFieldMetadataOwner,
         }
@@ -566,7 +566,7 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::datatypes::{Field, Schema};
-    use novarocks_types::arrow_metadata_owner::{
+    use novarocks_local_program::arrow_metadata_owner::{
         ArrowMetadataOwner, MetadataOwnedField, MetadataOwnerLimits,
     };
 

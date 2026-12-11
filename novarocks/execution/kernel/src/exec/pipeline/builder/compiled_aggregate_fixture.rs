@@ -33,6 +33,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_connector_contract::PureProviderProgramCatalog;
 use novarocks_expression_types::{BoundFunction, ExprKind, PhysicalCallRequest, RootScope};
 use novarocks_functions::{
@@ -56,12 +57,11 @@ use novarocks_physical_plan::{
     PlanLimits, PropertyProofProjectionLimits, RowMultiplicity, StaticFunctionArgument, ValueId,
     ValueOrigin, extract_fragment_packages,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     ExpressionEffects, FunctionValueType, RelationCallId, RelationEffectContext,
     SemanticParameters,
 };
-use novarocks_types::UniqueId;
 
 use super::family_fixture::{FixtureControl, constant_policy};
 use crate::exec::chunk::Chunk;
@@ -165,7 +165,7 @@ pub(crate) struct Bound {
     pub selected: FunctionBindingSelection,
     pub semantics: novarocks_functions::FunctionSemantics,
     pub arguments: Vec<FunctionValueType>,
-    pub state_interpretation: Option<Arc<novarocks_type_contract::AggregateStateInterpretation>>,
+    pub state_interpretation: Option<Arc<novarocks_scalar_types::AggregateStateInterpretation>>,
 }
 
 impl Bound {
@@ -944,7 +944,7 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
     }
     fn exchange_backlog_fits(
         &self,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
         backlog: &crate::runtime::task::io::exchange_unit::ExchangeBacklog,
     ) -> bool {
         self.unit.exchange_backlog_fits(stream, backlog)
@@ -1000,12 +1000,12 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
     fn watch_unit_facts(
         &self,
         destination: RuntimeEndpoint,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
         wake: crate::runtime::task::io::exchange_unit::ExchangeGrantWake,
     ) -> Result<(), novarocks_failure_types::FailureFact> {
         self.unit.watch_unit_facts(destination, stream, wake)
     }
-    fn forget_unit_facts(&self, stream: novarocks_execution_contract::ExchangeStreamIdentity) {
+    fn forget_unit_facts(&self, stream: novarocks_execution_types::ExchangeStreamIdentity) {
         self.unit.forget_unit_facts(stream)
     }
     fn schedule_unit_retry(

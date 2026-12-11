@@ -17,14 +17,15 @@
 
 //! Finite rpc-owned observations and independent catalog fault permissions.
 
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::exchange::TestEventObserver;
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_failpoint::observation_marker::ObservationAction;
 use novarocks_failpoint::scope::{ActionClaim, GrantHandle, ProcessBinding};
 use novarocks_failpoint::target_binding::{
     RoleProcessReceipt, StatementExecutionBinding, StatementInputNomination,
     StatementWorkNomination,
 };
-use novarocks_types::{QueryExecutionId, WorkerProcessId};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -120,7 +121,7 @@ pub struct WorkerObservationControls {
     writer_fragment_path_digest: Option<crate::worker_test_session::WriterFragmentPathDigest>,
     process: ProcessBinding,
     actions: Vec<Authorized>,
-    nominated_queries: Mutex<HashMap<String, novarocks_types::QueryId>>,
+    nominated_queries: Mutex<HashMap<String, novarocks_execution_types::QueryId>>,
 }
 impl std::fmt::Debug for WorkerObservationControls {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -261,8 +262,8 @@ impl WorkerObservationControls {
                     .ok_or("direct attempt_id must be positive")?;
                 Some(
                     QueryExecutionId::new(
-                        novarocks_types::QueryId::new(hi, lo),
-                        novarocks_types::AttemptId::new(attempt)
+                        novarocks_execution_types::QueryId::new(hi, lo),
+                        novarocks_execution_types::AttemptId::new(attempt)
                             .map_err(|error| error.to_string())?,
                     )
                     .map_err(|error| error.to_string())?,
@@ -283,7 +284,7 @@ impl WorkerObservationControls {
                     let id = value
                         .as_u64()
                         .ok_or("Execution observation attempt_id must be an integer")?;
-                    novarocks_types::AttemptId::new(id)
+                    novarocks_execution_types::AttemptId::new(id)
                         .map_err(|_| "Execution observation attempt_id must be positive")?;
                     Ok::<_, &str>(id)
                 })
@@ -399,7 +400,7 @@ impl WorkerObservationControls {
     fn validate_input_owner(
         authorized: &Authorized,
         input: &StatementInputNomination,
-        coordinator: novarocks_types::CoordinatorProcessId,
+        coordinator: novarocks_cluster_types::CoordinatorProcessId,
     ) -> Result<(), String> {
         let cancellation = authorized.grant.cancellation();
         if !cancellation.is_active() {
@@ -807,11 +808,11 @@ impl TestEventObserver for GrantedObservation {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_failpoint::{
         liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession},
         session::{DomainGrant, SessionDeclaration, SessionRole},
     };
-    use novarocks_types::{AttemptId, QueryId};
     use serde_json::{Value, json};
     struct Session {
         _directory: tempfile::TempDir,
@@ -855,10 +856,12 @@ mod tests {
             let prepared = PreparedRoleSession::read_and_claim(&file, role).unwrap();
             let runner = RunnerSession::start(declaration).unwrap();
             let process = match role {
-                SessionRole::Worker => ProcessBinding::Worker(WorkerProcessId::new_v7()),
-                SessionRole::Coordinator => {
-                    ProcessBinding::Coordinator(novarocks_types::CoordinatorProcessId::new_v7())
+                SessionRole::Worker => {
+                    ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id())
                 }
+                SessionRole::Coordinator => ProcessBinding::Coordinator(
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
+                ),
             };
             let role = prepared.bind(process).unwrap();
             Self {
@@ -936,9 +939,8 @@ mod tests {
 
     #[test]
     fn participation_output_publishes_exact_ordered_facts_and_rejects_foreign_execution() {
-        use novarocks_execution_contract::task_execution::identity::ParticipationRef;
+        use novarocks_execution_types::task_execution::identity::ParticipationRef;
         use novarocks_failpoint::target_binding::ParticipationObservationRecord;
-        use novarocks_types::CoordinatorProcessId;
         use novarocks_worker::{
             ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
         };
@@ -951,7 +953,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
         let observer = output.observer();
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let expired = ParticipationLifecycleEvent {
             participation: ParticipationRef::new(execution(1), coordinator, session.process()),
             close_epoch: 2,
@@ -1009,11 +1011,10 @@ mod tests {
 
     #[test]
     fn participation_output_preserves_external_same_name_abort_without_expiry() {
-        use novarocks_execution_contract::task_execution::{
+        use novarocks_execution_types::task_execution::{
             identity::ParticipationRef, status::AbortCause,
         };
         use novarocks_failpoint::target_binding::ParticipationObservationRecord;
-        use novarocks_types::CoordinatorProcessId;
         use novarocks_worker::{
             ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
         };
@@ -1028,7 +1029,7 @@ mod tests {
         output.observer().try_observe(ParticipationLifecycleEvent {
             participation: ParticipationRef::new(
                 execution(1),
-                CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 session.process(),
             ),
             close_epoch: 2,
@@ -1064,9 +1065,8 @@ mod tests {
 
     #[test]
     fn participation_output_reports_a_private_publication_conflict_on_join() {
-        use novarocks_execution_contract::task_execution::identity::ParticipationRef;
+        use novarocks_execution_types::task_execution::identity::ParticipationRef;
         use novarocks_failpoint::target_binding::ParticipationObservationRecord;
-        use novarocks_types::CoordinatorProcessId;
         use novarocks_worker::{ParticipationLifecycleEvent, ParticipationLifecycleFact};
 
         let action = ObservationAction::ParticipationLifecycle.as_str();
@@ -1087,7 +1087,7 @@ mod tests {
         output.observer().try_observe(ParticipationLifecycleEvent {
             participation: ParticipationRef::new(
                 execution(1),
-                CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 session.process(),
             ),
             close_epoch: 2,
@@ -1117,7 +1117,7 @@ mod tests {
         let mut session = Session::new(vec![direct_grant()], SessionRole::Worker);
         let controls = session.controls().unwrap();
         assert!(controls.owns_backend(session.process()));
-        assert!(!controls.owns_backend(WorkerProcessId::new_v7()));
+        assert!(!controls.owns_backend(novarocks_cluster_types::testkit::worker_process_id()));
         assert!(
             controls
                 .observation_for(
@@ -1280,7 +1280,11 @@ mod tests {
             1
         );
         let mismatch = Session::new(vec![grant("reader-marker")], SessionRole::Worker);
-        mismatch.bind("reader-marker", execution(1), WorkerProcessId::new_v7());
+        mismatch.bind(
+            "reader-marker",
+            execution(1),
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
         assert!(
             mismatch
                 .controls()
@@ -1599,7 +1603,7 @@ mod tests {
                 .publish_nominated_binding(
                     "reader-marker",
                     &nominated,
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                     execution(1)
                 )
                 .unwrap()
@@ -1672,7 +1676,7 @@ mod tests {
         let mut replacements = vec![session.nomination("statement-run", 2), a.clone(), a.clone()];
         replacements[1].session_key = 2;
         replacements[2].coordinator_process_id =
-            novarocks_types::CoordinatorProcessId::new_v7().to_string();
+            novarocks_cluster_types::testkit::coordinator_process_id().to_string();
         let expected_errors = [
             "Nominated statement generation replacement refused",
             "Original statement input replacement refused",
@@ -1763,7 +1767,8 @@ mod tests {
                 ..input.clone()
             },
             StatementInputNomination {
-                coordinator_process_id: novarocks_types::CoordinatorProcessId::new_v7().to_string(),
+                coordinator_process_id: novarocks_cluster_types::testkit::coordinator_process_id()
+                    .to_string(),
                 ..input.clone()
             },
         ] {

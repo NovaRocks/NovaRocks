@@ -29,7 +29,7 @@
 //! static-predicate extraction inspects the plan.
 
 use crate::compiler::SqlCompileError;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, FunctionValueType};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, FunctionValueType};
 use std::collections::HashMap;
 
 use arrow::datatypes::DataType;
@@ -81,7 +81,7 @@ fn is_wire_encodable_literal_type(value_type: &FunctionValueType) -> bool {
             | DataType::List(_)
             | DataType::LargeList(_)
             | DataType::Struct(_)
-    ) || novarocks_types::largeint::is_largeint_data_type(data_type)
+    ) || novarocks_scalar_types::is_largeint_data_type(data_type)
 }
 
 // Design: ADR-0242 (docs/adr/ADR-0242-constant-folding-compiles-expression-units.md)
@@ -144,7 +144,7 @@ fn admit_parent(
     ctx: &RewriteContext<'_>,
     binding: &SqlFunctionBinding,
     lifecycle: PureCallLifecycle,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(), SqlCompileError> {
     let catalog = ctx.function_catalog();
     catalog.admit_bound_lifecycle_observed(binding.resolved(), lifecycle, control)?;

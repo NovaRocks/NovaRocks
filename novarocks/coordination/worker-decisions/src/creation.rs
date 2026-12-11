@@ -17,8 +17,8 @@
 
 //! Neutral admission intents. The embedding actor executes the port inline.
 use novarocks_control_runtime_core::identity::{Generation, ReservationId};
-use novarocks_execution_contract::operation::DomainFailureOutcome;
-use novarocks_execution_contract::{
+use novarocks_execution_types::operation::DomainFailureOutcome;
+use novarocks_execution_types::{
     OperationDomainFailure, OperationOutcome, ParticipationRef, TaskIdentity,
 };
 
@@ -94,6 +94,6 @@ pub struct RequestReplyTag {
     /// This neutral identity grants no runtime permission or capacity.
     pub author: novarocks_control_runtime_core::identity::ScopedWorkRef,
     pub token: novarocks_control_runtime_core::identity::InputId,
-    pub operation: novarocks_execution_contract::TaskOperationId,
+    pub operation: novarocks_execution_types::TaskOperationId,
     pub deadline: crate::lease::MonotonicInstant,
 }

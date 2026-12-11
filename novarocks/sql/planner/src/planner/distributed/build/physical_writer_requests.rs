@@ -24,7 +24,7 @@ use novarocks_functions::{
     FunctionBindingRequest, FunctionBindingSelection, MAX_CALL_EFFECT_ARGUMENTS,
     PureCallPreparation, ScopedRelationalEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, DecimalOverflowPolicy, FunctionKind,
 };
 use {
@@ -331,7 +331,7 @@ fn checked_request_shape_observed(
         )
         && matches!(
             source.binding.function.argument_types.first(),
-            Some(novarocks_type_contract::FunctionArgumentType::Value(_))
+            Some(novarocks_scalar_types::FunctionArgumentType::Value(_))
         );
     work.step()?;
     if !matching {

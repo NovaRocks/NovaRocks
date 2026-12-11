@@ -21,8 +21,8 @@ enum FixtureFailureReason {
     InjectedExecution,
 }
 impl FailureProjection for FixtureFailureReason {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason};
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason};
         match self {
             Self::InjectedExecution => FailureFact::new(
                 FailureClass::Unexpected,

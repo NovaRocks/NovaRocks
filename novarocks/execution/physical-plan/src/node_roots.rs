@@ -18,7 +18,7 @@
 //! The node owner supplies root purpose and input scope; units supply actual
 //! expression occurrences. No fragment-wide expression identity is introduced.
 use crate::{AggregateCall, NodeKind, PhysicalNode, RootOrdinal, RootScope};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, EvaluationDemand};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, EvaluationDemand};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NodeRootRequirement {

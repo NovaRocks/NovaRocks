@@ -19,13 +19,13 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex};
 
 use arrow::datatypes::DataType;
+use novarocks_catalog_types::schema::{ColumnDef, SqlType};
 use novarocks_functions::{ConstantValidation, FunctionArgumentType, FunctionResultType};
-use novarocks_sql_parser::ast;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionValueType,
     PureCompileControl, TemporalPrecision, TemporalType,
 };
-use novarocks_types::schema::{ColumnDef, SqlType};
+use novarocks_sql_parser::ast;
 
 use crate::analysis::{ExprKind, QueryBody, ResolvedQuery, TypedExpr};
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
@@ -307,7 +307,7 @@ fn extract_binding_inherits_root_policy_null_sources_and_explicit_constant_admis
         assert!(matches!(
             source.downcast_ref::<novarocks_functions::FunctionBindingError>(),
             Some(novarocks_functions::FunctionBindingError::Constant(
-                novarocks_constant_contract::ConstantError::Limit(
+                novarocks_constant_types::ConstantError::Limit(
                     "constant factory row limit exceeded"
                 )
             ))
@@ -423,7 +423,7 @@ impl CustomYear {
         use novarocks_functions::{
             FunctionArgument, FunctionBindingError, FunctionBindingSelection, FunctionOverloadId,
         };
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             control,
             CompilePhase::FunctionSpecialization,
         )?;
@@ -440,7 +440,7 @@ impl CustomYear {
             }
             Ok(FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new(Self::OVERLOAD).unwrap(),
-                argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     vec![FunctionArgumentType::Value(value_type.clone())].into_boxed_slice(),
                 ),
                 result_type: FunctionResultType::Scalar(FunctionValueType::new(
@@ -510,7 +510,7 @@ fn extract_binding_uses_the_exact_scalar_identity_even_when_a_custom_name_exists
         FunctionFailureBehavior, FunctionId, FunctionKind, FunctionOverloadDeclaration,
         FunctionOverloadId, FunctionVisibility, FunctionVolatility,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState,
         FunctionIntrinsicRowError, FunctionNullBehavior, ObservableEffects,
     };

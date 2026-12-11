@@ -30,7 +30,7 @@ use novarocks_expression::{
 use novarocks_functions::{
     KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
 };
-use novarocks_type_contract::{ControlShape, EvaluationDemand, RegionGuard};
+use novarocks_scalar_types::{ControlShape, EvaluationDemand, RegionGuard};
 
 fn assert_case_domains(program: &Fixture, has_else: bool) {
     let unit = &program.unit;
@@ -53,13 +53,13 @@ fn assert_case_domains(program: &Fixture, has_else: bool) {
         assert_eq!(actual.context.demand, EvaluationDemand::Value);
         assert_ne!(actual.context.region, invocation.context.region);
         let expected = if ordinal == 4 {
-            novarocks_type_contract::GuardKind::CaseElse
+            novarocks_scalar_types::GuardKind::CaseElse
         } else if ordinal % 2 == 0 {
-            novarocks_type_contract::GuardKind::CaseWhen {
+            novarocks_scalar_types::GuardKind::CaseWhen {
                 arm: (ordinal / 2) as u32,
             }
         } else {
-            novarocks_type_contract::GuardKind::CaseThen {
+            novarocks_scalar_types::GuardKind::CaseThen {
                 arm: (ordinal / 2) as u32,
             }
         };

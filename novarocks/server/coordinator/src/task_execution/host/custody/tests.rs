@@ -650,7 +650,7 @@ impl WithdrawalInbox {
         &self,
         work: &novarocks_control_runtime::obligation::WorkObligation,
         key: crate::task_execution::host::transport::SendKey,
-        kind: novarocks_execution_contract::OperationKind,
+        kind: novarocks_execution_types::OperationKind,
     ) -> crate::task_execution::host::transport::BackendReceiptInput {
         crate::task_execution::host::transport::BackendReceiptInput::new(
             key,
@@ -760,8 +760,8 @@ async fn assert_withdrawn_admission_result(fail_scope: bool) {
     };
     use novarocks_control_runtime::exit_work::{GatedNotStarted, GatedOutcome, GatedWork};
     use novarocks_coordination_types::AttemptActionId;
-    use novarocks_execution_contract::{CancelReason, CancelTask, TaskIdentity, TaskOperationId};
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{CancelReason, CancelTask, TaskIdentity};
     use std::num::NonZeroU64;
 
     let fixture = Fixture::new();
@@ -773,14 +773,14 @@ async fn assert_withdrawn_admission_result(fail_scope: bool) {
     let foreign_author = foreign_result.event_author().unwrap();
     let id = AttemptActionId::new(NonZeroU64::MIN);
     let send_generation = SendGeneration::new(id);
-    let operation_id = TaskOperationId::new_v7();
+    let operation_id = novarocks_execution_types::testkit::task_operation_id();
     let operation = OperationIntent::CancelTask(CancelTask::new(
         operation_id,
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ),
         CancelReason::UpstreamNoLongerNeeded,
     ));
@@ -1222,11 +1222,8 @@ async fn read_confirmation_host_holds_the_exact_stream_through_executor_capture_
     use novarocks_coordination_types::{
         AttemptActivationIdentity, AttemptRequestToken, MonotonicInstant,
     };
-    use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{ParticipationRef, TaskIdentity};
     use std::{num::NonZeroU64, time::Duration};
 
     let fixture = Fixture::new();
@@ -1265,8 +1262,12 @@ async fn read_confirmation_host_holds_the_exact_stream_through_executor_capture_
         })
         .collect();
     let execution = QueryExecutionId::new(QueryId::new(11, 1), AttemptId::new(1).unwrap()).unwrap();
-    let backend = WorkerProcessId::new_v7();
-    let participation = ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let participation = ParticipationRef::new(
+        execution,
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        backend,
+    );
     let key = StreamKey {
         participation,
         generation: NonZeroU64::MIN,
@@ -1454,20 +1455,19 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     use novarocks_attempt::port_output::{
         AttemptAuthorization, AttemptTerminal, AttemptToLogical, AttemptToLogicalBody,
     };
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::actor_turn::{Clock, ProcessClock};
     use novarocks_coordination_types::{
         AttemptActionId, AttemptAuthorizationDecision, AttemptAuthorizationRef,
         AttemptConvergenceClosure, AttemptIssueSettlement, AttemptParticipationConvergence,
         AttemptRequestToken, LogicalToAttemptBody, MonotonicInstant,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
         LeaseSequence, LeaseValidFor, OperationEnvelope, OperationKind, OperationOutcome,
-        ParticipationAdmissionTicketReceipt, ParticipationRef, RuntimeEndpoint, TaskOperationId,
+        ParticipationAdmissionTicketReceipt, ParticipationRef, RuntimeEndpoint,
     };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use std::{num::NonZeroU64, time::Duration};
 
     use novarocks_query::api::{
@@ -1881,12 +1881,12 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         .unwrap();
     let participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(9, 11), AttemptId::new(1).unwrap()).unwrap(),
-        CoordinatorProcessId::new_v7(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let lease = LeaseValidFor::new(Duration::from_secs(30)).unwrap();
     let admission = AcquireParticipationAdmissionTicket::new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         participation,
         lease,
         AdmissionEpochCapability::try_from_bytes([9; 16]).unwrap(),
@@ -1902,7 +1902,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     let mut next_payload = NonZeroU64::MIN;
     let (quotes, material) =
         AttemptEstablishMaterial::project(&facts, [participation], &mut next_payload).unwrap();
-    let operation_id = TaskOperationId::new_v7();
+    let operation_id = novarocks_execution_types::testkit::task_operation_id();
     let quote = quotes[&participation];
     let activation = novarocks_coordination_types::AttemptActivationIdentity::from_parts(
         1,
@@ -2003,7 +2003,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         novarocks_attempt::error::TaskExecutionError::PreReadyEstablishRejected {
             participation,
             operation_id,
-            rejection: novarocks_execution_contract::operation::OperationResult::Verdict {
+            rejection: novarocks_execution_types::operation::OperationResult::Verdict {
                 outcome: OperationOutcome::IdentityMismatch,
                 detail: None,
                 acknowledgement: None,
@@ -2150,7 +2150,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     });
     let source = calls[FactRole::Authorization.index()].clone();
     let endpoint = RuntimeEndpoint::new("127.0.0.1", 1701).unwrap();
-    let replacement = WorkerProcessId::new_v7();
+    let replacement = novarocks_cluster_types::testkit::worker_process_id();
     let processes = Arc::new(FrozenProcess {
         original: participation,
         endpoint: endpoint.clone(),
@@ -2740,7 +2740,7 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
         start::PayloadRef,
     };
     use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
-    use novarocks_execution_contract::{OperationEnvelope, OperationKind, TaskOperationId};
+    use novarocks_execution_types::{OperationEnvelope, OperationKind};
     use std::{num::NonZeroU64, time::Duration};
 
     let fixture = Fixture::new();
@@ -2759,7 +2759,7 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
         .unwrap();
     let id = AttemptActionId::new(NonZeroU64::MIN);
     let key = SendKey {
-        operation: TaskOperationId::new_v7(),
+        operation: novarocks_execution_types::testkit::task_operation_id(),
         generation: SendGeneration::new(id),
     };
     let payload = PayloadRef(NonZeroU64::MIN);

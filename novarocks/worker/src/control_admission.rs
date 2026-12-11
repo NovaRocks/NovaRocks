@@ -29,7 +29,7 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{OperationOutcome, ParticipationRef};
+use novarocks_execution_types::{OperationOutcome, ParticipationRef};
 use novarocks_worker_decisions::creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal};
 use std::collections::BTreeMap;
 
@@ -193,17 +193,14 @@ impl AdmissionPort for ScopeAdmissionPort {
 mod tests {
     use super::*;
     use novarocks_control_runtime::transaction::RuntimeLedger;
-    use novarocks_execution_contract::TaskIdentity;
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
-    };
+    use novarocks_execution_types::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
     fn participation() -> ParticipationRef {
         ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(391, 392), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     fn task(participation: ParticipationRef) -> TaskIdentity {
@@ -293,7 +290,7 @@ mod tests {
         let first = participation();
         let second = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(393, 394), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             first.worker_process_id(),
         );
         let mut a = port(&ledger, first);

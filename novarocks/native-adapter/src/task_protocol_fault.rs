@@ -82,11 +82,12 @@ use std::{
 };
 
 use crate::test_controls::{RpcFaultClaim, RpcTestControls};
-use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
-use novarocks_execution_contract::task_execution::operation::OperationOutcome;
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::operation::OperationOutcome;
 use novarocks_failpoint::QueryLifecycleFaultKind;
 use novarocks_proto::novarocks as proto;
-use novarocks_types::identity::{QueryExecutionId, WorkerProcessId};
 
 /// Selects a finite direct hold only for the exact nominated admission participation.
 pub fn claim_rpc_ingress_hold(
@@ -361,7 +362,7 @@ pub fn task_execution_failure_injected(
 enum TaskExecutionFaultFailure {
     Injected,
     PreparedExitInjected,
-    Evidence(novarocks_execution_contract::failure::BoundedDetail),
+    Evidence(novarocks_execution_types::failure::BoundedDetail),
 }
 impl std::fmt::Display for TaskExecutionFaultFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -377,9 +378,9 @@ impl std::fmt::Display for TaskExecutionFaultFailure {
     }
 }
 impl std::error::Error for TaskExecutionFaultFailure {}
-impl novarocks_execution_contract::failure::FailureProjection for TaskExecutionFaultFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for TaskExecutionFaultFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         FailureFact::new(
             FailureClass::Unexpected,
             FailureReason::new(
@@ -411,7 +412,7 @@ pub fn record_task_execution_failure(
     scope.record_hit().map_err(|detail| {
         novarocks_execution::runtime::task::ExecutionFailure::from_domain(
             TaskExecutionFaultFailure::Evidence(
-                novarocks_execution_contract::failure::BoundedDetail::truncating(&detail),
+                novarocks_execution_types::failure::BoundedDetail::truncating(&detail),
             ),
         )
     })?;
@@ -1369,7 +1370,8 @@ pub fn task_status_foreign_process(
             return;
         }
     };
-    let foreign = WorkerProcessId::new_v7();
+    let foreign = WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7())
+        .expect("fresh UUIDv7 is a valid WorkerProcessId");
     if let Err(error) = scope.record_hit() {
         tracing::warn!(%error,"record Fault hit failed");
         return;
@@ -2120,7 +2122,7 @@ mod tests {
         let other = ParticipationRef::new(
             fixture.execution,
             fixture.coordinator,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         arm_restart_after_establish_participation(&fixture.controls, exact).unwrap();
         assert!(restart_after_establish_participation_holds_task_creation(
@@ -2203,7 +2205,7 @@ mod tests {
         let foreign = ParticipationRef::new(
             fixture.execution,
             fixture.coordinator,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         wait_for_restart_after_establish_participation_async(&fixture.controls, foreign, deadline)
             .await

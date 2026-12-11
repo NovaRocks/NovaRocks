@@ -26,7 +26,7 @@ use novarocks_functions::{
 use novarocks_physical_plan::{
     AggregateCall, Fragment, FrozenPhysicalCall, PhysicalCallSite, PhysicalNode,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileCheckpoints, CompileControlError,
     DecimalOverflowPolicy, ExpressionEffects, ExpressionUseId, FunctionKind, SemanticParameterRef,
     SemanticParameters,

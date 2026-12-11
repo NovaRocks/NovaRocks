@@ -46,6 +46,7 @@
 //! overhead (256 bytes); this layout never guesses payload size or double-adds it.
 //! No counters, grants, waiter limits, or private capacity wallet live here.
 
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::transaction::{
     CapacityDenial, CapacityObservationError, RuntimeLedger,
 };
@@ -54,7 +55,6 @@ use novarocks_control_runtime_core::{
     identity::{CapacityKey, DimensionId, FamilyId},
 };
 use novarocks_task_codec::TransportBudget;
-use novarocks_types::WorkerProcessId;
 
 pub(crate) const TOTAL_ITEMS: DimensionId = DimensionId::new(1).unwrap();
 pub(crate) const TOTAL_BYTES: DimensionId = DimensionId::new(2).unwrap();

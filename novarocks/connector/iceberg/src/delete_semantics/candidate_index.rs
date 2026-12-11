@@ -177,7 +177,7 @@ pub struct DeleteCandidateIndex {
 
 impl DeleteCandidateIndex {
     pub(crate) fn scan_backing_bytes(manifests: usize, deletes: usize) -> Option<u64> {
-        use novarocks_type_contract::owned_resources::{
+        use novarocks_scalar_types::owned_resources::{
             hashmap::fresh_table_layout, layout::arc_layout,
         };
         use std::alloc::Layout;

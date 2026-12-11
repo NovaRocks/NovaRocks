@@ -89,10 +89,10 @@ impl std::fmt::Display for ReadExecutionRegistrationError {
     }
 }
 impl std::error::Error for ReadExecutionRegistrationError {}
-impl novarocks_execution_contract::failure::FailureProjection for ReadExecutionRegistrationError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for ReadExecutionRegistrationError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         match self {
             Self::StatePoisoned => FailureFact::new(
                 FailureClass::Unexpected,

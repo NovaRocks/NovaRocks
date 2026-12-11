@@ -21,7 +21,7 @@ use arrow::array::{
     ArrayRef, Decimal128Array, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
     Int64Array,
 };
-use novarocks_type_contract::ArithmeticOperator;
+use novarocks_scalar_types::ArithmeticOperator;
 use std::sync::Arc;
 
 pub(super) const OPERATORS: [ArithmeticOperator; 5] = [
