@@ -777,7 +777,7 @@ impl ConnectorMetadata for IcebergMetadata {
                 .namespace_exists_for_request_async(&request.namespace.namespace, &request.context)
                 .await;
             self.validate_context(&request.context)?;
-            result.map_err(unavailable)
+            result
         })
     }
 

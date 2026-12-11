@@ -689,13 +689,20 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             .run_with_original(
                 &context,
                 crate::catalog_control::views::async_listing::run(
-                    self.endpoints.clone(),
+                    self.endpoints.as_ref(),
                     source.clone(),
                     cpu,
                 ),
                 source.as_ref(),
             )
             .await
+            .and_then(|result| match result {
+                crate::catalog_control::views::async_listing::Listed::Views(views) => Ok(views),
+                _ => Err(ConnectorError::new(
+                    ConnectorErrorKind::Internal,
+                    "Iceberg view listing returned a namespace occupancy result",
+                )),
+            })
     }
 
     async fn namespace_exists(
@@ -717,8 +724,13 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 "Namespace existence requires an admitted request context",
             )
         })?;
+        let ident = super::delegate::namespace_ident(&namespace)?;
+        let request = crate::rest_protocol::http::RequestContext::from_connector(context);
         self.listing
-            .run(context, self.namespace_exists(namespace))
+            .run(
+                context,
+                self.endpoints.namespace_exists_in(&ident, &request),
+            )
             .await
     }
 

@@ -28,10 +28,9 @@ use futures::future::BoxFuture;
 use novarocks_catalog::{
     CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind, CatalogApplicationPort,
     CatalogConfigurationAdmission, CatalogCreateCommand, CatalogDropCommand,
-    CatalogReferenceReader, CatalogRuntimeObservation, CatalogRuntimePublisherSink,
+    CatalogRuntimeObservation, CatalogRuntimePublisherSink,
 };
 use novarocks_spi::connector::ConnectorInstanceId;
-use novarocks_state_store::StateStore;
 #[cfg(test)]
 use uuid::Uuid;
 
@@ -46,52 +45,6 @@ mod quoted_metadata_qualification;
 pub mod resolver;
 pub mod statement;
 pub(crate) mod statement_action;
-
-/// Coordinator's narrow best-effort observation of its MV accelerator state.
-pub struct MvCatalogReferenceReader;
-
-impl CatalogReferenceReader for MvCatalogReferenceReader {
-    fn observe_references_in<'a>(
-        &'a self,
-        store: &'a dyn StateStore,
-        instance_id: &'a ConnectorInstanceId,
-        page_size: usize,
-        execution: &'a novarocks_state_store::StateStoreExecutionContext,
-    ) -> BoxFuture<
-        'a,
-        Result<Option<&'static str>, novarocks_state_store::StateStoreExecutionFailure>,
-    > {
-        Box::pin(async move {
-            novarocks_mv::state_store_repository::observe_catalog_references_in(
-                store,
-                instance_id.as_str(),
-                page_size,
-                execution,
-            )
-            .await
-            .map(|reference| reference.map(|reference| reference.describe()))
-            .map_err(novarocks_failure_types::SharedFailureCause::new)
-        })
-    }
-
-    fn observe_references<'a>(
-        &'a self,
-        store: &'a dyn StateStore,
-        instance_id: &'a ConnectorInstanceId,
-        page_size: usize,
-    ) -> BoxFuture<'a, Result<Option<&'static str>, String>> {
-        Box::pin(async move {
-            novarocks_mv::state_store_repository::observe_catalog_references(
-                store,
-                instance_id.as_str(),
-                page_size,
-            )
-            .await
-            .map(|reference| reference.map(|reference| reference.describe()))
-            .map_err(|error| error.to_string())
-        })
-    }
-}
 
 /// The query catalog registry this projection publishes admitted runtimes into.
 ///
@@ -373,16 +326,6 @@ impl CatalogApplicationPort for PublishedCatalogApplicationPort {
         receipt: &'a novarocks_catalog::CatalogMutationReceipt,
     ) -> BoxFuture<'a, Result<(), CatalogApplicationError>> {
         self.application.drop_catalog_in_memory(command, receipt)
-    }
-
-    fn drop_catalog_in<'a>(
-        &'a self,
-        command: CatalogDropCommand,
-        execution: &'a novarocks_state_store::StateStoreExecutionContext,
-        receipt: &'a novarocks_catalog::CatalogMutationReceipt,
-    ) -> BoxFuture<'a, Result<(), CatalogApplicationError>> {
-        self.application
-            .drop_catalog_in(command, execution, receipt)
     }
 
     fn create_catalog(

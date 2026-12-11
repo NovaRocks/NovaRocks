@@ -814,8 +814,51 @@ impl ConnectorViewMetadata for IcebergMetadata {
         Box::pin(async move {
             ensure_request(self, &request.namespace.instance_id, &request.context)?;
             let catalog = Arc::clone(self.runtime().novarocks_catalog());
-            let source = crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal::view_listing(self.clone(), request);
+            let source = crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal::view_listing(self.clone(), request, async_listing::Listing::Views);
             catalog.list_views_with_metadata_cpu(source, cpu).await
+        })
+    }
+
+    fn namespace_occupancy_async(
+        &self,
+        request: ConnectorListViewsRequest,
+        cpu: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<novarocks_spi::connector::ConnectorNamespaceOccupancy, ConnectorError>,
+    > {
+        Box::pin(async move {
+            use crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal;
+            use async_listing::{Listed, Listing};
+            ensure_request(self, &request.namespace.instance_id, &request.context)?;
+            let catalog = self.runtime().novarocks_catalog();
+            let rest = catalog.rest_view_endpoints().ok_or_else(|| {
+                ConnectorError::new(
+                    ConnectorErrorKind::Unsupported,
+                    "Iceberg catalog cannot inspect physical namespace occupancy",
+                )
+            })?;
+            let context = request.context.clone();
+            let source = IcebergMetadataCpuOriginal::view_listing(
+                self.clone(),
+                request,
+                Listing::NamespaceOccupancy,
+            );
+            match catalog
+                .listing_admission()
+                .run_with_original(
+                    &context,
+                    async_listing::run(rest, source.clone(), cpu),
+                    source.as_ref(),
+                )
+                .await?
+            {
+                Listed::Occupancy(occupancy) => Ok(occupancy),
+                _ => Err(ConnectorError::new(
+                    ConnectorErrorKind::Internal,
+                    "Iceberg namespace occupancy returned a view listing",
+                )),
+            }
         })
     }
 }
@@ -1153,6 +1196,373 @@ mod tests {
                     .unwrap_err();
                 assert_eq!(error.kind(), expected);
                 assert_eq!(server.count("GET", "/v1/namespaces/db/views"), 1);
+            }
+        }
+
+        fn occupancy_page(names: &[&str], next: Option<&str>) -> Reply {
+            let identifiers = names
+                .iter()
+                .map(|name| serde_json::json!({"namespace": ["db"], "name": name}))
+                .collect::<Vec<_>>();
+            Reply::json(
+                200,
+                &serde_json::json!({"identifiers": identifiers, "next-page-token": next}),
+            )
+        }
+
+        fn occupancy(
+            server: &TestServer,
+        ) -> Result<novarocks_spi::connector::ConnectorNamespaceOccupancy, ConnectorError> {
+            let (executor, runtime) = rest_runtime(server);
+            let provider = view_provider(runtime);
+            let mut request = listing_request(&provider, test_context());
+            request.page_size = novarocks_spi::connector::ConnectorListingPageSize::new(2).unwrap();
+            executor.block_on(provider.namespace_occupancy_async(request, listing_cpu(&provider)))
+        }
+
+        fn assert_occupancy_requests(server: &TestServer, expected: &[&str]) {
+            let recorded = server
+                .requests()
+                .into_iter()
+                .filter(|request| request.path() != "/v1/config")
+                .map(|request| format!("{} {}", request.method, request.target))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                recorded.iter().map(String::as_str).collect::<Vec<_>>(),
+                expected
+            );
+        }
+
+        #[test]
+        fn namespace_occupancy_stops_after_the_first_physical_table_in_received_order() {
+            use novarocks_spi::connector::ConnectorNamespaceOccupancy::{
+                PrivateMvStorage, PublicRelation,
+            };
+
+            let result_storage = "__novarocks_mv_storage_result";
+            let aggregate_state = "__novarocks_mv_state_aggregate";
+            for (names, expected) in [
+                (&["base"][..], PublicRelation),
+                (&[result_storage][..], PrivateMvStorage),
+                (&[aggregate_state][..], PrivateMvStorage),
+                (&["base", result_storage][..], PublicRelation),
+                (&[aggregate_state, "base"][..], PrivateMvStorage),
+            ] {
+                let server = TestServer::start(
+                    Script::new()
+                        .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                        .on_sequence(
+                            "GET",
+                            "/v1/namespaces/db/tables",
+                            vec![occupancy_page(names, Some("unused")), Reply::status(403)],
+                        )
+                        .on("GET", "/v1/namespaces/db/views", Reply::status(403)),
+                );
+                assert_eq!(occupancy(&server).unwrap(), expected, "{names:?}");
+                assert_occupancy_requests(&server, &["GET /v1/namespaces/db/tables?pageSize=2"]);
+            }
+        }
+
+        #[test]
+        fn namespace_occupancy_checks_view_names_after_exhausting_empty_table_pages() {
+            use novarocks_spi::connector::ConnectorNamespaceOccupancy::{Empty, PublicRelation};
+
+            for (view_names, expected) in [
+                (&[][..], Empty),
+                (&["ordinary_view"][..], PublicRelation),
+                (&["public_mv"][..], PublicRelation),
+            ] {
+                let server = TestServer::start(
+                    Script::new()
+                        .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                        .on_sequence(
+                            "GET",
+                            "/v1/namespaces/db/tables",
+                            vec![
+                                occupancy_page(&[], Some("next +")),
+                                occupancy_page(&[], None),
+                            ],
+                        )
+                        .on_sequence(
+                            "GET",
+                            "/v1/namespaces/db/views",
+                            vec![
+                                occupancy_page(&[], Some("next +")),
+                                occupancy_page(
+                                    view_names,
+                                    (!view_names.is_empty()).then_some("unused"),
+                                ),
+                                Reply::status(403),
+                            ],
+                        ),
+                );
+                assert_eq!(occupancy(&server).unwrap(), expected);
+                assert_occupancy_requests(
+                    &server,
+                    &[
+                        "GET /v1/namespaces/db/tables?pageSize=2",
+                        "GET /v1/namespaces/db/tables?pageSize=2&pageToken=next+%2B",
+                        "GET /v1/namespaces/db/views?pageSize=2",
+                        "GET /v1/namespaces/db/views?pageSize=2&pageToken=next+%2B",
+                    ],
+                );
+            }
+        }
+
+        #[test]
+        fn namespace_drop_rejects_a_registration_after_empty_preflight() {
+            use novarocks_spi::connector::{
+                ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
+                ConnectorCatalogMutationSession, ConnectorControlRuntimeId,
+                ConnectorListingPageSize, ConnectorMetadata, ConnectorMutationOperationId,
+                ConnectorNamespaceOccupancy, ConnectorNamespaceRequest, DropPolicy,
+                ExternalMutationFinalization, ExternalMutationOutcome,
+            };
+            use std::sync::Mutex;
+
+            let registered = Arc::new(Mutex::new(None::<String>));
+            let tables = Arc::clone(&registered);
+            let writer = Arc::clone(&registered);
+            let delete = Arc::clone(&registered);
+            let server = TestServer::start(
+                Script::new()
+                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                    .on(
+                        "GET",
+                        "/v1/namespaces/db",
+                        Reply::json(
+                            200,
+                            &serde_json::json!({"namespace": ["db"], "properties": {}}),
+                        ),
+                    )
+                    .on_fn("GET", "/v1/namespaces/db/tables", move |_, _| match tables
+                        .lock()
+                        .unwrap()
+                        .as_deref()
+                    {
+                        Some(name) => occupancy_page(&[name], None),
+                        None => occupancy_page(&[], None),
+                    })
+                    .on("GET", "/v1/namespaces/db/views", occupancy_page(&[], None))
+                    .on_fn("POST", "/v1/namespaces/db/tables", move |request, _| {
+                        let body: serde_json::Value =
+                            serde_json::from_slice(&request.body).unwrap();
+                        let name = body["name"].as_str().unwrap().to_owned();
+                        assert!(writer.lock().unwrap().replace(name).is_none());
+                        Reply::status(200)
+                    })
+                    .on_fn("DELETE", "/v1/namespaces/db", move |_, _| {
+                        if delete.lock().unwrap().is_some() {
+                            Reply::status(409)
+                        } else {
+                            Reply::status(204)
+                        }
+                    }),
+            );
+            let (executor, runtime) = rest_runtime(&server);
+            let provider = view_provider(runtime);
+            let lease = ConnectorCatalogMutationSession::new(
+                provider.descriptor().clone(),
+                ConnectorControlRuntimeId::from_bytes([1; 16]),
+                provider.incarnation(),
+                Arc::new(provider.clone()),
+                || {},
+            )
+            .unwrap();
+            let mut listing = listing_request(&provider, test_context());
+            listing.page_size = ConnectorListingPageSize::new(2).unwrap();
+            let original = lease.operation_request(
+                ConnectorMutationOperationId::new(),
+                ConnectorCatalogMutationOperation::DropNamespace {
+                    namespace: listing.namespace.clone(),
+                    policy: DropPolicy::FailIfMissing,
+                },
+                listing.context.clone(),
+            );
+            let receiving = ConnectorCatalogMutationReceiving::new();
+            executor.block_on(async {
+                lease.admit_request(&original).unwrap();
+                assert!(
+                    provider
+                        .namespace_exists_async(ConnectorNamespaceRequest {
+                            namespace: listing.namespace.clone(),
+                            context: original.context.clone(),
+                        })
+                        .await
+                        .unwrap()
+                );
+                assert_eq!(
+                    provider
+                        .namespace_occupancy_async(listing.clone(), listing_cpu(&provider))
+                        .await
+                        .unwrap(),
+                    ConnectorNamespaceOccupancy::Empty
+                );
+                assert_eq!(server.count("DELETE", "/v1/namespaces/db"), 0);
+
+                // A separate client changes the catalog only after the
+                // original Provider has consumed both empty terminal pages.
+                reqwest::Client::new()
+                    .post(format!("{}/v1/namespaces/db/tables", server.url()))
+                    .header("content-type", "application/json")
+                    .body(r#"{"name":"concurrent_table"}"#)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                lease.execute_async_in(original, &receiving).await.unwrap();
+                {
+                    let observed = receiving.observation();
+                    assert!(observed.provider_exited());
+                    assert!(matches!(
+                        observed.validated_outcome(),
+                        Some(Ok(ExternalMutationOutcome::KnownUncommitted {
+                            failure,
+                            cleanup: ExternalMutationFinalization::Complete
+                        })) if failure.kind() == Kind::NamespaceNotEmpty
+                    ));
+                }
+                assert_eq!(
+                    provider
+                        .namespace_occupancy_async(listing, listing_cpu(&provider))
+                        .await
+                        .unwrap(),
+                    ConnectorNamespaceOccupancy::PublicRelation
+                );
+            });
+            assert_eq!(
+                registered.lock().unwrap().as_deref(),
+                Some("concurrent_table")
+            );
+            assert_eq!(server.count("DELETE", "/v1/namespaces/db"), 1);
+            assert_occupancy_requests(
+                &server,
+                &[
+                    "GET /v1/namespaces/db",
+                    "GET /v1/namespaces/db/tables?pageSize=2",
+                    "GET /v1/namespaces/db/views?pageSize=2",
+                    "POST /v1/namespaces/db/tables",
+                    "GET /v1/namespaces/db",
+                    "DELETE /v1/namespaces/db",
+                    "GET /v1/namespaces/db/tables?pageSize=2",
+                ],
+            );
+        }
+
+        #[test]
+        fn namespace_occupancy_rejects_bad_pages_before_using_a_member() {
+            use serde_json::json;
+
+            for (reply, expected) in [
+                (
+                    occupancy_page(&["base"], Some("")),
+                    ConnectorErrorKind::CorruptData,
+                ),
+                (
+                    occupancy_page(&["base"], Some("advance")),
+                    ConnectorErrorKind::CorruptData,
+                ),
+                (
+                    occupancy_page(&["base", "another", "third"], Some("oversized")),
+                    ConnectorErrorKind::CorruptData,
+                ),
+                (
+                    Reply::json(
+                        200,
+                        &json!({"identifiers": [
+                            {"namespace": ["db"], "name": "valid"},
+                            {"namespace": ["other"], "name": "out_of_scope"}
+                        ]}),
+                    ),
+                    ConnectorErrorKind::CorruptData,
+                ),
+                (
+                    Reply::bytes(200, b"not-json".to_vec()),
+                    ConnectorErrorKind::Unavailable,
+                ),
+                (Reply::status(403), ConnectorErrorKind::PermissionDenied),
+            ] {
+                let server = TestServer::start(
+                    Script::new()
+                        .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                        .on_sequence(
+                            "GET",
+                            "/v1/namespaces/db/tables",
+                            vec![occupancy_page(&[], Some("advance")), reply],
+                        ),
+                );
+                assert_eq!(occupancy(&server).unwrap_err().kind(), expected);
+                assert_occupancy_requests(
+                    &server,
+                    &[
+                        "GET /v1/namespaces/db/tables?pageSize=2",
+                        "GET /v1/namespaces/db/tables?pageSize=2&pageToken=advance",
+                    ],
+                );
+            }
+        }
+
+        #[test]
+        fn namespace_occupancy_preserves_view_listing_denial_stop_and_deadline() {
+            use crate::rest_protocol::test_server::wait_until_requests;
+            use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+            use std::time::{Duration, Instant};
+
+            for (view_reply, expected) in [
+                (Reply::status(403), ConnectorErrorKind::PermissionDenied),
+                (Reply::NeverAnswer, ConnectorErrorKind::Cancelled),
+                (Reply::NeverAnswer, ConnectorErrorKind::DeadlineExceeded),
+            ] {
+                let server = TestServer::start(
+                    Script::new()
+                        .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                        .on("GET", "/v1/namespaces/db/tables", occupancy_page(&[], None))
+                        .on("GET", "/v1/namespaces/db/views", view_reply),
+                );
+                let (executor, runtime) = rest_runtime(&server);
+                let provider = view_provider(runtime);
+                let stop = ConnectorStopOwner::new();
+                let budget = if expected == ConnectorErrorKind::DeadlineExceeded {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_secs(15)
+                };
+                let context = ConnectorRequestContext::try_new(
+                    Instant::now() + budget,
+                    stop.view(),
+                    65536,
+                    262144,
+                )
+                .unwrap();
+                let mut request = listing_request(&provider, context);
+                request.page_size =
+                    novarocks_spi::connector::ConnectorListingPageSize::new(2).unwrap();
+                let result = executor.block_on(async {
+                    let observe =
+                        provider.namespace_occupancy_async(request, listing_cpu(&provider));
+                    let cancel = async {
+                        if expected == ConnectorErrorKind::Cancelled {
+                            wait_until_requests(&server, Duration::from_secs(5), |requests| {
+                                requests
+                                    .iter()
+                                    .any(|request| request.path() == "/v1/namespaces/db/views")
+                            })
+                            .await;
+                            stop.request_stop();
+                        }
+                    };
+                    let (result, ()) = tokio::join!(observe, cancel);
+                    result
+                });
+                assert_eq!(result.unwrap_err().kind(), expected);
+                assert_occupancy_requests(
+                    &server,
+                    &[
+                        "GET /v1/namespaces/db/tables?pageSize=2",
+                        "GET /v1/namespaces/db/views?pageSize=2",
+                    ],
+                );
             }
         }
 
@@ -1805,7 +2215,11 @@ mod tests {
             .unwrap()
             .downcast_ref::<novarocks_type_contract::CompileControlError>();
         assert_eq!(preserved, Some(&original_source));
-        let mut work = async_listing::Work::new(provider.clone(), request.clone());
+        let mut work = async_listing::Work::new(
+            provider.clone(),
+            request.clone(),
+            async_listing::Listing::Views,
+        );
         work.receive(Err(actual.clone()));
         work.run();
         assert_eq!(

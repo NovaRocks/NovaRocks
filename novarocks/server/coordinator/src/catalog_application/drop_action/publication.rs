@@ -48,15 +48,14 @@ pub(super) async fn run(
     requests: Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>,
     effects: Arc<Mutex<Effects>>,
 ) -> Result<(), CommandError> {
-    let context = crate::connector::context_for_planning_pin_typed(&input.pin, context)
-        .map_err(command_error_from_connector)?;
     match &input.target {
         Target::PrivateTable(target) => {
             drop_private(&input, target, &context, requests, &effects).await
         }
-        Target::Namespace(namespace) => {
+        Target::CascadeNamespace(namespace) => {
             drop_namespace(&input, namespace, context, requests, &effects).await
         }
+        Target::RestrictNamespace(_) => unreachable!("restrictive DROP has its own path"),
     }
 }
 

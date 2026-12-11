@@ -60,7 +60,7 @@ suite 在 `suite.toml` 的 `[conditions]` 声明默认条件，在 `[case_condit
 
 HMS 的 `iceberg-hms` suite 以封闭的 `hms-read-only-compatibility-v1` case 输入合同声明准备工作。runner 先做纯定义读取和 case 选择，由同一运行的 owner 在最终 SQL 绑定前准备真实表并冻结首个 append snapshot ID；只读发现入口不启动 producer，也不补造 snapshot ID。准备沿原 run 身份、namespace、storage 和截止时间执行，cloneable 的 SQL case 不携带清理权限。
 
-固定 recipe 的 q1 核验 Spark 准备回执，q2 观察已预置的 `ice_hms`。q11 以 metadata 查询和独立行断言核验冻结 ID，q12 保留 numeric `VERSION AS OF` 和原三行期望。q40 仍使用同一 binding 的 catalog、namespace、warehouse 和 V1 源文件。现有资产包括 58 步和 38 个拒绝断言。q55 观察 MV，q56 列举库中的表，q57 核对 HMS 没有视图列举能力时的空结果。q58 由 Spark owner 清理。准备回执、实际 SQL 和输入的摘要保存在 `tests/sql/.runtime/hms-evidence/<namespace>/`。
+固定 recipe 的 q1 核验 Spark 准备回执，q2 观察已预置的 `ice_hms`。q11 以 metadata 查询和独立行断言核验冻结 ID，q12 保留 numeric `VERSION AS OF` 和原三行期望。q40 仍使用同一 binding 的 catalog、namespace、warehouse 和 V1 源文件。现有资产包括 60 步和 40 个拒绝断言。q53 和 q54 核对已存在和缺失 schema 的 RESTRICT 只读拒绝，q55 比较变更前后的库存。q57 观察 MV，q58 列举库中的表，q59 核对 HMS 没有视图列举能力时的空结果。q60 由 Spark owner 清理。准备回执、实际 SQL 和输入的摘要保存在 `tests/sql/.runtime/hms-evidence/<namespace>/`。
 
 该 owner 在公共收尾中保管失败、取消和未使用的准备结果；清理首次派发前持久登记，同一次失败或 Unknown 不自动重派。远端 Spark settlement、原 host 进程组及 Server 的真实退出分别取证，未知状态保留原 intent，截止时间不续期。具体 fixture 操作见 [HMS fixture](fixtures/iceberg-hms/README.md)。
 

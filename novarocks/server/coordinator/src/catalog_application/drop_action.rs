@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact-generation Iceberg cascade and private-storage DROP in the original statement.
+//! Exact-generation Iceberg DROP in the original statement.
 
 use super::{
     command::CatalogCommandExecutor,
@@ -27,6 +27,8 @@ use crate::{
     query::product_command_service_error,
     query_execution::maintenance::io_admission::MetadataIoAdmission,
     state_store::execution::{StateStoreOriginalBinding, StateStoreOriginalOwner},
+    task_execution::blocking_io::ConnectorBlockingIoSupervisor,
+    wake::StatusIntakeWake,
 };
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
@@ -46,7 +48,7 @@ use novarocks_spi::connector::{
     ConnectorCatalogMutationReceiving, ConnectorCatalogMutationSession,
     ConnectorControlPlanningPin, ConnectorNamespaceIdentity, ConnectorRequestContext,
     ConnectorTableIdentity, ExternalMutationEffect, ExternalMutationOutcome,
-    is_private_mv_table_name,
+    ProviderMetadataCpuPort, is_private_mv_table_name,
 };
 use novarocks_sql::semantic::CatalogSqlCommand;
 use novarocks_workload_control::WorkError;
@@ -58,11 +60,13 @@ use std::{
 };
 
 mod publication;
+mod restrict;
 use publication::run;
 
 enum Target {
     PrivateTable(ConnectorTableIdentity),
-    Namespace(ConnectorNamespaceIdentity),
+    CascadeNamespace(ConnectorNamespaceIdentity),
+    RestrictNamespace(ConnectorNamespaceIdentity),
 }
 
 struct Input {
@@ -76,18 +80,19 @@ struct Input {
 
 pub(crate) fn prepare(
     executor: &CatalogCommandExecutor,
-    state_store: Option<StateStoreOriginalBinding>,
+    state_store: Option<&StateStoreOriginalBinding>,
+    connector_io: &ConnectorBlockingIoSupervisor,
     command: &CatalogSqlCommand,
     request: &RequestContext,
     command_context: &CommandContext,
 ) -> Result<Option<Box<dyn GovernedStatementAction>>, CommandError> {
     let catalog = request.session().current_catalog();
     let database = request.session().current_database();
-    let (provider_id, catalog, namespace, table, if_exists) = match command {
+    let (provider_id, catalog, namespace, table, if_exists, cascade) = match command {
         CatalogSqlCommand::DropDatabase {
             name,
             if_exists,
-            force: true,
+            force,
         } if !(catalog.is_none() && name.parts.len() == 1) => {
             let target = resolve_namespace_target(executor, name, catalog)?;
             (
@@ -96,6 +101,7 @@ pub(crate) fn prepare(
                 target.namespace,
                 None,
                 *if_exists,
+                *force,
             )
         }
         CatalogSqlCommand::DropTable { name, if_exists }
@@ -111,6 +117,7 @@ pub(crate) fn prepare(
                     target.namespace,
                     Some(target.table),
                     *if_exists,
+                    false,
                 ),
                 Err(super::resolver::TargetResolutionError::Message(_))
                     if catalog.is_none() && name.parts.len() <= 2 =>
@@ -132,16 +139,24 @@ pub(crate) fn prepare(
         .map_err(command_error_from_connector)?;
     let instance_id = pin.binding().descriptor().instance_id.clone();
     let target = match table {
-        None => Target::Namespace(ConnectorNamespaceIdentity {
-            instance_id,
-            namespace: namespace.into(),
-        }),
+        None => {
+            let identity = ConnectorNamespaceIdentity {
+                instance_id,
+                namespace: namespace.into(),
+            };
+            if cascade {
+                Target::CascadeNamespace(identity)
+            } else {
+                Target::RestrictNamespace(identity)
+            }
+        }
         Some(table) => Target::PrivateTable(ConnectorTableIdentity {
             instance_id,
             namespace: namespace.into(),
             table: table.into(),
         }),
     };
+    let restrictive = matches!(target, Target::RestrictNamespace(_));
     Ok(Some(Box::new(Action(Some(State {
         command: command_context.clone(),
         input: Some(Input {
@@ -152,7 +167,9 @@ pub(crate) fn prepare(
             cancellation: request.execution().cancellation().clone(),
             if_exists,
         }),
-        binding: state_store,
+        binding: state_store.filter(|_| !restrictive).cloned(),
+        connector_io: restrictive.then(|| connector_io.clone()),
+        metadata_cpu: None,
         store: None,
         io: None,
         future: None,
@@ -169,6 +186,7 @@ type Business = Pin<Box<dyn Future<Output = Result<(), CommandError>> + Send>>;
 struct Effects {
     completed: Option<Effect>,
     current: Option<Arc<ConnectorCatalogMutationReceiving>>,
+    reconciliation: Option<Arc<ConnectorCatalogMutationReceiving>>,
 }
 
 impl Effects {
@@ -195,21 +213,54 @@ impl Effects {
     }
 
     fn provider_exit_unproven(&self) -> bool {
-        self.current.as_ref().is_some_and(|receiving| {
-            let observed = receiving.observation();
-            observed.dispatched() && !observed.provider_exited()
-        })
+        self.current
+            .iter()
+            .chain(&self.reconciliation)
+            .any(|receiving| {
+                let observed = receiving.observation();
+                observed.dispatched() && !observed.provider_exited()
+            })
     }
 
     fn disposition(&self) -> Option<Effect> {
-        Effect::combine(self.completed, self.current_effect())
+        let reconciled = self.reconciliation.as_ref().is_some_and(|receiving| {
+            matches!(
+                receiving.observation().validated_outcome(),
+                Some(Ok(ExternalMutationOutcome::KnownCommitted {
+                    effect: ExternalMutationEffect::Applied,
+                    ..
+                }))
+            )
+        });
+        let current = if reconciled {
+            Some(Effect::KnownCommitted)
+        } else {
+            self.current_effect()
+        };
+        Effect::combine(self.completed, current)
     }
+}
+
+#[derive(Debug, Default)]
+struct MetadataCpuWake(futures::task::AtomicWaker);
+
+impl StatusIntakeWake for MetadataCpuWake {
+    fn wake(&self) {
+        self.0.wake();
+    }
+}
+
+struct MetadataCpu {
+    wake: Arc<MetadataCpuWake>,
+    port: Arc<dyn ProviderMetadataCpuPort>,
 }
 
 struct State {
     command: CommandContext,
     input: Option<Input>,
     binding: Option<StateStoreOriginalBinding>,
+    connector_io: Option<ConnectorBlockingIoSupervisor>,
+    metadata_cpu: Option<MetadataCpu>,
     store: Option<StateStoreOriginalOwner>,
     io: Option<Arc<MetadataIoAdmission>>,
     future: Option<Business>,
@@ -242,6 +293,9 @@ impl State {
     }
 
     fn poll_body(&mut self, cx: &mut Context<'_>) {
+        if let Some(cpu) = &self.metadata_cpu {
+            cpu.wake.0.register(cx.waker());
+        }
         if let Some(store) = &self.store
             && let Err(error) = store.poll_progress(cx)
         {
@@ -277,6 +331,15 @@ impl State {
             .provider_exit_unproven()
         {
             return Poll::Ready(Err(health(SharedFailureCause::new(WorkError::Conflict))));
+        }
+        if let Some(cpu) = &self.metadata_cpu {
+            std::task::ready!(cpu.port.poll_closed(cx)).map_err(|cause| {
+                StatementBackendHealthFailure::actual_exit_unproven(
+                    "Iceberg DROP metadata CPU exit is unproven",
+                    Arc::new(cause),
+                )
+            })?;
+            self.metadata_cpu = None;
         }
         if let Some(store) = &mut self.store {
             std::task::ready!(store.poll_closed(cx)).map_err(health)?;
@@ -338,11 +401,59 @@ impl State {
             return Poll::Pending;
         }
         let input = self.input.take().expect("one Iceberg DROP input");
-        let context = self
-            .command
-            .connector_context()
-            .clone()
-            .with_io_admission(io.clone());
+        let context = crate::connector::context_for_planning_pin_typed(
+            &input.pin,
+            self.command
+                .connector_context()
+                .clone()
+                .with_io_admission(io.clone()),
+        )
+        .map_err(command_error_from_connector)
+        .map_err(product_command_service_error)?;
+        if let Target::RestrictNamespace(namespace) = &input.target {
+            let original = restrict::original_request(
+                &input.lease,
+                namespace.clone(),
+                input.if_exists,
+                context,
+            );
+            if let Err(error) = input.lease.admit_request(&original) {
+                self.outcome = Some(Err(command_error_from_connector(error)));
+                return Poll::Ready(Ok(()));
+            }
+            let blocking = self
+                .connector_io
+                .take()
+                .expect("restrictive DROP CPU author");
+            let scope = self.command.scope();
+            let window = self
+                .command
+                .result_window_alias()
+                .ok_or_else(|| work_error(WorkError::NotReady))?;
+            let wake = Arc::new(MetadataCpuWake::default());
+            let cpu = blocking
+                .provider_creator_cpu()
+                .and_then(|cpu| {
+                    cpu.planning_metadata_cpu_port(
+                        scope,
+                        window,
+                        &input.pin,
+                        input.cancellation.clone(),
+                        blocking.runtime().clone(),
+                        wake.clone(),
+                    )
+                })
+                .map_err(work_error)?;
+            self.metadata_cpu = Some(MetadataCpu {
+                wake,
+                port: cpu.clone(),
+            });
+            let effects = self.effects.clone();
+            self.future = Some(Box::pin(async move {
+                restrict::run(input.pin, input.lease, original, cpu, &effects).await
+            }));
+            return Poll::Ready(Ok(()));
+        }
         let requests = if let Some(binding) = &self.binding {
             let store = binding
                 .for_root(self.command.scope().clone())
@@ -375,6 +486,18 @@ impl GovernedStatementAction for Action {
             .health
             .clone()
             .or_else(|| state.io.as_ref().and_then(|io| io.health_failure()))
+            .or_else(|| {
+                state
+                    .metadata_cpu
+                    .as_ref()
+                    .and_then(|cpu| cpu.port.local_failure())
+                    .map(|cause| {
+                        StatementBackendHealthFailure::actual_exit_unproven(
+                            "Iceberg DROP metadata CPU exit is unproven",
+                            cause,
+                        )
+                    })
+            })
             .or_else(|| {
                 state
                     .store

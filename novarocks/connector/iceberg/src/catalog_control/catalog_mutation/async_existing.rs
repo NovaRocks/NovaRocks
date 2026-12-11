@@ -98,6 +98,11 @@ pub(super) fn execute_async<'a>(
 }
 
 impl Original {
+    #[cfg(test)]
+    pub(super) fn current_evidence(&self) -> Option<ExternalMutationEvidence> {
+        self.journal.entry_evidence(self.journal.current_entry()?)
+    }
+
     fn retain_table(&self, table: OriginalTable) -> &OriginalTable {
         assert!(
             self.table.set(table).is_ok(),
