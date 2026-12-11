@@ -624,17 +624,15 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
         );
     }
 
-    for name in ["log"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(
-                vec![TypeSpec::Float64, TypeSpec::Float64],
-                TypeSpec::Float64,
-            )
-            .with_argument_coercion(),
-        );
-    }
+    add(
+        m,
+        "log",
+        LegacySignature::new(
+            vec![TypeSpec::Float64, TypeSpec::Float64],
+            TypeSpec::Float64,
+        )
+        .with_argument_coercion(),
+    );
     for name in ["pi", "e", "rand", "random"] {
         add(m, name, LegacySignature::new(vec![], TypeSpec::Float64));
     }
