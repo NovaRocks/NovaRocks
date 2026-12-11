@@ -114,15 +114,15 @@ fn claim_batch_hold(
     action: &str,
     token: Option<&str>,
 ) -> Result<Option<crate::test_controls::RpcHoldClaim>, tonic::Status> {
-    let operations = novarocks_task_codec::operation::decode_ordinary_operation_batch(
+    let operations = novarocks_rpc_codec::operation::decode_ordinary_operation_batch(
         request,
-        novarocks_task_codec::TransportBudget::DEFAULT,
-        novarocks_proto_codec::FieldPath::root("hold_target"),
+        novarocks_rpc_codec::TransportBudget::DEFAULT,
+        novarocks_rpc_codec::FieldPath::root("hold_target"),
         std::time::Instant::now(),
     )
     .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
     for operation in operations {
-        if let novarocks_task_codec::operation::DecodedOperation::AcquireParticipationAdmissionTicket(
+        if let novarocks_rpc_codec::operation::DecodedOperation::AcquireParticipationAdmissionTicket(
             request,
         ) = operation
             && let Some(claim) = controls

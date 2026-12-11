@@ -33,10 +33,10 @@ use novarocks_execution_types::{
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_proto::novarocks as proto;
-use novarocks_task_codec::identity::{
+use novarocks_rpc_codec::identity::{
     encode_participation_ref, encode_task_identity, encode_task_operation_id,
 };
-use novarocks_task_codec::operation::{
+use novarocks_rpc_codec::operation::{
     DecodedOperation, DecodedUpdateParticipation, encode_participation_ack, encode_receipt,
     encode_release_ack, encode_revision_quiesce_ack,
 };
@@ -403,7 +403,7 @@ fn establish(
                     proto::EstablishParticipationRequest {
                         participation: Some(encode_participation_ref(participation)),
                         catalog_assignment: Some(
-                            novarocks_proto_codec::catalog::ParticipationCatalogAssignment::Static(
+                            novarocks_rpc_codec::catalog::ParticipationCatalogAssignment::Static(
                                 Vec::new(),
                             )
                             .into_proto(),
@@ -679,7 +679,7 @@ async fn operation_waits_are_measured_from_tower_arrival_per_item() {
     let mut second = acquire_ticket(c, b, epoch());
     second.envelope.as_mut().unwrap().max_wait_millis = 30000;
     let grant = Ack::ParticipationAdmissionTicket(
-        novarocks_task_codec::operation::encode_participation_admission_ticket_ack(
+        novarocks_rpc_codec::operation::encode_participation_admission_ticket_ack(
             novarocks_execution_types::ParticipationAdmissionTicketReceipt::new(
                 ticket(8),
                 c,
@@ -778,7 +778,7 @@ async fn expired_establish_in_mixed_batch_keeps_other_item_and_receipt_order() {
         b,
         OperationOutcome::Accepted,
         Some(Ack::ParticipationAdmissionTicket(
-            novarocks_task_codec::operation::encode_participation_admission_ticket_ack(
+            novarocks_rpc_codec::operation::encode_participation_admission_ticket_ack(
                 novarocks_execution_types::ParticipationAdmissionTicketReceipt::new(
                     ticket(9),
                     other,

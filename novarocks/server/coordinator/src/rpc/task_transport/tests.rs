@@ -51,7 +51,7 @@ fn original_method_run_progress_quotes_the_full_supported_count_and_rejects_mixe
     assert_eq!(
         quote.custody().get(JointResource::PayloadBytes),
         (budget.message_limits().control_response_max_bytes
-            + novarocks_task_codec::resource_preflight::OperationReplyDecodePlan::for_response(
+            + novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan::for_response(
                 operations.len(),
                 budget.message_limits().control_response_max_bytes,
             )
@@ -191,13 +191,13 @@ use novarocks_execution::task_execution::{
 use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
 use novarocks_proto::{catalog, filter};
-use novarocks_proto_codec::FieldPath;
-use novarocks_task_codec::domain::{WireContent, WireCredential};
-use novarocks_task_codec::operation::{
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::domain::{WireContent, WireCredential};
+use novarocks_rpc_codec::operation::{
     CoveredCatchUpComplete, CoveredObservationBookmark, decode_revision_status_subscription,
     encode_operation_outcome, encode_participation_ack, encode_revision_status_event,
 };
-use novarocks_task_codec::operation::{
+use novarocks_rpc_codec::operation::{
     ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
 };
 use tokio_stream::wrappers::ReceiverStream;
@@ -369,8 +369,8 @@ fn an_establish_encodes_the_query_options_owned_by_its_intent() {
         participation(backend),
         AdmissionTicketId::try_from_bytes([0x54; 16]).expect("the ticket is nonzero"),
         Arc::new(WireContent::new(
-            novarocks_task_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
-            novarocks_proto_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new())
+            novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
+            novarocks_rpc_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new())
                 .into_proto(),
         )),
         Arc::new(WireContent::new(
@@ -397,7 +397,7 @@ fn an_establish_encodes_the_query_options_owned_by_its_intent() {
         unreachable!()
     };
     assert_eq!(
-        novarocks_task_codec::operation::wire_size::establish(original).unwrap(),
+        novarocks_rpc_codec::operation::wire_size::establish(original).unwrap(),
         prost::Message::encoded_len(&encoded)
     );
     let Some(proto::task_operation::Operation::UpdateParticipation(update)) = encoded.operation
@@ -414,7 +414,7 @@ fn an_establish_encodes_the_query_options_owned_by_its_intent() {
 #[test]
 fn source_backs_the_rpc_clones_of_both_managed_catalog_assignments() {
     use catalog::participation_catalog_assignment::Mode;
-    use novarocks_task_codec::domain::MANAGED_CATALOG_DOMAIN_TAG;
+    use novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG;
 
     let handles = catalog::CatalogHandles {
         handles: vec![catalog::CatalogHandle {
@@ -933,7 +933,7 @@ impl TaskWirePeer {
         use novarocks_execution_types::{
             LeaseReceipt, ParticipationAdmissionTicketReceipt, ReleaseOutcome,
         };
-        use novarocks_task_codec::operation::{
+        use novarocks_rpc_codec::operation::{
             DecodedOperation as D, DecodedUpdateParticipation as U,
         };
         let decoded = request
@@ -1715,7 +1715,7 @@ impl NovaRocksGrpc for TaskWirePeer {
             // supplied bounded original diagnostic payloads before Create.
             return Err(Self::rejected("GetFinalTaskInfo"));
         };
-        let request = novarocks_task_codec::operation::decode_get_final_task_info(
+        let request = novarocks_rpc_codec::operation::decode_get_final_task_info(
             &request.into_inner(),
             novarocks_execution_types::testkit::task_operation_id(),
             FieldPath::root("get_final_task_info"),
@@ -1753,7 +1753,7 @@ impl NovaRocksGrpc for TaskWirePeer {
         original.requested = true;
         Ok(Response::new(proto::GetFinalTaskInfoResponse {
             result: Some(proto::get_final_task_info_response::Result::Info(
-                novarocks_task_codec::status::encode_final_task_info(&info),
+                novarocks_rpc_codec::status::encode_final_task_info(&info),
             )),
         }))
     }
@@ -1791,7 +1791,7 @@ impl NovaRocksGrpc for TaskWirePeer {
                 "fixed root request exceeds its V1 envelope",
             ));
         }
-        let read = novarocks_task_codec::root_result::decode_read(
+        let read = novarocks_rpc_codec::root_result::transport::decode_read(
             &wire,
             FieldPath::root("single_root_read"),
         )
@@ -1923,7 +1923,7 @@ impl NovaRocksGrpc for TaskWirePeer {
                 })
             }
         };
-        let encoded = novarocks_task_codec::root_result::encode_response(&response)
+        let encoded = novarocks_rpc_codec::root_result::transport::encode_response(&response)
             .map_err(|_| Status::internal("the fixed root reply did not encode"))?;
         Ok(Response::new(encoded))
     }
@@ -1990,7 +1990,7 @@ impl NovaRocksGrpc for TaskWirePeer {
             descriptor: Some(descriptor),
             reported_state: proto::WorkerReportedState::Running as i32,
             admission_epoch_capability: Some(
-                novarocks_task_codec::identity::encode_admission_epoch_capability(
+                novarocks_rpc_codec::identity::encode_admission_epoch_capability(
                     novarocks_execution_types::AdmissionEpochCapability::try_from_bytes([0x61; 16])
                         .unwrap(),
                 ),
@@ -3068,7 +3068,7 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
     install_heartbeat_fixture(
         &runtime,
         &loopback,
-        novarocks_proto_codec::membership::WorkerProcessDescriptor::from_contract(
+        novarocks_rpc_codec::membership::WorkerProcessDescriptor::from_contract(
             descriptor.clone(),
         )
         .as_proto()
@@ -3140,7 +3140,7 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
         CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
     };
     use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
-    use novarocks_proto_codec::membership::WorkerProcessDescriptor as WireDescriptor;
+    use novarocks_rpc_codec::membership::WorkerProcessDescriptor as WireDescriptor;
     use novarocks_query::api::HeartbeatOutcome;
 
     let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
@@ -3697,7 +3697,7 @@ fn task_cancel_leaves_update_backlog_first_and_reaches_control_capacity() {
     let transport = TransportBudget::new(
         2,
         1024,
-        novarocks_task_codec::TransportMessageLimits::DEFAULT,
+        novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
         4,
         256 * 1024 * 1024,
         4,
@@ -3877,7 +3877,7 @@ async fn local_reply_preflight_failure_preserves_remote_effect_without_worker_ve
                 proto::CreateTaskAck {
                     accepted_domains: vec![
                         proto::TaskDomainReceipt::default();
-                        novarocks_task_codec::domain::MAX_DOMAIN_UPDATES + 1
+                        novarocks_rpc_codec::domain::MAX_DOMAIN_UPDATES + 1
                     ],
                     ..Default::default()
                 },
@@ -3987,7 +3987,7 @@ async fn receive_then_goaway(
                 body.extend_from_slice(bytes);
                 anyhow::ensure!(
                     body.len()
-                        <= novarocks_task_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES + 5,
+                        <= novarocks_rpc_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES + 5,
                     "test request exceeded its original codec bound"
                 );
                 if header[4] & 1 != 0 {
@@ -4694,7 +4694,7 @@ async fn constructor_refusals_keep_their_actual_producer_facts() {
     let other_budget = TransportBudget::new(
         2,
         1024,
-        novarocks_task_codec::TransportMessageLimits::DEFAULT,
+        novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
         4,
         256 * 1024 * 1024,
         4,
@@ -5102,7 +5102,7 @@ async fn a_cancel_settles_on_its_outcome_and_ignores_its_status_body() {
         .expect_apply(ApplyAnswer::WithAck(vec![(
             OperationOutcome::Accepted,
             Some(proto::task_operation_verdict::Ack::CancelTask(
-                novarocks_task_codec::status::encode_task_status(&TaskStatus::created(task)),
+                novarocks_rpc_codec::status::encode_task_status(&TaskStatus::created(task)),
             )),
         )]));
 

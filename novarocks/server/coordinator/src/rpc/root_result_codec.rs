@@ -24,11 +24,11 @@
 
 use bytes::Buf;
 use novarocks_proto::novarocks as wire;
-pub(super) use novarocks_task_codec::resource_preflight::{
+pub(super) use novarocks_rpc_codec::resource_preflight::{
     ROOT_READ_PROTOBUF_MAX_BYTES as ROOT_REQUEST_MAX_BYTES,
     ROOT_REPLY_PROTOBUF_MAX_BYTES as ROOT_RESPONSE_MAX_BYTES,
 };
-use novarocks_task_codec::resource_preflight::{
+use novarocks_rpc_codec::resource_preflight::{
     check_root_result_read_size, check_root_result_reply,
 };
 use prost::Message;

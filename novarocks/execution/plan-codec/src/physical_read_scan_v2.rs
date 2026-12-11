@@ -37,7 +37,7 @@ use crate::{
 use novarocks_connector_types as c;
 use novarocks_physical_plan::NodeId;
 use novarocks_proto::{connector_read as cv, physical_package_v2 as w};
-use novarocks_proto_codec::{FieldPath, ProtocolError, connector_read as codec};
+use novarocks_rpc_codec::{FieldPath, ProtocolError, connector_read as codec};
 use novarocks_scalar_types::ValueSchemaCreation;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::{alloc::Layout, collections::BTreeMap, convert::Infallible, fmt, sync::Arc};
@@ -142,7 +142,7 @@ impl From<c::ConnectorReadRelationRecipeError> for E {
 impl From<ProtocolError> for E {
     fn from(e: ProtocolError) -> Self {
         match e.kind() {
-            novarocks_proto_codec::ProtocolErrorKind::CompileControl(c) => Self::Control(c.clone()),
+            novarocks_rpc_codec::ProtocolErrorKind::CompileControl(c) => Self::Control(c.clone()),
             _ => Self::Protocol(e),
         }
     }

@@ -12,7 +12,7 @@ use novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallActivity;
 
 #[cfg(test)]
 use novarocks_proto::novarocks as proto;
-use novarocks_proto_codec::FieldPath;
+use novarocks_rpc_codec::FieldPath;
 use prost::Message;
 use tokio_util::sync::CancellationToken;
 
@@ -323,7 +323,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         &self,
         request: novarocks_execution::runtime::task::io::exchange_unit::ExchangeDeliverySizing<'_>,
     ) -> bool {
-        novarocks_task_codec::exchange_unit_codec::delivery_encoded_len(
+        novarocks_rpc_codec::exchange_unit_codec::delivery_encoded_len(
             request.stream,
             request.sender_count,
             request.sender_id,
@@ -340,7 +340,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         stream: novarocks_execution_types::ExchangeStreamIdentity,
         backlog: &novarocks_execution_types::ordered_retained_stream::exchange::ExchangeBacklog,
     ) -> bool {
-        novarocks_task_codec::exchange_unit_codec::backlog_registration_encoded_len(stream, backlog)
+        novarocks_rpc_codec::exchange_unit_codec::backlog_registration_encoded_len(stream, backlog)
             <= self.runtime.message_limits().control_request_max_bytes
     }
 
@@ -458,7 +458,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeCallOutcome, ExchangeUnitReceipt,
         };
-        use novarocks_task_codec::exchange_unit_codec as codec;
+        use novarocks_rpc_codec::exchange_unit_codec as codec;
         let stream = frame.receiver.stream;
         let (Some(first), Some(last)) = (frame.receiver.units.first(), frame.receiver.units.last())
         else {
@@ -634,7 +634,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeDemandCallOutcome, ExchangeDemandOperation,
         };
-        use novarocks_task_codec::exchange_unit_codec as codec;
+        use novarocks_rpc_codec::exchange_unit_codec as codec;
         let streams = entries.iter().map(|entry| entry.stream).collect::<Vec<_>>();
         let Some(first) = streams.first().copied() else {
             done(ExchangeDemandCallOutcome::Refused(unit_failure(
@@ -864,7 +864,7 @@ pub(crate) mod tests {
     use novarocks_execution_types::{
         ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
     };
-    use novarocks_task_codec::exchange_unit_codec as codec;
+    use novarocks_rpc_codec::exchange_unit_codec as codec;
 
     #[test]
     fn checked_envelope_uses_the_runtime_request_limit() {
@@ -1018,7 +1018,7 @@ pub(crate) mod tests {
     fn decode(
         frame: &ExchangeUnitFrame,
         reply: &proto::DeliverExchangeUnitResponse,
-    ) -> Result<codec::DecodedExchangeDeliveryOutcome, novarocks_proto_codec::ProtocolError> {
+    ) -> Result<codec::DecodedExchangeDeliveryOutcome, novarocks_rpc_codec::ProtocolError> {
         codec::decode_delivery_response(
             reply,
             frame.receiver.stream,
@@ -1488,7 +1488,7 @@ pub(crate) mod tests {
             match mutation {
                 0 => {
                     state(&mut reply).stream.as_mut().unwrap().destination_task =
-                        Some(novarocks_task_codec::identity::encode_task_identity(task()))
+                        Some(novarocks_rpc_codec::identity::encode_task_identity(task()))
                 }
                 1 => state(&mut reply).stream.as_mut().unwrap().sender_ordinal += 1,
                 2 => {

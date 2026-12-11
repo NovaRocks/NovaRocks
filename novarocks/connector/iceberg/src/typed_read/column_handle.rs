@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::wire::dto;
-use novarocks_proto_codec::connector_read::MAX_JSON_BYTES;
+use novarocks_rpc_codec::connector_read::MAX_JSON_BYTES;
 use novarocks_connector_types::{Bound, ConnectorValue, ConnectorValueType, Domain, Range, TupleDomain, ValueSet};
 use novarocks_connector_api::connector::read_stack::ColumnHandle;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
@@ -783,7 +783,7 @@ fn encode_value_type(value_type: ConnectorValueType) -> dto::ValueType {
     if let ConnectorValueType::Temporal(declaration) = value_type {
         return dto::ValueType {
             kind: dto::ValueTypeKind::Temporal as i32,
-            temporal: Some(novarocks_proto_codec::temporal_type::encode(declaration)),
+            temporal: Some(novarocks_rpc_codec::temporal_type::encode(declaration)),
             ..Default::default()
         };
     }
@@ -890,7 +890,7 @@ fn decode_value_type(raw: &dto::ValueType) -> Result<ConnectorValueType, Connect
                 .temporal
                 .as_ref()
                 .ok_or_else(|| invalid("missing Iceberg temporal declaration"))?;
-            novarocks_proto_codec::temporal_type::decode(temporal)
+            novarocks_rpc_codec::temporal_type::decode(temporal)
                 .map(ConnectorValueType::Temporal)
                 .map_err(invalid)
         }
@@ -955,7 +955,7 @@ fn encode_value(value: &ConnectorValue) -> dto::Value {
         ConnectorValue::TimestampNanos(value) => dto::value::Value::TimestampNanos(*value),
         ConnectorValue::TimestampTzNanos(value) => dto::value::Value::TimestampTzNanos(*value),
         ConnectorValue::Temporal { data_type, value } => dto::value::Value::Temporal(
-            novarocks_proto_codec::connector_read::encode_temporal_value(*data_type, *value),
+            novarocks_rpc_codec::connector_read::encode_temporal_value(*data_type, *value),
         ),
         ConnectorValue::Varchar(value) => dto::value::Value::Varchar(value.to_string()),
         ConnectorValue::Varbinary(value) => dto::value::Value::Varbinary(value.to_vec()),
@@ -1007,7 +1007,7 @@ fn decode_value(
         dto::value::Value::TimestampTzNanos(value) => ConnectorValue::TimestampTzNanos(*value),
         dto::value::Value::Temporal(value) => {
             let (data_type, value) =
-                novarocks_proto_codec::connector_read::decode_temporal_value(value)
+                novarocks_rpc_codec::connector_read::decode_temporal_value(value)
                     .map_err(invalid)?;
             ConnectorValue::Temporal { data_type, value }
         }

@@ -44,7 +44,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::wire::dto;
-use novarocks_proto_codec::connector_read::{
+use novarocks_rpc_codec::connector_read::{
     MAX_DELETES_PER_SPLIT, MAX_JSON_BYTES, MAX_SCAN_ASSIGNMENTS,
 };
 use novarocks_connector_api::connector::read_stack::{

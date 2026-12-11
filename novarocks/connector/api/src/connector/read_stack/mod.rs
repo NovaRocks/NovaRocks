@@ -21,11 +21,8 @@
 //! This module owns handles, splits and their weights, lazy split enumeration,
 //! page production, dynamic filters, and system relations.
 //!
-//! It deliberately contains no provider name, no generated wire DTO, no
-//! opaque payload, and no downcast. Concrete provider facts that cross the
-//! FE/BE boundary are carried by the central IDL's closed per-category
-//! `oneof`s, validated by `novarocks-proto-codec`, and converted to concrete domain
-//! types only inside the provider that produced them.
+//! The RPC codec validates public read envelopes at the FE/BE boundary.
+//! The selected provider's codec interprets the private payload.
 // Design: ADR-0123 (docs/adr/ADR-0123-task-update-watermark-retry-delivery.md)
 
 pub mod adapter;

@@ -51,7 +51,7 @@ novarocks-execution-types.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-failpoint = { workspace = true, features = ["typed"] }
 novarocks-rpc-trust.workspace = true
-novarocks-proto-codec.workspace = true
+novarocks-rpc-codec.workspace = true
 novarocks-proto.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-query.workspace = true
@@ -67,7 +67,6 @@ novarocks-trino-http.workspace = true
 novarocks-native-adapter.workspace = true
 novarocks-table-maintenance.workspace = true
 novarocks-sql.workspace = true
-novarocks-task-codec.workspace = true
 novarocks-user-error.workspace = true
 novarocks-workload-control.workspace = true
 prost.workspace = true

@@ -23,7 +23,7 @@
 //! sealed encoding carrier and its provider activation port travel with the
 //! rest of query assembly.
 
-use novarocks_proto_codec::lifecycle::QueryOptions;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_connector_api::connector::ConnectorWriteReceipt;
 
 use novarocks_mv::publication::{MvRefreshCommittedFacts, MvRefreshPublicationIntent};

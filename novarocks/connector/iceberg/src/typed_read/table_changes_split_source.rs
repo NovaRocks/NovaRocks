@@ -24,7 +24,7 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use novarocks_proto_codec::connector_read::MAX_SPLITS_PER_ASSIGNMENT;
+use novarocks_rpc_codec::connector_read::MAX_SPLITS_PER_ASSIGNMENT;
 use novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitSource;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadChangeWindow, ConnectorReadSplitPreparation, ConnectorSplitBatch,

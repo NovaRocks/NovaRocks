@@ -395,7 +395,7 @@ fn check_header(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), Error> {
     let category =
-        novarocks_proto_codec::connector_common::decode_connector_category(header.category);
+        novarocks_rpc_codec::connector_common::decode_connector_category(header.category);
     let version = catalog.version.len() == 32;
     work.step()?;
     category.ok_or_else(|| invalid("connector payload category is unknown or unspecified"))?;
@@ -784,7 +784,7 @@ fn encode_core<'source, 'control>(
                         catalog_name,
                         version,
                     }),
-                    category: novarocks_proto_codec::connector_common::encode_connector_category(
+                    category: novarocks_rpc_codec::connector_common::encode_connector_category(
                         header.category(),
                     ),
                 }),
@@ -975,7 +975,7 @@ fn decode_core<'wire, 'control>(
                 invalid("connector payload catalog version is not exactly 32 bytes")
             })?);
         let category =
-            novarocks_proto_codec::connector_common::decode_connector_category(header.category)
+            novarocks_rpc_codec::connector_common::decode_connector_category(header.category)
                 .ok_or_else(|| invalid("connector payload category is unknown or unspecified"))?;
         let header =
             ConnectorEnvelopeHeader::new(provider, CatalogHandle::new(name, version), category);

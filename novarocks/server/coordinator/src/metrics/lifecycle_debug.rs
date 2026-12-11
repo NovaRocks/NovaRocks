@@ -207,7 +207,7 @@ fn lifecycle_convergence_debug_snapshot(
         query_local_sequence: attribution.sequence().get(),
         query_attempt_id: snapshot.execution_id.attempt_id().get(),
         failure_fact: snapshot.failure.as_ref().map(|input| {
-            prost::Message::encode_to_vec(&novarocks_task_codec::status::encode_failure_fact(
+            prost::Message::encode_to_vec(&novarocks_rpc_codec::status::encode_failure_fact(
                 input.fact(),
             ))
         }),
@@ -228,7 +228,7 @@ fn failure_site_debug(
     site: novarocks_query::execution_error::ExecutionFailureSite,
 ) -> serde_json::Value {
     use novarocks_query::execution_error::ExecutionFailureSite as S;
-    use novarocks_task_codec::identity::{encode_participation_ref, encode_task_identity};
+    use novarocks_rpc_codec::identity::{encode_participation_ref, encode_task_identity};
     use prost::Message;
     use serde_json::json;
     match site {
@@ -476,7 +476,7 @@ mod tests {
         RuntimeFilterTerminalTotalsTelemetry, RuntimeFilterTerminalTotalsUnavailable,
     };
     use novarocks_execution_types::QueryId;
-    use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
+    use novarocks_rpc_codec::lifecycle::{AttemptId, QueryExecutionId};
 
     fn debug_snapshot_with_runtime_filter(
         runtime_filter: RuntimeFilterTerminalRollupSnapshot,
@@ -634,9 +634,9 @@ mod tests {
         let bytes: Vec<u8> = serde_json::from_value(json["failure_fact"].clone()).unwrap();
         use prost::Message;
         let wire = novarocks_proto::novarocks::FailureFact::decode(bytes.as_slice()).unwrap();
-        let actual = novarocks_task_codec::status::decode_failure_fact(
+        let actual = novarocks_rpc_codec::status::decode_failure_fact(
             &wire,
-            novarocks_proto_codec::FieldPath::root("test_observed_fact"),
+            novarocks_rpc_codec::FieldPath::root("test_observed_fact"),
         )
         .unwrap();
         assert_eq!(actual, original.fact());

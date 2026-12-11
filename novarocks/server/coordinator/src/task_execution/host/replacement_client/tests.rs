@@ -46,7 +46,7 @@ use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
 };
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 use std::{
     future::Future,
     num::{NonZeroU64, NonZeroUsize},
@@ -74,7 +74,7 @@ impl QualificationFixture {
         let budget = TransportBudget::new(
             1,
             4096,
-            novarocks_task_codec::TransportMessageLimits::DEFAULT,
+            novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
             1,
             TransportBudget::DEFAULT.max_query_backend_queued_bytes(),
             4,

@@ -388,7 +388,7 @@ fn finish_change_stream_write(
         crate::query_execution::provider_read_facts::FrozenProviderRead,
     >,
     write_session: &Arc<ConnectorWriteSession>,
-    query_options: Option<novarocks_proto_codec::lifecycle::QueryOptions>,
+    query_options: Option<novarocks_rpc_codec::lifecycle::QueryOptions>,
     completion_control: &novarocks_sql::compiler::SqlCompileControl,
     capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
 ) -> Result<

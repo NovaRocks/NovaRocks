@@ -453,10 +453,10 @@ impl ActualWriteRun {
                     )
                 })
                 .map(|wire| {
-                    let novarocks_task_codec::operation::DecodedOperation::CreateTask(original) =
-                        novarocks_task_codec::operation::decode_operation(
+                    let novarocks_rpc_codec::operation::DecodedOperation::CreateTask(original) =
+                        novarocks_rpc_codec::operation::decode_operation(
                             &wire,
-                            novarocks_proto_codec::FieldPath::root("same_original_write_create"),
+                            novarocks_rpc_codec::FieldPath::root("same_original_write_create"),
                             std::time::Instant::now(),
                         )
                         .expect("the same accepted Create decodes")
@@ -514,12 +514,12 @@ impl ActualWriteRun {
                         )
                 ))
                 .map(|wire| {
-                    use novarocks_task_codec::operation::{
+                    use novarocks_rpc_codec::operation::{
                         DecodedOperation as D, decode_operation,
                     };
                     decode_operation(
                         &wire,
-                        novarocks_proto_codec::FieldPath::root("original_write_progress"),
+                        novarocks_rpc_codec::FieldPath::root("original_write_progress"),
                         std::time::Instant::now(),
                     )
                     .map(|original| match original {

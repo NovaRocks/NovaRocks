@@ -15,7 +15,7 @@ use novarocks_execution_types::{
     CatalogManifestProgress, CatalogManifestReader, CatalogManifestRoot, VerifiedCatalogManifest,
 };
 use novarocks_proto::{catalog, novarocks as proto};
-use novarocks_proto_codec::catalog_manifest::{
+use novarocks_rpc_codec::catalog_manifest::{
     CatalogManifestPageRequest, CatalogManifestPageResponse,
 };
 use novarocks_rpc_trust::RpcEndpointConnector;

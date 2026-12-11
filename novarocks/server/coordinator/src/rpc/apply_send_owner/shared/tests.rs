@@ -50,7 +50,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{CancelReason, CancelTask, TaskIdentity};
-use novarocks_proto_codec::rpc::{RpcEndpointDomain, RpcMethod};
+use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod};
 use novarocks_workload_control::{
     ControlStorageConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
     WorkloadConfig, WorkloadControl,
@@ -101,7 +101,7 @@ impl Governed {
         // this fixture creates no alternate WC grant or process quota wallet.
         let source =
             crate::rpc::task_transport::RpcTaskOperationSink::proposal_wait_source_geometry(
-                novarocks_task_codec::TransportBudget::DEFAULT,
+                novarocks_rpc_codec::TransportBudget::DEFAULT,
             )
             .unwrap();
         let backing = Layout::array::<u8>(source.resident_bytes().unwrap()).unwrap();
@@ -2003,7 +2003,7 @@ async fn run_actor_send(
         ProtocolIntent::AbortParticipation(abort_request)
     };
     let encoded_bytes = if let Some((_, original)) = &creation {
-        novarocks_task_codec::operation::wire_size::pending_create(
+        novarocks_rpc_codec::operation::wire_size::pending_create(
             original.seed.fragment().content().len(),
             original.sizing.lengths.metadata_bytes(),
         )

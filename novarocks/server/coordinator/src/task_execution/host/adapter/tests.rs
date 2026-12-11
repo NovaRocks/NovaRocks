@@ -153,14 +153,14 @@ pub(crate) fn start() -> AttemptStart {
 #[test]
 fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
     let runtime = ActorRuntime::<CoordinatorActor>::new();
-    let transport = novarocks_task_codec::TransportBudget::new(
+    let transport = novarocks_rpc_codec::TransportBudget::new(
         1,
         128,
-        novarocks_task_codec::TransportMessageLimits::DEFAULT,
+        novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
         2,
-        novarocks_task_codec::TransportBudget::DEFAULT.max_query_backend_queued_bytes(),
+        novarocks_rpc_codec::TransportBudget::DEFAULT.max_query_backend_queued_bytes(),
         4,
-        novarocks_task_codec::TransportBudget::DEFAULT.max_backend_queued_bytes(),
+        novarocks_rpc_codec::TransportBudget::DEFAULT.max_backend_queued_bytes(),
         Duration::from_secs(1),
     )
     .unwrap();
@@ -743,7 +743,7 @@ fn bound_observation_backing_waits_for_actual_strong_weak_and_progress_aliases()
 
     let runtime = ActorRuntime::<CoordinatorActor>::new();
     let layout =
-        RpcTransportCapacity::from_transport(novarocks_task_codec::TransportBudget::DEFAULT)
+        RpcTransportCapacity::from_transport(novarocks_rpc_codec::TransportBudget::DEFAULT)
             .unwrap();
     let budget = ObservationBudget::for_task_attempt();
     let quota = budget

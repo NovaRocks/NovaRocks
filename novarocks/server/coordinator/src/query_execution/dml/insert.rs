@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use crate::query_execution::kernels::DmlExecutionKernel;
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_proto_codec::lifecycle::QueryOptions;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 
 /// A target name before catalog/backend resolution.
 #[derive(Clone, Debug, Eq, PartialEq)]

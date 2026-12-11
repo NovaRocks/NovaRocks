@@ -46,8 +46,8 @@ use novarocks_execution_types::ordered_retained_stream::exchange::{
 use novarocks_memory::attribution::future::AttributedFuture;
 use novarocks_memory::lane::LaneShards;
 use novarocks_proto::novarocks as wire;
-use novarocks_proto_codec::FieldPath;
-use novarocks_task_codec::exchange_unit_codec::{self as codec, ExchangeProcessPair};
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::exchange_unit_codec::{self as codec, ExchangeProcessPair};
 use prost::Message;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -107,7 +107,7 @@ fn merge_facts(
 }
 
 pub(crate) fn failure_status(fact: FailureFact) -> Status {
-    let bytes = novarocks_task_codec::status::encode_failure_fact(fact).encode_to_vec();
+    let bytes = novarocks_rpc_codec::status::encode_failure_fact(fact).encode_to_vec();
     Status::with_details(
         Code::DataLoss,
         "exchange subscription contract failure",
@@ -120,7 +120,7 @@ fn status_failure(status: &Status) -> Option<FailureFact> {
         return None;
     }
     let value = wire::FailureFact::decode(status.details()).ok()?;
-    novarocks_task_codec::status::decode_failure_fact(
+    novarocks_rpc_codec::status::decode_failure_fact(
         &value,
         FieldPath::root("exchange_subscription_failure"),
     )

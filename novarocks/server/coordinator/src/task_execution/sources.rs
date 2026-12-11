@@ -33,8 +33,8 @@ use novarocks_execution::task_execution::domain::{
 use novarocks_execution::task_execution::identity::ParticipationRef;
 use novarocks_execution::task_execution::operation::CredentialUpdate;
 use novarocks_execution_types::CatalogManagementMode;
-use novarocks_proto_codec::FieldPath;
-use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::catalog::ParticipationCatalogAssignment;
 use novarocks_connector_types::CatalogHandle;
 use novarocks_connector_api::connector::{CredentialLeaseDescriptor, DevMemoryCatalogDefinition};
 
@@ -42,9 +42,9 @@ use novarocks_cluster_types::WorkerProcessId;
 #[cfg(test)]
 use novarocks_proto::catalog::CatalogSet;
 use novarocks_proto::novarocks::{QueryOptions, RuntimeFilterContribution};
-use novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor;
-use novarocks_task_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent, WireCredential};
-use novarocks_task_codec::operation::{
+use novarocks_rpc_codec::lifecycle::encode_credential_lease_descriptor;
+use novarocks_rpc_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent, WireCredential};
+use novarocks_rpc_codec::operation::{
     ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
 };
 
@@ -246,7 +246,7 @@ impl AttemptEstablishFacts {
         query_options: QueryOptions,
         leases: &QueryCredentialLeases,
     ) -> Result<Self, TaskExecutionError> {
-        let handles = novarocks_proto_codec::catalog::CatalogSet::parse(catalog_set)
+        let handles = novarocks_rpc_codec::catalog::CatalogSet::parse(catalog_set)
             .and_then(|set| set.catalogs())
             .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?
             .into_iter()
@@ -270,7 +270,7 @@ impl AttemptEstablishFacts {
     pub(crate) fn freeze_managed<'a>(
         mode: CatalogManagementMode,
         required_by_participation: BTreeMap<ParticipationRef, BTreeSet<CatalogHandle>>,
-        development_catalogs: &novarocks_proto_codec::catalog::CatalogSet,
+        development_catalogs: &novarocks_rpc_codec::catalog::CatalogSet,
         filters: impl IntoIterator<Item = (WorkerProcessId, RuntimeFilterContribution)>,
         query_options: QueryOptions,
         leases: impl IntoIterator<Item = &'a CredentialLeaseDescriptor>,
@@ -618,7 +618,7 @@ mod tests {
     #[test]
     fn each_backend_establishes_its_own_filter_contribution() {
         use novarocks_execution::task_execution::identity::ParticipationRef;
-        use novarocks_task_codec::domain::stored_message;
+        use novarocks_rpc_codec::domain::stored_message;
 
         use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
 
@@ -688,7 +688,7 @@ mod tests {
         use novarocks_proto::catalog::{self, participation_catalog_assignment::Mode};
         use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId, StorageAccessDomainId, StorageCredentialScopePrefix};
         use novarocks_connector_api::connector::{CredentialLeaseId, CredentialLeaseProvider};
-        use novarocks_task_codec::domain::{stored_credential, stored_message};
+        use novarocks_rpc_codec::domain::{stored_credential, stored_message};
 
         let handle = |name| {
             CatalogHandle::new(
@@ -736,7 +736,7 @@ mod tests {
         let facts = AttemptEstablishFacts::freeze_managed(
             CatalogManagementMode::Static,
             required,
-            &novarocks_proto_codec::catalog::CatalogSet::new([]).unwrap(),
+            &novarocks_rpc_codec::catalog::CatalogSet::new([]).unwrap(),
             tasks.iter().map(|(participation, _)| {
                 (
                     participation.worker_process_id(),
@@ -756,7 +756,7 @@ mod tests {
             let Some(Mode::StaticHandles(projected)) = &payload.mode else {
                 panic!("the static carrier must contain only handles");
             };
-            let projected = novarocks_proto_codec::catalog::decode_catalog_handles(
+            let projected = novarocks_rpc_codec::catalog::decode_catalog_handles(
                 projected,
                 FieldPath::root("catalog"),
             )

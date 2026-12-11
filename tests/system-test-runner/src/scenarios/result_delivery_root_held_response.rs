@@ -33,10 +33,10 @@ use novarocks_execution_types::{
     root_result::{RootReadOutcome, RootResultRead, RootResultReply},
 };
 use novarocks_proto::novarocks as wire;
-use novarocks_proto_codec::FieldPath;
+use novarocks_rpc_codec::FieldPath;
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_rpc_trust::RpcEndpointConnector;
-use novarocks_task_codec::root_result::decode_read;
+use novarocks_rpc_codec::root_result::transport::decode_read;
 use novarocks_transport_io::BoxedIo;
 use prost::Message;
 use serde::Serialize;

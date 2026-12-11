@@ -25,7 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use novarocks_proto_codec::connector_read::MAX_SPLITS_PER_ASSIGNMENT;
+use novarocks_rpc_codec::connector_read::MAX_SPLITS_PER_ASSIGNMENT;
 use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::read_stack::{ConnectorSplitBatch, ConnectorSplitSource, DynamicFilterSnapshot, SplitSourceProfile};
 use novarocks_connector_types::TupleDomain;
@@ -2187,7 +2187,7 @@ mod tests {
 
     #[test]
     fn long_file_paths_keep_the_same_affinity_in_both_scan_families() {
-        use novarocks_proto_codec::connector_read::{MAX_AFFINITY_KEY_BYTES, MAX_PATH_BYTES};
+        use novarocks_rpc_codec::connector_read::{MAX_AFFINITY_KEY_BYTES, MAX_PATH_BYTES};
         use novarocks_connector_api::connector::read_stack::ConnectorSplit;
 
         let path = format!(

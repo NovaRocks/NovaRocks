@@ -30,8 +30,8 @@ use novarocks_execution::exec::node::table_write_relation::{
 };
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_proto::connector_write as dto;
-use novarocks_proto_codec::FieldPath;
-use novarocks_proto_codec::connector_write::{
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::connector_write::{
     ConnectorWriteFragmentEncoder, ValidatedCommitFragment,
 };
 use novarocks_connector_api::connector::ConnectorWriteFragmentWireEncoder;
@@ -964,7 +964,7 @@ mod tests {
     }
 
     fn data_file_fragment(path: &str) -> dto::ConnectorCommitFragment {
-        use novarocks_proto_codec::connector_common::encode_connector_payload_message;
+        use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
 
         let payload = novarocks_connector_types::ConnectorEncodedPayload::new(
             novarocks_connector_types::ConnectorEnvelopeHeader::new(

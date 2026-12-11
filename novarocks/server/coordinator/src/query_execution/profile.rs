@@ -27,8 +27,8 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::task_execution::FinalTaskInfo;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_physical_plan::FragmentId;
-use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionRef;
-use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
+use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionRef;
+use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 
 /// The counters a task's operator statistics are rendered as.
@@ -1103,7 +1103,7 @@ mod tests {
     use novarocks_execution_types::{StageId, TaskId};
     use novarocks_physical_plan::FragmentId;
     use novarocks_proto::{common, novarocks};
-    use novarocks_proto_codec::lifecycle::{
+    use novarocks_rpc_codec::lifecycle::{
         AttemptId, QueryExecutionId, QueryTerminalProfileContributionTelemetry,
     };
     use novarocks_connector_api::connector::read_stack::SplitSourceProfile;

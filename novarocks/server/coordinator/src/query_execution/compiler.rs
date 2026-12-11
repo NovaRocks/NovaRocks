@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use novarocks_proto_codec::lifecycle::QueryOptions;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql_parser::ast::Query;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
@@ -1344,7 +1344,7 @@ pub(crate) fn install_all_in_one_loopback_backend_for_test() -> StandaloneLoopba
 #[cfg(test)]
 mod tests {
     use novarocks_proto::novarocks;
-    use novarocks_proto_codec::lifecycle::QueryOptions;
+    use novarocks_rpc_codec::lifecycle::QueryOptions;
 
     #[test]
     fn explain_analyze_query_options_only_enable_profile() {

@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use novarocks_proto_codec::lifecycle::QueryExecutionId;
+use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 

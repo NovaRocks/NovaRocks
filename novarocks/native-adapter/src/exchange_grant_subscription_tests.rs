@@ -713,7 +713,7 @@ fn well_formed_dataloss_details_preserve_remote_failure_without_a_second_byte_li
         ))
         .is_none()
     );
-    let mut details = novarocks_task_codec::status::encode_failure_fact(fact).encode_to_vec();
+    let mut details = novarocks_rpc_codec::status::encode_failure_fact(fact).encode_to_vec();
     // Unknown protobuf fields remain governed by the existing RPC metadata
     // limit, rather than an additional observation-layer 4096-byte quota.
     prost::encoding::encode_key(
@@ -1034,7 +1034,7 @@ impl novarocks_worker::WorkerAdmissionEpochAuthority for UnusedIngress {
 #[tokio::test]
 async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_methods() {
     use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
-    use novarocks_proto_codec::rpc::RpcEndpointDomain;
+    use novarocks_rpc_codec::rpc::RpcEndpointDomain;
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
 
     let peer_observation =
@@ -1314,7 +1314,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
 fn all_three_unit_methods_share_one_frozen_exchange_connection_quota() {
     use crate::rpc_channel_identity::InlineRpcChannelIdentity;
     use crate::rpc_connection_key_capacity::RpcConnectionKeyCapacity;
-    use novarocks_proto_codec::rpc::RpcMethod;
+    use novarocks_rpc_codec::rpc::RpcMethod;
     let peer = novarocks_cluster_types::testkit::worker_process_id();
     let endpoint = RuntimeEndpoint::new("127.0.0.1", 9090).unwrap();
     let identity = |method| {
@@ -1563,7 +1563,7 @@ fn start_real_unit_receiver_service(
     Arc<novarocks_worker::TaskInboundCapabilities>,
 ) {
     use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
-    use novarocks_proto_codec::rpc::RpcEndpointDomain;
+    use novarocks_rpc_codec::rpc::RpcEndpointDomain;
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
     let capabilities = novarocks_worker::TaskInboundCapabilities::new();
     capabilities.install(descriptor).unwrap();
@@ -1883,7 +1883,7 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
     use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
     use novarocks_execution_types::failure::FailureProjection;
     use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeReceiptError;
-    use novarocks_proto_codec::rpc::RpcEndpointDomain;
+    use novarocks_rpc_codec::rpc::RpcEndpointDomain;
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
     let wide = 96 * 1024 * 1024;
     let payload_len = 65 * 1024 * 1024;

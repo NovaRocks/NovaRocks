@@ -582,13 +582,13 @@ impl EncodedMethodBatch {
 pub fn encode_method_batches(
     operations: Vec<(bool, proto::TaskOperation)>,
     budget: TransportBudget,
-) -> Result<Vec<EncodedMethodBatch>, novarocks_proto_codec::ProtocolError> {
+) -> Result<Vec<EncodedMethodBatch>, novarocks_rpc_codec::ProtocolError> {
     // This is also a direct internal test seam: apply the same source bound
     // before allocating any method-run carrier, even without a dispatcher.
     if operations.is_empty() || operations.len() > budget.max_batch_items() {
-        return Err(novarocks_proto_codec::ProtocolError::new(
+        return Err(novarocks_rpc_codec::ProtocolError::new(
             FieldPath::root("task_operation_method_batches"),
-            novarocks_proto_codec::ProtocolErrorKind::OutOfRange,
+            novarocks_rpc_codec::ProtocolErrorKind::OutOfRange,
             "operation method batches exceed the original item bound",
         ));
     }
@@ -646,9 +646,9 @@ pub fn encode_method_batches(
             deadline,
         };
         if batch.encoded_len() > limits.request_max_bytes(control) {
-            return Err(novarocks_proto_codec::ProtocolError::new(
+            return Err(novarocks_rpc_codec::ProtocolError::new(
                 FieldPath::root("task_operation_method_batches"),
-                novarocks_proto_codec::ProtocolErrorKind::OutOfRange,
+                novarocks_rpc_codec::ProtocolErrorKind::OutOfRange,
                 "Apply request exceeds its original method message limit",
             ));
         }
@@ -659,9 +659,9 @@ pub fn encode_method_batches(
         total.saturating_add(batch.encoded_len())
     });
     if !budget.batch_fits(item_count, encoded_bytes) {
-        return Err(novarocks_proto_codec::ProtocolError::new(
+        return Err(novarocks_rpc_codec::ProtocolError::new(
             FieldPath::root("task_operation_method_batches"),
-            novarocks_proto_codec::ProtocolErrorKind::OutOfRange,
+            novarocks_rpc_codec::ProtocolErrorKind::OutOfRange,
             "combined operation methods exceed the original batch budget",
         ));
     }
@@ -783,12 +783,12 @@ pub fn decode_ack_owned(
     project_ack_payload_owned(kind, address, receipt).map(|projection| projection.payload)
 }
 /// Decode one covered frame with the same strict shared codec as production.
-pub use novarocks_task_codec::operation::decode_revision_status_event as decode_covered_status_event;
+pub use novarocks_rpc_codec::operation::decode_revision_status_event as decode_covered_status_event;
 /// Preserve request attribution and exact receipt order with the original codec.
 pub fn decode_operation_receipts(
     response: &proto::ApplyTaskOperationsResponse,
     ids: &[TaskOperationId],
-) -> Result<Vec<ReceiptHeader>, novarocks_proto_codec::ProtocolError> {
+) -> Result<Vec<ReceiptHeader>, novarocks_rpc_codec::ProtocolError> {
     decode_receipt_batch(
         response,
         ids,

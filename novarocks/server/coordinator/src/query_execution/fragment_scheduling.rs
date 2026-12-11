@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::query_execution::artifact::FragmentId;
 use novarocks_connector_types::CatalogHandle;
 use novarocks_execution_types::ExchangeEdgeId;
-use novarocks_proto_codec::lifecycle::ScanRangeParams;
+use novarocks_rpc_codec::lifecycle::ScanRangeParams;
 use novarocks_query::api::RuntimeSplitPlacement;
 use novarocks_query::api::{
     BackendScanWork, ExecutionSchedulingFacts,

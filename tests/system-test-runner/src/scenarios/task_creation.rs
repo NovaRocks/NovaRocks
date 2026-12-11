@@ -389,7 +389,7 @@ fn create_cumulative_tasks(
         let batch_first = *tasks.start();
         let operations = tasks
             .by_ref()
-            .take(novarocks_task_codec::operation::MAX_APPLY_BATCH_ITEMS)
+            .take(novarocks_rpc_codec::operation::MAX_APPLY_BATCH_ITEMS)
             .map(|task| route.sender_operation(session, task))
             .collect::<Vec<_>>();
         let batch_last = batch_first + u32::try_from(operations.len())? - 1;
@@ -654,9 +654,9 @@ async fn read_cumulative_tasks(
     mut pacing: Option<&mut CumulativeTaskPacing>,
 ) -> Result<u64> {
     use bytes::{Buf, Bytes, BytesMut};
-    use novarocks_proto_codec::FieldPath;
-    use novarocks_task_codec::identity::decode_participation_ref;
-    use novarocks_task_codec::operation::{CoveredStatusStreamFact, decode_revision_status_event};
+    use novarocks_rpc_codec::FieldPath;
+    use novarocks_rpc_codec::identity::decode_participation_ref;
+    use novarocks_rpc_codec::operation::{CoveredStatusStreamFact, decode_revision_status_event};
     use prost::Message;
 
     let participation = decode_participation_ref(
@@ -2208,9 +2208,9 @@ impl RawCreate {
 pub(super) fn receipt_verdict(
     receipt: &proto::TaskOperationReceipt,
 ) -> Result<&proto::TaskOperationVerdict> {
-    novarocks_task_codec::operation::decode_receipt_header(
+    novarocks_rpc_codec::operation::decode_receipt_header(
         receipt,
-        novarocks_proto_codec::FieldPath::root("scenario_receipt"),
+        novarocks_rpc_codec::FieldPath::root("scenario_receipt"),
     )?;
     match receipt
         .result
@@ -3328,13 +3328,13 @@ fn exchange_probe(
     use novarocks_execution_types::ordered_retained_stream::exchange::{
         ExchangeBatchRange, ExchangeEnd, ExchangeUnitRange,
     };
-    use novarocks_task_codec::exchange_unit_codec as codec;
-    let stream = novarocks_task_codec::exchange_flow_codec::decode_stream(
+    use novarocks_rpc_codec::exchange_unit_codec as codec;
+    let stream = novarocks_rpc_codec::exchange_flow_codec::decode_stream(
         &stream,
-        novarocks_proto_codec::FieldPath::root("probe_stream"),
+        novarocks_rpc_codec::FieldPath::root("probe_stream"),
     )?;
     let sequence = ExchangeUnitSequence::FIRST;
-    let field = || novarocks_proto_codec::FieldPath::root("exchange_probe");
+    let field = || novarocks_rpc_codec::FieldPath::root("exchange_probe");
     if eos {
         let request = codec::encode_demand_request(
             &[codec::DecodedExchangeDemandEntry {

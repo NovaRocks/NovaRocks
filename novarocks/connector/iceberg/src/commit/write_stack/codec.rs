@@ -45,8 +45,8 @@ use crate::commit::model::EntryIdentity;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use novarocks_proto_codec::connector_write::ConnectorWriteCodecError;
-use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
+use novarocks_rpc_codec::connector_write::ConnectorWriteCodecError;
+use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
 use novarocks_connector_api::connector::write_stack::{
     ConnectorCommitFragment, ConnectorWriterHandle, MAX_CONNECTOR_WRITER_HANDLE_BYTES,
 };
@@ -1923,15 +1923,15 @@ pub(crate) fn spi_codec_error(error: ConnectorWriteCodecError) -> ConnectorCodec
     let protocol = error.protocol();
     let mut segments = protocol.path().segments().iter();
     let first = match segments.next() {
-        Some(novarocks_proto_codec::FieldPathSegment::Field(value)) => *value,
+        Some(novarocks_rpc_codec::FieldPathSegment::Field(value)) => *value,
         _ => "connector_payload",
     };
     let mut path = ConnectorFieldPath::root(first);
     for segment in segments {
         path = match segment {
-            novarocks_proto_codec::FieldPathSegment::Field(value) => path.field(*value),
-            novarocks_proto_codec::FieldPathSegment::Index(value) => path.index(*value),
-            novarocks_proto_codec::FieldPathSegment::MapKey(value) => path.map_key(value),
+            novarocks_rpc_codec::FieldPathSegment::Field(value) => path.field(*value),
+            novarocks_rpc_codec::FieldPathSegment::Index(value) => path.index(*value),
+            novarocks_rpc_codec::FieldPathSegment::MapKey(value) => path.map_key(value),
         };
     }
     let kind = match protocol.kind() {
@@ -1994,12 +1994,12 @@ mod tests {
         );
         for original in [known, unknown, unsupported] {
             let fact = original.failure_fact();
-            let protocol = novarocks_proto_codec::ProtocolError::from_domain(
-                novarocks_proto_codec::FieldPath::root("provider_payload").index(7),
+            let protocol = novarocks_rpc_codec::ProtocolError::from_domain(
+                novarocks_rpc_codec::FieldPath::root("provider_payload").index(7),
                 original.clone(),
             );
             let returned = super::spi_codec_error(
-                novarocks_proto_codec::connector_write::ConnectorWriteCodecError::new(
+                novarocks_rpc_codec::connector_write::ConnectorWriteCodecError::new(
                     "iceberg", protocol,
                 ),
             );
@@ -2039,12 +2039,12 @@ mod tests {
             "provider data refused",
         );
         let fact = original.failure_fact();
-        let protocol = novarocks_proto_codec::ProtocolError::from_domain(
-            novarocks_proto_codec::FieldPath::root("provider_payload").index(7),
+        let protocol = novarocks_rpc_codec::ProtocolError::from_domain(
+            novarocks_rpc_codec::FieldPath::root("provider_payload").index(7),
             original.clone(),
         );
         let error = super::spi_codec_error(
-            novarocks_proto_codec::connector_write::ConnectorWriteCodecError::new(
+            novarocks_rpc_codec::connector_write::ConnectorWriteCodecError::new(
                 "iceberg", protocol,
             ),
         );
@@ -2073,13 +2073,13 @@ mod tests {
             CompileControlError::DeadlineExceeded,
             CompileControlError::ResourceExhausted,
         ] {
-            let protocol = novarocks_proto_codec::ProtocolError::new(
-                novarocks_proto_codec::FieldPath::root("provider_payload").index(7),
-                novarocks_proto_codec::ProtocolErrorKind::CompileControl(cause.clone()),
+            let protocol = novarocks_rpc_codec::ProtocolError::new(
+                novarocks_rpc_codec::FieldPath::root("provider_payload").index(7),
+                novarocks_rpc_codec::ProtocolErrorKind::CompileControl(cause.clone()),
                 cause.to_string(),
             );
             let error = super::spi_codec_error(
-                novarocks_proto_codec::connector_write::ConnectorWriteCodecError::new(
+                novarocks_rpc_codec::connector_write::ConnectorWriteCodecError::new(
                     "iceberg", protocol,
                 ),
             );
@@ -2095,9 +2095,9 @@ mod tests {
     }
     use super::*;
     use novarocks_proto::connector_write as public_dto;
-    use novarocks_proto_codec::ProtocolErrorKind;
-    use novarocks_proto_codec::connector_common::encode_connector_payload_message;
-    use novarocks_proto_codec::connector_write::{
+    use novarocks_rpc_codec::ProtocolErrorKind;
+    use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
+    use novarocks_rpc_codec::connector_write::{
         ConnectorWriteFragmentDecoder, ConnectorWriteFragmentEncoder, ConnectorWriteHandleDecoder,
         ConnectorWriteHandleEncoder, ValidatedCommitFragment, ValidatedWriterHandle,
     };

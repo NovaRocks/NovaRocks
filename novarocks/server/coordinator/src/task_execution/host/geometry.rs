@@ -29,7 +29,7 @@ use novarocks_attempt::{
 };
 use novarocks_control_runtime::{actor::ActorConfig, causal_input::CAUSAL_INPUT_POSITIONS};
 use novarocks_control_runtime_core::{identity::ScopeId, mailbox::InputClass};
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 use std::num::{NonZeroU64, NonZeroUsize};
 
 /// Each original outbound port family owns an independent causal/Join role.
@@ -354,7 +354,7 @@ mod tests {
         let transport = TransportBudget::new(
             2,
             10,
-            novarocks_task_codec::TransportMessageLimits::DEFAULT,
+            novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
             3,
             TransportBudget::DEFAULT.max_query_backend_queued_bytes(),
             6,

@@ -41,7 +41,7 @@ pub fn decode_dynamic_filter_response(
         .identity
         .as_ref()
         .map(|answered| {
-            novarocks_task_codec::identity::decode_task_identity(
+            novarocks_rpc_codec::identity::decode_task_identity(
                 answered,
                 FieldPath::root("fetch_task_dynamic_filters").field("identity"),
             )

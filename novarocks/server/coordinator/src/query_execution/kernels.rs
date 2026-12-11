@@ -337,7 +337,7 @@ impl DmlExecutionKernel {
 
     pub(crate) fn connector_request_context_for_execution(
         &self,
-        query_options: Option<&novarocks_proto_codec::lifecycle::QueryOptions>,
+        query_options: Option<&novarocks_rpc_codec::lifecycle::QueryOptions>,
         execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
     ) -> Result<novarocks_connector_api::connector::ConnectorRequestContext, String> {
         match &self.connector_runtime {

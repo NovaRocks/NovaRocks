@@ -3313,11 +3313,10 @@ dependencies = [
  "novarocks-execution-types",
  "novarocks-failpoint",
  "novarocks-proto",
- "novarocks-proto-codec",
  "novarocks-result-types",
+ "novarocks-rpc-codec",
  "novarocks-rpc-trust",
  "novarocks-secret",
- "novarocks-task-codec",
  "novarocks-test-support",
  "percent-encoding",
  "prost 0.13.5",
@@ -3469,11 +3468,11 @@ dependencies = [
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-proto",
- "novarocks-proto-codec",
  "novarocks-query",
  "novarocks-resource-api",
  "novarocks-result-render",
  "novarocks-result-types",
+ "novarocks-rpc-codec",
  "novarocks-rpc-trust",
  "novarocks-scalar-types",
  "novarocks-secret",
@@ -3484,7 +3483,6 @@ dependencies = [
  "novarocks-state-store-sqlite",
  "novarocks-state-store-testkit",
  "novarocks-table-maintenance",
- "novarocks-task-codec",
  "novarocks-trino-http",
  "novarocks-user-error",
  "novarocks-value-arrays",
@@ -3778,7 +3776,7 @@ dependencies = [
  "novarocks-functions",
  "novarocks-iceberg-functions",
  "novarocks-proto",
- "novarocks-proto-codec",
+ "novarocks-rpc-codec",
  "novarocks-scalar-types",
  "novarocks-sql-parser",
  "novarocks-value-arrays",
@@ -3956,16 +3954,15 @@ dependencies = [
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-proto",
- "novarocks-proto-codec",
  "novarocks-resource-api",
  "novarocks-result-render",
  "novarocks-result-types",
+ "novarocks-rpc-codec",
  "novarocks-rpc-trust",
  "novarocks-scalar-types",
  "novarocks-secret",
  "novarocks-sql",
  "novarocks-sql-parser",
- "novarocks-task-codec",
  "novarocks-test-support",
  "novarocks-transport-io",
  "novarocks-value-arrays",
@@ -4043,8 +4040,8 @@ dependencies = [
  "novarocks-local-program",
  "novarocks-physical-plan",
  "novarocks-proto",
- "novarocks-proto-codec",
  "novarocks-result-types",
+ "novarocks-rpc-codec",
  "novarocks-scalar-types",
  "prost 0.13.5",
 ]
@@ -4062,22 +4059,6 @@ dependencies = [
  "protoc-bin-vendored",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "novarocks-proto-codec"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "novarocks-cluster-types",
- "novarocks-connector-api",
- "novarocks-connector-types",
- "novarocks-execution-types",
- "novarocks-proto",
- "novarocks-result-types",
- "novarocks-scalar-types",
- "prost 0.13.5",
- "uuid",
 ]
 
 [[package]]
@@ -4147,6 +4128,23 @@ version = "0.1.0"
 dependencies = [
  "novarocks-failure-types",
  "novarocks-json-value-format",
+]
+
+[[package]]
+name = "novarocks-rpc-codec"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "novarocks-cluster-types",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
+ "novarocks-execution-types",
+ "novarocks-proto",
+ "novarocks-result-types",
+ "novarocks-scalar-types",
+ "prost 0.13.5",
+ "sha2 0.10.9",
+ "uuid",
 ]
 
 [[package]]
@@ -4519,12 +4517,11 @@ dependencies = [
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-proto",
- "novarocks-proto-codec",
  "novarocks-result-types",
+ "novarocks-rpc-codec",
  "novarocks-rpc-trust",
  "novarocks-scalar-types",
  "novarocks-secret",
- "novarocks-task-codec",
  "novarocks-test-functional-catalog",
  "novarocks-test-support",
  "novarocks-test-trino-client",
@@ -4551,22 +4548,6 @@ dependencies = [
  "novarocks-query",
  "novarocks-scalar-types",
  "tokio",
-]
-
-[[package]]
-name = "novarocks-task-codec"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "novarocks-cluster-types",
- "novarocks-connector-api",
- "novarocks-connector-types",
- "novarocks-execution-types",
- "novarocks-proto",
- "novarocks-proto-codec",
- "novarocks-result-types",
- "prost 0.13.5",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -4719,8 +4700,8 @@ dependencies = [
  "novarocks-memory-failure",
  "novarocks-physical-plan",
  "novarocks-result-types",
+ "novarocks-rpc-codec",
  "novarocks-scalar-types",
- "novarocks-task-codec",
  "novarocks-worker-decisions",
  "prost 0.13.5",
  "sha2 0.10.9",

@@ -1001,7 +1001,7 @@ mod tests {
     use novarocks_control_runtime_core::scope::WorkAdmission;
     use novarocks_execution_types::failure::FailureProjection;
     use novarocks_execution_types::{AttemptId, QueryId};
-    use novarocks_proto_codec::lifecycle::QueryExecutionId;
+    use novarocks_rpc_codec::lifecycle::QueryExecutionId;
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use std::{
         collections::BTreeMap,

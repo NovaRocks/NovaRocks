@@ -58,11 +58,11 @@ use novarocks_execution_types::{
     PlanNodeId, SplitAssignmentIntent, TaskDomainUpdate, TaskIdentity, TaskOperationId,
 };
 use novarocks_proto::connector_read as wire;
-use novarocks_proto_codec::{FieldPath, lifecycle::QueryExecutionId};
+use novarocks_rpc_codec::{FieldPath, lifecycle::QueryExecutionId};
 use novarocks_query::execution_error::ExecutionFailureInput;
 use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
-use novarocks_task_codec::domain::{WireContent, split_offer, wire_split_assignment};
+use novarocks_rpc_codec::domain::{WireContent, split_offer, wire_split_assignment};
 use std::{
     alloc::Layout,
     collections::{BTreeMap, VecDeque},

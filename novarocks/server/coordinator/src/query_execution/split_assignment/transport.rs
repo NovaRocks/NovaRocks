@@ -26,7 +26,7 @@ use std::fmt;
 use super::driver::AssignmentTarget;
 use super::driver::SplitAssignmentStop;
 use crate::query_execution::connector_domain::TaskUpdateRequest;
-use novarocks_proto_codec::lifecycle::QueryExecutionId;
+use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 /// What one backend reported for one plan node after an update.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

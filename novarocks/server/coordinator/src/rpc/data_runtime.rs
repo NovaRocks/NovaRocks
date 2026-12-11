@@ -9,9 +9,9 @@ use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_native_adapter::rpc_lane::{RpcLaneChannel, coordinator_lane_connections};
 use novarocks_native_adapter::rpc_transport_admission::RpcTransportAdmission;
-use novarocks_proto_codec::rpc::CoordinatorRpcLane;
+use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
 use novarocks_rpc_trust::RpcTrust;
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 use tokio::runtime::Handle;
 
 use super::apply_send_owner::{ApplySendOwner, ApplySendPort, DrainObservation};
@@ -440,7 +440,7 @@ pub(crate) struct CoordinatorDataRuntime {
     handle: Handle,
     native_trust: Arc<RpcTrust>,
     rpc_transport: CoordinatorRpcTransport,
-    task_message_limits: novarocks_task_codec::TransportMessageLimits,
+    task_message_limits: novarocks_rpc_codec::TransportMessageLimits,
     transport_admission: RpcTransportAdmission,
     channels: Arc<Mutex<ChannelPools>>,
     dial_gates: [Arc<tokio::sync::Mutex<()>>; 4],
@@ -490,7 +490,7 @@ impl CoordinatorDataRuntime {
         })
     }
 
-    pub(crate) const fn task_message_limits(&self) -> novarocks_task_codec::TransportMessageLimits {
+    pub(crate) const fn task_message_limits(&self) -> novarocks_rpc_codec::TransportMessageLimits {
         self.task_message_limits
     }
 
@@ -1034,7 +1034,7 @@ mod tests {
         DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
-    use novarocks_task_codec::TransportBudget;
+    use novarocks_rpc_codec::TransportBudget;
 
     use super::{CoordinatorDataRuntime, RpcChannelKey, RpcChannelSlot};
     use novarocks_native_adapter::CoordinatorRpcTransport;
@@ -1188,7 +1188,7 @@ mod tests {
         let key = slot(RpcChannelKey {
             endpoint: endpoint.clone(),
             peer: novarocks_cluster_types::testkit::worker_process_id().into(),
-            lane: novarocks_proto_codec::rpc::CoordinatorRpcLane::Submission,
+            lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,
         });
         first.cache_channel(key.clone(), channel);
         assert!(first.cached_channel(&key).is_some());
@@ -1212,7 +1212,7 @@ mod tests {
         let key = slot(RpcChannelKey {
             endpoint: endpoint.clone(),
             peer: novarocks_cluster_types::testkit::worker_process_id().into(),
-            lane: novarocks_proto_codec::rpc::CoordinatorRpcLane::Submission,
+            lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,
         });
         let old =
             runtime.block_on(async { data_runtime.cache_channel(key.clone(), first_channel) });
@@ -1229,7 +1229,7 @@ mod tests {
     }
     #[tokio::test]
     async fn independent_lane_dials_and_cancelled_reservations_do_not_hold_other_lanes() {
-        use novarocks_proto_codec::rpc::CoordinatorRpcLane::{LifecycleControl, Observation};
+        use novarocks_rpc_codec::rpc::CoordinatorRpcLane::{LifecycleControl, Observation};
         let runtime = data_runtime(tokio::runtime::Handle::current());
         let observation = runtime.dial_lane(Observation).await;
         let control = tokio::time::timeout(
@@ -1264,7 +1264,7 @@ mod tests {
         let key = RpcChannelKey {
             endpoint: RpcEndpoint::from_host_port("be.example", 19040).unwrap(),
             peer: novarocks_cluster_types::testkit::worker_process_id().into(),
-            lane: novarocks_proto_codec::rpc::CoordinatorRpcLane::Submission,
+            lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,
         };
         let ready_slot = slot(key.clone());
         let (channel, _updates) = tonic::transport::Channel::balance_channel::<String>(1);
@@ -1299,7 +1299,7 @@ mod tests {
         let key = slot(RpcChannelKey {
             endpoint: RpcEndpoint::from_host_port("be.example", 19040).unwrap(),
             peer: novarocks_cluster_types::testkit::worker_process_id().into(),
-            lane: novarocks_proto_codec::rpc::CoordinatorRpcLane::Submission,
+            lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,
         });
         let old = runtime.begin_dial(key.clone()).unwrap();
         runtime.invalidate_pools(&key.key.peer);

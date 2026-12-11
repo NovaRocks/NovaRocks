@@ -52,7 +52,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_coordination_types::MonotonicClock;
 use novarocks_native_adapter::rpc_codec::UnaryEncodingPlan;
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 use novarocks_workload_control::{
     WorkError,
     joint_admission::{RpcAsyncActionAuthority, RpcAsyncActionQuote},

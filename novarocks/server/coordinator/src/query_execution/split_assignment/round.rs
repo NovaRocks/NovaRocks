@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use novarocks_proto_codec::lifecycle::QueryExecutionId;
+use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 use novarocks_connector_api::connector::read_stack::{ConnectorReadColumnHandle, ConnectorReadSplitSource};
 use novarocks_connector_api::connector::read_stack::{ConnectorSplitBatch, SplitSourceProfile};

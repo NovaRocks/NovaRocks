@@ -54,7 +54,7 @@ use novarocks_control_runtime_core::{
     capacity::{CapacityError, KeyedQuota, ReservationResources, ResourceVector},
     identity::{CapacityKey, DimensionId, FamilyId},
 };
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 
 pub(crate) const TOTAL_ITEMS: DimensionId = DimensionId::new(1).unwrap();
 pub(crate) const TOTAL_BYTES: DimensionId = DimensionId::new(2).unwrap();
@@ -448,7 +448,7 @@ mod tests {
         TransportBudget::new(
             batch_items,
             10,
-            novarocks_task_codec::TransportMessageLimits {
+            novarocks_rpc_codec::TransportMessageLimits {
                 ordinary_request_max_bytes: 10,
                 ordinary_response_max_bytes: 10,
                 control_request_max_bytes: 10,

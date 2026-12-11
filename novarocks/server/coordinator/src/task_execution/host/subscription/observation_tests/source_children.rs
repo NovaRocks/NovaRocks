@@ -141,7 +141,7 @@ async fn original_unused_generation(close_before_future: bool) {
         CoveredSubscriptionIo, CoveredSubscriptionStream, SubscriptionIoFuture,
     };
     use novarocks_attempt::observation::SubscriptionRequest;
-    use novarocks_task_codec::operation::RevisionStatusSubscription;
+    use novarocks_rpc_codec::operation::RevisionStatusSubscription;
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct NeverOpen(Arc<AtomicUsize>);
     impl CoveredSubscriptionIo for NeverOpen {

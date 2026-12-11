@@ -30,7 +30,7 @@ use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_proto::catalog as catalog_dto;
 use novarocks_proto::connector_write as write_dto;
-use novarocks_proto_codec::connector_common::encode_connector_payload_message;
+use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
     ConnectorWriteExecution, ConnectorWriterHandle, ProviderWriteRuntime, WriteRuntimeAdapter,

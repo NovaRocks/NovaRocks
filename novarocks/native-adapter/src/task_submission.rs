@@ -26,7 +26,7 @@ use novarocks_execution_types::task_execution::descriptor::{
     DataStreamPartitionType, ExchangeEdge, ExchangeTopology,
 };
 use novarocks_physical_plan::EdgeId;
-use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
+use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
 use std::collections::BTreeSet;
 
 /// Binds a compiled sink without package-owned multicast branches.

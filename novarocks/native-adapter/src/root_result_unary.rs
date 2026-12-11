@@ -32,12 +32,12 @@ use bytes::{Buf, BufMut, Bytes};
 use hyper::body::{Body, Frame, SizeHint};
 use novarocks_execution_types::root_result::{RootReadOutcome, RootReadResponse, RootResultReply};
 use novarocks_proto::novarocks as wire;
-use novarocks_proto_codec::FieldPath;
-use novarocks_task_codec::resource_preflight::{
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::resource_preflight::{
     ROOT_READ_PROTOBUF_MAX_BYTES, ROOT_REPLY_ENVELOPE_MAX_BYTES, ROOT_REPLY_PROTOBUF_MAX_BYTES,
     check_root_result_read, check_root_result_reply_sizes,
 };
-use novarocks_task_codec::root_result::{decode_read, encode_reply, encode_response};
+use novarocks_rpc_codec::root_result::transport::{decode_read, encode_reply, encode_response};
 use prost::Message;
 use tonic::codec::{BufferSettings, Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
 use tonic::codegen::http;

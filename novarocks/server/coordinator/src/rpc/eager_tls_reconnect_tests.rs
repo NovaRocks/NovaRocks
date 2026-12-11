@@ -138,7 +138,7 @@ async fn original_eager_tls_reconnect(retire_before_bracket: bool) -> Result<Out
         tokio::runtime::Handle::current(),
         Arc::new(trust),
         material.client_transport(),
-        novarocks_task_codec::TransportBudget::DEFAULT,
+        novarocks_rpc_codec::TransportBudget::DEFAULT,
     )?;
     let deadline = tokio::time::Instant::now()
         + Duration::from_millis(

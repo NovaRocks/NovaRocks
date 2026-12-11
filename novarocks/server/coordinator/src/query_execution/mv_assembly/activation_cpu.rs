@@ -479,7 +479,7 @@ pub(crate) struct MvWriteFinishInput {
     pub(crate) access: Option<FinalPlanRuntimeAccess<FrozenProviderRead>>,
     pub(crate) session: Arc<ConnectorWriteSession>,
     pub(crate) carrier: CompiledPackageCarrier,
-    pub(crate) options: novarocks_proto_codec::lifecycle::QueryOptions,
+    pub(crate) options: novarocks_rpc_codec::lifecycle::QueryOptions,
     pub(crate) control: SqlCompileControl,
 }
 impl MvWriteFinishInput {

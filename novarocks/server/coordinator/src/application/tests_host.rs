@@ -322,7 +322,7 @@ async fn original_process_health_blocks_ready_and_triggers_running_host_observat
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_outgoing_io_holds_state_store_until_original_public_exit() {
     use novarocks_native_adapter::rpc_lane::coordinator_lane_connector;
-    use novarocks_proto_codec::rpc::CoordinatorRpcLane;
+    use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
     use novarocks_rpc_trust::RpcEndpointConnector;
     use tower::ServiceExt;
 

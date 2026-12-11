@@ -69,7 +69,9 @@ def migrate_rust(source, mapping):
         })
     use_tree = re.compile(
         r"^([ \t]*)((?:pub(?:\([^)]*\))? )?use )"
-        r"((?:novarocks_spi|novarocks_connector_contract|novarocks_connector_api|novarocks_connector_types|novarocks_resource_api)(?:::| +as +)[^;]+);",
+        r"((?:novarocks_spi|novarocks_connector_contract|novarocks_connector_api|"
+        r"novarocks_connector_types|novarocks_resource_api|novarocks_task_codec|"
+        r"novarocks_proto_codec)(?:::| +as +)[^;]+);",
         re.MULTILINE,
     )
 
@@ -77,6 +79,9 @@ def migrate_rust(source, mapping):
         indent, declaration, tree = match.groups()
         leaves = use_leaves(tree)
         updated = [replace_references(leaf, owners) for leaf in leaves]
+        for index, leaf in enumerate(leaves):
+            if leaf == "novarocks_task_codec::root_result":
+                updated[index] += " as root_result"
         if updated == leaves:
             return match[0]
         groups = defaultdict(list)
@@ -94,6 +99,29 @@ def migrate_rust(source, mapping):
     source = use_tree.sub(migrate_use_tree, source)
     source = replace_references(source, owners)
     return replace_references(source, mapping["crate_fallbacks"])
+
+
+def merge_rpc_cargo_entries(source):
+    # The two old packages can occur in the same workspace member list.
+    source = re.sub(
+        r'(?m)(^members\s*=\s*\[[^\]]*"novarocks/rpc/codec")'
+        r'([^\]]*?),\s*"novarocks/rpc/codec"',
+        r"\1\2",
+        source,
+    )
+    # Identical dependency declarations in separate sections remain distinct.
+    seen = set()
+    lines = []
+    for line in source.splitlines(keepends=True):
+        if line.lstrip().startswith("["):
+            seen.clear()
+        if line.lstrip().startswith("novarocks-rpc-codec."):
+            declaration = line.strip()
+            if declaration in seen:
+                continue
+            seen.add(declaration)
+        lines.append(line)
+    return "".join(lines)
 
 
 def main():
@@ -117,6 +145,8 @@ def main():
         result = replace_references(source, mapping["mechanical"])
         if path.suffix == ".rs":
             result = migrate_rust(result, mapping)
+        if path.name == "Cargo.toml" and result != source:
+            result = merge_rpc_cargo_entries(result)
         if result != source:
             path.write_text(result)
             print(name)

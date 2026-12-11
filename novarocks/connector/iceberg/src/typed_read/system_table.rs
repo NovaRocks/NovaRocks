@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use crate::wire::dto;
-use novarocks_proto_codec::connector_read::{
+use novarocks_rpc_codec::connector_read::{
     MAX_JSON_BYTES, MAX_PATH_BYTES, MAX_SPLITS_PER_ASSIGNMENT,
 };
 use novarocks_connector_api::connector::read_stack::{

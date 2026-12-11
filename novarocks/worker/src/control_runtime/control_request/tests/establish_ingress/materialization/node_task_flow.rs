@@ -1109,7 +1109,7 @@ pub(super) struct TaskResources {
     abort_regression: Option<std::thread::JoinHandle<()>>,
 }
 fn observation_projection() -> crate::ObservationProjection {
-    use novarocks_task_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
+    use novarocks_rpc_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
     crate::ObservationProjection {
         fact_bytes: observation_fact_bytes,
         max_frame_bytes: NonZeroUsize::new(RPC_GRPC_DECODED_MESSAGE_MAX_BYTES).unwrap(),
@@ -1118,8 +1118,8 @@ fn observation_projection() -> crate::ObservationProjection {
 fn observation_fact_bytes(
     fact: &novarocks_worker_decisions::observation::CoveredObservationFact,
 ) -> Result<usize, crate::ObservationProjectionError> {
-    use novarocks_task_codec::operation::wire_size::revision_quiesce_fact_size_bound;
-    use novarocks_task_codec::operation::{
+    use novarocks_rpc_codec::operation::wire_size::revision_quiesce_fact_size_bound;
+    use novarocks_rpc_codec::operation::{
         CoveredStatusStreamEvent, CoveredStatusStreamFact as WireFact, encode_revision_status_event,
     };
     use novarocks_worker_decisions::observation::CoveredObservationFact as Fact;

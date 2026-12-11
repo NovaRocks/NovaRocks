@@ -728,7 +728,7 @@ fn emit_encode(
         scalar_schema: match &input.scalar_schema {
             Some(schema) => {
                 w.flush()?;
-                let output = novarocks_proto_codec::scalar_result::encode_scalar_schema(schema);
+                let output = novarocks_rpc_codec::scalar_result::encode_scalar_schema(schema);
                 w.flush()?;
                 Some(output)
             }
@@ -796,15 +796,15 @@ fn emit_decode(
                 // ResultPort carries a compiler semantic tree before
                 // slots exist. Already-bound inputs retain the RPC decoder;
                 // neither branch retries or invents a slot from a ValueId.
-                let path = novarocks_proto_codec::FieldPath::root("result.scalar_schema");
+                let path = novarocks_rpc_codec::FieldPath::root("result.scalar_schema");
                 let output = match schema.source_slot {
-                    Some(_) => novarocks_proto_codec::scalar_result::decode_scalar_schema(
+                    Some(_) => novarocks_rpc_codec::scalar_result::decode_scalar_schema(
                         schema,
                         output.value_ids.len(),
                         path,
                     ),
                     None => {
-                        novarocks_proto_codec::scalar_result::decode_semantic_result_scalar_schema(
+                        novarocks_rpc_codec::scalar_result::decode_semantic_result_scalar_schema(
                             schema,
                             output.value_ids.len(),
                             path,

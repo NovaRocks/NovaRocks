@@ -39,8 +39,8 @@ use novarocks_execution_types::{
     },
 };
 use novarocks_proto::novarocks as proto;
-use novarocks_proto_codec::FieldPath;
-use novarocks_task_codec::operation::{CoveredStatusStreamFact, decode_revision_status_event};
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::operation::{CoveredStatusStreamFact, decode_revision_status_event};
 use prost::Message;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -430,7 +430,7 @@ fn observe_prepared_status(
 ) -> Result<CoveredPrepared> {
     let deadline = context.deadline();
     let expected_wire = raw_create_identity(create);
-    let expected = novarocks_task_codec::identity::decode_task_identity(
+    let expected = novarocks_rpc_codec::identity::decode_task_identity(
         &expected_wire,
         FieldPath::root("prepared_expected"),
     )?;
@@ -1483,7 +1483,7 @@ mod participation_owner_panic {
                 },
             ),
         ];
-        let neutral_participation = novarocks_task_codec::identity::decode_participation_ref(
+        let neutral_participation = novarocks_rpc_codec::identity::decode_participation_ref(
             original_participation,
             FieldPath::root("retained_failed_rich_participation"),
         )?;
@@ -1496,7 +1496,7 @@ mod participation_owner_panic {
                 .as_ref()
                 .and_then(|envelope| envelope.operation_id.as_ref())
                 .context("fresh rich request lost its original operation")?;
-            let operation = novarocks_task_codec::identity::decode_task_operation_id(
+            let operation = novarocks_rpc_codec::identity::decode_task_operation_id(
                 operation,
                 FieldPath::root("retained_failed_rich_operation"),
             )?

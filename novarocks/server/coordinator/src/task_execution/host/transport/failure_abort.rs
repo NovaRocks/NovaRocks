@@ -349,7 +349,7 @@ pub(crate) struct SingleSendContext<'a> {
     pub(crate) ledger: &'a RuntimeLedger,
     pub(crate) scope: &'a ScopeHandle,
     pub(crate) layout: &'a RpcTransportCapacity,
-    pub(crate) transport: novarocks_task_codec::TransportBudget,
+    pub(crate) transport: novarocks_rpc_codec::TransportBudget,
     pub(crate) authority: &'a RpcAsyncActionAuthority,
     pub(crate) client: &'a Client,
     pub(crate) apply: &'a ApplySendPort,
@@ -586,7 +586,7 @@ impl<'a> PreparedSingleSend<'a> {
 
 fn quote(
     operation: &OperationIntent,
-    budget: novarocks_task_codec::TransportBudget,
+    budget: novarocks_rpc_codec::TransportBudget,
 ) -> Result<
     (
         RpcAsyncActionQuote,

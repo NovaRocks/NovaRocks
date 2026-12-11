@@ -35,9 +35,9 @@ use novarocks_cluster_harness::{
 };
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::identity::TaskIdentity;
-use novarocks_proto_codec::FieldPath;
-use novarocks_task_codec::budget::TransportBudget;
-use novarocks_task_codec::identity::decode_task_identity;
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::budget::TransportBudget;
+use novarocks_rpc_codec::identity::decode_task_identity;
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
 use serde::Deserialize;
 use serde_json::{Value, json};

@@ -588,7 +588,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         .unwrap()
         .checked_add(quote.quota())
         .unwrap();
-    let transport_budget = novarocks_task_codec::TransportBudget::DEFAULT;
+    let transport_budget = novarocks_rpc_codec::TransportBudget::DEFAULT;
     let layout = RpcTransportCapacity::from_transport(transport_budget).unwrap();
     let history = saturate_ordinary.then(|| HistoryCapture::new(4096));
     let ledger = if let Some(history) = &history {

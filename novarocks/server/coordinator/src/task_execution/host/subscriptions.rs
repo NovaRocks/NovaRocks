@@ -39,8 +39,8 @@ use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_types::ParticipationRef;
 use novarocks_proto::novarocks::TaskStatusStreamEvent;
-use novarocks_proto_codec::{FieldPath, ProtocolError};
-use novarocks_task_codec::operation::{
+use novarocks_rpc_codec::{FieldPath, ProtocolError};
+use novarocks_rpc_codec::operation::{
     CoveredStatusStreamEvent, CoveredStatusStreamFact, RevisionStatusSubscription,
 };
 #[cfg(test)]

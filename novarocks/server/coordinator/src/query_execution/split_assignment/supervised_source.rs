@@ -38,7 +38,7 @@ pub(crate) struct SupervisedSplitSource {
 
 #[cfg(novarocks_dev_controls)]
 pub(crate) struct ContentTargetEarlyClose {
-    pub(crate) execution: novarocks_proto_codec::lifecycle::QueryExecutionId,
+    pub(crate) execution: novarocks_rpc_codec::lifecycle::QueryExecutionId,
     pub(crate) scan: super::ScanNodeKey,
     pub(crate) fault: crate::mv::test_controls::ContentTargetEnumerationClose,
 }

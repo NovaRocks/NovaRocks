@@ -26,7 +26,7 @@
 use std::sync::Arc;
 
 use crate::wire::dto;
-use novarocks_proto_codec::connector_read::{MAX_JSON_BYTES, MAX_PATH_BYTES};
+use novarocks_rpc_codec::connector_read::{MAX_JSON_BYTES, MAX_PATH_BYTES};
 use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorMergeTableHandle as ConnectorMergeTableHandleMarker, ConnectorTableHandle,

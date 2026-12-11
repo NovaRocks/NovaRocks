@@ -23,8 +23,8 @@ use crate::query_execution::contract::{
     DistributedQueryError, DistributedQueryErrorKind, ResolvedQueryOptions,
 };
 use novarocks_execution::runtime::query_options::QueryOptions;
-use novarocks_proto_codec::catalog::CatalogSet;
-use novarocks_proto_codec::lifecycle::{QueryExecutionId, QueryOptions as ProtocolQueryOptions};
+use novarocks_rpc_codec::catalog::CatalogSet;
+use novarocks_rpc_codec::lifecycle::{QueryExecutionId, QueryOptions as ProtocolQueryOptions};
 use novarocks_query::api::LiveWorkerTarget;
 use novarocks_connector_types::{CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, CatalogProperties, CatalogStorageAccessDomainInput, ConnectorError, ConnectorErrorKind, CredentialConsumerRole, StorageCredentialScopePrefix};
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink, CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider, CredentialLeaseSecretEnvelope, ResolvedVendedS3Access, StorageAccessRequest, VendedS3CredentialLeaseContribution, VendedS3SeedMaterial};
@@ -1157,8 +1157,8 @@ mod tests {
 
     use super::{AttemptCredentialLeaseCollector, QueryCatalogPin};
     use novarocks_execution_types::QueryId;
-    use novarocks_proto_codec::catalog::CatalogSet;
-    use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
+    use novarocks_rpc_codec::catalog::CatalogSet;
+    use novarocks_rpc_codec::lifecycle::{AttemptId, QueryExecutionId};
     use novarocks_secret::SecretValue;
     use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole, StorageCredentialScopePrefix};
     use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink, ConnectorVendedS3CredentialLeaseRefresher, StorageAccessRequest, VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh};

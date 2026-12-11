@@ -29,7 +29,7 @@ use crate::query_execution::kernels::{
 };
 use crate::query_execution::planning::sql_compile_control_from_execution;
 use novarocks_physical_plan::PipelineDopDomain;
-use novarocks_proto_codec::lifecycle::QueryOptions;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
 use novarocks_query::cpu::DispatchExecutor;
 use novarocks_connector_api::connector::{

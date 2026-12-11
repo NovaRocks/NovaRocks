@@ -19,7 +19,7 @@ use novarocks_connector_api::connector::write_stack::ConnectorWriteFinishRequest
 use novarocks_connector_api::connector::{ConnectorWriteReceipt, ExternalMutationOutcome};
 use std::sync::Arc;
 
-use novarocks_proto_codec::connector_common::encode_connector_payload_message;
+use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
 use novarocks_connector_api::connector::ConnectorControlWriteBinding;
 use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,

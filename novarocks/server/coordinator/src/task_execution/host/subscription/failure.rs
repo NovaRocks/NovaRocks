@@ -30,7 +30,7 @@ use novarocks_attempt::{
     input::{ObservationFailure, ObservationFailureKind},
 };
 use novarocks_coordination_types::{AttemptActionId, AttemptFailureClass};
-use novarocks_proto_codec::ProtocolError;
+use novarocks_rpc_codec::ProtocolError;
 use novarocks_query::execution_error::ExecutionFailureInput;
 use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 use std::{
@@ -264,7 +264,7 @@ mod tests {
     use super::*;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_execution_types::{ParticipationRef, failure::FailureProjection};
-    use novarocks_proto_codec::{FieldPath, ProtocolErrorKind};
+    use novarocks_rpc_codec::{FieldPath, ProtocolErrorKind};
     use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
 
     fn id(value: u64) -> NonZeroU64 {

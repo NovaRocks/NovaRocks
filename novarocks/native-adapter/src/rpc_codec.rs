@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use bytes::Buf;
 use novarocks_proto::novarocks as proto;
-use novarocks_task_codec::resource_preflight;
+use novarocks_rpc_codec::resource_preflight;
 use prost::Message;
 use tonic::Status;
 use tonic::codec::{BufferSettings, Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
@@ -304,7 +304,7 @@ mod tests {
         assert_eq!(plan.retained_bytes(), expected.len() + 5);
         let reply = resource_preflight::OperationReplyDecodePlan::for_response(
             1,
-            novarocks_task_codec::TransportBudget::DEFAULT
+            novarocks_rpc_codec::TransportBudget::DEFAULT
                 .message_limits()
                 .ordinary_response_max_bytes,
         )
@@ -352,7 +352,7 @@ mod tests {
         let plan = UnaryEncodingPlan::for_original_operation(1).unwrap();
         let reply = resource_preflight::OperationReplyDecodePlan::for_response(
             1,
-            novarocks_task_codec::TransportBudget::DEFAULT
+            novarocks_rpc_codec::TransportBudget::DEFAULT
                 .message_limits()
                 .ordinary_response_max_bytes,
         )

@@ -31,7 +31,7 @@ use crate::task_execution::{
     host::failure_lifecycle::LifecycleStarts, operation::OperationDispatchResult,
 };
 use novarocks_coordination_types::MonotonicClock;
-use novarocks_proto_codec::rpc::RpcMethod;
+use novarocks_rpc_codec::rpc::RpcMethod;
 use std::{future::Future, task::Poll};
 pub(super) fn classify_channel_error(error: &ChannelAcquisitionError) -> OperationDispatchResult {
     wire::classify_channel_failure(match error {
@@ -76,7 +76,7 @@ pub(crate) async fn send_operations_in(
     lifecycle: Option<&LifecycleStarts>,
     selected: &mut Option<RpcCallSource>,
     action_tail: &mut Option<novarocks_resource_api::ExistingOwnerRetentionPin>,
-    reply_plan: novarocks_task_codec::resource_preflight::OperationReplyDecodePlan,
+    reply_plan: novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan,
 ) -> Result<(), OperationDispatchResult> {
     let method = match &request {
         EncodedMethodRequest::Ordinary(_) => RpcMethod::ApplyTaskOperations,

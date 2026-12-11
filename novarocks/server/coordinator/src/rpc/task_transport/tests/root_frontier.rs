@@ -98,8 +98,8 @@ impl RootWireFixture {
             participation,
             ticket.ticket_id(),
             Arc::new(WireContent::new(
-                novarocks_task_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
-                novarocks_proto_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new())
+                novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
+                novarocks_rpc_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new())
                     .into_proto(),
             )),
             Arc::new(WireContent::new(
@@ -237,7 +237,7 @@ async fn cancelled_root_read_keeps_its_shared_result_connection() {
         fixture.original.runtime.clone(),
     );
     let positions = novarocks_native_adapter::rpc_lane::coordinator_lane_connections(
-        novarocks_proto_codec::rpc::CoordinatorRpcLane::ResultData,
+        novarocks_rpc_codec::rpc::CoordinatorRpcLane::ResultData,
     );
     // Fill the round-robin pool. The read below returns to the first channel
     // while this alias keeps that original generation alive.

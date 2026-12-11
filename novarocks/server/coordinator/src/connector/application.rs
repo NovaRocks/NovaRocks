@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::connector::schema_creation::CoordinatorSchemaLoad;
-use novarocks_proto_codec::lifecycle::QueryOptions;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

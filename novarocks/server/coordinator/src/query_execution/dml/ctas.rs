@@ -32,7 +32,7 @@ use novarocks_user_error::UserError;
 
 use crate::dml::error::DmlExecutionError;
 use crate::query_execution::kernels::DmlExecutionKernel;
-use novarocks_proto_codec::lifecycle::QueryOptions;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
 use novarocks_sql::semantic::ObjectName;

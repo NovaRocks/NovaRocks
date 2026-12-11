@@ -25,7 +25,7 @@ use crate::query_execution::dml::mutation_match_read::{
     bind_mutation_match_read, load_row_mutation_target, mutation_match_select,
 };
 use crate::query_execution::write_session::WriteBeginReceiving;
-use novarocks_proto_codec::lifecycle::QueryOptions;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationPreparation, ConnectorRowMutationStrategy};
 use novarocks_connector_types::ConnectorWriteOperationId;
 use novarocks_sql::column_value_type::ColumnValueType;

@@ -34,7 +34,7 @@ use novarocks_control_runtime::{
     reported_work::ReportedWork,
 };
 use novarocks_control_runtime_core::{completion::ConsumerKind, identity::ConsumerId};
-use novarocks_task_codec::operation::RevisionStatusSubscription;
+use novarocks_rpc_codec::operation::RevisionStatusSubscription;
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::{
     future::poll_fn,
@@ -145,7 +145,7 @@ impl SubscriptionFailureCustody for NoFrames {
     fn malformed(
         &self,
         _: StreamKey,
-        _: novarocks_proto_codec::ProtocolError,
+        _: novarocks_rpc_codec::ProtocolError,
     ) -> ObservationFailure {
         panic!("no wire frame")
     }

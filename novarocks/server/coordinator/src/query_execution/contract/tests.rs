@@ -17,7 +17,7 @@
 
 use super::{ResolvedQueryOptions, completed_plan_dop_domain, reconstruct_runtime_query_options};
 use novarocks_proto::novarocks;
-use novarocks_proto_codec::lifecycle::QueryOptions;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 
 #[test]
 fn typed_task_and_root_fetch_failures_preserve_engine_identity_without_text_inference() {

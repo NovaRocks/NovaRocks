@@ -21,7 +21,7 @@ use super::*;
 use crate::query_execution::write_result::{
     DecodedPreparedWriteSet, RootWriteDecodeFailure, RootWriteResultDecoder,
 };
-use novarocks_proto_codec::connector_write::{ConnectorWriteCodecError, ValidatedCommitFragment};
+use novarocks_rpc_codec::connector_write::{ConnectorWriteCodecError, ValidatedCommitFragment};
 use novarocks_result_types::DeleteVerificationCounts;
 use novarocks_connector_api::connector::write_stack::{ConnectorCommitFragment, WriteStatisticsArtifact};
 use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, ConnectorWriteFragmentWireDecoder};
@@ -195,7 +195,7 @@ impl WriteComputationDecode {
         bytes: &[u8],
         author: &ConnectorPayloadRetentionGuard,
     ) -> Result<ConnectorCommitFragment, RootWriteDecodeFailure> {
-        use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
+        use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
         use prost::Message;
         // The borrowed relay stays live. For Vec-backed bytes Prost also
         // stages one temporary Bytes copy of a length-delimited field.

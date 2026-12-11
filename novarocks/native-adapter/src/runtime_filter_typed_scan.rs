@@ -28,7 +28,7 @@ use std::sync::Arc;
 use novarocks_execution::runtime_filter::{
     RuntimeFilterConsumerContract, RuntimeFilterContractViolation, RuntimeFilterSessionRef,
 };
-use novarocks_proto_codec::connector_read::{ConnectorTableScanSource, DecodedConnectorReadScan};
+use novarocks_rpc_codec::connector_read::{ConnectorTableScanSource, DecodedConnectorReadScan};
 use novarocks_connector_api::connector::read_stack::{
     CompleteAllDynamicFilter, ConnectorReadColumnHandle, ConnectorReadDynamicFilter,
 };

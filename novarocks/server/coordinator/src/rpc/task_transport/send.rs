@@ -25,7 +25,7 @@ pub(super) struct ApplySend {
     pub(super) receipts: AcceptedOperationReceipts,
     pub(super) physical: Option<RpcCallSource>,
     pub(super) action_tail: Option<novarocks_resource_api::ExistingOwnerRetentionPin>,
-    pub(super) reply_plan: novarocks_task_codec::resource_preflight::OperationReplyDecodePlan,
+    pub(super) reply_plan: novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan,
 }
 
 /// First-wins settlement for every operation an accepted send owns.
@@ -281,7 +281,7 @@ pub(super) async fn send_operations_in(
     establishes: &[(TaskOperationId, ParticipationRef)],
     selected: &mut Option<RpcCallSource>,
     action_tail: &mut Option<novarocks_resource_api::ExistingOwnerRetentionPin>,
-    reply_plan: novarocks_task_codec::resource_preflight::OperationReplyDecodePlan,
+    reply_plan: novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan,
 ) -> Result<proto::ApplyTaskOperationsResponse, OperationDispatchResult> {
     let method = match &request {
         EncodedMethodRequest::Ordinary(_) => RpcMethod::ApplyTaskOperations,
@@ -437,7 +437,7 @@ pub(super) async fn fixture_apply_request<T: prost::Message + Send + 'static>(
     original_count: usize,
     response_max: usize,
 ) -> Result<tonic::Response<proto::ApplyTaskOperationsResponse>, tonic::Status> {
-    let reply = novarocks_task_codec::resource_preflight::OperationReplyDecodePlan::for_response(
+    let reply = novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan::for_response(
         original_count,
         response_max,
     )

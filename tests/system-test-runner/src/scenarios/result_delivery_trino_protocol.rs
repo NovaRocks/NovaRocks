@@ -59,7 +59,7 @@ pub(super) fn installed_root_protocol(
     }
     let shape = mode.shape();
     let expected = shape.independent_segments()?;
-    let task = novarocks_task_codec::identity::encode_task_identity(root);
+    let task = novarocks_rpc_codec::identity::encode_task_identity(root);
     let operations: &[&str] = match mode {
         ProtocolMode::ZeroAck => &["ack0", "ack0"],
         ProtocolMode::FinalAckInterference => &[
@@ -264,7 +264,7 @@ mod request_tests {
             TaskId::new(1).unwrap(),
             novarocks_cluster_types::testkit::worker_process_id(),
         );
-        let task = novarocks_task_codec::identity::encode_task_identity(root);
+        let task = novarocks_rpc_codec::identity::encode_task_identity(root);
         for (wanted, consumed) in [
             (None, 0),
             (Some(1), 0),
@@ -275,17 +275,17 @@ mod request_tests {
         ] {
             let request = super::root_request(&task, wanted, consumed, 100);
             assert!(
-                novarocks_task_codec::root_result::decode_read(
+                novarocks_rpc_codec::root_result::transport::decode_read(
                     &request,
-                    novarocks_proto_codec::FieldPath::root("retained_probe")
+                    novarocks_rpc_codec::FieldPath::root("retained_probe")
                 )
                 .is_ok()
             );
         }
         assert!(
-            novarocks_task_codec::root_result::decode_read(
+            novarocks_rpc_codec::root_result::transport::decode_read(
                 &super::root_request(&task, None, 0, 0),
-                novarocks_proto_codec::FieldPath::root("invalid_zero_wait")
+                novarocks_rpc_codec::FieldPath::root("invalid_zero_wait")
             )
             .is_err()
         );

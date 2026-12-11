@@ -98,10 +98,10 @@ impl RpcExchangeDataPlane {
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeUnitPayload, ExchangeUnitReceiverFrame,
         };
-        use novarocks_task_codec::exchange_unit_codec as codec;
+        use novarocks_rpc_codec::exchange_unit_codec as codec;
         let frame = codec::decode_delivery_request(
             raw,
-            novarocks_proto_codec::FieldPath::root("exchange_unit_request"),
+            novarocks_rpc_codec::FieldPath::root("exchange_unit_request"),
         )
         .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
         let stream = frame.stream;
@@ -182,10 +182,10 @@ impl RpcExchangeDataPlane {
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeDemandEntry, ExchangeDemandOperation,
         };
-        use novarocks_task_codec::exchange_unit_codec as codec;
+        use novarocks_rpc_codec::exchange_unit_codec as codec;
         let batch = codec::decode_demand_request(
             &raw,
-            novarocks_proto_codec::FieldPath::root("exchange_demand_request"),
+            novarocks_rpc_codec::FieldPath::root("exchange_demand_request"),
         )
         .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
         self.check_unit_pair(batch.pair, caller)?;
@@ -234,10 +234,10 @@ impl RpcExchangeDataPlane {
         raw: proto::novarocks::SubscribeExchangeGrantsRequest,
         caller: novarocks_cluster_types::WorkerProcessId,
     ) -> Result<crate::exchange_grant_subscription::ExchangeGrantStream, tonic::Status> {
-        use novarocks_task_codec::exchange_unit_codec as codec;
+        use novarocks_rpc_codec::exchange_unit_codec as codec;
         let subscription = codec::decode_grant_subscription(
             &raw,
-            novarocks_proto_codec::FieldPath::root("exchange_grant_subscription"),
+            novarocks_rpc_codec::FieldPath::root("exchange_grant_subscription"),
         )
         .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
         self.check_unit_pair(subscription.pair, caller)?;
@@ -249,7 +249,7 @@ impl RpcExchangeDataPlane {
 
     fn check_unit_pair(
         &self,
-        pair: novarocks_task_codec::exchange_unit_codec::ExchangeProcessPair,
+        pair: novarocks_rpc_codec::exchange_unit_codec::ExchangeProcessPair,
         caller: novarocks_cluster_types::WorkerProcessId,
     ) -> Result<(), tonic::Status> {
         if caller != pair.sender {
@@ -336,10 +336,10 @@ fn validate_unit_facts(
     stream: ExchangeStreamIdentity,
     facts: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts,
 ) -> Result<(), novarocks_execution_types::failure::FailureFact> {
-    use novarocks_task_codec::exchange_unit_codec as codec;
+    use novarocks_rpc_codec::exchange_unit_codec as codec;
     codec::decode_stream_state(
         &codec::encode_stream_state(codec::DecodedExchangeStreamState { stream, facts }),
-        novarocks_proto_codec::FieldPath::root("exchange_receiver_facts"),
+        novarocks_rpc_codec::FieldPath::root("exchange_receiver_facts"),
     )
     .map(|_| ())
     .map_err(|_| unit_route_failure(462))
@@ -349,8 +349,8 @@ fn validate_unit_facts(
 mod tests {
     use super::*;
     use novarocks_execution::runtime::task::io::UnavailableExchangeReceiverPort;
-    use novarocks_proto_codec::FieldPath;
-    use novarocks_task_codec::exchange_unit_codec as codec;
+    use novarocks_rpc_codec::FieldPath;
+    use novarocks_rpc_codec::exchange_unit_codec as codec;
 
     fn request() -> codec::DecodedExchangeUnitFrame {
         let frame = crate::exchange_transmitter::tests::unit_frame().receiver;

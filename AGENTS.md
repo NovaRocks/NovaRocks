@@ -355,7 +355,7 @@ SQL client
   `execution_shared.proto` 保留 RF 与类型共享消息的 `novarocks.plan` namespace；
   Rust `plan` 模块仍存在不代表存在 v1 decoder。
 
-- `novarocks/task-codec/src/{creation.rs,resource_preflight.rs}` 与
+- `novarocks/rpc/codec/src/{creation.rs,resource_preflight.rs}` 与
   `novarocks/native-adapter/src/{task_protocol.rs,static_package_admission.rs}`
   在 Task 接管之前约束载体资源，准确保留 replay/identity 与 Worker 的 charge 所有权。
   接管后的 package 语义解码和局部编译仍由 BE preparation 执行。

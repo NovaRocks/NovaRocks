@@ -179,12 +179,12 @@ fn assert_root_refusal_response(
                     "legal foreign-root request must return Refused, without a reply/ACK or deferral"
                 );
             };
-            let fact = novarocks_task_codec::status::decode_failure_fact(
+            let fact = novarocks_rpc_codec::status::decode_failure_fact(
                 refused
                     .fact
                     .as_ref()
                     .context("typed root refusal omitted its domain fact")?,
-                novarocks_proto_codec::FieldPath::root("independent_root_refusal").field("fact"),
+                novarocks_rpc_codec::FieldPath::root("independent_root_refusal").field("fact"),
             )?;
             let expected = FailureFact::new(
                 FailureClass::Data,
@@ -433,7 +433,7 @@ mod root_refusal_v3_tests {
             output_kind: request.output_kind,
             result: Some(proto::fetch_root_result_response::Result::Refused(
                 proto::RootReadRefusal {
-                    fact: Some(novarocks_task_codec::status::encode_failure_fact(
+                    fact: Some(novarocks_rpc_codec::status::encode_failure_fact(
                         FailureFact::new(
                             FailureClass::Data,
                             FailureReason::new(

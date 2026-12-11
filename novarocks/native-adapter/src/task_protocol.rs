@@ -36,15 +36,15 @@ use novarocks_execution_types::task_execution::operation::OperationKind;
 use novarocks_execution_types::task_execution::operation::OperationOutcome;
 use novarocks_execution_types::task_execution::status::{SafeDetail, TaskFailureCategory};
 use novarocks_proto::novarocks as proto;
-use novarocks_proto_codec::FieldPath;
-use novarocks_task_codec::TransportBudget;
-use novarocks_task_codec::identity::{decode_admission_ticket_id, decode_participation_ref};
-use novarocks_task_codec::operation::{
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::TransportBudget;
+use novarocks_rpc_codec::identity::{decode_admission_ticket_id, decode_participation_ref};
+use novarocks_rpc_codec::operation::{
     DecodedOperation, decode_apply_response_limit, decode_control_operation_batch, decode_envelope,
     decode_ordinary_operation_batch, decode_ordinary_operation_batch_with_skip, encode_receipt,
     encode_reply_capacity_refusal, wire_size,
 };
-use novarocks_task_codec::{
+use novarocks_rpc_codec::{
     domain::encode_task_dynamic_filter_domain, identity::encode_task_identity,
 };
 use prost::Message;
@@ -720,14 +720,14 @@ mod tests {
     use novarocks_execution_types::task_execution::status::TaskStatus;
     use novarocks_execution_types::task_execution::transition::ParticipationState;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-    use novarocks_proto_codec::FieldPath;
-    use novarocks_task_codec::operation::{
+    use novarocks_rpc_codec::FieldPath;
+    use novarocks_rpc_codec::operation::{
         CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
         RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, RevisionStatusSubscription,
         decode_revision_status_event, decode_revision_status_subscription,
         encode_revision_status_event, encode_revision_status_subscription,
     };
-    use novarocks_task_codec::resource_preflight::check_root_result_reply;
+    use novarocks_rpc_codec::resource_preflight::check_root_result_reply;
     use novarocks_worker_decisions::observation::{
         CoveredObservationFact, CoveredObservationFrame, ObservationSource, SubscriptionId,
     };
@@ -738,7 +738,7 @@ mod tests {
     fn rpc_root_payload_ceiling_fits_the_actual_grpc_response_envelope() {
         let payload_bytes = novarocks_result_types::RootProfileV1::SEGMENT_BYTES;
         let response = proto::FetchRootResultResponse {
-            root_task: Some(novarocks_task_codec::identity::encode_task_identity(
+            root_task: Some(novarocks_rpc_codec::identity::encode_task_identity(
                 TaskIdentity::new(
                     QueryExecutionId::new(
                         QueryId::new(i64::MIN, i64::MIN),
@@ -751,7 +751,7 @@ mod tests {
                 ),
             )),
             profile_id: novarocks_result_types::RootProfileId::V1.get(),
-            output_kind: Some(novarocks_proto_codec::root_result::encode_kind(
+            output_kind: Some(novarocks_rpc_codec::root_result::encode_kind(
                 novarocks_result_types::RootOutputKind::ClientRows,
             )),
             result: Some(proto::fetch_root_result_response::Result::Reply(

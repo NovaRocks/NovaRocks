@@ -23,7 +23,7 @@ use std::time::Duration;
 use hyper_util::rt::TokioIo;
 use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_proto::{filter, novarocks as proto};
-use novarocks_proto_codec::rpc::{RpcMethod, RpcTrafficClass};
+use novarocks_rpc_codec::rpc::{RpcMethod, RpcTrafficClass};
 use novarocks_rpc_trust::{RpcClientAuthInterceptor, RpcTrust};
 use tokio_util::sync::CancellationToken;
 use tonic::Request;
@@ -433,7 +433,7 @@ mod tests {
         use novarocks_execution_types::ordered_retained_stream::exchange::{
             ExchangeUnitRange, ExchangeUnitSequence,
         };
-        use novarocks_task_codec::exchange_unit_codec::{
+        use novarocks_rpc_codec::exchange_unit_codec::{
             DecodedExchangeUnit, DecodedExchangeUnitFrame, encode_delivery_request,
         };
 

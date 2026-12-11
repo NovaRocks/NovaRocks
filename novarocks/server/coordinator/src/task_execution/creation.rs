@@ -49,9 +49,9 @@ use novarocks_execution::task_execution::{
 };
 use novarocks_execution_types::task_execution::descriptor::InboundExchangeIndex;
 use novarocks_proto::novarocks as proto;
-use novarocks_proto_codec::lifecycle::ScanRangeParams;
+use novarocks_rpc_codec::lifecycle::ScanRangeParams;
 use novarocks_connector_types::CatalogHandle;
-use novarocks_task_codec::creation::{create_task_operation_encoded_len, encode_creation_metadata};
+use novarocks_rpc_codec::creation::{create_task_operation_encoded_len, encode_creation_metadata};
 use prost::Message;
 
 use super::error::TaskExecutionError;
@@ -520,7 +520,7 @@ impl TaskCreationSeed {
     /// The same frozen facts as `freeze`, visited without descriptor/assignment
     /// DTOs or cloned ranges. This runs before a paid input or queue is taken.
     pub(crate) fn size_without_projection(&self) -> Result<CreationSizing, TaskExecutionError> {
-        use novarocks_task_codec::creation::size as wire_size;
+        use novarocks_rpc_codec::creation::size as wire_size;
         use prost::encoding::encoded_len_varint;
         use std::alloc::Layout;
         let failure = || TaskExecutionError::Schedule("creation sizing overflow".into());
@@ -782,7 +782,7 @@ impl PricedTaskCreation {
         let metadata = novarocks_attempt::start::FrozenCreation {
             resource,
             queued_bytes:
-                novarocks_task_codec::creation::default_create_task_operation_encoded_len(
+                novarocks_rpc_codec::creation::default_create_task_operation_encoded_len(
                     fragment.content().len(),
                     sizing.lengths.metadata,
                 )
@@ -979,7 +979,7 @@ pub(crate) mod tests {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_physical_plan::PipelineDopDomain;
     use novarocks_proto::novarocks as proto;
-    use novarocks_task_codec::operation::encode_create_task;
+    use novarocks_rpc_codec::operation::encode_create_task;
     use prost::Message;
 
     use super::*;
@@ -1195,7 +1195,7 @@ pub(crate) mod tests {
             sender_dops: vec![1, 300],
         };
         let roster_wire =
-            novarocks_task_codec::creation::size::message(4, roster.encoded_len()).unwrap();
+            novarocks_rpc_codec::creation::size::message(4, roster.encoded_len()).unwrap();
         let metadata_delta = priced.lengths.metadata - ordinary.lengths.metadata;
         assert!(metadata_delta >= roster_wire);
         assert_eq!(

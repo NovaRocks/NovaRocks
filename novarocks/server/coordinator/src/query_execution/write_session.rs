@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use novarocks_proto::connector_write as write_dto;
-use novarocks_proto_codec::connector_write::{
+use novarocks_rpc_codec::connector_write::{
     ConnectorWriteFragmentDecoder, ConnectorWriteHandleEncoder,
 };
 use novarocks_connector_api::connector::write_stack::{ConnectorWriteBeginRequest, ConnectorWriteFinishPublication, ConnectorWriteQueryIdentity, ConnectorWriteRowChange, ConnectorWriteSessionAbortRequest, ConnectorWriteSessionFlavor, ConnectorWriteSessionPlan, ConnectorWriteSessionReconcileRequest, ConnectorWriteTargetPlan, UniqueWriterHandleLedger, WriteRowCountAccumulator};

@@ -24,8 +24,8 @@
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod test_support {
     use novarocks_proto::connector_read as dto;
-    use novarocks_proto_codec::connector_common::encode_connector_payload_message;
-    use novarocks_proto_codec::connector_read::{ConnectorReadDecoder, encode_value_type};
+    use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
+    use novarocks_rpc_codec::connector_read::{ConnectorReadDecoder, encode_value_type};
     use novarocks_connector_api::connector::ConnectorExecutionReadBinding;
     use novarocks_connector_types::ConnectorValueType;
     use novarocks_worker::read_attempt::TaskReadBindingRegistry;
@@ -396,13 +396,13 @@ pub mod test_support {
         )
     }
 
-    pub fn decoded_scan() -> novarocks_proto_codec::connector_read::DecodedConnectorReadScan {
-        let raw = novarocks_proto_codec::connector_read::ConnectorTableScanSource::parse(
+    pub fn decoded_scan() -> novarocks_rpc_codec::connector_read::DecodedConnectorReadScan {
+        let raw = novarocks_rpc_codec::connector_read::ConnectorTableScanSource::parse(
             scan_source_proto(),
-            novarocks_proto_codec::FieldPath::root("scan"),
+            novarocks_rpc_codec::FieldPath::root("scan"),
         )
         .expect("scan");
-        novarocks_proto_codec::connector_read::DecodedConnectorReadScan::decode(
+        novarocks_rpc_codec::connector_read::DecodedConnectorReadScan::decode(
             &fixture_codec(),
             &raw,
         )
@@ -412,10 +412,10 @@ pub mod test_support {
     pub fn decoded_scheduled_split(
         plan_node_id: i32,
         sequence_id: u64,
-    ) -> novarocks_proto_codec::connector_read::DecodedScheduledReadSplit {
-        let raw = novarocks_proto_codec::connector_read::ScheduledSplit::parse(
+    ) -> novarocks_rpc_codec::connector_read::DecodedScheduledReadSplit {
+        let raw = novarocks_rpc_codec::connector_read::ScheduledSplit::parse(
             split_proto(plan_node_id, sequence_id),
-            novarocks_proto_codec::FieldPath::root("split"),
+            novarocks_rpc_codec::FieldPath::root("split"),
         )
         .expect("split");
         fixture_codec()
@@ -450,7 +450,7 @@ pub mod test_support {
             novarocks_connector_types::CatalogVersion::from_bytes([1; 32]),
         );
         let execution = installed_read_execution();
-        let execution_id = novarocks_proto_codec::lifecycle::QueryExecutionId::new(
+        let execution_id = novarocks_rpc_codec::lifecycle::QueryExecutionId::new(
             QueryId::new(1, 2),
             AttemptId::new(1).expect("attempt"),
         )
@@ -561,9 +561,9 @@ mod tests {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_local_program::SlotId;
     use novarocks_proto::connector_read as dto;
-    use novarocks_proto_codec::FieldPath;
-    use novarocks_proto_codec::connector_read::ConnectorReadDecoder;
-    use novarocks_proto_codec::connector_read::ConnectorTableScanSource;
+    use novarocks_rpc_codec::FieldPath;
+    use novarocks_rpc_codec::connector_read::ConnectorReadDecoder;
+    use novarocks_rpc_codec::connector_read::ConnectorTableScanSource;
     use novarocks_connector_api::connector::read_stack::{
         ConnectorPageStream, ConnectorPreparationControl, ConnectorPreparationProgress,
         ConnectorPreparationStart, ConnectorPreparedPageSource, ConnectorReadDynamicFilter,
@@ -1227,9 +1227,9 @@ mod tests {
     fn one_work_unit_and_an_empty_sibling_use_the_same_split_read_execution() {
         let execution = test_support::installed_read_execution();
         let read_unit = || {
-            let raw = novarocks_proto_codec::connector_read::ScheduledSplit::parse(
+            let raw = novarocks_rpc_codec::connector_read::ScheduledSplit::parse(
                 test_support::split_proto(NODE, 1),
-                novarocks_proto_codec::FieldPath::root("unit"),
+                novarocks_rpc_codec::FieldPath::root("unit"),
             )
             .unwrap();
             let (evidence, split) = execution

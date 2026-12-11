@@ -65,11 +65,11 @@ use novarocks_execution_types::task_execution::identity::{ParticipationRef, Task
 use novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate;
 use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_proto::novarocks as proto;
-use novarocks_proto_codec::lifecycle::QueryTerminationReason;
-use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
+use novarocks_rpc_codec::lifecycle::QueryTerminationReason;
+use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use novarocks_connector_types::CatalogProperties;
 use novarocks_connector_api::connector::{ConnectorExecutionRoleBinding, ConnectorStorageResolver};
-use novarocks_task_codec::domain::{WireCredential, stored_message};
+use novarocks_rpc_codec::domain::{WireCredential, stored_message};
 use tracing::error;
 
 use super::catalog_authority::{
@@ -535,8 +535,8 @@ impl RpcParticipationHost {
         &self,
         participation: ParticipationRef,
         declaration_frozen: bool,
-    ) -> Result<Option<usize>, novarocks_task_codec::operation::wire_size::WireSizeError> {
-        use novarocks_task_codec::operation::wire_size::terminal_runtime_filter_reply_bound;
+    ) -> Result<Option<usize>, novarocks_rpc_codec::operation::wire_size::WireSizeError> {
+        use novarocks_rpc_codec::operation::wire_size::terminal_runtime_filter_reply_bound;
         let snapshot = {
             let participations = self
                 .participations
@@ -556,7 +556,7 @@ impl RpcParticipationHost {
             return Ok(None);
         }
         let section_max =
-            novarocks_proto_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES;
+            novarocks_rpc_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES;
         let (channels, producer_streams, routes, consumers) = snapshot.flatten().map_or(
             (section_max, section_max, section_max, section_max),
             |participant| {
@@ -2281,9 +2281,9 @@ mod tests {
     use novarocks_execution_types::task_execution::status::TaskFailureCategory;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_proto::{filter, novarocks as proto};
-    use novarocks_proto_codec::FieldPath;
-    use novarocks_proto_codec::catalog::CatalogSet;
-    use novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor;
+    use novarocks_rpc_codec::FieldPath;
+    use novarocks_rpc_codec::catalog::CatalogSet;
+    use novarocks_rpc_codec::lifecycle::encode_credential_lease_descriptor;
     use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId, StorageAccessDomainId, StorageCredentialScopePrefix};
     use novarocks_connector_api::connector::{CredentialLeaseDescriptor, CredentialLeaseProvider, StorageAccessRequest};
     use novarocks_connector_api::connector::{
@@ -2291,7 +2291,7 @@ mod tests {
         ConnectorMaterializationError, ConnectorMaterializationErrorClass,
         ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
     };
-    use novarocks_task_codec::domain::{WireContent, WireCredential};
+    use novarocks_rpc_codec::domain::{WireContent, WireCredential};
 
     use super::super::execution_host::TaskParticipationFacts;
     use crate::worker_task_execution::tests::node_fixture::{
@@ -2811,8 +2811,8 @@ mod tests {
         use novarocks_execution_types::CatalogManagementMode;
         use novarocks_execution_types::descriptor::CATALOG_NOT_AVAILABLE_REASON;
         use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureProjection};
-        use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
-        use novarocks_task_codec::domain::MANAGED_CATALOG_DOMAIN_TAG;
+        use novarocks_rpc_codec::catalog::ParticipationCatalogAssignment;
+        use novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG;
         use novarocks_worker::{StaticCatalogDefinitionError, StaticCatalogDefinitions};
 
         let mut fixture = Fixture::new();

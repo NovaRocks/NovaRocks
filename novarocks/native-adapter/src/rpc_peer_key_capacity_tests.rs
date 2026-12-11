@@ -27,7 +27,7 @@ use bytes::Bytes;
 use hyper::body::Body;
 use hyper::http::{Request, Response};
 use novarocks_cluster_types::RpcEndpoint;
-use novarocks_proto_codec::rpc::RpcMethod;
+use novarocks_rpc_codec::rpc::RpcMethod;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;

@@ -36,7 +36,7 @@ use novarocks_execution::task_execution::{
     ExchangeEdgeId, ParticipationRef, PlanNodeId, TaskIdentity,
 };
 use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 
 use super::creation::{
     AttemptTopology, EdgeDestination, EdgeProducer, PricedTaskCreation, SharedEdge,

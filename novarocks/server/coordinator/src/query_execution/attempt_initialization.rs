@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use crate::query_execution::artifact::FragmentId;
 use novarocks_execution_types::failure::SharedFailureCause;
-use novarocks_proto_codec::lifecycle::QueryExecutionId;
+use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 use novarocks_connector_types::ConnectorReadBinding;
 use novarocks_connector_types::ConnectorError;
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext, ConnectorRequestScope};

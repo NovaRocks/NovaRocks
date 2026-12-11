@@ -390,11 +390,11 @@ impl AdmissionSource {
 
     fn validate_request(
         operation: &OperationIntent,
-        encoded: novarocks_task_codec::operation::wire_size::SizeResult,
-        transport: novarocks_task_codec::TransportBudget,
+        encoded: novarocks_rpc_codec::operation::wire_size::SizeResult,
+        transport: novarocks_rpc_codec::TransportBudget,
     ) -> Result<usize, TaskExecutionError> {
         use crate::task_execution::{error::CapacityBound, intent::RequestWindows};
-        use novarocks_task_codec::operation::wire_size::WireSizeError;
+        use novarocks_rpc_codec::operation::wire_size::WireSizeError;
         use novarocks_workload_control::WorkError;
         let encoded = encoded.map_err(|error| {
             TaskExecutionError::Workload(match error {
@@ -433,7 +433,7 @@ impl AdmissionSource {
         &mut self,
         effect: &Arc<AttemptEffectEnvelope>,
         requests: &FrozenSendRequests,
-        transport: novarocks_task_codec::TransportBudget,
+        transport: novarocks_rpc_codec::TransportBudget,
     ) -> Result<Option<Position>, RuntimeError> {
         assert!(self.pending.is_none());
         let EffectBody::AdmitQueuedInput {
@@ -492,12 +492,12 @@ impl AdmissionSource {
                     let original = original
                         .as_ref()
                         .expect("original unconsumed creation seed");
-                    novarocks_task_codec::operation::wire_size::create(
+                    novarocks_rpc_codec::operation::wire_size::create(
                         *envelope,
                         original.seed.fragment().content().len(),
                         original.sizing.lengths.metadata_bytes(),
                     )
-                    .and_then(novarocks_task_codec::operation::wire_size::batch_item)
+                    .and_then(novarocks_rpc_codec::operation::wire_size::batch_item)
                 }
                 None => requests.encoded_protobuf_bytes(operation),
             };
@@ -937,7 +937,7 @@ mod tests {
     use super::*;
     use crate::task_execution::error::CapacityBound;
     use novarocks_execution_types::{OperationEnvelope, OperationKind};
-    use novarocks_task_codec::{TransportBudget, TransportMessageLimits};
+    use novarocks_rpc_codec::{TransportBudget, TransportMessageLimits};
 
     fn operation(queued_bytes: usize) -> OperationIntent {
         let graph = crate::task_execution::graph_manifest_tests::unstarted_chain_graph();

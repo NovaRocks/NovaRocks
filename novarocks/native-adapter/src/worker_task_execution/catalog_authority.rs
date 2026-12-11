@@ -25,11 +25,11 @@ use novarocks_execution_types::failure::{
     FailureClass, FailureFact, FailureProjection, FailureReason, domain,
 };
 use novarocks_execution_types::{CatalogManagementMode, CodecOwnedContent, TaskFailureCategory};
-use novarocks_proto_codec::FieldPath;
-use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::catalog::ParticipationCatalogAssignment;
 use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind};
 use novarocks_connector_api::connector::{ConnectorStorageResolver, CredentialLeaseDescriptor, ResolvedVendedS3Access, StorageAccessRequest};
-use novarocks_task_codec::domain::stored_message;
+use novarocks_rpc_codec::domain::stored_message;
 use novarocks_worker::{DevMemoryCatalogDefinitions, HostRejection, StaticCatalogDefinitionError};
 
 pub(super) enum CatalogInstallation {
@@ -245,7 +245,7 @@ mod tests {
         participation_catalog_assignment::Mode,
     };
     use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId};
-    use novarocks_task_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent};
+    use novarocks_rpc_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn handle(name: &str, version: u8) -> CatalogHandle {

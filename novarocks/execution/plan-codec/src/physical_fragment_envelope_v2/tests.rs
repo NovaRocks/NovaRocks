@@ -1081,7 +1081,7 @@ fn package_envelope_preserves_the_unbound_scalar_root_declaration() {
     let mut raw = encoded(&fragment(p::FragmentSink::Noop, false)).0;
     raw.sink = Some(wire::FragmentSink {
         kind: Some(wire::fragment_sink::Kind::RootResult(
-            novarocks_proto_codec::root_result::encode_root_contract(&expected),
+            novarocks_rpc_codec::root_result::encode_root_contract(&expected),
         )),
     });
     raw.nodes = vec![wire::PhysicalNode {

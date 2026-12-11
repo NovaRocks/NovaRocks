@@ -55,7 +55,7 @@ impl Governed {
         // this fixture creates no alternate WC grant or process quota wallet.
         let source =
             crate::rpc::task_transport::RpcTaskOperationSink::proposal_wait_source_geometry(
-                novarocks_task_codec::TransportBudget::DEFAULT,
+                novarocks_rpc_codec::TransportBudget::DEFAULT,
             )
             .unwrap();
         let backing = Layout::array::<u8>(source.resident_bytes().unwrap()).unwrap();

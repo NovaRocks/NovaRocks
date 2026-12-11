@@ -28,13 +28,13 @@ use novarocks_execution_types::{
     root_result::{RootReadOutcome, RootReadResponse, RootResultRead},
 };
 use novarocks_proto::{novarocks as wire, result as result_wire};
-use novarocks_proto_codec::FieldPath;
+use novarocks_rpc_codec::FieldPath;
 use novarocks_result_types::{
     ClientRowProfile, ClientRowStreamCursor, RootOutputKind, RootProfileId, RootProfileV1,
 };
 use novarocks_rpc_trust::{RpcCallerSubject, RpcProcessIdentity, RpcServerAdmission};
-use novarocks_task_codec::operation::decode_revision_status_subscription;
-use novarocks_task_codec::root_result::{decode_read, decode_response};
+use novarocks_rpc_codec::operation::decode_revision_status_subscription;
+use novarocks_rpc_codec::root_result::transport::{decode_read, decode_response};
 use prost::Message;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -2928,7 +2928,7 @@ fn authenticated_normal_coordinator<T>(
 
 fn validate_covered_status(body: &Bytes, caller: CoordinatorProcessId) -> Result<()> {
     let payload = single_message(body)?;
-    novarocks_task_codec::resource_preflight::check_status_subscription(&payload)?;
+    novarocks_rpc_codec::resource_preflight::check_status_subscription(&payload)?;
     let wire = wire::SubscribeTaskStatusRequest::decode(payload)
         .context("covered status request protobuf")?;
     let decoded = decode_revision_status_subscription(
@@ -4357,7 +4357,7 @@ mod tests {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_rpc_trust::{DeploymentId, RpcTransportMode, RpcTrust, ValidatedSharedSecret};
     use novarocks_secret::SecretValue;
-    use novarocks_task_codec::root_result::encode_reply;
+    use novarocks_rpc_codec::root_result::transport::encode_reply;
     use std::num::NonZeroU64;
 
     #[test]
@@ -4661,7 +4661,7 @@ mod tests {
 
     fn status_request(core: &Arc<Core>) -> Result<(Request<()>, Bytes, CoordinatorProcessId)> {
         use novarocks_execution_types::identity::ParticipationRef;
-        use novarocks_task_codec::identity::encode_participation_ref;
+        use novarocks_rpc_codec::identity::encode_participation_ref;
         let caller = novarocks_cluster_types::testkit::coordinator_process_id();
         let trust = RpcTrust::new(
             DeploymentId::parse("root-actor-component")?,
@@ -4732,7 +4732,7 @@ mod tests {
         let mut repeated = wire.encode_to_vec();
         repeated.extend([0x20, 1]);
         assert!(
-            novarocks_task_codec::resource_preflight::check_status_subscription(&repeated).is_err()
+            novarocks_rpc_codec::resource_preflight::check_status_subscription(&repeated).is_err()
         );
         drop(body);
         assert_eq!(core.bytes.load(Ordering::Acquire), 0);
@@ -5317,7 +5317,7 @@ mod tests {
         use novarocks_execution_types::root_result::{RootReadDeferral, RootReadDeferred};
         assert_actual_transparent_response(
             |expected| {
-                Ok(novarocks_task_codec::root_result::encode_response(
+                Ok(novarocks_rpc_codec::root_result::transport::encode_response(
                     &RootReadResponse::Deferred(RootReadDeferred::for_request(
                         expected,
                         RootReadDeferral::Preparing,
@@ -5340,7 +5340,7 @@ mod tests {
         };
         assert_actual_transparent_response(
             |expected| {
-                Ok(novarocks_task_codec::root_result::encode_response(
+                Ok(novarocks_rpc_codec::root_result::transport::encode_response(
                     &RootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
                         expected,
                         FailureFact::new(
@@ -5599,7 +5599,7 @@ mod tests {
                     fixture_core.normal_subject.clone(), RpcTransportMode::Disabled);
                 trust.bind_process_identity(RpcProcessIdentity::Coordinator(caller))?;
                 let mut metadata = Default::default(); trust.apply_client_authorization(&mut metadata)?;
-                let request_wire = novarocks_task_codec::root_result::encode_read(&expected);
+                let request_wire = novarocks_rpc_codec::root_result::transport::encode_read(&expected);
                 let mut request_bytes = vec![0];
                 request_bytes.extend_from_slice(&(request_wire.encoded_len() as u32).to_be_bytes());
                 request_wire.encode(&mut request_bytes)?;

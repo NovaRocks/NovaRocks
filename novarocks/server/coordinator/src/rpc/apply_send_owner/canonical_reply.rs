@@ -18,7 +18,7 @@
 //! Canonical receipt cells embedded in the original Apply reservation backing.
 use super::*;
 use crate::task_execution::intent::{AckPayload, OperationAcknowledgement};
-use novarocks_proto_codec::lifecycle::terminal::CanonicalTerminalTelemetry;
+use novarocks_rpc_codec::lifecycle::terminal::CanonicalTerminalTelemetry;
 use novarocks_workload_control::joint_admission::{
     JointClaim, JointGrantedClaims, JointLocalGrant, JointLocalOffer, RpcAsyncActionAdmission,
     RpcAsyncActionGrant, RpcDispatchFrozen, RpcReplyGrant,

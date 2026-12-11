@@ -34,11 +34,8 @@
 //!   -> FE finish_write (the only external commit)
 //! ```
 //!
-//! Like the read stack, it deliberately contains no provider name, no generated
-//! wire DTO, no opaque byte payload, and no downcast. Concrete provider facts
-//! that cross the FE/BE boundary are carried by the central IDL's closed
-//! per-category `oneof`s, validated by `novarocks-proto-codec`, and converted to
-//! concrete domain types only inside the provider that produced them.
+//! The RPC codec validates public write envelopes at the FE/BE boundary.
+//! The selected provider's codec interprets the private payload.
 //!
 //! Three identity layers exist and are never fused into one universal writer
 //! id:

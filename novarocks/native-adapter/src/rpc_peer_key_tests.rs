@@ -28,7 +28,7 @@ use hyper::rt::Executor;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use novarocks_cluster_types::RpcEndpoint;
-use novarocks_proto_codec::rpc::RpcMethod;
+use novarocks_rpc_codec::rpc::RpcMethod;
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};

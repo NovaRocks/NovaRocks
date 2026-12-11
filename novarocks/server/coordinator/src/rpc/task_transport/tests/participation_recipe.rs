@@ -22,7 +22,7 @@ use super::*;
 use novarocks_execution_types::{
     LeaseReceipt, ParticipationAdmissionTicketReceipt, ReleaseOutcome,
 };
-use novarocks_task_codec::operation::{DecodedOperation as D, DecodedUpdateParticipation as U};
+use novarocks_rpc_codec::operation::{DecodedOperation as D, DecodedUpdateParticipation as U};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -214,7 +214,7 @@ impl ParticipationOnly {
         original.requested = true;
         Ok(Response::new(proto::GetFinalTaskInfoResponse {
             result: Some(proto::get_final_task_info_response::Result::Info(
-                novarocks_task_codec::status::encode_final_task_info(&info),
+                novarocks_rpc_codec::status::encode_final_task_info(&info),
             )),
         }))
     }

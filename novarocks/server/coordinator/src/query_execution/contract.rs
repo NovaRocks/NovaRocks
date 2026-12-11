@@ -22,7 +22,7 @@ use std::fmt;
 use novarocks_execution::runtime::query_options::{
     QueryCacheOptions, QueryOptions as RuntimeQueryOptions,
 };
-use novarocks_proto_codec::lifecycle::QueryOptions;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 
 /// Query options resolved by core before ownership crosses into coordinator.
 ///

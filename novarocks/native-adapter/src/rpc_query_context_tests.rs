@@ -16,7 +16,7 @@ mod tests {
     use novarocks_execution::runtime::runtime_state::RuntimeState;
     use novarocks_execution_types::QueryId;
     use novarocks_memory::{LocalMemoryManager, MemoryScope};
-    use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
+    use novarocks_rpc_codec::lifecycle::{AttemptId, QueryExecutionId};
     use std::sync::Arc;
 
     fn execution(query: QueryId, attempt: u64) -> QueryExecutionId {

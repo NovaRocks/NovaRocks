@@ -114,7 +114,7 @@ pub(crate) enum StatisticsPreparationFailure {
 pub(crate) struct PreparedStatisticsComputationAssembly {
     description: FrozenExecutionDescription,
     template: PreparedDistributedAttemptTemplate,
-    options: novarocks_proto_codec::lifecycle::QueryOptions,
+    options: novarocks_rpc_codec::lifecycle::QueryOptions,
     program: StatisticsCollectionProgram,
 }
 impl PreparedStatisticsComputationAssembly {
@@ -504,7 +504,7 @@ pub(super) fn prepare_statistics_scan(
 struct StatisticsPlanParts {
     encoded: crate::query_execution::physical_encoding::PreparedStaticPlan,
     description: FrozenExecutionDescription,
-    options: novarocks_proto_codec::lifecycle::QueryOptions,
+    options: novarocks_rpc_codec::lifecycle::QueryOptions,
     version: novarocks_physical_plan::PlanVersionId,
 }
 fn build_statistics_plan_parts(

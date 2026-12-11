@@ -272,7 +272,7 @@ pub fn observe_original_native_preparation(
         topology,
     )
     .unwrap();
-    let assignment = novarocks_task_codec::creation::decode_task_assignment(
+    let assignment = novarocks_rpc_codec::creation::decode_task_assignment(
         proto::TaskAssignment {
             instance_ordinal: 0,
             initial_scan_ranges: Vec::new(),

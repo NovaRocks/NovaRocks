@@ -278,7 +278,7 @@ mod tests {
         for authority in &ingress.authorities {
             if let Some(participant) = authority.claim_participant(envelope().participant()) {
                 participant
-                    .close(novarocks_proto_codec::lifecycle::QueryTerminationReason::Unspecified)
+                    .close(novarocks_rpc_codec::lifecycle::QueryTerminationReason::Unspecified)
                     .expect("the original participant closes");
             }
         }

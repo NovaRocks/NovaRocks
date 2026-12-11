@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::wire::dto;
-use novarocks_proto_codec::connector_read::{MAX_JSON_BYTES, MAX_PATH_BYTES};
+use novarocks_rpc_codec::connector_read::{MAX_JSON_BYTES, MAX_PATH_BYTES};
 use novarocks_connector_types::{ConnectorExpression, ConnectorValueType, Constraint, Domain, TupleDomain};
 use novarocks_connector_api::connector::read_stack::{ConnectorTableHandle, ConnectorTransactionHandle, ConstraintApplicationResult, LimitApplicationResult, OrderedAssignments, ProjectionApplicationResult, SchemaTableName};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};

@@ -43,7 +43,7 @@ use novarocks_execution_types::{
     TaskOperationId,
 };
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_proto_codec::lifecycle::QueryOptions as ProtocolQueryOptions;
+use novarocks_rpc_codec::lifecycle::QueryOptions as ProtocolQueryOptions;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 #[cfg(test)]
 use novarocks_query::api::QueryExecutionErrorKind;
@@ -66,7 +66,7 @@ use novarocks_query::coordination::{
 use novarocks_query::execution_error::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 use novarocks_workload_control::WorkOwner;
 use tokio::sync::watch;
 

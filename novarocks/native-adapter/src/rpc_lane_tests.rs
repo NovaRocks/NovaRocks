@@ -27,7 +27,7 @@ use std::time::Duration;
 use axum::body::Body;
 use hyper::http::{Request, Response};
 use novarocks_proto::{catalog, filter, novarocks as proto};
-use novarocks_proto_codec::rpc::{RpcEndpointDomain, RpcMethod};
+use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod};
 use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity, RpcTrust};
 use tokio::sync::mpsc;
 use tower::ServiceExt;
@@ -852,7 +852,7 @@ async fn every_coordinator_dial_takes_admission_and_refusal_opens_no_socket() {
 
 #[test]
 fn lane_manifest_mapping_and_classes_are_exact() {
-    use novarocks_proto_codec::rpc::RPC_METHODS;
+    use novarocks_rpc_codec::rpc::RPC_METHODS;
     for contract in RPC_METHODS {
         let lane = RpcLane::of(contract.traffic);
         assert_eq!(

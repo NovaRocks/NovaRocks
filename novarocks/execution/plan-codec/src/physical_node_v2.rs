@@ -70,7 +70,7 @@ pub enum NodeCodecError {
     Payload(ConnectorPayloadCodecError),
     Constant(p::ConstantReferenceError),
     Identity(ConnectorIdentityError),
-    Root(novarocks_proto_codec::ProtocolError),
+    Root(novarocks_rpc_codec::ProtocolError),
     InvalidShape(&'static str),
 }
 impl From<CompileControlError> for NodeCodecError {

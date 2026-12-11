@@ -1718,9 +1718,9 @@ mod tests {
                     "{sql}: fragment {id} sink branches are the plan edges' destinations"
                 );
 
-                let carried = novarocks_task_codec::creation::decode_static_package(
+                let carried = novarocks_rpc_codec::creation::decode_static_package(
                     artifact.content(),
-                    novarocks_proto_codec::FieldPath::root("frozen_fragment"),
+                    novarocks_rpc_codec::FieldPath::root("frozen_fragment"),
                 )
                 .unwrap_or_else(|error| {
                     panic!("{sql}: fragment {id} is a compiled carrier: {error}")

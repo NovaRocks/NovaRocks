@@ -3345,7 +3345,7 @@ mod original_failure_tests {
             tokio::runtime::Handle::current(),
             Arc::new(trust),
             novarocks_native_adapter::CoordinatorRpcTransport::plaintext(),
-            novarocks_task_codec::TransportBudget::DEFAULT,
+            novarocks_rpc_codec::TransportBudget::DEFAULT,
         )
         .unwrap()
     }

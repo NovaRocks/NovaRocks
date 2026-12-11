@@ -31,7 +31,7 @@ use novarocks_execution_types::{
     CatalogManifestReader, RuntimeEndpoint, VerifiedCatalogManifest,
     result_support::ResultSupportGeometry,
 };
-use novarocks_proto_codec::catalog_manifest::{
+use novarocks_rpc_codec::catalog_manifest::{
     CatalogManifestPageRequest, CatalogManifestPageResponse,
 };
 

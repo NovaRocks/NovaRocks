@@ -577,8 +577,8 @@ mod tests {
     use novarocks_fs::{
         FileCancellation, FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
     };
-    use novarocks_proto_codec::FieldPath;
-    use novarocks_proto_codec::connector_write::{
+    use novarocks_rpc_codec::FieldPath;
+    use novarocks_rpc_codec::connector_write::{
         ConnectorWriteFragmentDecoder, ConnectorWriteFragmentEncoder, ConnectorWriteHandleDecoder,
         ConnectorWriteHandleEncoder, ValidatedCommitFragment, ValidatedWriterHandle,
     };

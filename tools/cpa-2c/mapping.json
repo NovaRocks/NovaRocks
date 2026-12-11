@@ -6,7 +6,11 @@
     "novarocks-connector-contract": "novarocks-connector-types",
     "novarocks-resource-contract": "novarocks-resource-api",
     "novarocks-spi": "novarocks-connector-api",
-    "novarocks_resource_contract": "novarocks_resource_api"
+    "novarocks_resource_contract": "novarocks_resource_api",
+    "novarocks-proto-codec": "novarocks-rpc-codec",
+    "novarocks-task-codec": "novarocks-rpc-codec",
+    "novarocks/proto-codec": "novarocks/rpc/codec",
+    "novarocks/task-codec": "novarocks/rpc/codec"
   },
   "owners": {
     "novarocks_connector_contract::ConnectorReadProgramCompileError": "novarocks_connector_api::ConnectorReadProgramCompileError",
@@ -3384,10 +3388,13 @@
     "novarocks_spi::connector::SharedDependency": "novarocks_resource_api::SharedDependency",
     "novarocks_connector_api::connector::SharedDependency": "novarocks_resource_api::SharedDependency",
     "novarocks_spi::connector::ThriftServiceOrigin": "novarocks_resource_api::ThriftServiceOrigin",
-    "novarocks_connector_api::connector::ThriftServiceOrigin": "novarocks_resource_api::ThriftServiceOrigin"
+    "novarocks_connector_api::connector::ThriftServiceOrigin": "novarocks_resource_api::ThriftServiceOrigin",
+    "novarocks_task_codec::root_result": "novarocks_rpc_codec::root_result::transport"
   },
   "crate_fallbacks": {
     "novarocks_spi": "novarocks_connector_api",
-    "novarocks_connector_contract": "novarocks_connector_types"
+    "novarocks_connector_contract": "novarocks_connector_types",
+    "novarocks_task_codec": "novarocks_rpc_codec",
+    "novarocks_proto_codec": "novarocks_rpc_codec"
   }
 }

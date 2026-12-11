@@ -8,7 +8,7 @@ use novarocks_execution::runtime_filter::contribution::MembershipValues;
 use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain;
 use novarocks_execution_types::QueryId;
 use novarocks_execution_types::task_execution::identity::TaskIdentity;
-use novarocks_proto_codec::lifecycle::QueryExecutionId;
+use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 use novarocks_connector_types::{Bound, ConnectorValue, Domain, Range, TupleDomain, ValueSet};
 use novarocks_connector_api::connector::read_stack::{ConnectorReadColumnHandle, ConnectorReadDynamicFilterSnapshot};
 
@@ -835,7 +835,7 @@ mod tests {
     use novarocks_cluster_types::{UniqueId, WorkerProcessId};
     use novarocks_execution::runtime_filter::contribution::ValueDomainDelta;
     use novarocks_execution_types::QueryId;
-    use novarocks_proto_codec::lifecycle::AttemptId;
+    use novarocks_rpc_codec::lifecycle::AttemptId;
 
     use super::super::install_encoder::{
         CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackPublisherOwner,

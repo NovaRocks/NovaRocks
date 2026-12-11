@@ -1370,7 +1370,7 @@ impl WorkerApplicationHost {
                 Arc::clone(&native_trust),
                 rpc_transport.incoming_adapter(),
                 "worker",
-                novarocks_proto_codec::rpc::RpcEndpointDomain::WorkerData,
+                novarocks_rpc_codec::rpc::RpcEndpointDomain::WorkerData,
                 "rpc-backend-grpc",
                 novarocks_native_adapter::worker_metrics::record_backend_rpc_authentication_failure,
                 novarocks_native_adapter::worker_metrics::record_backend_rpc_tls_handshake_failure,
@@ -1393,7 +1393,7 @@ impl WorkerApplicationHost {
                 Arc::clone(&native_trust),
                 rpc_transport.incoming_adapter(),
                 "worker-control",
-                novarocks_proto_codec::rpc::RpcEndpointDomain::WorkerControl,
+                novarocks_rpc_codec::rpc::RpcEndpointDomain::WorkerControl,
                 "rpc-backend-control-grpc",
                 novarocks_native_adapter::worker_metrics::record_backend_rpc_authentication_failure,
                 novarocks_native_adapter::worker_metrics::record_backend_rpc_tls_handshake_failure,
@@ -1888,7 +1888,7 @@ mod tests {
         let key = crate::rpc_channel_identity::InlineRpcChannelIdentity::from_parts(
             Some(novarocks_cluster_types::testkit::worker_process_id()),
             &endpoint,
-            novarocks_proto_codec::rpc::RpcMethod::DeliverExchangeUnit,
+            novarocks_rpc_codec::rpc::RpcMethod::DeliverExchangeUnit,
         )
         .unwrap();
         admitted.block_on(async {
@@ -1929,9 +1929,9 @@ mod tests {
             delivery_envelope_for_test, participant_execution_id,
         };
         use novarocks_proto::filter;
-        use novarocks_proto_codec::FieldPath;
-        use novarocks_proto_codec::catalog::CatalogSet;
-        use novarocks_task_codec::domain::{WireContent, WireCredential};
+        use novarocks_rpc_codec::FieldPath;
+        use novarocks_rpc_codec::catalog::CatalogSet;
+        use novarocks_rpc_codec::domain::{WireContent, WireCredential};
         use novarocks_worker::SharedFactsRequest;
         use novarocks_worker::runtime_filter::domain::BackendEnvelopeKind;
         use novarocks_worker::{
@@ -2569,7 +2569,7 @@ mod tests {
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-        use novarocks_task_codec::identity::{
+        use novarocks_rpc_codec::identity::{
             encode_participation_ref, encode_task_identity, encode_task_operation_id,
         };
         use prost::Message;
@@ -2709,7 +2709,7 @@ mod tests {
         // and its original arrival deadline, as the production handler does.
         use tower::ServiceExt;
         let raw = protocol::ApplyTaskOperationsRequest {
-            response_max_bytes: novarocks_task_codec::TransportBudget::DEFAULT
+            response_max_bytes: novarocks_rpc_codec::TransportBudget::DEFAULT
                 .message_limits()
                 .ordinary_response_max_bytes as u64,
             operations: vec![protocol::TaskOperation {
@@ -2758,7 +2758,7 @@ mod tests {
             crate::rpc_server::RpcIngressConfig::default(),
             "compiled-package-test",
             false,
-            novarocks_proto_codec::rpc::RpcEndpointDomain::WorkerData,
+            novarocks_rpc_codec::rpc::RpcEndpointDomain::WorkerData,
         );
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -2769,7 +2769,7 @@ mod tests {
                 ingress.oneshot(
                     axum::http::Request::builder()
                         .uri(
-                            novarocks_proto_codec::rpc::RpcMethod::ApplyTaskOperations
+                            novarocks_rpc_codec::rpc::RpcMethod::ApplyTaskOperations
                                 .contract()
                                 .path,
                         )
