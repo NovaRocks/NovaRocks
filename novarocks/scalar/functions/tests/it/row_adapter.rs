@@ -327,7 +327,7 @@ fn decimal_result_retains_the_selected_precision_and_scale() {
             .unwrap(),
     );
     let ty = FunctionValueType::new(DataType::Decimal128(14, 3), true);
-    let mut program = instantiate(&catalog, &[ty.clone()], None);
+    let mut program = instantiate(&catalog, std::slice::from_ref(&ty), None);
     let args = [EvaluatedArgument::Column(&actual)];
     let result = program
         .evaluate(Selection::all(3), &args, &Control)
