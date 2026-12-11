@@ -10,9 +10,9 @@ use tokio::sync::OnceCell;
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorMvSourceState, ConnectorMvSourceWindow,
-    ConnectorRequestContext, ConnectorTableMetadata, KeyedDocumentView, MvStorageColumnRequest,
-    MvStorageObservationPort,
+    ConnectorRequestContext, ConnectorTableMetadata, KeyedDocumentView, MvStorageObservationPort,
 };
+use novarocks_connector_types::MvStorageColumnRequest;
 use novarocks_connector_types::{
     ConnectorCanonicalReadPoint, ConnectorError, ConnectorExactSemanticRevision,
     ConnectorReadSelector, ConnectorTableObjectId,

@@ -1862,8 +1862,9 @@ async fn slot_conflict_reprepares_without_deleting_source() {
     use crate::commit::slot_change::SlotChangePreparer;
     use bytes::Bytes;
     use novarocks_connector_api::connector::{
-        ConnectorDocumentFormat, ConnectorSlotName, ConnectorSlotValue, KeyedSlotChange,
+        ConnectorSlotName, ConnectorSlotValue, KeyedSlotChange,
     };
+    use novarocks_connector_types::ConnectorDocumentFormat;
 
     // Source and writer must have separate operations: the writer never owns
     // the parent's existing manifests and must not clean them on rejection.
@@ -3035,9 +3036,8 @@ async fn mv_fixed_main_diagnoses_only_a_definite_same_object_advance() {
 async fn mv_full_refresh_rejects_same_value_configuration_from_another_writer() {
     use super::super::model::{MvRefreshDependencies, MvRefreshMode};
     use crate::document_storage::keyed::{envelope::encode_slot, keys::slot_key};
-    use novarocks_connector_api::connector::{
-        ConnectorDocumentFormat, ConnectorSlotName, ConnectorSlotValue,
-    };
+    use novarocks_connector_api::connector::{ConnectorSlotName, ConnectorSlotValue};
+    use novarocks_connector_types::ConnectorDocumentFormat;
     use novarocks_failure_types::{
         FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
     };

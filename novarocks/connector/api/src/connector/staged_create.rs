@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
+use novarocks_connector_types::MvStorageColumnDeclaration;
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -38,8 +39,7 @@ use super::{
     ConnectorWriteReceipt, CreatePolicy, DdlPropertyDeclaration, DdlPropertyValue,
     ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
     LakePublicationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MvExactPartitionField,
-    MvExactPartitionTransform, MvStorageColumnDeclaration, ProviderBindingEpoch,
-    ProviderSourceType,
+    MvExactPartitionTransform, ProviderBindingEpoch, ProviderSourceType,
 };
 
 pub const CONNECTOR_STAGED_CREATE_CONTRACT_VERSION: u32 = 1;

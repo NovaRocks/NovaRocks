@@ -35,12 +35,10 @@ use bytes::Bytes;
 use novarocks_connector_api::connector::read_stack::ConnectorReadRegistrationPin;
 use novarocks_connector_api::connector::{
     ConnectorBeginScanRequest, ConnectorListNamespacesRequest, ConnectorListTablesRequest,
-    ConnectorMetadata, ConnectorNamespaceRequest, ConnectorOperationControl,
-    ConnectorReadNamedReference, ConnectorReadPurpose, ConnectorReadReferenceFacts,
-    ConnectorReadReferenceFactsRequest, ConnectorReadReferenceKind, ConnectorReadSnapshotLogEntry,
-    ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningMetrics,
-    ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult, ConnectorTableMetadata,
-    ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
+    ConnectorMetadata, ConnectorNamespaceRequest, ConnectorOperationControl, ConnectorReadPurpose,
+    ConnectorReadReferenceFactsRequest, ConnectorScan, ConnectorScanPlanning,
+    ConnectorSplitPlanningMetrics, ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult,
+    ConnectorTableMetadata, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
     ConnectorTableObjectRebindRequest, ConnectorTableRequest, ConnectorTableResolution,
 };
 use novarocks_connector_types::ConnectorProviderBindingKey;
@@ -54,6 +52,10 @@ use novarocks_connector_types::{
     ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity,
     ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ConnectorTableObjectSelector,
     ConnectorTablePlanningFacts, ProviderBindingEpoch, validate_static_predicates,
+};
+use novarocks_connector_types::{
+    ConnectorReadNamedReference, ConnectorReadReferenceFacts, ConnectorReadReferenceKind,
+    ConnectorReadSnapshotLogEntry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -3091,7 +3093,7 @@ fn read_reference_facts_with_coverage(
             })
             .collect(),
         metadata.current_snapshot_id(),
-        context,
+        context.max_total_payload_bytes(),
     )
 }
 

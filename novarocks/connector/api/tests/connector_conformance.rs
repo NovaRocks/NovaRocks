@@ -23,12 +23,10 @@ use novarocks_connector_api::connector::{
     ConnectorDataMutationExecuteRequest, ConnectorDataMutationPlanningRequest,
     ConnectorDataMutationReconcileRequest, ConnectorExecutionDistribution,
     ConnectorListTablesRequest, ConnectorListViewsRequest, ConnectorMetadata,
-    ConnectorNamespaceRequest, ConnectorReadNamedReference, ConnectorReadReferenceFacts,
-    ConnectorReadReferenceKind, ConnectorReadSnapshotLogEntry, ConnectorScan,
-    ConnectorScanPlanning, ConnectorSplitPlanningMetrics, ConnectorSplitPlanningRequest,
-    ConnectorSplitPlanningResult, ConnectorStatistics, ConnectorTableMetadata,
-    ConnectorTableRequest, ConnectorViewMetadata, ConnectorViewRequest, ExternalMutationOutcome,
-    StatisticsReadRequest,
+    ConnectorNamespaceRequest, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningMetrics,
+    ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult, ConnectorStatistics,
+    ConnectorTableMetadata, ConnectorTableRequest, ConnectorViewMetadata, ConnectorViewRequest,
+    ExternalMutationOutcome, StatisticsReadRequest,
 };
 use novarocks_connector_types::{ConnectorDataMutationPlan, ConnectorDataMutationReceipt};
 use novarocks_connector_types::{
@@ -45,6 +43,10 @@ use novarocks_connector_types::{
     StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision,
     StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
     StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
+};
+use novarocks_connector_types::{
+    ConnectorReadNamedReference, ConnectorReadReferenceFacts, ConnectorReadReferenceKind,
+    ConnectorReadSnapshotLogEntry,
 };
 
 struct OwnerPlanning {
@@ -317,7 +319,7 @@ fn spi5b_reference_facts_sort_and_validate_references_against_snapshots() {
             },
         ],
         Some(7),
-        &spi5b_context(4096),
+        spi5b_context(4096).max_total_payload_bytes(),
     )
     .expect("well-formed reference facts");
 
@@ -350,7 +352,7 @@ fn spi5b_reference_facts_sort_and_validate_references_against_snapshots() {
                 snapshot_id: 99,
             }],
             None,
-            &spi5b_context(4096),
+            spi5b_context(4096).max_total_payload_bytes(),
         )
         .expect_err("references to an unknown snapshot must fail")
         .kind(),
@@ -370,7 +372,7 @@ fn spi5b_reference_facts_enforce_the_request_total_payload_budget() {
                 snapshot_id: 1,
             }],
             Some(1),
-            &spi5b_context(32),
+            spi5b_context(32).max_total_payload_bytes(),
         )
         .expect_err("facts must honor the request total payload budget")
         .kind(),

@@ -17,13 +17,13 @@
 
 //! Inline document vocabulary. Applications own payloads; providers own storage.
 
-use super::ConnectorDocumentFormat;
 use super::document::invalid;
 use crate::connector::{
     ConnectorCommittedVersion, ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey,
     ConnectorTableIdentity, ConnectorTableObjectId, DdlPropertyChange,
 };
 use bytes::Bytes;
+use novarocks_connector_types::ConnectorDocumentFormat;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},

@@ -198,7 +198,7 @@ mod keyed_publication_trace_tests {
         ConnectorWriteSessionReconcileRequest,
     };
     use novarocks_connector_api::connector::{
-        ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorDocumentFormat,
+        ConnectorControlBinding, ConnectorControlPlanningPin,
         ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
         ConnectorDocumentPublicationDeclaration, ConnectorDocumentStorageBinding,
         ConnectorDocumentStorageManagement, ConnectorManagedPartitionField,
@@ -209,6 +209,7 @@ mod keyed_publication_trace_tests {
         ConnectorWriteIntent, ConnectorWriteTargetRef, ExternalMutationEffect,
         ExternalMutationFinalization, ExternalMutationOutcome,
     };
+    use novarocks_connector_types::ConnectorDocumentFormat;
     use novarocks_connector_types::{
         CatalogProperties, ConnectorMutationOperationId, ConnectorProviderBindingKey,
         ConnectorTableIdentity, ConnectorTableObjectId, ConnectorWriteFieldRequest,

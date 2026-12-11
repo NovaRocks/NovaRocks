@@ -35,7 +35,6 @@ mod metadata;
 mod metadata_discovery;
 mod metadata_maintenance;
 mod mutation;
-mod mv_storage_mapping;
 mod mv_storage_observation;
 mod original_result_scope;
 mod payload_retention;
@@ -70,7 +69,6 @@ pub use cleanup_maintenance::{
     ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncObservation, ConnectorCleanupAsyncOutput,
     ConnectorCleanupAsyncSource, ConnectorCleanupAsyncStart, ConnectorCleanupMaintenance,
     ConnectorCleanupMaintenanceResolver, ConnectorCleanupMaintenanceSession,
-    ConnectorOrphanCleanupMetrics,
 };
 pub use codec::{
     ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
@@ -141,13 +139,11 @@ pub use listing::{ConnectorListingCollector, ConnectorListingPageSize};
 pub use metadata::{
     ConnectorDerivedView, ConnectorListNamespacesRequest, ConnectorListTablesRequest,
     ConnectorMetadata, ConnectorMvSourceWindow, ConnectorNamespaceRequest,
-    ConnectorReadNamedReference, ConnectorReadReferenceFacts, ConnectorReadReferenceFactsRequest,
-    ConnectorReadReferenceKind, ConnectorReadSnapshotLogEntry, ConnectorTableJobAdmissionRequest,
-    ConnectorTableJobKind, ConnectorTableMetadata, ConnectorTableMetadataHeader,
-    ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
-    ConnectorTableObjectRebindRequest, ConnectorTableObjectSnapshotFuture,
-    ConnectorTablePreparation, ConnectorTablePreparationFuture, ConnectorTableRequest,
-    ConnectorTableResolution,
+    ConnectorReadReferenceFactsRequest, ConnectorTableJobAdmissionRequest, ConnectorTableJobKind,
+    ConnectorTableMetadata, ConnectorTableMetadataHeader, ConnectorTableObjectBinding,
+    ConnectorTableObjectCaptureRequest, ConnectorTableObjectRebindRequest,
+    ConnectorTableObjectSnapshotFuture, ConnectorTablePreparation, ConnectorTablePreparationFuture,
+    ConnectorTableRequest, ConnectorTableResolution,
 };
 pub use metadata_discovery::{
     DiscoveredColumn, DiscoveredRelation, DiscoveryAllocation, DiscoveryColumnProjection,
@@ -180,7 +176,6 @@ pub use mutation::{
     ConnectorRefAction, ConnectorRefreshPublicationGuard, ExternalMutationEffect,
     ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
 };
-pub use mv_storage_mapping::*;
 pub use mv_storage_observation::{
     MAX_MV_OBSERVATION_FIELDS, MAX_MV_OBSERVATION_PARTITION_FIELDS, MAX_MV_OBSERVATION_REFS,
     MAX_MV_OBSERVATION_SNAPSHOTS, MvCreatedTargetObservation, MvExactPartitionField,

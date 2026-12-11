@@ -340,9 +340,8 @@ mod tests {
         FormatVersion, Transform, UnboundPartitionField, UnboundPartitionSpecBuilder,
     };
     use bytes::Bytes;
-    use novarocks_connector_api::connector::{
-        ConnectorDocumentFormat, ConnectorSlotName, ConnectorSlotValue,
-    };
+    use novarocks_connector_api::connector::{ConnectorSlotName, ConnectorSlotValue};
+    use novarocks_connector_types::ConnectorDocumentFormat;
     use std::collections::BTreeMap;
 
     struct AppendWithRepartition<'a>(&'a RepartitionPublication<'a>);

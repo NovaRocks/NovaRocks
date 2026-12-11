@@ -20,10 +20,11 @@ use novarocks_connector_api::connector::{
     AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_LATEST_SLOT, AGGREGATE_STATE_LAYOUT_NAME,
     AGGREGATE_STATE_OWNER_SLOT, AGGREGATE_STATE_RECORD_NAME, ConnectorAggregateStateHead,
     ConnectorAggregateStateHistory, ConnectorAggregateStateObservation,
-    ConnectorAggregateStateSnapshot, ConnectorDocumentFormat, ConnectorObservedSlot,
-    ConnectorOperationControl, ConnectorSlotName, ConnectorSlotValue, ConnectorSnapshotRecord,
-    DocumentIdentity, KeyedDocumentReadError, KeyedDocumentView, aggregate_state_storage_owner,
+    ConnectorAggregateStateSnapshot, ConnectorObservedSlot, ConnectorOperationControl,
+    ConnectorSlotName, ConnectorSlotValue, ConnectorSnapshotRecord, DocumentIdentity,
+    KeyedDocumentReadError, KeyedDocumentView, aggregate_state_storage_owner,
 };
+use novarocks_connector_types::ConnectorDocumentFormat;
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorTableObjectBindingFailure, ConnectorTableObjectId,
 };

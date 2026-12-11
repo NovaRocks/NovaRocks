@@ -22,9 +22,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use novarocks_connector_api::connector::{
-    ConnectorReadReferenceFacts, ConnectorReadReferenceFactsRequest, ConnectorRequestContext,
-    ConnectorStopOwner, ConnectorTableRequest, ConnectorTableResolution,
+    ConnectorReadReferenceFactsRequest, ConnectorRequestContext, ConnectorStopOwner,
+    ConnectorTableRequest, ConnectorTableResolution,
 };
+use novarocks_connector_types::ConnectorReadReferenceFacts;
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
 };

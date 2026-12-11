@@ -1635,9 +1635,9 @@ fn only_a_managed_publication_projects_the_committed_row_count() {
 fn a_document_publication_prepares_exact_keyed_records_closure_and_session_marker() {
     use bytes::Bytes;
     use novarocks_connector_api::connector::{
-        ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorSnapshotRecord,
-        KeyedPublication,
+        ConnectorDocumentVersion, ConnectorSnapshotRecord, KeyedPublication,
     };
+    use novarocks_connector_types::ConnectorDocumentFormat;
     let (handle, _) = flavor_session(
         plan_document_publication_branches(
             &session_material(data_input_shape()),

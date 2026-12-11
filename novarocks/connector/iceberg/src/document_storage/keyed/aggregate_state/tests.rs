@@ -28,7 +28,8 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorProviderBinding, ConnectorTableIdentity,
+    CatalogHandle, CatalogVersion, ConnectorDocumentFormat, ConnectorProviderBinding,
+    ConnectorTableIdentity,
 };
 
 fn storage() -> ConnectorTableObjectId {

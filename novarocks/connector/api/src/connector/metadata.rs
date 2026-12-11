@@ -29,17 +29,21 @@ use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
+use novarocks_connector_types::ConnectorReadReferenceFacts;
 
 use super::{
     ConnectorError, ConnectorInstanceId, ConnectorReadSelector, ConnectorRequestContext,
     ConnectorTableHandle, StatisticsDataVersion,
 };
 
-#[cfg(test)]
-use novarocks_connector_types::ConnectorTableColumnVisibility;
 use novarocks_connector_types::{
     ConnectorNamespaceIdentity, ConnectorTableDefinitionFacts, ConnectorTableIdentity,
     ConnectorTableObjectId, ConnectorTableObjectSelector, ConnectorTablePlanningFacts,
+};
+#[cfg(test)]
+use novarocks_connector_types::{
+    ConnectorReadNamedReference, ConnectorReadReferenceKind, ConnectorReadSnapshotLogEntry,
+    ConnectorTableColumnVisibility,
 };
 
 /// Non-type facts published with one exact catalog load. Source IDs, defaults,
@@ -356,140 +360,6 @@ pub struct ConnectorListNamespacesRequest {
 pub struct ConnectorReadReferenceFactsRequest {
     pub table: ConnectorTableIdentity,
     pub context: ConnectorRequestContext,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ConnectorReadReferenceKind {
-    Branch,
-    Tag,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorReadNamedReference {
-    pub name: Arc<str>,
-    pub kind: ConnectorReadReferenceKind,
-    pub snapshot_id: i64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorReadSnapshotLogEntry {
-    pub snapshot_id: i64,
-    pub timestamp_millis: i64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorReadReferenceFacts {
-    snapshot_ids: Vec<i64>,
-    snapshot_log: Vec<ConnectorReadSnapshotLogEntry>,
-    named_references: Vec<ConnectorReadNamedReference>,
-    current_snapshot_id: Option<i64>,
-}
-
-impl ConnectorReadReferenceFacts {
-    pub fn try_new(
-        mut snapshot_ids: Vec<i64>,
-        mut snapshot_log: Vec<ConnectorReadSnapshotLogEntry>,
-        mut named_references: Vec<ConnectorReadNamedReference>,
-        current_snapshot_id: Option<i64>,
-        context: &ConnectorRequestContext,
-    ) -> Result<Self, ConnectorError> {
-        snapshot_ids.sort_unstable();
-        if snapshot_ids.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(ConnectorError::new(
-                super::ConnectorErrorKind::CorruptData,
-                "connector read reference facts contain duplicate snapshot IDs",
-            ));
-        }
-
-        let contains_snapshot = |snapshot_id| snapshot_ids.binary_search(&snapshot_id).is_ok();
-        if current_snapshot_id.is_some_and(|snapshot_id| !contains_snapshot(snapshot_id)) {
-            return Err(ConnectorError::new(
-                super::ConnectorErrorKind::CorruptData,
-                "connector read reference facts current snapshot is not listed",
-            ));
-        }
-
-        snapshot_log.sort_by_key(|entry| (entry.timestamp_millis, entry.snapshot_id));
-        if snapshot_log
-            .iter()
-            .any(|entry| !contains_snapshot(entry.snapshot_id))
-        {
-            return Err(ConnectorError::new(
-                super::ConnectorErrorKind::CorruptData,
-                "connector read reference facts snapshot log references an unknown snapshot",
-            ));
-        }
-        if snapshot_log.windows(2).any(|pair| {
-            pair[0].timestamp_millis == pair[1].timestamp_millis
-                && pair[0].snapshot_id == pair[1].snapshot_id
-        }) {
-            return Err(ConnectorError::new(
-                super::ConnectorErrorKind::CorruptData,
-                "connector read reference facts contain duplicate snapshot-log entries",
-            ));
-        }
-
-        named_references.sort_by(|left, right| left.name.cmp(&right.name));
-        let mut previous_name: Option<&str> = None;
-        for reference in &named_references {
-            if reference.name.is_empty() || !contains_snapshot(reference.snapshot_id) {
-                return Err(ConnectorError::new(
-                    super::ConnectorErrorKind::CorruptData,
-                    "connector read reference facts contain an invalid named reference",
-                ));
-            }
-            if previous_name == Some(reference.name.as_ref()) {
-                return Err(ConnectorError::new(
-                    super::ConnectorErrorKind::CorruptData,
-                    "connector read reference facts contain duplicate named references",
-                ));
-            }
-            previous_name = Some(reference.name.as_ref());
-        }
-
-        let bytes = snapshot_ids
-            .len()
-            .saturating_mul(std::mem::size_of::<i64>())
-            + snapshot_log
-                .len()
-                .saturating_mul(2 * std::mem::size_of::<i64>())
-            + named_references.iter().fold(0usize, |total, reference| {
-                total
-                    .saturating_add(reference.name.len())
-                    .saturating_add(std::mem::size_of::<i64>())
-                    .saturating_add(1)
-            })
-            + usize::from(current_snapshot_id.is_some()) * std::mem::size_of::<i64>();
-        if bytes > context.max_total_payload_bytes() {
-            return Err(ConnectorError::new(
-                super::ConnectorErrorKind::ResourceExhausted,
-                "connector read reference facts exceed request total payload budget",
-            ));
-        }
-
-        Ok(Self {
-            snapshot_ids,
-            snapshot_log,
-            named_references,
-            current_snapshot_id,
-        })
-    }
-
-    pub fn snapshot_ids(&self) -> &[i64] {
-        &self.snapshot_ids
-    }
-
-    pub fn snapshot_log(&self) -> &[ConnectorReadSnapshotLogEntry] {
-        &self.snapshot_log
-    }
-
-    pub fn named_references(&self) -> &[ConnectorReadNamedReference] {
-        &self.named_references
-    }
-
-    pub const fn current_snapshot_id(&self) -> Option<i64> {
-        self.current_snapshot_id
-    }
 }
 
 /// The completed physical observation of one table load. This value contains
@@ -1692,7 +1562,7 @@ mod tests {
                 },
             ],
             Some(20),
-            &context(1024),
+            context(1024).max_total_payload_bytes(),
         )
         .expect("facts are valid");
 
@@ -1713,7 +1583,7 @@ mod tests {
                 snapshot_id: 20,
             }],
             None,
-            &context(1024),
+            context(1024).max_total_payload_bytes(),
         )
         .expect_err("unknown named-reference snapshot is corrupt provider data");
 
@@ -1731,7 +1601,7 @@ mod tests {
                 snapshot_id: 10,
             }],
             None,
-            &context(16),
+            context(16).max_total_payload_bytes(),
         )
         .expect_err("facts larger than the request budget must fail");
 

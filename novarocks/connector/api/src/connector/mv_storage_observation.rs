@@ -979,18 +979,18 @@ pub trait MvStorageObservationPort: Send + Sync {
     fn map_prepared_storage(
         &self,
         _target: &super::ConnectorPreparedCreateDocumentTarget,
-        _columns: &[super::MvStorageColumnRequest],
+        _columns: &[novarocks_connector_types::MvStorageColumnRequest],
         _context: ConnectorRequestContext,
-    ) -> Result<Vec<super::MvObservedStorageMapping>, ConnectorError> {
+    ) -> Result<Vec<novarocks_connector_types::MvObservedStorageMapping>, ConnectorError> {
         Err(unavailable())
     }
 
     fn map_reset_storage(
         &self,
         _target: &super::ConnectorPreparedMvStorageReset,
-        _columns: &[super::MvStorageColumnRequest],
+        _columns: &[novarocks_connector_types::MvStorageColumnRequest],
         _context: ConnectorRequestContext,
-    ) -> Result<Vec<super::MvObservedStorageMapping>, ConnectorError> {
+    ) -> Result<Vec<novarocks_connector_types::MvObservedStorageMapping>, ConnectorError> {
         Err(unavailable())
     }
 
@@ -998,9 +998,9 @@ pub trait MvStorageObservationPort: Send + Sync {
         &self,
         _exact_lease: &ConnectorControlPlanningPin,
         _metadata: &ConnectorTableMetadata,
-        _columns: &[super::MvStorageColumnRequest],
+        _columns: &[novarocks_connector_types::MvStorageColumnRequest],
         _context: ConnectorRequestContext,
-    ) -> Result<super::MvCurrentStorageMapping, ConnectorError> {
+    ) -> Result<novarocks_connector_types::MvCurrentStorageMapping, ConnectorError> {
         Err(unavailable())
     }
 
@@ -1010,9 +1010,9 @@ pub trait MvStorageObservationPort: Send + Sync {
         _exact_lease: &ConnectorControlPlanningPin,
         _metadata: &ConnectorTableMetadata,
         _snapshot: i64,
-        _columns: &[super::MvStorageColumnRequest],
+        _columns: &[novarocks_connector_types::MvStorageColumnRequest],
         _context: ConnectorRequestContext,
-    ) -> Result<super::MvCurrentStorageMapping, ConnectorError> {
+    ) -> Result<novarocks_connector_types::MvCurrentStorageMapping, ConnectorError> {
         Err(unavailable())
     }
 

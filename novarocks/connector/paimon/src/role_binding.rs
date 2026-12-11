@@ -27,8 +27,8 @@ use novarocks_connector_types::{
     CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind,
     ConnectorExactSemanticRevision, ConnectorInstanceDescriptor, ConnectorInstanceId,
     ConnectorNamespaceIdentity, ConnectorProviderBinding, ConnectorProviderId,
-    ConnectorReadSelector, ConnectorScanHandle, ConnectorTableHandle, ConnectorTableIdentity,
-    ProviderBindingEpoch,
+    ConnectorReadReferenceFacts, ConnectorReadSelector, ConnectorScanHandle, ConnectorTableHandle,
+    ConnectorTableIdentity, ProviderBindingEpoch,
 };
 use std::sync::Arc;
 pub const PAIMON_CATALOG_TYPE_KEY: &str = "paimon.catalog.type";

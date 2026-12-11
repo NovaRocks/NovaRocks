@@ -197,3 +197,21 @@ pub use statistics_facts::*;
 
 mod data_mutation;
 pub use data_mutation::*;
+
+mod cleanup_maintenance;
+pub use cleanup_maintenance::ConnectorOrphanCleanupMetrics;
+
+mod document_format;
+pub use document_format::ConnectorDocumentFormat;
+
+mod mv_storage_mapping;
+pub use mv_storage_mapping::{
+    MvCurrentStorageMapping, MvObservedStorageMapping, MvStorageColumnDeclaration,
+    MvStorageColumnRequest, MvStoragePushdownClass,
+};
+
+mod read_reference_facts;
+pub use read_reference_facts::{
+    ConnectorReadNamedReference, ConnectorReadReferenceFacts, ConnectorReadReferenceKind,
+    ConnectorReadSnapshotLogEntry,
+};

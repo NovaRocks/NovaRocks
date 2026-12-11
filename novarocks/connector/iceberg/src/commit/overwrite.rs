@@ -1406,9 +1406,10 @@ pub(crate) mod preparer_tests {
         use bytes::Bytes;
         use novarocks_connector_api::connector::{
             AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_LATEST_SLOT,
-            AGGREGATE_STATE_RECORD_NAME, ConnectorDocumentFormat, ConnectorDocumentVersion,
-            ConnectorSlotName, ConnectorSnapshotRecord, KeyedPublication,
+            AGGREGATE_STATE_RECORD_NAME, ConnectorDocumentVersion, ConnectorSlotName,
+            ConnectorSnapshotRecord, KeyedPublication,
         };
+        use novarocks_connector_types::ConnectorDocumentFormat;
         let fixture = Fixture::new();
         let base = fixture.metadata(FormatVersion::V3);
         let old_path = "s3://b/old-state.parquet";

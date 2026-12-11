@@ -22,14 +22,15 @@ use std::sync::Arc;
 
 use super::document::invalid;
 use super::{
-    ConnectorDocumentFormat, ConnectorObservedSlot, ConnectorSlotName, ConnectorSlotValue,
-    ConnectorSnapshotRecord, KeyedCreate, KeyedDocumentView, KeyedPublicationIntent,
+    ConnectorObservedSlot, ConnectorSlotName, ConnectorSlotValue, ConnectorSnapshotRecord,
+    KeyedCreate, KeyedDocumentView, KeyedPublicationIntent,
 };
 use crate::connector::{
     ConnectorColumnDefinition, ConnectorCommittedPartitioning, ConnectorError, ConnectorErrorKind,
     ConnectorMutationOperationId, ConnectorPreparedCreateFieldBinding,
     ConnectorProcessLocalPayload, ConnectorTableObjectId, ConnectorWriteFieldRequest,
 };
+use novarocks_connector_types::ConnectorDocumentFormat;
 
 pub const AGGREGATE_STATE_DOCUMENT_OWNER: &str = "novarocks.mv.aggregate-state";
 pub const AGGREGATE_STATE_RECORD_NAME: &str = "aggregate-state";

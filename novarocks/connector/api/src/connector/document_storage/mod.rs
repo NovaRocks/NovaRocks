@@ -29,7 +29,6 @@ mod refresh_state;
 mod result_storage;
 
 pub use aggregate_state::*;
-pub use document::ConnectorDocumentFormat;
 pub use keyed::*;
 pub use observation::{
     ConnectorDocumentDiscoveryBudget, ConnectorDocumentDiscoveryCompleteness,

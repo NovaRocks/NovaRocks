@@ -19,9 +19,10 @@ use std::sync::Arc;
 
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_connector_api::connector::{
-    ConnectorReadReferenceFacts, ConnectorRequestContext, ConnectorTableMetadata,
-    ConnectorTablePreparation, ConnectorTableRequest, ConnectorTableResolution,
+    ConnectorRequestContext, ConnectorTableMetadata, ConnectorTablePreparation,
+    ConnectorTableRequest, ConnectorTableResolution,
 };
+use novarocks_connector_types::ConnectorReadReferenceFacts;
 use novarocks_connector_types::PureProviderCompileError;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
 

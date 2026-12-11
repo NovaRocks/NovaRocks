@@ -6,7 +6,7 @@
 use bytes::Bytes;
 use novarocks_scalar_types::ValueTypeRef;
 
-use super::{ConnectorCommittedVersion, ConnectorTableObjectId, ProviderSourceType};
+use crate::{ConnectorCommittedVersion, ConnectorTableObjectId, ProviderSourceType};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvStorageColumnRequest {
@@ -29,7 +29,8 @@ pub struct MvStorageColumnDeclaration {
 }
 
 impl MvStorageColumnDeclaration {
-    pub(crate) fn retained_identity_bytes(&self) -> usize {
+    /// Counts the retained bytes of the provider declaration and format identities.
+    pub fn retained_identity_bytes(&self) -> usize {
         [
             &self.provider_declaration,
             &self.encode_identity,

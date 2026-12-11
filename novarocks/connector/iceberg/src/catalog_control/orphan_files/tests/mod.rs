@@ -27,7 +27,8 @@ use novarocks_connector_api::connector::{
     ProviderMetadataCpuInput,
 };
 use novarocks_connector_types::{
-    ConnectorInstanceId, ConnectorMaintenanceDuration, ConnectorProviderId,
+    ConnectorInstanceId, ConnectorMaintenanceDuration, ConnectorOrphanCleanupMetrics,
+    ConnectorProviderId,
 };
 use novarocks_failure_types::connector_reason::{
     ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,

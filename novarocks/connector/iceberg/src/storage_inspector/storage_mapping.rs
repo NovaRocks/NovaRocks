@@ -8,11 +8,14 @@
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext,
-    ConnectorTableMetadata, MvCurrentStorageMapping, MvObservedStorageMapping,
-    MvStorageColumnDeclaration, MvStorageColumnRequest, MvStoragePushdownClass,
+    ConnectorTableMetadata,
 };
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ProviderSourceType,
+};
+use novarocks_connector_types::{
+    MvCurrentStorageMapping, MvObservedStorageMapping, MvStorageColumnDeclaration,
+    MvStorageColumnRequest, MvStoragePushdownClass,
 };
 use novarocks_scalar_types::{CanonicalFactWriter, CharacterKind, ValueKind, ValueTypeRef};
 

@@ -4034,12 +4034,13 @@ mod tests {
     mod mv_rest;
 
     use novarocks_connector_api::connector::{
-        ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorDocumentFormat,
+        ConnectorControlBinding, ConnectorControlPlanningPin,
         ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
         ConnectorDocumentStorageBinding, ConnectorDocumentStorageManagement, ConnectorMetadata,
         ConnectorRequestContext, ConnectorTableObjectCaptureRequest,
         ConnectorTableObjectRebindRequest, ConnectorTableResolution,
     };
+    use novarocks_connector_types::ConnectorDocumentFormat;
     use novarocks_connector_types::ConnectorRefKind;
     use novarocks_connector_types::{
         CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId,

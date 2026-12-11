@@ -17,7 +17,7 @@
 
 //! Project the held Provider snapshot references into SQL time-travel facts.
 
-use novarocks_connector_api::connector::{ConnectorReadReferenceFacts, ConnectorReadReferenceKind};
+use novarocks_connector_types::{ConnectorReadReferenceFacts, ConnectorReadReferenceKind};
 #[cfg(test)]
 use novarocks_sql::planning::catalog::SqlTestDeltaTableFacts;
 use novarocks_sql::planning::catalog::{

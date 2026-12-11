@@ -24,8 +24,8 @@ use bytes::Bytes;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorErrorKind, ConnectorProviderBinding,
-    ConnectorTableIdentity, ConnectorTableObjectId,
+    CatalogHandle, CatalogVersion, ConnectorDocumentFormat, ConnectorErrorKind,
+    ConnectorProviderBinding, ConnectorTableIdentity, ConnectorTableObjectId,
 };
 use std::collections::{BTreeMap, HashMap};
 

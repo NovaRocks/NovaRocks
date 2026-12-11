@@ -18,6 +18,7 @@
 use novarocks_connector_api::connector::{
     ConnectorDocumentVersion, ConnectorSnapshotRecord, KeyedPublication, KeyedPublicationIntent,
 };
+use novarocks_connector_types::ConnectorDocumentFormat;
 
 struct PreparedKeyed {
     declaration: ConnectorDocumentPublicationDeclaration,
@@ -186,7 +187,13 @@ async fn rest_aggregate_fixture(manifest: FixtureManifest) -> Fixture {
 
 async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
     use crate::document_storage::keyed::{keys, record};
-    use novarocks_connector_api::connector::{AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_LAYOUT_NAME, AGGREGATE_STATE_RECORD_NAME, ConnectorAggregateStateFieldReplacement, ConnectorAggregateStateHead, ConnectorAggregateStateHistory, ConnectorAggregateStateLayoutDefinition, KeyedDocumentObservationRequest, aggregate_state_create_documents, aggregate_state_table_name};
+    use novarocks_connector_api::connector::{
+        AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_LAYOUT_NAME,
+        AGGREGATE_STATE_RECORD_NAME, ConnectorAggregateStateFieldReplacement,
+        ConnectorAggregateStateHead, ConnectorAggregateStateHistory,
+        ConnectorAggregateStateLayoutDefinition, KeyedDocumentObservationRequest,
+        aggregate_state_create_documents, aggregate_state_table_name,
+    };
     use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType};
     use novarocks_scalar_types::FunctionValueType;
 
@@ -706,7 +713,12 @@ async fn verify_compacted_layout_retention(
     };
     use crate::commit::staging::{StagingBase, StagingEngine};
     use crate::iceberg::spec::{ManifestContentType, ManifestStatus, Operation};
-    use novarocks_connector_api::connector::{AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_RECORD_NAME, ConnectorAggregateStateHead, ConnectorAggregateStateHistory, ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, KeyedDocumentReadError, KeyedExpiry, KeyedMutation, KeyedMutationIntent};
+    use novarocks_connector_api::connector::{
+        AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_RECORD_NAME,
+        ConnectorAggregateStateHead, ConnectorAggregateStateHistory,
+        ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
+        KeyedDocumentReadError, KeyedExpiry, KeyedMutation, KeyedMutationIntent,
+    };
     use novarocks_connector_types::{ConnectorErrorKind, ConnectorTableObjectBindingFailure};
 
     let lease = planning.derive_document_storage_lease().unwrap();

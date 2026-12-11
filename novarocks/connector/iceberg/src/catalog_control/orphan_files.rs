@@ -26,8 +26,9 @@ use bytes::Bytes;
 use futures::StreamExt;
 use novarocks_connector_api::connector::{
     ConnectorListingPageSize, ConnectorOperationControl, ConnectorOriginalResultScope,
-    ConnectorOrphanCleanupMetrics, ConnectorRequestContext, ProviderMetadataCpuPort,
+    ConnectorRequestContext, ProviderMetadataCpuPort,
 };
+use novarocks_connector_types::ConnectorOrphanCleanupMetrics;
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMaintenanceRetention,
     ConnectorTableObjectId, LakePublicationDisposition, ProviderBindingEpoch,

@@ -2256,9 +2256,10 @@ mod keyed_preparation_tests {
     use crate::iceberg::spec::FormatVersion;
     use bytes::Bytes;
     use novarocks_connector_api::connector::{
-        ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorMarkerKey,
-        ConnectorMarkerValue, ConnectorSnapshotRecord, KeyedPublication,
+        ConnectorDocumentVersion, ConnectorMarkerKey, ConnectorMarkerValue,
+        ConnectorSnapshotRecord, KeyedPublication,
     };
+    use novarocks_connector_types::ConnectorDocumentFormat;
     use std::collections::{BTreeSet, HashMap};
 
     fn document(name: &str, bytes: usize) -> ConnectorDocumentVersion {

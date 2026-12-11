@@ -30,15 +30,18 @@ use novarocks_connector_types::{
     ConnectorCodecError, ConnectorCurrentView, ConnectorEncodedPayload, ConnectorError,
     ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorInstanceDescriptor,
     ConnectorInstanceId, ConnectorObjectKind, ConnectorPinnedFileSet, ConnectorProviderBindingKey,
-    ConnectorProviderId, ConnectorReadRelationPayload, ConnectorReadRelationVersion,
+    ConnectorProviderId, ConnectorReadNamedReference, ConnectorReadReferenceFacts,
+    ConnectorReadReferenceKind, ConnectorReadRelationPayload, ConnectorReadRelationVersion,
     ConnectorReadSelector, ConnectorReadSplitPayload, ConnectorTableColumnPlanningFact,
     ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
     ConnectorTableDefinitionFacts, ConnectorTableIdentity, ConnectorTableObjectId,
     ConnectorTablePlanningFacts, ConnectorViewColumn, ConnectorViewIdentity,
-    ConnectorViewMetadataValue, Constraint, ProviderBindingEpoch, StatisticsBasisRelation,
-    StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric,
-    StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
-    StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
+    ConnectorViewMetadataValue, Constraint, MvCurrentStorageMapping, MvObservedStorageMapping,
+    MvStorageColumnDeclaration, MvStorageColumnRequest, MvStoragePushdownClass,
+    ProviderBindingEpoch, StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence,
+    StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
+    StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
+    StatisticsRowCoverage,
 };
 use novarocks_connector_types::{
     ConnectorReadChangeWindow, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
@@ -842,7 +845,7 @@ impl ConnectorMetadata for SourceFixture {
                 snapshot_id: snapshot,
             }],
             Some(snapshot),
-            context,
+            context.max_total_payload_bytes(),
         )?;
         Ok((facts, true))
     }

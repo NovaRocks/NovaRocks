@@ -13,9 +13,10 @@ pub use novarocks_connector_api::connector::{
     AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_RECORD_NAME,
 };
 use novarocks_connector_api::connector::{
-    ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorSnapshotRecord, DocumentIdentity,
-    KeyedDocumentView, KeyedPublication,
+    ConnectorDocumentVersion, ConnectorSnapshotRecord, DocumentIdentity, KeyedDocumentView,
+    KeyedPublication,
 };
+use novarocks_connector_types::ConnectorDocumentFormat;
 use novarocks_connector_types::{
     ConnectorMutationOperationId, ConnectorTableIdentity, ConnectorTableObjectId,
     ProviderSourceType,

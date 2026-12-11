@@ -26,9 +26,9 @@ use bytes::Bytes;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCommittedVersion, ConnectorControlRuntimeId,
-    ConnectorCurrentView, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
-    ConnectorIcebergViewVersion, ConnectorInstanceId, ConnectorObjectKind,
-    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableIdentity,
+    ConnectorCurrentView, ConnectorDocumentFormat, ConnectorError, ConnectorErrorKind,
+    ConnectorExactSemanticRevision, ConnectorIcebergViewVersion, ConnectorInstanceId,
+    ConnectorObjectKind, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableIdentity,
     ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ConnectorViewDialect,
     ConnectorViewIdentity, LakePublicationDisposition, LakePublicationFamily,
     LakePublicationTerminal, ProviderBindingEpoch,

@@ -31,6 +31,7 @@ use novarocks_connector_api::connector::{
     ConnectorSnapshotRecord, FullKeyedDocumentView, KeyedDocumentObservationRequest, KeyedExpiry,
     KeyedMutation, KeyedPublication, aggregate_state_create_documents, aggregate_state_table_name,
 };
+use novarocks_connector_types::ConnectorDocumentFormat;
 use std::collections::BTreeSet;
 
 const NS: &str = "aggregate_retention";

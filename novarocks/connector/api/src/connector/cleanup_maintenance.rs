@@ -21,6 +21,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
+use novarocks_connector_types::ConnectorOrphanCleanupMetrics;
+
 use super::{
     ConnectorCleanupOperationId, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
     ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMaintenanceRetention,
@@ -240,15 +242,6 @@ pub struct ConnectorCleanupAsyncStart {
     pub older_than_ms: i64,
     pub retention: ConnectorMaintenanceRetention,
     pub context: ConnectorRequestContext,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ConnectorOrphanCleanupMetrics {
-    pub processed_manifests: u64,
-    pub active_files: u64,
-    pub scanned_files: u64,
-    pub deleted_files: u64,
-    pub deleted_bytes: u64,
 }
 
 pub struct ConnectorCleanupAsyncOutput {

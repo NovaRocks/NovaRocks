@@ -344,9 +344,10 @@ mod tests {
     use crate::iceberg::{NamespaceIdent, TableIdent};
     use bytes::Bytes;
     use novarocks_connector_api::connector::{
-        ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorSlotName, ConnectorSlotValue,
-        ConnectorSnapshotRecord, DocumentIdentity,
+        ConnectorDocumentVersion, ConnectorSlotName, ConnectorSlotValue, ConnectorSnapshotRecord,
+        DocumentIdentity,
     };
+    use novarocks_connector_types::ConnectorDocumentFormat;
     use std::collections::BTreeMap;
     fn intent(fixture: &Fixture, metadata: &TableMetadata) -> OperationIntent {
         intent_with_summary(fixture, metadata, BTreeMap::new())

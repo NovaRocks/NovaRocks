@@ -846,9 +846,9 @@ mod tests {
     fn content_publication_position_base_preserves_the_physical_snapshot_across_pending_addition() {
         use crate::document_storage::keyed::{envelope::encode_marker, keys::marker_key};
         use novarocks_connector_api::connector::{
-            ConnectorDocumentFormat, ConnectorMarkerKey, ConnectorMarkerValue,
-            MV_PENDING_MARKER_FORMAT_VERSION,
+            ConnectorMarkerKey, ConnectorMarkerValue, MV_PENDING_MARKER_FORMAT_VERSION,
         };
+        use novarocks_connector_types::ConnectorDocumentFormat;
 
         let before = metadata(HashMap::from([("mv-fixture".into(), "current".into())]));
         let key = ConnectorMarkerKey {

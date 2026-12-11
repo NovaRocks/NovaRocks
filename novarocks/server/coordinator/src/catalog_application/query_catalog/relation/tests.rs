@@ -22,6 +22,7 @@ use novarocks_connector_types::PureProviderCompileError;
 use novarocks_connector_types::{
     ConnectorControlRuntimeId, ConnectorCurrentView, ConnectorExactSemanticRevision,
     ConnectorInstanceDescriptor, ConnectorProviderBindingKey, ConnectorProviderId,
+    ConnectorReadNamedReference, ConnectorReadReferenceFacts, ConnectorReadReferenceKind,
     ConnectorStorageTableIdentifier, ConnectorTableDefinitionFacts, ConnectorTableHandle,
     ConnectorTableObjectId, ConnectorTablePlanningFacts, ConnectorViewColumn,
     ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity,
@@ -122,7 +123,7 @@ impl ObservedMetadata {
                 snapshot_id: 10,
             }],
             Some(20),
-            &request.context,
+            request.context.max_total_payload_bytes(),
         )
     }
 }
