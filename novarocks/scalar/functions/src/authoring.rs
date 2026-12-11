@@ -26,7 +26,7 @@ use crate::{
 
 pub use crate::signature::{CharacterWidth, Signature, TypeSpec};
 pub use novarocks_scalar_types::{
-    ArgumentControl, CallEffects, CompileCheckpoints, FunctionEffectDeclaration,
+    ArgumentControl, CallEffects, CharacterKind, CompileCheckpoints, FunctionEffectDeclaration,
     FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl,
     TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
 };

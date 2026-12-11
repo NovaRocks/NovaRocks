@@ -51,8 +51,8 @@ pub(super) type Arguments<'batch, 'types> =
 pub trait Inputs: RowInputs + Sized {
     type Bound<'batch>;
 
-    fn validate<'a>(
-        types: &mut dyn Iterator<Item = &'a FunctionValueType>,
+    fn validate(
+        types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure>;
 
@@ -122,8 +122,8 @@ impl<F: RowFunction> RowCall<F::Output> for InvokeRow<'_, '_, F> {
     }
 }
 
-pub(super) fn validate_input<'a>(
-    types: &mut dyn Iterator<Item = &'a FunctionValueType>,
+pub(super) fn validate_input(
+    types: &mut dyn Iterator<Item = &FunctionValueType>,
     work: &mut CompileCheckpoints<'_>,
     accepts: impl FnOnce(&FunctionValueType) -> bool,
 ) -> Result<(), KernelFailure> {
@@ -337,8 +337,8 @@ impl<T> Located<'_, T> {
 impl Inputs for () {
     type Bound<'batch> = ();
 
-    fn validate<'a>(
-        _: &mut dyn Iterator<Item = &'a FunctionValueType>,
+    fn validate(
+        _: &mut dyn Iterator<Item = &FunctionValueType>,
         _: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         Ok(())
@@ -361,8 +361,8 @@ impl Inputs for () {
 impl<A: Inputs, B: Inputs> Inputs for (A, B) {
     type Bound<'batch> = (A::Bound<'batch>, B::Bound<'batch>);
 
-    fn validate<'a>(
-        types: &mut dyn Iterator<Item = &'a FunctionValueType>,
+    fn validate(
+        types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         A::validate(types, work)?;
@@ -401,8 +401,8 @@ fn physical_primitive<T: ArrowPrimitiveType>(ty: &FunctionValueType) -> bool {
 impl<T: ArrowPrimitiveType> Inputs for Primitive<T> {
     type Bound<'batch> = Located<'batch, &'batch PrimitiveArray<T>>;
 
-    fn validate<'a>(
-        types: &mut dyn Iterator<Item = &'a FunctionValueType>,
+    fn validate(
+        types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         validate_input(types, work, physical_primitive::<T>)
@@ -533,8 +533,8 @@ fn is_boolean(ty: &FunctionValueType) -> bool {
 impl Inputs for Boolean {
     type Bound<'batch> = Located<'batch, &'batch BooleanArray>;
 
-    fn validate<'a>(
-        types: &mut dyn Iterator<Item = &'a FunctionValueType>,
+    fn validate(
+        types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         validate_input(types, work, is_boolean)
@@ -621,8 +621,8 @@ fn temporal_type(ty: &FunctionValueType) -> Option<novarocks_scalar_types::Tempo
 impl Inputs for Temporal {
     type Bound<'batch> = Located<'batch, PreparedTemporalArray<'batch>>;
 
-    fn validate<'a>(
-        types: &mut dyn Iterator<Item = &'a FunctionValueType>,
+    fn validate(
+        types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         validate_input(types, work, |ty| temporal_type(ty).is_some())

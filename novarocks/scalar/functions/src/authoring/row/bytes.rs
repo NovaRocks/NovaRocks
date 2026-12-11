@@ -109,8 +109,8 @@ fn bind_text<'batch, 'types>(
 impl Inputs for Text {
     type Bound<'batch> = Located<'batch, TextReader<'batch>>;
 
-    fn validate<'a>(
-        types: &mut dyn Iterator<Item = &'a FunctionValueType>,
+    fn validate(
+        types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         validate_input(types, work, |ty| byte_layout(ty, true).is_some())
@@ -141,8 +141,8 @@ impl Inputs for Text {
 impl Inputs for BorrowedText {
     type Bound<'batch> = Located<'batch, TextReader<'batch>>;
 
-    fn validate<'a>(
-        types: &mut dyn Iterator<Item = &'a FunctionValueType>,
+    fn validate(
+        types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         <Text as Inputs>::validate(types, work)
@@ -169,8 +169,8 @@ impl Inputs for BorrowedText {
 impl Inputs for Bytes {
     type Bound<'batch> = Located<'batch, ByteSource<'batch>>;
 
-    fn validate<'a>(
-        types: &mut dyn Iterator<Item = &'a FunctionValueType>,
+    fn validate(
+        types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         validate_input(types, work, |ty| byte_layout(ty, false).is_some())
@@ -205,8 +205,8 @@ impl Inputs for Bytes {
 impl Inputs for BorrowedBytes {
     type Bound<'batch> = Located<'batch, ByteSource<'batch>>;
 
-    fn validate<'a>(
-        types: &mut dyn Iterator<Item = &'a FunctionValueType>,
+    fn validate(
+        types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         <Bytes as Inputs>::validate(types, work)

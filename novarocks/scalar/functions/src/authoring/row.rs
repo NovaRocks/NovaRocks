@@ -33,7 +33,9 @@ use crate::{
     RowDataError, ScalarCallContract,
 };
 
-pub use novarocks_failure_types::{FailureFact, FailureProjection, FailureReason, kernel_reason};
+pub use novarocks_failure_types::{
+    FailureClass, FailureFact, FailureProjection, FailureReason, kernel_reason,
+};
 
 /// Work in the current invocation's original evaluation scope.
 pub struct RowWork<'control> {
