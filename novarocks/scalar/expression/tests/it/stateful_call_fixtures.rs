@@ -22,6 +22,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema, SchemaRef},
     record_batch::RecordBatch,
 };
+use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_constant_types::{ConstantPools, ConstantValidation};
 use novarocks_expression::{
     CompiledExprSet, EvaluationEnvironment, ScopeLayouts,
@@ -33,11 +34,12 @@ use novarocks_expression::{
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
 };
-use novarocks_functions::{
-    EngineFunctionCatalog, EngineFunctionCatalogBuilder, FunctionArgument, FunctionKind,
-    InstalledPureKernel, PureEngineFunctionCatalog,
-    builtin::catalogue::build_builtin_engine_function_catalog,
-};
+use novarocks_functions::EngineFunctionCatalog;
+use novarocks_functions::EngineFunctionCatalogBuilder;
+use novarocks_functions::FunctionArgument;
+use novarocks_functions::FunctionKind;
+use novarocks_functions::InstalledPureKernel;
+use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType, SemanticParameters,
 };

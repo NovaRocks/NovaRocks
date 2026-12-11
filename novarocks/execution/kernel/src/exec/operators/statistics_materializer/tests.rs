@@ -834,7 +834,7 @@ fn sql_authored_statistics_materializer(
     use prost::Message;
 
     let control = SqlCompileControl::unbounded();
-    let builtin = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let builtin = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let mut catalog = EngineFunctionCatalogBuilder::new();
     catalog
         .register(novarocks_iceberg_functions::iceberg_theta_pure_definition().unwrap())

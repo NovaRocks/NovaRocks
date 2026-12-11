@@ -219,7 +219,7 @@ mod compile_control_tests {
                 "default_db",
                 &query,
                 novarocks_sql::compiler::builtin_sql_function_catalog(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::application::test_constant_policy(),
                 control,
             );
@@ -292,7 +292,7 @@ mod captured_create_analysis_tests {
             "sales",
             &query,
             novarocks_sql::compiler::builtin_sql_function_catalog(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),
         )

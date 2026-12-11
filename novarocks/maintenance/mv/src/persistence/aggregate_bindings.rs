@@ -608,7 +608,7 @@ fn digest(canonical: CanonicalFactWriter) -> [u8; 32] {
 pub fn validate_published_aggregate_contracts(
     interpretation: &super::codec::InterpretationDocument,
 ) -> Result<(), String> {
-    use novarocks_functions::builtin::catalogue::builtin_engine_function_catalog;
+    use novarocks_builtin_functions::builtin_engine_function_catalog;
     let catalogue = builtin_engine_function_catalog();
     for aggregate in &interpretation.aggregates {
         let function = aggregate.function_identity.as_str();

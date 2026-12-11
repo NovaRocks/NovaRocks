@@ -18,12 +18,11 @@
 //! Signed IN source/ordered lifecycle probes. UNRUN until serialized root tests.
 //! Formal host MEM grants and the Utf8 Variant environment remain separate gates.
 use arrow::datatypes::{DataType, Field};
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::StaticExprKind;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, ControlShape, PureCompileControl};
-use novarocks_sql_testkit::{
-    installed_builtin_owner_catalogue, signed_inlist_source,
-    sql_source_with_single_field_and_core_residuals,
-};
+use novarocks_sql_testkit::signed_inlist_source;
+use novarocks_sql_testkit::sql_source_with_single_field_and_core_residuals;
 use novarocks_test_compile_to_execute::programs::compiled_signed_inlist_root;
 
 struct Control;

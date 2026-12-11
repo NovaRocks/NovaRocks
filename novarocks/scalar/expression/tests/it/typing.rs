@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 
 use arrow::datatypes::DataType;
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::{
     testkit::{HarnessControl, constant_policy},
     typing::{
@@ -22,9 +23,8 @@ use novarocks_expression::{
         TypedLiteral, TypingContext, TypingError, finish_call, type_node,
     },
 };
-use novarocks_functions::{
-    FunctionBindingError, FunctionResultType, testkit::installed_builtin_owner_catalogue,
-};
+use novarocks_functions::FunctionBindingError;
+use novarocks_functions::FunctionResultType;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     FunctionIntrinsicRowError, FunctionValueType, OperatorFunction, PureCompileControl,

@@ -118,7 +118,7 @@ fn external_sql_contract_analyzes_and_optimizes_query() {
             SqlPlanningEnvironment::Distributed,
             &catalog,
             functions,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             novarocks_constant_types::ConstantValidation::bounded(
                 novarocks_constant_types::ConstantPolicy {

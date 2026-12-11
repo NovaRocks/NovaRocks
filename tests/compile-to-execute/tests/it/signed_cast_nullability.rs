@@ -20,6 +20,7 @@ use arrow::{
     datatypes::{DataType, Field},
     record_batch::RecordBatch,
 };
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::EvaluationInput;
 use novarocks_expression::testkit::PassThroughCallHost;
@@ -42,7 +43,6 @@ use novarocks_scalar_types::{
     PureCompileControl, TrinoCastMode,
 };
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_sql_testkit::installed_builtin_owner_catalogue;
 use novarocks_sql_testkit::sql_source_with_declared_fields;
 use novarocks_test_compile_to_execute::compiler_results::{compile_options, validate_package};
 use novarocks_test_compile_to_execute::programs::frozen_reads_with_explicit_source_shape;

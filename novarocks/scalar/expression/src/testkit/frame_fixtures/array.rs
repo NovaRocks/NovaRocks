@@ -42,7 +42,7 @@ fn actual_functions() -> PureEngineFunctionCatalog {
     static CATALOG: std::sync::OnceLock<PureEngineFunctionCatalog> = std::sync::OnceLock::new();
     CATALOG.get_or_init(|| {
         let actual = novarocks_functions::builtin::catalogue::array_projection_diagnostic_private_test_catalog();
-        let builtin = novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+        let builtin = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
         let mut builder = EngineFunctionCatalogBuilder::new();
         let mut installed = Vec::new();
         for (catalog, definition) in actual.definitions().iter().map(|definition| (&actual,definition)).chain(["rand", "__operator_modulo", "__operator_divide"].into_iter().map(|name| (&builtin, builtin.definition(name, FunctionKind::Scalar).unwrap()))) {
@@ -508,8 +508,7 @@ pub fn tracked_instance(
 }
 
 pub fn original_source_program(field_name: &str, guard: Guard, mode: SourceMode) -> FrameFixture {
-    let catalog =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let catalog = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     let mut installed = Vec::new();
     for name in ["__array_struct_subfield", "__operator_modulo", "if", "rand"] {

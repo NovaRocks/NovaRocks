@@ -60,7 +60,7 @@ fn map_agg_sql_source_with_semantics(
         },
         SqlPlanningEnvironment::Distributed,
         builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         // Explicit fixture admission; neither capacity grant nor defaults.
         novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
             max_rows: 64,
@@ -249,7 +249,7 @@ fn map_agg_actual_original_required_sql_complete_compilation() {
     let source = map_agg_sql_source(SQL);
     let results = super::filter_conjunction_actual_sql_compiler_tests::compiler_results(
         &source,
-        &super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue(),
     );
     assert!(!results.is_empty());
     for (fragment, program) in results {

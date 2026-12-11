@@ -168,10 +168,8 @@ impl Fixture {
         mutation: SessionPropertyMutation,
         control: SqlCompileControl,
     ) -> SessionPropertyCpuInput {
-        let functions: Arc<dyn SqlFunctionCatalog> = Arc::new(
-            novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog()
-                .unwrap(),
-        );
+        let functions: Arc<dyn SqlFunctionCatalog> =
+            Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap());
         SessionPropertyCpuInput {
             source,
             mutation,

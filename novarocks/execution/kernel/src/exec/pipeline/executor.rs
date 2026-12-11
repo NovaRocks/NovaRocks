@@ -741,8 +741,7 @@ pub fn run_compiled_write_layout_component_for_test(
         Arc::new(Evaluator(evaluate)),
         &assignment,
     )?;
-    let catalogue =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let catalogue = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let definition = catalogue
         .definition("rand", novarocks_functions::FunctionKind::Scalar)
         .unwrap();

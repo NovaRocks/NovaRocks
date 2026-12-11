@@ -305,8 +305,7 @@ impl Fixture {
             window: self.window.as_ref().unwrap().clone(),
             catalog: Arc::new(RwLock::new(Default::default())),
             functions: Arc::new(
-                novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog()
-                    .unwrap(),
+                novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
             ),
             policy: crate::application::test_constant_policy(),
         };
@@ -420,7 +419,7 @@ impl Fixture {
                 scope: self.scope.clone(),
                 window: self.window.as_ref().unwrap().clone(),
                 catalog: Arc::new(RwLock::new(Default::default())),
-                functions: Arc::new(novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap()),
+                functions: Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap()),
                 policy: crate::application::test_constant_policy(),
             },
         };
@@ -788,8 +787,7 @@ async fn mv_create_uses_the_staged_iceberg_format_version_default() {
             window: fixture.window.as_ref().unwrap().clone(),
             catalog: Arc::new(RwLock::new(Default::default())),
             functions: Arc::new(
-                novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog()
-                    .unwrap(),
+                novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
             ),
             policy: crate::application::test_constant_policy(),
         };

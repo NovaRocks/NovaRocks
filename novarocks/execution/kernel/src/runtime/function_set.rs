@@ -66,7 +66,7 @@ impl SealedExecutionFunctionSet {
 #[cfg(test)]
 pub(crate) fn test_builtin_execution_function_set() -> Arc<SealedExecutionFunctionSet> {
     let mut builder = ExecutionFunctionSetBuilder::new();
-    novarocks_sql::compiler::contribute_builtin_functions(builder.catalog_builder_mut())
+    novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
         .expect("builtin function metadata");
     Arc::new(builder.seal().expect("builtin function metadata seal"))
 }

@@ -4325,7 +4325,7 @@ mod tests {
             settings: crate::optimizer::options::SessionOptimizerSettings::default(),
             decimal_overflow_policy: crate::sql_mode::SqlMode::default().decimal_overflow_policy(),
             sealed_functions:
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         }
     }
 
@@ -5131,7 +5131,8 @@ mod tests {
                     SqlPlanningEnvironment::Distributed,
                     &snapshot,
                     crate::functions::builtin_sql_function_catalog(),
-                    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
+                    ),
                     Some(&definitions),
                     crate::constant::test_constant_policy(),
                     control.clone(),

@@ -3056,7 +3056,8 @@ mod conditional_compiled_selection {
         let providers =
             PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
                 .unwrap();
-        let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let functions =
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
         Arc::new(
             compile_fragment(
                 validate_fragment_providers(package, &providers, &FixtureControl).unwrap(),

@@ -74,8 +74,7 @@ pub(super) const WINDOW: NodeId = NodeId::new(2);
 /// definitions. Each installed record is read from the owner the metadata
 /// definition itself carries, as the Server's candidate seal does.
 pub(super) fn window_catalog(definitions: &[(&str, FunctionKind)]) -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     window_catalog_from_actual(definitions, &actual)
 }
 pub(super) fn window_catalog_from_actual(
@@ -372,8 +371,7 @@ pub(super) fn package_typed(
     catalog: &PureEngineFunctionCatalog,
     max_dop: u32,
 ) -> Arc<FragmentPackage> {
-    let complete =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let complete = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     // Constants: one non-null BIGINT pool, one ordinal per constant argument.
     let constants = shape
         .calls

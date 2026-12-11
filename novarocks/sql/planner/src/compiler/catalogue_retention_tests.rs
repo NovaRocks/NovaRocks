@@ -357,7 +357,7 @@ fn tracked_request(sql: &str, catalog: &Arc<CountingCatalog>) -> SqlFinalPlanCom
         template.session,
         template.environment,
         catalog.clone(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         template.constant_policy,
         template.control,
         template.dop_domain,

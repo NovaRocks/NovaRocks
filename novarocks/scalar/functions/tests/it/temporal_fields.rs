@@ -17,12 +17,16 @@
 
 use std::sync::Arc;
 
+use crate::legacy_catalogue::shared_installed_builtin_owner_catalogue;
 use arrow_array::{ArrayRef, FixedSizeBinaryArray, Int32Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_functions::{
-    EvaluatedArgument, FunctionArgument, FunctionArgumentType, FunctionBindingRequest,
-    FunctionKind, FunctionResultType, Selection, testkit::shared_installed_builtin_owner_catalogue,
-};
+use novarocks_functions::EvaluatedArgument;
+use novarocks_functions::FunctionArgument;
+use novarocks_functions::FunctionArgumentType;
+use novarocks_functions::FunctionBindingRequest;
+use novarocks_functions::FunctionKind;
+use novarocks_functions::FunctionResultType;
+use novarocks_functions::Selection;
 use novarocks_scalar_types::{
     FunctionValueType, IntervalField, IntervalQualifier, PICOS_PER_DAY, TemporalCarrier,
     TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, ValueKind, ValueLayout,

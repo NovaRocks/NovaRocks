@@ -17,15 +17,17 @@
 
 use std::sync::Arc;
 
+use crate::legacy_catalogue::shared_installed_builtin_owner_catalogue;
 use arrow_array::{Array, ArrayRef, BinaryArray, BinaryViewArray, StringArray, StringViewArray};
-use novarocks_functions::{
-    EvaluatedArgument, FunctionArgument, FunctionValueType, PureEngineFunctionCatalog,
-    testkit::{
-        CallBinding, CallCase,
-        scalar::{ExpectedRow, ScalarCase, check_scalar},
-        shared_installed_builtin_owner_catalogue,
-    },
-};
+use novarocks_functions::EvaluatedArgument;
+use novarocks_functions::FunctionArgument;
+use novarocks_functions::FunctionValueType;
+use novarocks_functions::PureEngineFunctionCatalog;
+use novarocks_functions::testkit::CallBinding;
+use novarocks_functions::testkit::CallCase;
+use novarocks_functions::testkit::scalar::ExpectedRow;
+use novarocks_functions::testkit::scalar::ScalarCase;
+use novarocks_functions::testkit::scalar::check_scalar;
 
 fn check_reverse(catalog: &PureEngineFunctionCatalog, input: ArrayRef, expected: ArrayRef) {
     let result = FunctionValueType::new(input.data_type().clone(), true);

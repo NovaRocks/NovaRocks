@@ -1348,7 +1348,8 @@ mod tests {
 
     #[test]
     fn temporal_text_literals_emit_a_typed_constant_before_call_authorship() {
-        let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let functions =
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
         let parameters = SemanticParameters::default();
         let context = TextContext {
             functions: &functions,

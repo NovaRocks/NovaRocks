@@ -291,7 +291,7 @@ fn compiled_write_layout_sends_exact_keys_beside_the_logical_write_inputs() {
     )
     .unwrap();
     let validated = validate_fragment_providers(package, &providers, &Control).unwrap();
-    let functions = novarocks_sql_testkit::installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let program =
         Arc::new(compile_fragment(validated, &functions, compile_options(), &Control).unwrap());
     let root = &program.graph().nodes()[program.graph().root().index()];

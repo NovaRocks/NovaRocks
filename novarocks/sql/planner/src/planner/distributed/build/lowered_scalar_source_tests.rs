@@ -202,7 +202,7 @@ pub(in crate::planner::distributed::build) fn lower_draft_with_control(
         version(),
         dop(),
         crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         policy(),
         control,
     )
@@ -291,7 +291,7 @@ pub(in crate::planner::distributed::build) fn lambda_fixture_catalog()
     CATALOG
         .get_or_init(|| {
             let mut builder = EngineFunctionCatalogBuilder::new();
-            crate::functions::contribute_builtin_functions(&mut builder).unwrap();
+            novarocks_builtin_functions::contribute_builtin_functions(&mut builder).unwrap();
             let declaration = FunctionBindingDeclaration::try_new(
                 novarocks_scalar_types::FunctionId::try_new(LAMBDA_FIXTURE_ID).unwrap(),
                 FunctionKind::Scalar,
@@ -678,7 +678,7 @@ fn scalar_journal_lambda_body_call_keeps_its_actual_emission_scope() {
         dop(),
         None,
         crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         policy(),
         &control,
     )
@@ -823,7 +823,7 @@ fn scalar_journal_capture_and_actual_recording_preserve_every_lowering_control_p
                 version(),
                 dop(),
                 functions.clone(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 policy(),
                 control,
             )

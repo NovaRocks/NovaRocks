@@ -64,7 +64,7 @@ fn environment<'a>(
     OptimizerEnvironment::new(
         settings,
         crate::functions::test_function_catalog_snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         control,
     )

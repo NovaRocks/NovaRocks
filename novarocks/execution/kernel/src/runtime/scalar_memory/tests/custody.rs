@@ -57,7 +57,7 @@ enum Shape {
     Filter,
 }
 fn functions() -> PureEngineFunctionCatalog {
-    let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
     let mut builder = EngineFunctionCatalogBuilder::new();
     let mut installed = vec![];
     for name in [

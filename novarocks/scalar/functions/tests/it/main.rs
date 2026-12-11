@@ -25,6 +25,7 @@ mod comparison;
 mod from_binary;
 mod inlist;
 mod kernel_control;
+mod legacy_catalogue;
 mod listagg;
 mod public_function_metadata;
 mod scalar_rows;

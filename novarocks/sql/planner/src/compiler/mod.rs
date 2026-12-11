@@ -30,10 +30,7 @@ use std::time::Instant;
 use crate::analyze_error::AnalyzeError;
 use crate::analyzer::QueryAnalysisPurpose;
 pub use crate::explain::ExplainLevel;
-pub use crate::functions::{
-    build_builtin_engine_function_catalog, builtin_engine_function_catalog,
-    builtin_sql_function_catalog, contribute_builtin_functions,
-};
+pub use crate::functions::builtin_sql_function_catalog;
 pub use crate::optimizer::options::SessionOptimizerSettings;
 mod prepared_description;
 pub(crate) use prepared_description::DescriptionAnalysis;
@@ -3106,7 +3103,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             &CATALOG,
             &FUNCTIONS,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             crate::constant::test_constant_policy(),
             control,
@@ -3137,7 +3134,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             catalog,
             &FUNCTIONS,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             crate::constant::test_constant_policy(),
             control,
@@ -3452,7 +3449,8 @@ mod tests {
             for user_disabled in [false, true] {
                 let catalog = CountingTableCatalog::new();
                 let cancellation = Arc::new(Cancellation::default());
-                let functions = crate::functions::build_builtin_engine_function_catalog().unwrap();
+                let functions =
+                    novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
                 let mut input = table_request(&catalog, control(None, &cancellation));
                 input.functions = Some(&functions);
                 input.statement = SqlStatementInput::parsed_query(mv_analysis_query(
@@ -3505,7 +3503,7 @@ mod tests {
             SqlPlanningEnvironment::NotApplicable,
             &CATALOG,
             &FUNCTIONS,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
         );
@@ -3530,10 +3528,11 @@ mod tests {
     fn mv_refresh_rejects_stored_legacy_mode_before_table_analysis() {
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
-        let functions = crate::functions::build_builtin_engine_function_catalog().unwrap();
+        let functions =
+            novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
         let error = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
             sealed_functions:
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query(
                 "WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' SELECT k FROM missing_table",
@@ -3578,11 +3577,11 @@ mod tests {
             )
             .expect("register catalog-visible MV table");
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
-        let functions = crate::functions::build_builtin_engine_function_catalog()
+        let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog()
             .expect("builtin function catalog");
         let input = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
             sealed_functions:
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query("SELECT order_id FROM orders"),
             current_database: "db".to_string(),
@@ -3609,11 +3608,11 @@ mod tests {
             .create_database("db")
             .expect("create MV analysis database");
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
-        let functions = crate::functions::build_builtin_engine_function_catalog()
+        let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog()
             .expect("builtin function catalog");
         let error = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
             sealed_functions:
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query("SELECT order_id FROM missing_orders"),
             current_database: "db".to_string(),
@@ -3655,7 +3654,7 @@ mod tests {
                 SqlPlanningEnvironment::Distributed,
                 &catalog_snapshot,
                 crate::functions::builtin_sql_function_catalog(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 None,
                 crate::constant::test_constant_policy(),
                 control(None, &cancellation),
@@ -3676,7 +3675,7 @@ mod tests {
                     requires_power_of_two: true,
                 },
                 optimized.function_catalog,
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -3829,7 +3828,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
             crate::functions::builtin_sql_function_catalog(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
@@ -3849,7 +3848,7 @@ mod tests {
                 requires_power_of_two: true,
             },
             optimized.function_catalog,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &SqlCompileControl::unbounded(),
         )
@@ -3889,7 +3888,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
             crate::functions::builtin_sql_function_catalog(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
@@ -3919,7 +3918,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
             crate::functions::builtin_sql_function_catalog(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
@@ -3966,7 +3965,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
             crate::functions::builtin_sql_function_catalog(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
@@ -3996,7 +3995,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
             crate::functions::builtin_sql_function_catalog(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),

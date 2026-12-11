@@ -85,8 +85,7 @@ enum SourceMode {
 }
 
 fn original_source_program(field_name: &str, source_mode: SourceMode) -> Arc<LocalProgram> {
-    let catalog =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let catalog = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     let mut installed = Vec::new();
     for name in ["__array_struct_subfield", "if", "rand"] {

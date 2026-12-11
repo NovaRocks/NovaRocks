@@ -522,7 +522,7 @@ mod tests {
             value_type: arg.value_type.clone(),
             constant: None,
         }];
-        let binding = crate::functions::builtin_engine_function_catalog()
+        let binding = novarocks_builtin_functions::builtin_engine_function_catalog()
             .resolve_bound_trusted(
                 name,
                 FunctionKind::Scalar,

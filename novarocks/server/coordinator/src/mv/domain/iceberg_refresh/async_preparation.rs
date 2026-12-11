@@ -2756,7 +2756,9 @@ mod partition_planning_tests {
                     .expect("sealed declaration fixture"),
             );
             IcebergMvCorePorts::new_with_management_entrance(
-                Arc::new(novarocks_sql::compiler::build_builtin_engine_function_catalog().unwrap()),
+                Arc::new(
+                    novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
+                ),
                 trc_catalog.clone(),
                 None,
                 trc_controls.clone(),
@@ -2767,7 +2769,7 @@ mod partition_planning_tests {
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
                 trc_system_relations,
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             )
         };
         // Equal numeric IDs cannot replace the original exact source/window preparation.

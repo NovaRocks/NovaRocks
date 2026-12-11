@@ -11,6 +11,7 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-builtin-functions.workspace = true
 arrow.workspace = true
 novarocks-sql.workspace = true
 novarocks-physical-plan.workspace = true

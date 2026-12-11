@@ -16,17 +16,21 @@
 // under the License.
 
 use super::scalar_rows::{Control, prepare};
+use crate::legacy_catalogue::build_builtin_engine_function_catalog;
 use arrow_array::{
     Array, ArrayRef, Decimal128Array, Float32Array, Float64Array, Int8Array, Int16Array,
     Int32Array, Int64Array, StringArray, StringViewArray,
 };
 use arrow_schema::{DataType, Field};
 use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
-use novarocks_functions::{
-    DataFailureReason, EvaluatedArgument, FunctionArgument, FunctionArgumentType,
-    FunctionBindingError, FunctionBindingRequest, FunctionKind, Selection,
-    builtin::catalogue::build_builtin_engine_function_catalog,
-};
+use novarocks_functions::DataFailureReason;
+use novarocks_functions::EvaluatedArgument;
+use novarocks_functions::FunctionArgument;
+use novarocks_functions::FunctionArgumentType;
+use novarocks_functions::FunctionBindingError;
+use novarocks_functions::FunctionBindingRequest;
+use novarocks_functions::FunctionKind;
+use novarocks_functions::Selection;
 use novarocks_scalar_types::{CharacterKind, FunctionValueType, ValueKind};
 use std::sync::Arc;
 
@@ -543,12 +547,13 @@ fn shift_retains_the_original_bounded_allocation_shape() {
 #[cfg(novarocks_dev_controls)]
 mod binary_runtime {
     use super::*;
+    use crate::legacy_catalogue::shared_installed_builtin_owner_catalogue;
+    use novarocks_functions::testkit::CallBinding;
+    use novarocks_functions::testkit::CallCase;
+    use novarocks_functions::testkit::CaseArgumentUses;
+    use novarocks_functions::testkit::ControlEvent;
     use novarocks_functions::testkit::scalar::{
         ArgumentKind, Coverage, ExpectedRow, ScalarCase, ScalarReport, check_scalar,
-    };
-    use novarocks_functions::testkit::{
-        CallBinding, CallCase, CaseArgumentUses, ControlEvent,
-        shared_installed_builtin_owner_catalogue,
     };
     use novarocks_functions::{
         KernelFailure, PureCallPreparation, PureKernelAbi, ScopedExpressionEffects,

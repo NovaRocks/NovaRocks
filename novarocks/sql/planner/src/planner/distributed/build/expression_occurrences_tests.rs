@@ -21,12 +21,14 @@ use super::super::expression_component_test_fixture::{
 use super::*;
 use crate::test_constants as checked;
 use arrow::datatypes::DataType;
+use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_expression_types::{BoundFunction, ExprId, ExprKind, RootOrdinal, UnitError};
-use novarocks_functions::{
-    EngineFunctionCatalog, FunctionArgument, FunctionBindingError, FunctionKind,
-    FunctionResultType, FunctionValueType,
-    builtin::catalogue::build_builtin_engine_function_catalog,
-};
+use novarocks_functions::EngineFunctionCatalog;
+use novarocks_functions::FunctionArgument;
+use novarocks_functions::FunctionBindingError;
+use novarocks_functions::FunctionKind;
+use novarocks_functions::FunctionResultType;
+use novarocks_functions::FunctionValueType;
 use novarocks_physical_plan::{
     ConstantPools, FragmentId, FragmentSink, NodeId, NodeKind, PipelineDopDomain, PlanLimits,
     ValueOrigin, WindowBound, WindowCallSpec, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
@@ -322,7 +324,7 @@ fn occurrence_shared_sparse_if_definition_keeps_value_truth_domains_and_ignores_
     let (builder, root, predicate, assignment) = source();
     let uses = run(
         builder,
-        &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         &Control::default(),
     )
     .unwrap();
@@ -353,7 +355,7 @@ fn occurrence_shared_sparse_if_definition_keeps_value_truth_domains_and_ignores_
     );
     prefixes(
         || source().0,
-        &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         true,
         false,
     );
@@ -398,7 +400,7 @@ fn occurrence_installed_coalesce_and_lower_preserve_both_ordered_shapes() {
     let (builder, ordinal) = source();
     let uses = run(
         builder,
-        &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         &Control::default(),
     )
     .unwrap();
@@ -423,7 +425,7 @@ fn occurrence_installed_coalesce_and_lower_preserve_both_ordered_shapes() {
     );
     let trace = prefixes(
         || source().0,
-        &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         true,
         false,
     );
@@ -476,7 +478,7 @@ fn occurrence_intrinsic_boolean_and_both_case_shapes_preserve_order_and_hand_gua
     let (builder, and, roots) = source();
     let uses = run(
         builder,
-        &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         &Control::default(),
     )
     .unwrap();
@@ -535,7 +537,7 @@ fn occurrence_intrinsic_boolean_and_both_case_shapes_preserve_order_and_hand_gua
     }
     prefixes(
         || source().0,
-        &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         true,
         false,
     );
@@ -802,7 +804,7 @@ fn occurrence_real_320_values_rows_expand_shared_definition_and_observe_actual_q
     let (builder, root) = source();
     let uses = run(
         builder,
-        &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         &Control::default(),
     )
     .unwrap();
@@ -821,7 +823,7 @@ fn occurrence_real_320_values_rows_expand_shared_definition_and_observe_actual_q
     }
     prefixes(
         || source().0,
-        &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         true,
         true,
     );
@@ -848,7 +850,7 @@ fn occurrence_shared_and_dag_reference_limit_counts_expanded_uses_before_publica
     let near_control = Control::default();
     let near_uses = run(
         near,
-        &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         &near_control,
     )
     .unwrap();
@@ -886,7 +888,7 @@ fn occurrence_shared_and_dag_reference_limit_counts_expanded_uses_before_publica
                 refusal: Some((at, cause.clone())),
             };
             assert!(
-                matches!(run(source(14), &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(), &control), Err(ComponentSealError::Control(actual)) if actual == cause)
+                matches!(run(source(14), &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(), &control), Err(ComponentSealError::Control(actual)) if actual == cause)
             );
             assert_eq!(*control.trace.lock().unwrap(), near_trace[..=at]);
         }
@@ -897,7 +899,7 @@ fn occurrence_shared_and_dag_reference_limit_counts_expanded_uses_before_publica
     assert!(matches!(
         run(
             over,
-            &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             &control
         ),
         Err(ComponentSealError::Unit(UnitError::Flow(

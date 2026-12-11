@@ -292,7 +292,7 @@ fn nullsafe_fixture(
     );
     builder.install_unit(output, Arc::new(unit)).unwrap();
     Ok((
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue()
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
             .as_ref()
             .clone(),
         package(

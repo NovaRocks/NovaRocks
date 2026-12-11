@@ -24,6 +24,7 @@ use arrow::{
     datatypes::{DataType, Schema},
     record_batch::RecordBatch,
 };
+use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
 use novarocks_expression::{
     EvaluationEnvironment,
     testkit::{
@@ -35,9 +36,7 @@ use novarocks_expression_types::{
     BoundFunction, ExprKind, ExpressionCallClaim, PhysicalCallRequest, RootScope, ValueId,
     materialize_call_request_observed,
 };
-use novarocks_functions::{
-    PureEngineFunctionCatalog, testkit::shared_installed_builtin_owner_catalogue,
-};
+use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_physical_plan::{ConstantPools, ConstantReference, ConstantValue};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionValueType,

@@ -77,7 +77,7 @@ use novarocks_execution::runtime::function_set::{
 pub fn compose_process_function_set() -> anyhow::Result<std::sync::Arc<SealedExecutionFunctionSet>>
 {
     let mut builder = ExecutionFunctionSetBuilder::new();
-    novarocks_sql::compiler::contribute_builtin_functions(builder.catalog_builder_mut())
+    novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
         .map_err(|error| anyhow!("contribute builtin function metadata: {error}"))?;
     novarocks_functions::FunctionBundleContributor::contribute(
         &novarocks_iceberg_functions::IcebergFunctionBundle,

@@ -132,7 +132,7 @@ fn check_mutation_provider_reads(folded_delete: bool, row_mutation_match: bool) 
         .into_resolved_table(),
     );
     let snapshot = SqlPlannerTableSnapshot::new(&catalog);
-    let functions = novarocks_sql::compiler::build_builtin_engine_function_catalog().unwrap();
+    let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut route = |ordinal, mode, effect, fields: Vec<ColumnDef>, inputs: &[u32]| {
         let ordinal = WriteTargetOrdinal::try_new(ordinal).unwrap();
         let target_fields = fields
@@ -266,7 +266,7 @@ fn check_mutation_provider_reads(folded_delete: bool, row_mutation_match: bool) 
             SqlPlanningEnvironment::Distributed,
             &snapshot,
             &functions,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             crate::application::test_constant_policy(),
             control.clone(),

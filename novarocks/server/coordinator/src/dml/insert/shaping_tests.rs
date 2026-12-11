@@ -54,7 +54,7 @@ fn analyze_shaped_query(query: ast::Query) -> Result<(), novarocks_sql::compiler
     };
     let catalog = novarocks_sql::planning::catalog::PlannerMemoryCatalog::default();
     let snapshot = SqlPlannerTableSnapshot::new(&catalog);
-    let functions = novarocks_sql::compiler::build_builtin_engine_function_catalog().unwrap();
+    let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     SqlCompiler::analyze(SqlAnalyzeRequest::new(
         SqlStatementInput::parsed_query(Box::new(query)),
         SqlCompileIntent::Query,
@@ -67,7 +67,7 @@ fn analyze_shaped_query(query: ast::Query) -> Result<(), novarocks_sql::compiler
         SqlPlanningEnvironment::Distributed,
         &snapshot,
         &functions,
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         None,
         crate::application::test_constant_policy(),
         SqlCompileControl::unbounded(),

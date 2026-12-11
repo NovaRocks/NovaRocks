@@ -1646,8 +1646,7 @@ fn try_aggregate_topn_typed(
 
 /// COUNT, as the real builtin catalogue installs it.
 fn count_catalog() -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     builder
         .register(

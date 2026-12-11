@@ -575,7 +575,8 @@ fn fixture_with_source_parameters(
         let package = packages_with_reads(&plan, &reads)
             .remove(&FragmentId::new(1))
             .unwrap();
-        let executable = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let executable =
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
         compile_with_providers(
             package,
             &executable,

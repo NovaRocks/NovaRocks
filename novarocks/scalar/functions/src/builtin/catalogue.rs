@@ -17,7 +17,10 @@
 
 //! Builtin declarations and exact binding owned by the function implementation.
 
-use std::sync::{Arc, LazyLock};
+use crate::FunctionBundleContributor;
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::LazyLock;
 
 use crate::{
     AggregateBindingDeclaration, AggregateOverloadIdentity, AggregateSignatureResolver,
@@ -3730,7 +3733,22 @@ pub(super) fn public_signature_error(error: FunctionBindingError) -> FunctionCat
     }
 }
 
-pub fn contribute_builtin_functions(
+/// Builtin functions awaiting migration to their function families.
+pub struct LegacyBuiltinFunctions;
+
+impl FunctionBundleContributor for LegacyBuiltinFunctions {
+    fn contribute(
+        &self,
+        builder: &mut EngineFunctionCatalogBuilder,
+    ) -> Result<(), FunctionCatalogError> {
+        contribute_legacy_builtin_functions(builder)
+    }
+}
+
+#[cfg(test)]
+pub(crate) use contribute_legacy_builtin_functions as contribute_builtin_functions;
+
+pub(crate) fn contribute_legacy_builtin_functions(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     builder.register(super::value_conversion::value_conversion_definition()?)?;
@@ -4354,18 +4372,21 @@ pub fn contribute_builtin_functions(
     Ok(())
 }
 
-pub fn build_builtin_engine_function_catalog() -> Result<EngineFunctionCatalog, FunctionCatalogError>
-{
+#[cfg(test)]
+pub(crate) fn build_builtin_engine_function_catalog()
+-> Result<EngineFunctionCatalog, FunctionCatalogError> {
     let mut builder = EngineFunctionCatalogBuilder::new();
-    contribute_builtin_functions(&mut builder)?;
+    LegacyBuiltinFunctions.contribute(&mut builder)?;
     builder.seal_bound()
 }
 
+#[cfg(test)]
 static BUILTIN_ENGINE_FUNCTION_CATALOG: LazyLock<EngineFunctionCatalog> = LazyLock::new(|| {
     build_builtin_engine_function_catalog().expect("builtin engine function catalog must be valid")
 });
 
-pub fn builtin_engine_function_catalog() -> &'static EngineFunctionCatalog {
+#[cfg(test)]
+pub(crate) fn builtin_engine_function_catalog() -> &'static EngineFunctionCatalog {
     &BUILTIN_ENGINE_FUNCTION_CATALOG
 }
 /// Canonical set of volatile builtins.  Keep this list here rather than in
@@ -5719,7 +5740,9 @@ pub(super) fn map_agg_private_catalog_for_test() -> EngineFunctionCatalog {
 /// Existing test entry delegates to the same installed public BY owners.
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn by_window_private_test_catalog() -> EngineFunctionCatalog {
-    build_builtin_engine_function_catalog().unwrap()
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    LegacyBuiltinFunctions.contribute(&mut builder).unwrap();
+    builder.seal_bound().unwrap()
 }
 
 /// Cross-crate transport probes borrow the REAL ARRAY dynamic declaration and
@@ -5747,7 +5770,8 @@ pub fn array_projection_diagnostic_private_test_catalog() -> EngineFunctionCatal
             .unwrap(),
         )
         .unwrap();
-    let original = build_builtin_engine_function_catalog().unwrap();
+    let mut original = EngineFunctionCatalogBuilder::new();
+    LegacyBuiltinFunctions.contribute(&mut original).unwrap();
     builder
         .register(
             original

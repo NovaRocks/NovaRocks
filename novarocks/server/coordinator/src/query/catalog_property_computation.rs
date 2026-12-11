@@ -115,7 +115,7 @@ mod tests {
                     scope: self.root.owner.scope(),
                     window: self.window.clone(),
                     catalog: Arc::new(RwLock::new(novarocks_sql::planning::catalog::PlannerMemoryCatalog::default())),
-                    functions: Arc::new(novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap()),
+                    functions: Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap()),
                     policy: crate::application::test_constant_policy(),
                 },
             }

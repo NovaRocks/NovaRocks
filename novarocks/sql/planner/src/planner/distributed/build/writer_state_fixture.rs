@@ -186,7 +186,7 @@ pub fn writer_state_source_for_test(
                 targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
             },
             functions,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &setup,
         )
@@ -262,7 +262,7 @@ pub fn writer_state_source_for_test(
                 targets: FinalizedWriteTargetSet::try_new(handles).unwrap(),
             },
             functions,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &setup,
         )

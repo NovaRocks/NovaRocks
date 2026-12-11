@@ -15,4 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub use novarocks_functions::testkit::installed_builtin_owner_catalogue;
+#[path = "../../../build-support/development.rs"]
+mod development;
+
+fn main() {
+    development::emit();
+}

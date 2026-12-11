@@ -18,11 +18,16 @@
 use super::*;
 use crate::test_constants::{self as checked, Fragment, FragmentBuilder};
 use arrow::datatypes::{DataType, Field};
-use novarocks_functions::{
-    EngineFunctionCatalog, FunctionArgument, FunctionBindingError, FunctionKind,
-    FunctionResolutionError, FunctionResultType, FunctionValueType, ResolvedAggregateSignature,
-    ResolvedFunctionBinding, builtin::catalogue::build_builtin_engine_function_catalog,
-};
+use novarocks_builtin_functions::build_builtin_engine_function_catalog;
+use novarocks_functions::EngineFunctionCatalog;
+use novarocks_functions::FunctionArgument;
+use novarocks_functions::FunctionBindingError;
+use novarocks_functions::FunctionKind;
+use novarocks_functions::FunctionResolutionError;
+use novarocks_functions::FunctionResultType;
+use novarocks_functions::FunctionValueType;
+use novarocks_functions::ResolvedAggregateSignature;
+use novarocks_functions::ResolvedFunctionBinding;
 use novarocks_scalar_types::{
     AggregateStateFormatId, CallEffects, CallProofScope, DecimalOverflowPolicy, EvaluationDemand,
     FunctionFailureBehavior, FunctionInstanceState, FunctionIntrinsicRowError,
@@ -340,7 +345,7 @@ fn seal_function_node(
         builder,
         node,
         pools,
-        &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         checked::policy(),
         &mut work,
     )

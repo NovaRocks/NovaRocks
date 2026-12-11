@@ -122,7 +122,7 @@ pub(in crate::planner::distributed::build) fn finish(
         version(),
         dop(),
         crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         policy(),
         &control,
     )
@@ -982,7 +982,7 @@ fn window_and_table_actual_capture_recording_preserve_every_lowering_control_pre
             version(),
             dop(),
             functions.clone(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             policy(),
             control,
         )
@@ -1049,7 +1049,7 @@ fn aggregate_window_argument_limit_refuses_before_any_channel_emission() {
         dop(),
         None,
         crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         policy(),
         &control,
     )

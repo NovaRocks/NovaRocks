@@ -17,12 +17,15 @@
 
 use std::sync::Arc;
 
+use crate::legacy_catalogue::builtin_engine_function_catalog;
 use arrow_array::{ArrayRef, BooleanArray, StringArray, StringViewArray};
 use arrow_schema::DataType;
-use novarocks_functions::{
-    EvaluatedArgument, FunctionArgument, FunctionBindingError, FunctionBindingRequest,
-    FunctionKind, Selection, builtin::catalogue::builtin_engine_function_catalog,
-};
+use novarocks_functions::EvaluatedArgument;
+use novarocks_functions::FunctionArgument;
+use novarocks_functions::FunctionBindingError;
+use novarocks_functions::FunctionBindingRequest;
+use novarocks_functions::FunctionKind;
+use novarocks_functions::Selection;
 use novarocks_scalar_types::FunctionValueType;
 
 use super::scalar_rows::{Control, prepare_bound};

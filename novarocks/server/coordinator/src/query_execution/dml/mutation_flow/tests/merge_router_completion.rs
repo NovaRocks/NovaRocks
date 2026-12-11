@@ -98,7 +98,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     .unwrap();
     let catalog = novarocks_sql::planning::catalog::PlannerMemoryCatalog::default();
     let snapshot = SqlPlannerTableSnapshot::new(&catalog);
-    let functions = novarocks_sql::compiler::build_builtin_engine_function_catalog().unwrap();
+    let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let analyzed = SqlCompiler::analyze(SqlAnalyzeRequest::new(
         statement,
         SqlCompileIntent::ChangeStreamWrite,
@@ -111,7 +111,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         SqlPlanningEnvironment::Distributed,
         &snapshot,
         &functions,
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         None,
         constant_policy,
         control.clone(),

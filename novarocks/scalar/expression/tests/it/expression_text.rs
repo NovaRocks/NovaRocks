@@ -50,7 +50,7 @@ const CONSTANT_SHAPE: EvaluationShape = EvaluationShape {
     input_rows: 1,
 };
 fn fixture() -> Arc<novarocks_functions::PureEngineFunctionCatalog> {
-    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue()
+    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
 }
 
 fn parameters() -> SemanticParameters {

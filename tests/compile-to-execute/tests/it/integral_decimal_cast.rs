@@ -80,7 +80,7 @@ fn integral_decimal128_actual_sql_required_i64_to_four_zero_bound_source_and_fra
         }
     }
     assert_eq!(count, 1);
-    let functions = novarocks_sql_testkit::installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let programs = programs_with_catalogue(&source, &functions);
     let mut found = None;
     for unit in programs.values().flat_map(|program| program.units()) {

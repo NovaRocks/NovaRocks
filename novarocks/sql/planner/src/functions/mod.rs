@@ -28,10 +28,9 @@ pub(crate) use novarocks_functions::builtin::resolver;
 mod intrinsic_integration_tests;
 #[cfg(test)]
 mod selected_preparation_tests;
-pub use novarocks_functions::builtin::catalogue::{
-    build_builtin_engine_function_catalog, builtin_engine_function_catalog,
-    contribute_builtin_functions,
-};
+#[cfg(test)]
+use novarocks_builtin_functions::build_builtin_engine_function_catalog;
+use novarocks_builtin_functions::builtin_engine_function_catalog;
 pub(crate) use novarocks_functions::builtin::catalogue::{
     builtin_function_volatility, resolve_bound_aggregate,
 };
@@ -1017,7 +1016,7 @@ pub(crate) fn test_installed_blob_aggregate_catalog() -> EngineFunctionCatalog {
 #[cfg(test)]
 pub(crate) fn test_installed_blob_aggregate_seal()
 -> Arc<novarocks_functions::PureEngineFunctionCatalog> {
-    let builtin = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let builtin = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let builtin = builtin.metadata();
     let theta = test_installed_blob_aggregate_catalog();
     let mut builder = EngineFunctionCatalogBuilder::new();

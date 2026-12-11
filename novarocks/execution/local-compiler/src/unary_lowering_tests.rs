@@ -53,8 +53,7 @@ fn functions() -> PureEngineFunctionCatalog {
     functions_with_if(true)
 }
 fn functions_with_if(include_if: bool) -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     builder
         .register(

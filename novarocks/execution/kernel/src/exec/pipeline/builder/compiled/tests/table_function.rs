@@ -240,7 +240,8 @@ fn add_table_function(
             constant: None,
         })
         .collect::<Vec<_>>();
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let bound = functions
         .metadata()
         .resolve_bound_user(
@@ -739,7 +740,8 @@ fn single_program(rows: &[Row], spec: &Spec, sorted: bool) -> Result<Arc<LocalPr
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the table function plan validates: {error:?}"));
     let package = packages(&plan).remove(&SOLE).unwrap();
-    let executable = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let executable =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     try_compile(package, &executable, 1, true)
 }
 
@@ -1139,7 +1141,7 @@ fn exchanged_programs(
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the exchanged table function plan validates: {error:?}"));
     let mut packages = packages(&plan);
-    let catalog = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let catalog = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let source = try_compile(packages.remove(&SOURCE).unwrap(), &catalog, 1, false)
         .unwrap_or_else(|error| panic!("source compiles: {error}"));
     let consumer = try_compile(packages.remove(&CONSUMER).unwrap(), &catalog, dop, true)

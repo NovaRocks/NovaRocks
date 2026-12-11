@@ -3045,8 +3045,7 @@ pub(crate) mod tests {
             RelationEffectContext, SemanticParameters,
         };
         let original =
-            novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog()
-                .unwrap();
+            novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
         let mut builder = EngineFunctionCatalogBuilder::new();
         builder
             .register(

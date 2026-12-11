@@ -49,8 +49,7 @@ fn like_use(
 fn compiled(sql: &str, dtype: DataType) -> (Arc<LocalProgram>, ProgramRootRef) {
     let source =
         sql_source_with_single_field_and_core_residuals(sql, Field::new("name", dtype, true));
-    let functions =
-        super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let programs = programs_with_catalogue_and_original_inlist_source(&source, &functions);
     let mut found = None;
     for program in programs.values() {

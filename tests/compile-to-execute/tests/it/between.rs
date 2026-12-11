@@ -55,7 +55,7 @@ impl KernelEvaluationControl for Control {
 }
 fn compiled(sql: &str) -> (Arc<CompiledExprSet>, RootOrdinal) {
     let source = sql_source(sql, DataType::Int64);
-    let functions = novarocks_sql_testkit::installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let programs = programs_with_catalogue(&source, &functions);
     let mut found = None;
     for unit in programs.values().flat_map(|program| program.units()) {

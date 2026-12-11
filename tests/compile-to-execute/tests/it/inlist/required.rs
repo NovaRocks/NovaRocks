@@ -48,7 +48,7 @@ fn evaluate(sql: &str, field: Field, input: ArrayRef, expected: &[Option<bool>],
     // the default producer emitted this exact residual site.
     let source = sql_source_with_single_field_and_core_residuals(sql, field);
     assert!(inspect_inlist_source(&source) > 0);
-    let functions = novarocks_functions::testkit::installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let programs = programs_with_catalogue_and_original_inlist_source(&source, &functions);
     let mut found = None;
     for program in programs.values() {

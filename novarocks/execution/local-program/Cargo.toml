@@ -25,6 +25,7 @@ serde_json.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+novarocks-builtin-functions.workspace = true
 bytes.workspace = true
 novarocks-constant-types.workspace = true
 novarocks-function-types.workspace = true

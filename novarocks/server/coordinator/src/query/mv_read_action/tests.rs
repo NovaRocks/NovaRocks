@@ -246,7 +246,7 @@ impl Fixture {
                     );
                     IcebergMvCorePorts::new_with_management_entrance(
                         Arc::new(
-                            novarocks_sql::compiler::build_builtin_engine_function_catalog()
+                            novarocks_builtin_functions::build_builtin_engine_function_catalog()
                                 .unwrap(),
                         ),
                         trc_catalog.clone(),
@@ -259,7 +259,7 @@ impl Fixture {
                         crate::application::test_constant_policy(),
                         Arc::new(novarocks_query::view::QueryViewService::new()),
                         trc_system_relations,
-                        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                     )
                 }
             };

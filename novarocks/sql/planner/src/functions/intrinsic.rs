@@ -31,7 +31,7 @@ mod tests {
 
     #[test]
     fn every_declared_builtin_has_one_explicit_disposition_and_unknown_has_none() {
-        let catalog = super::super::build_builtin_engine_function_catalog().unwrap();
+        let catalog = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
         let collection_lambdas = catalog
             .definitions()
             .iter()
@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn unavailable_and_lowered_builtins_have_no_selected_scalar_binding() {
         use arrow::datatypes::DataType;
-        let catalog = super::super::build_builtin_engine_function_catalog().unwrap();
+        let catalog = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
         for (name, disposition) in builtin_dispositions() {
             if matches!(
                 disposition,

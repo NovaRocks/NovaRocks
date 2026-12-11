@@ -116,7 +116,7 @@ fn plan_request_with_constant_policy(
         session,
         SqlPlanningEnvironment::Distributed,
         builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         policy,
         control.clone(),
         PipelineDopDomain {
@@ -174,7 +174,7 @@ pub(super) fn analyze_table_free(
         intent,
         session,
         functions,
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         control,
     )
 }
@@ -493,7 +493,8 @@ pub(super) mod table_parent {
     }
 
     fn execution(outcome: &Outcome) -> Arc<PureEngineFunctionCatalog> {
-        let stock = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let stock =
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
         if !matches!(outcome, Outcome::Unavailable) {
             return stock;
         }

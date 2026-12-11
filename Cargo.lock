@@ -3259,6 +3259,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-builtin-functions"
+version = "0.1.0"
+dependencies = [
+ "novarocks-functions",
+]
+
+[[package]]
 name = "novarocks-catalog"
 version = "0.1.0"
 dependencies = [
@@ -3412,6 +3419,7 @@ dependencies = [
  "mime",
  "novarocks-arrow-batch-codec",
  "novarocks-attempt",
+ "novarocks-builtin-functions",
  "novarocks-catalog",
  "novarocks-catalog-types",
  "novarocks-cluster-types",
@@ -3511,6 +3519,7 @@ dependencies = [
  "hex",
  "novarocks-arrow-batch-codec",
  "novarocks-arrow-ipc-frame",
+ "novarocks-builtin-functions",
  "novarocks-catalog-types",
  "novarocks-cluster-types",
  "novarocks-connector-contract",
@@ -3572,6 +3581,7 @@ name = "novarocks-expression"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "novarocks-builtin-functions",
  "novarocks-constant-types",
  "novarocks-expression-types",
  "novarocks-failure-types",
@@ -3794,6 +3804,7 @@ dependencies = [
  "arrow-schema",
  "arrow-select",
  "bytes",
+ "novarocks-builtin-functions",
  "novarocks-connector-contract",
  "novarocks-constant-types",
  "novarocks-expression",
@@ -3813,6 +3824,7 @@ dependencies = [
  "arrow-array",
  "arrow-schema",
  "bytes",
+ "novarocks-builtin-functions",
  "novarocks-connector-contract",
  "novarocks-constant-types",
  "novarocks-execution-types",
@@ -3865,6 +3877,7 @@ dependencies = [
  "bytes",
  "futures",
  "hex",
+ "novarocks-builtin-functions",
  "novarocks-catalog",
  "novarocks-catalog-types",
  "novarocks-failure-types",
@@ -3902,6 +3915,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "novarocks-arrow-batch-codec",
+ "novarocks-builtin-functions",
  "novarocks-cluster-types",
  "novarocks-connector-contract",
  "novarocks-control-runtime",
@@ -4052,6 +4066,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
+ "novarocks-builtin-functions",
  "novarocks-catalog-types",
  "novarocks-cluster-types",
  "novarocks-config-value",
@@ -4180,6 +4195,7 @@ dependencies = [
  "http",
  "libc",
  "novarocks-attempt",
+ "novarocks-builtin-functions",
  "novarocks-catalog",
  "novarocks-catalog-types",
  "novarocks-cluster-types",
@@ -4268,6 +4284,7 @@ dependencies = [
  "bytes",
  "chrono",
  "hex",
+ "novarocks-builtin-functions",
  "novarocks-catalog-types",
  "novarocks-connector-contract",
  "novarocks-constant-types",
@@ -4343,6 +4360,7 @@ name = "novarocks-sql-testkit"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "novarocks-builtin-functions",
  "novarocks-catalog-types",
  "novarocks-expression-types",
  "novarocks-functions",
@@ -4489,6 +4507,7 @@ dependencies = [
  "h2",
  "http",
  "libc",
+ "novarocks-builtin-functions",
  "novarocks-cluster-harness",
  "novarocks-cluster-types",
  "novarocks-execution",
@@ -4556,6 +4575,7 @@ name = "novarocks-test-compile-to-execute"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "novarocks-builtin-functions",
  "novarocks-connector-contract",
  "novarocks-execution",
  "novarocks-expression",
@@ -4683,6 +4703,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures",
+ "novarocks-builtin-functions",
  "novarocks-cluster-types",
  "novarocks-connector-contract",
  "novarocks-control-runtime",

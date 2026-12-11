@@ -6025,7 +6025,7 @@ mod tests {
             assert!(resolved.selected.overload.as_str().ends_with(missing));
         }
         let functions = crate::functions::builtin_sql_function_catalog().snapshot_with_execution(
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         );
         let error = analyze_projection_expr_with_function_catalog(
             "SELECT approx_most_frequent(DISTINCT 2, 'a', 100001)",

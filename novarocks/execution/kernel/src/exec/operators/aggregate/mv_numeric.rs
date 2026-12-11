@@ -241,19 +241,20 @@ mod tests {
             value_type: FunctionValueType::new(DataType::Int64, true),
             constant: None,
         }];
-        let binding = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue()
-            .metadata()
-            .resolve_bound_trusted(
-                "sum",
-                FunctionKind::Aggregate,
-                FunctionBindingRequest {
-                    arguments: &args,
-                    logical_argument_count: args.len(),
-                    expected_result_type: None,
-                },
-                &novarocks_sql::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
+        let binding =
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
+                .metadata()
+                .resolve_bound_trusted(
+                    "sum",
+                    FunctionKind::Aggregate,
+                    FunctionBindingRequest {
+                        arguments: &args,
+                        logical_argument_count: args.len(),
+                        expected_result_type: None,
+                    },
+                    &novarocks_sql::compiler::SqlCompileControl::unbounded(),
+                )
+                .unwrap();
         AggregateMaintenanceContract::for_binding(
             &binding,
             false,

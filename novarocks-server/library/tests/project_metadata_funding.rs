@@ -453,7 +453,7 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
     let execution = QueryExecutionId::new(QueryId::new(37, 5), AttemptId::new(1).unwrap()).unwrap();
     let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
     let mut runtime_functions = ExecutionFunctionSetBuilder::new();
-    let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
     let rand = actual.definition("rand", FunctionKind::Scalar).unwrap();
     runtime_functions
         .catalog_builder_mut()
@@ -546,7 +546,7 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
 }
 
 fn functions() -> PureEngineFunctionCatalog {
-    let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
     let definition = actual
         .definition("rand", FunctionKind::Scalar)
         .expect("rand");

@@ -236,7 +236,7 @@ fn fixed_binary_case_unit() -> (Arc<CompiledExprSet>, [RootOrdinal; 2]) {
                 all_ports: None,
             },
             fixture_constant_policy(),
-            &novarocks_functions::testkit::installed_builtin_owner_catalogue(),
+            &novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue(),
         ),
         roots,
     )

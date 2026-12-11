@@ -64,7 +64,7 @@ mod tests {
             sink_io_max_blocking_threads: 1,
         };
         let mut builder = ExecutionFunctionSetBuilder::new();
-        novarocks_sql::compiler::contribute_builtin_functions(builder.catalog_builder_mut())
+        novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
             .expect("builtin function metadata");
         let function_set: Arc<SealedExecutionFunctionSet> =
             Arc::new(builder.seal().expect("builtin execution function set"));
