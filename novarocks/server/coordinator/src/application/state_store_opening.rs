@@ -18,7 +18,11 @@
 //! Original opening and instance-close receiving in the existing Host.
 //! Only the borrowed bootstrap/teardown polls this custody; there is no task.
 use super::*;
-use crate::state_store::execution::StateStoreOriginalOwner;
+use crate::state_store::{
+    execution::StateStoreOriginalOwner,
+    executor::{StateStoreExecutor, StateStoreJobSubmitter},
+};
+use novarocks_query::cpu::ElasticExecutorObservation;
 use novarocks_state_store::{StateStoreExecutionFailure as Failure, StateStoreOriginalClose};
 use std::task::{Context, Poll};
 
@@ -30,6 +34,7 @@ struct InstanceClose {
 }
 pub(super) struct CoordinatorStateStoreOpening {
     prepared: PreparedStateStoreHost,
+    executor: StateStoreExecutor,
     owner: Option<StateStoreOriginalOwner>,
     instance_close: Option<InstanceClose>,
     evidence_owner: Option<StateStoreOriginalOwner>,
@@ -37,12 +42,14 @@ pub(super) struct CoordinatorStateStoreOpening {
     bootstrap_read: Option<StateStoreOriginalOwner>,
     started: bool,
     closing: bool,
+    physical_closed: bool,
     first_failure: Option<Failure>,
 }
 impl CoordinatorStateStoreOpening {
     pub(super) fn new(prepared: PreparedStateStoreHost) -> Self {
         Self {
             prepared,
+            executor: StateStoreExecutor::new(),
             owner: None,
             instance_close: None,
             evidence_owner: None,
@@ -50,24 +57,46 @@ impl CoordinatorStateStoreOpening {
             bootstrap_read: None,
             started: false,
             closing: false,
+            physical_closed: false,
             first_failure: None,
         }
     }
+    pub(super) fn executor(&self) -> StateStoreJobSubmitter {
+        self.executor.executor()
+    }
+
+    pub(super) fn executor_observation(&self) -> ElasticExecutorObservation {
+        self.executor.observation()
+    }
+
+    pub(super) async fn shutdown_executor_until(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        if !self.physical_closed {
+            return Err("state store executor still serves original shutdown work".into());
+        }
+        self.executor.shutdown_until(deadline).await
+    }
+
+    pub(super) fn request_executor_shutdown_for_process_exit(&self) {
+        self.executor.request_shutdown_for_process_exit();
+    }
+
     pub(super) fn evidence_progress(
         &mut self,
         ready: &StateStoreHost,
-        executor: &QueryBlockingExecutor,
     ) -> Result<crate::state_store::execution::StateStoreOriginalProgress, Failure> {
         if self.evidence_owner.is_none() {
             let (vocabulary, instance) = ready.original_blocking_sources().ok_or_else(|| {
                 novarocks_state_store::StateStoreOriginalUnsupported.into_original_failure()
             })?;
             self.evidence_owner = Some(StateStoreOriginalOwner::instance_evidence(
-                executor,
+                &self.executor(),
                 vocabulary,
                 instance,
                 ready.run_policy(),
-            )?);
+            ));
         }
         Ok(self.evidence_owner.as_ref().unwrap().progress_handle())
     }
@@ -76,7 +105,6 @@ impl CoordinatorStateStoreOpening {
     pub(super) fn bootstrap_read_execution(
         &mut self,
         ready: &StateStoreHost,
-        executor: &QueryBlockingExecutor,
     ) -> Result<crate::state_store::execution::StateStoreOriginalReadExecution, Failure> {
         if self.closing {
             return Err(
@@ -88,11 +116,11 @@ impl CoordinatorStateStoreOpening {
                 novarocks_state_store::StateStoreOriginalUnsupported.into_original_failure()
             })?;
             self.bootstrap_read = Some(StateStoreOriginalOwner::bootstrap_read(
-                executor,
+                &self.executor(),
                 vocabulary,
                 instance,
                 ready.run_policy(),
-            )?);
+            ));
         }
         let store = ready.state_store().ok_or_else(|| {
             novarocks_state_store::StateStoreOriginalUnsupported.into_original_failure()
@@ -120,7 +148,7 @@ impl CoordinatorStateStoreOpening {
     pub(super) fn deadline(&self) -> Instant {
         self.prepared.deadline()
     }
-    pub(super) fn start(&mut self, executor: &QueryBlockingExecutor) -> Result<(), Failure> {
+    pub(super) fn start(&mut self) -> Result<(), Failure> {
         if self.started || self.closing {
             return Err(novarocks_state_store::StateStoreError::new(
                 novarocks_state_store::StateStoreErrorKind::InvalidRequest,
@@ -129,10 +157,10 @@ impl CoordinatorStateStoreOpening {
             .into_original_failure());
         }
         self.owner = Some(StateStoreOriginalOwner::opening(
-            executor,
+            &self.executor(),
             self.prepared.vocabulary(),
             self.prepared.run_policy(),
-        )?);
+        ));
         self.started = true;
         let context = self.owner.as_ref().unwrap().context(self.deadline());
         let result = self.prepared.start_in(&context);
@@ -141,6 +169,17 @@ impl CoordinatorStateStoreOpening {
         }
         result
     }
+    pub(super) fn pending_settlement_spawn_failure(&self) -> Option<Failure> {
+        [
+            self.owner.as_ref(),
+            self.evidence_owner.as_ref(),
+            self.instance_close.as_ref().map(|close| &close.owner),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(StateStoreOriginalOwner::pending_settlement_spawn_failure)
+    }
+
     pub(super) fn original_failure(&self) -> Option<&Failure> {
         self.first_failure
             .as_ref()
@@ -191,11 +230,13 @@ impl CoordinatorStateStoreOpening {
     pub(super) fn poll_close(
         &mut self,
         ready: &mut Option<StateStoreHost>,
-        executor: &QueryBlockingExecutor,
         deadline: Instant,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), Failure>> {
-        let result = self.poll_close_inner(ready, executor, deadline, cx);
+        if self.physical_closed {
+            return Poll::Ready(Ok(()));
+        }
+        let result = self.poll_close_inner(ready, deadline, cx);
         if let Some(cause) = self
             .instance_close
             .as_ref()
@@ -203,15 +244,18 @@ impl CoordinatorStateStoreOpening {
         {
             self.first_failure.get_or_insert_with(|| cause.clone());
         }
-        if let Poll::Ready(Err(error)) = &result {
-            self.first_failure.get_or_insert_with(|| error.clone());
+        match &result {
+            Poll::Ready(Ok(())) => self.physical_closed = true,
+            Poll::Ready(Err(error)) => {
+                self.first_failure.get_or_insert_with(|| error.clone());
+            }
+            Poll::Pending => {}
         }
         result
     }
     fn poll_close_inner(
         &mut self,
         ready: &mut Option<StateStoreHost>,
-        executor: &QueryBlockingExecutor,
         deadline: Instant,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), Failure>> {
@@ -261,15 +305,12 @@ impl CoordinatorStateStoreOpening {
             return Poll::Ready(Ok(()));
         };
         if self.instance_close.is_none() {
-            let owner = match StateStoreOriginalOwner::closing_instance(
-                executor,
+            let owner = StateStoreOriginalOwner::closing_instance(
+                &self.executor(),
                 self.prepared.vocabulary(),
                 scope,
                 self.prepared.run_policy(),
-            ) {
-                Ok(owner) => owner,
-                Err(error) => return Poll::Ready(Err(error)),
-            };
+            );
             self.instance_close = Some(InstanceClose {
                 owner,
                 original: None,

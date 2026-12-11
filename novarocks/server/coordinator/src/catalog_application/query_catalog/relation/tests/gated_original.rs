@@ -29,7 +29,7 @@ use crate::query_execution::{
 use crate::wake::StatusIntakeWake;
 use novarocks_query::{
     cancellation::QueryCancellationView,
-    cpu::QueryBlockingExecutorConfig,
+    cpu::CoordinatorCpuExecutorConfig,
     view::{QueryViewService, ViewService},
 };
 use novarocks_state_store::{
@@ -122,7 +122,7 @@ async fn with_gate(
         .configure_result_capacity(ResultCapacityConfig::V1)
         .unwrap();
     let mut cpu = InternalResultCpuOwner::try_new(
-        QueryBlockingExecutorConfig::new(
+        CoordinatorCpuExecutorConfig::new(
             NonZeroUsize::new(1).unwrap(),
             NonZeroUsize::new(1).unwrap(),
         ),

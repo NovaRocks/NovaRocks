@@ -157,6 +157,16 @@ impl QueryCancellationView {
         }
     }
 
+    /// Observes original cancellation without invoking a foreign notification.
+    pub(crate) fn check_reason(&self) -> Option<QueryCancellationReason> {
+        match &self.inner {
+            QueryCancellationViewInner::Legacy(state) => state.reason.get().cloned(),
+            QueryCancellationViewInner::Governed { view, timeout_ms } => view
+                .check_reason()
+                .map(|reason| governed_reason(reason, governed_timeout_ms(view, *timeout_ms))),
+        }
+    }
+
     /// Wait for the first cancellation without losing a transition that races
     /// subscription setup.
     pub async fn cancelled(&self) -> QueryCancellationReason {

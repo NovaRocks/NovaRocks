@@ -710,6 +710,19 @@ impl CoordinatorDataRuntime {
         })
     }
 
+    /// Called by the original host after the connector operation owners drain.
+    pub(crate) async fn shutdown_connector_io_until(
+        &mut self,
+        deadline: std::time::Instant,
+    ) -> Result<(), String> {
+        self.connector_blocking_io.shutdown_until(deadline).await
+    }
+
+    pub(crate) fn request_connector_io_shutdown_for_process_exit(&self) {
+        self.connector_blocking_io
+            .request_shutdown_for_process_exit();
+    }
+
     pub(crate) fn connector_blocking_io(&self) -> &ConnectorBlockingIoSupervisor {
         &self.connector_blocking_io
     }
@@ -1063,7 +1076,7 @@ mod tests {
             CoordinatorResultCapacityProfile, InternalResultCpuOwner,
         };
         use crate::workload::{CoordinatorCapacityInputs, CoordinatorWorkloadCapacityConfig};
-        use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryBlockingExecutorOwner};
+        use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
         use novarocks_workload_control::{WorkError, WorkloadConfig, WorkloadControl};
         use std::{
             num::NonZeroUsize,
@@ -1073,12 +1086,8 @@ mod tests {
         let workload = WorkloadConfig::default();
         let mut control = WorkloadControl::try_new_counted(workload.clone()).unwrap();
         let result = CoordinatorResultCapacityProfile::for_test();
-        let config = QueryBlockingExecutorConfig::new(
-            NonZeroUsize::new(2).unwrap(),
-            NonZeroUsize::new(1).unwrap(),
-        );
+        let config = CoordinatorCpuExecutorConfig::for_workers(NonZeroUsize::new(2).unwrap());
         let mut internal = InternalResultCpuOwner::try_new(config, &mut control.owner).unwrap();
-        let mut blocking = QueryBlockingExecutorOwner::try_new(config).unwrap();
         let policy = |slots| {
             CoordinatorWorkloadCapacityConfig::try_new(
                 slots,
@@ -1093,23 +1102,18 @@ mod tests {
                 .with_sources(&data_runtime)
                 .unwrap();
         let captured = inputs
-            .capture_sources(&workload, result, &blocking.executor(), &internal.runtime())
+            .capture_sources(&workload, result, &internal.runtime())
             .unwrap();
         let wrong_pool = CoordinatorCapacityInputs::try_new(
             policy(workload.scope_records_limit),
-            QueryBlockingExecutorConfig::new(
+            CoordinatorCpuExecutorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
             ),
         )
         .unwrap();
         let pool_refused = matches!(
-            wrong_pool.capture_sources(
-                &workload,
-                result,
-                &blocking.executor(),
-                &internal.runtime()
-            ),
+            wrong_pool.capture_sources(&workload, result, &internal.runtime()),
             Err(WorkError::InvalidConfig(
                 "coordinator actual source configuration"
             ))
@@ -1119,19 +1123,13 @@ mod tests {
             .with_sources(&data_runtime)
             .unwrap();
         let inventory_refused = matches!(
-            wrong_inventory.capture_sources(
-                &workload,
-                result,
-                &blocking.executor(),
-                &internal.runtime()
-            ),
+            wrong_inventory.capture_sources(&workload, result, &internal.runtime()),
             Err(WorkError::InvalidConfig(
                 "coordinator actual source configuration"
             ))
         );
         let deadline = Instant::now() + Duration::from_secs(5);
         internal.shutdown_until(deadline).await.unwrap();
-        blocking.shutdown_until(deadline).await.unwrap();
         control.owner.close_admission();
         control.owner.shutdown().unwrap_or_else(|failure| {
             panic!(
@@ -1139,7 +1137,7 @@ mod tests {
                 failure.error()
             )
         });
-        assert_eq!(captured.query_blocking, config);
+        assert_eq!(captured.cpu_capacity, config);
         assert_eq!(captured.internal_cpu.configured_capacity(), config);
         assert!(data_runtime.task_transport_supervisor.is_none());
         assert_eq!(

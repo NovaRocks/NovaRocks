@@ -26,7 +26,7 @@ use crate::catalog_application::statement::external_listing_tests::{
 };
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
 use novarocks_failure_types::FailureProjection;
-use novarocks_query::{cancellation::QueryCancellationView, cpu::QueryBlockingExecutorConfig};
+use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
 use novarocks_workload_control::{
     CancellationReason, ControlStorageConfig, ResultCapacityConfig, ResultWindowClass,
     ResultWindowGrant, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
@@ -130,7 +130,7 @@ impl Fixture {
             .unwrap();
         control.configure_result_capacity(capacity_config).unwrap();
         let cpu = InternalResultCpuOwner::try_new(
-            QueryBlockingExecutorConfig::new(
+            CoordinatorCpuExecutorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
             ),
@@ -191,9 +191,10 @@ impl Fixture {
         .with_snapshot_planning(
             compile,
             cancellation,
-            CoordinatorPlanningCpuSource::new(blocking.clone()),
+            CoordinatorPlanningCpuSource::new(physical.dispatcher()),
         );
-        let source = super::source_in_registry(blocking, scope, registry).await;
+        let source =
+            super::source_in_registry(physical.dispatcher(), blocking, scope, registry).await;
         let pin = Arc::new(PinnedCatalogListing::new(pin, context).unwrap());
         source.io.lock().unwrap().pins.insert(catalog, pin);
         Self {

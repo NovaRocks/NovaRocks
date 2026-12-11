@@ -35,7 +35,7 @@ impl CoordinatorWorkloadCapacityProfile {
         transport_budget: Option<novarocks_native_adapter::CoordinatorTaskTransportBudget>,
     ) -> Result<Self, WorkError> {
         workload.validate()?;
-        inputs.validate_pool_declarations(workload, inputs.query_blocking_capacity())?;
+        inputs.validate_pool_declarations(workload, inputs.cpu_capacity())?;
         Ok(Self {
             inputs,
             workload: workload.clone(),
@@ -78,7 +78,7 @@ impl CoordinatorWorkloadCapacityProfile {
     pub(crate) fn validate_pool_declarations(
         &self,
         workload: &WorkloadConfig,
-        blocking: QueryBlockingExecutorConfig,
+        blocking: CoordinatorCpuExecutorConfig,
     ) -> Result<(), WorkError> {
         if !self.matches_workload(workload) {
             return Err(WorkError::Conflict);
@@ -89,17 +89,16 @@ impl CoordinatorWorkloadCapacityProfile {
         &self,
         workload: &WorkloadConfig,
         result: CoordinatorResultCapacityProfile,
-        blocking: &QueryBlockingExecutor,
         cpu: &InternalResultCpu,
     ) -> Result<CoordinatorCapacitySources, WorkError> {
-        self.validate_pool_declarations(workload, blocking.configured_capacity())?;
+        self.validate_pool_declarations(workload, cpu.configured_capacity())?;
         if self
             .result
             .is_some_and(|expected| expected != result.declared())
         {
             return Err(WorkError::Conflict);
         }
-        self.inputs.capture_sources(workload, result, blocking, cpu)
+        self.inputs.capture_sources(workload, result, cpu)
     }
     pub(crate) fn install(
         &self,
@@ -107,7 +106,7 @@ impl CoordinatorWorkloadCapacityProfile {
         sources: &CoordinatorCapacitySources,
     ) -> Result<(JointAdmissionHandle, JointProgressDriver), WorkError> {
         self.inputs
-            .validate_pool_declarations(&self.workload, sources.query_blocking)?;
+            .validate_pool_declarations(&self.workload, sources.cpu_capacity)?;
         if self
             .result
             .is_some_and(|expected| expected != sources.result)
@@ -172,7 +171,7 @@ pub(crate) fn original_owner_test_workload() -> WorkloadConfig {
 }
 #[cfg(test)]
 pub(crate) fn original_owner_test_profile(
-    blocking: QueryBlockingExecutorConfig,
+    blocking: CoordinatorCpuExecutorConfig,
 ) -> CoordinatorWorkloadCapacityProfile {
     let workload = original_owner_test_workload();
     let policy = CoordinatorWorkloadCapacityConfig::try_new(

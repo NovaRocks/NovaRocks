@@ -2536,7 +2536,7 @@ mod partition_planning_tests {
     };
     use crate::wake::StatusIntakeWake;
     use mv_schema::{MvPartitionContract, MvPartitionFieldContract, MvPartitionTransformContract};
-    use novarocks_query::{cancellation::QueryCancellationView, cpu::QueryBlockingExecutorConfig};
+    use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
     use novarocks_spi::connector::{
         ConnectorControlResolver, ConnectorRequestContext, ConnectorStopOwner,
     };
@@ -2679,7 +2679,7 @@ mod partition_planning_tests {
             .configure_result_capacity(ResultCapacityConfig::V1)
             .unwrap();
         let mut cpu = InternalResultCpuOwner::try_new(
-            QueryBlockingExecutorConfig::new(
+            CoordinatorCpuExecutorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
             ),

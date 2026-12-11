@@ -34,7 +34,7 @@ pub(crate) fn trace_shutdown_stage(stage: &'static str) {
 pub(crate) mod workload_progress;
 use workload_progress::{CoordinatorWorkloadDeadlineSupervisor, CoordinatorWorkloadProgressPolicy};
 
-use crate::query_execution::internal_result_cpu::{InternalResultCpu, InternalResultCpuOwner};
+use crate::query_execution::internal_result_cpu::InternalResultCpu;
 use novarocks_attempt::config::CoordinationBudgets;
 use novarocks_native_adapter::CoordinatorTaskTransportBudget;
 use novarocks_native_adapter::role_stop::RoleStop;
@@ -45,10 +45,9 @@ use novarocks_query::coordination::{
     LogicalExecutionSupervisor, LogicalExecutionSupervisorConfig,
     LogicalExecutionSupervisorShutdownError,
 };
-use novarocks_query::cpu::{
-    QueryBlockingExecutor, QueryBlockingExecutorConfig, QueryBlockingExecutorOwner,
-    QueryCpuExecutorConfig, QueryCpuExecutorOwner,
-};
+#[cfg(test)]
+use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
+use novarocks_query::cpu::{CoordinatorCpuExecutorOwner, DispatchExecutor, DispatchExecutorOwner};
 use novarocks_workload_control::{
     CancellationReason, RootAdmissionHandle, WorkloadConfig, WorkloadControl,
     WorkloadObservationHandle, WorkloadShutdownError,
@@ -95,11 +94,8 @@ use novarocks_native_adapter::CoordinatorRpcTransport;
 
 const STATE_STORE_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const STATE_STORE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
-/// Cached planning workers retire after one minute without an admitted job.
-/// This is a reuse window, not a Coordinator CPU or query-capacity limit.
-const DEFAULT_QUERY_CPU_IDLE_KEEPALIVE: Duration = Duration::from_secs(60);
-const DEFAULT_QUERY_BLOCKING_WORKER_COUNT: NonZeroUsize = NonZeroUsize::new(2).unwrap();
-const DEFAULT_QUERY_BLOCKING_QUEUE_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
+#[cfg(test)]
+const DEFAULT_COORDINATOR_CPU_WORKER_COUNT: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 #[cfg(test)]
 const DEFAULT_RESULT_DELIVERY_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
 #[cfg(test)]
@@ -140,9 +136,7 @@ pub enum CoordinatorApplicationErrorKind {
     ConnectorControlHost,
     ClusterWorkerOpen,
     CoordinatorOpen,
-    QueryCpuExecutorOpen,
-    QueryBlockingExecutorOpen,
-    InternalResultCpuOpen,
+    CoordinatorCpuOpen,
     WorkloadControlOpen,
     Server,
     Shutdown,
@@ -307,10 +301,8 @@ struct CoordinatorExecutionRuntimeOwner {
     deadline_supervisor: CoordinatorWorkloadDeadlineSupervisor,
     root_admission: RootAdmissionHandle,
     workload_observation: WorkloadObservationHandle,
-    query_cpu: QueryCpuExecutorOwner,
-    query_blocking: QueryBlockingExecutorOwner,
-    query_blocking_executor: QueryBlockingExecutor,
-    internal_result_cpu: InternalResultCpuOwner,
+    dispatcher: DispatchExecutorOwner,
+    cpu: CoordinatorCpuExecutorOwner,
     /// The original strong pool capability outlives the worker owner.
     _retained_internal_result_cpu_runtime: InternalResultCpu,
     /// The complete result-window profile, installed before readiness.
@@ -347,12 +339,11 @@ impl CoordinatorExecutionRuntimeOwner {
         supervisor_config: LogicalExecutionSupervisorConfig,
         workload_config: WorkloadConfig,
         result_profile: CoordinatorResultCapacityProfile,
-        query_cpu_config: QueryCpuExecutorConfig,
-        query_blocking_config: QueryBlockingExecutorConfig,
         capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     ) -> Result<Self, CoordinatorApplicationError> {
+        let cpu_config = capacity_profile.inputs().cpu_capacity();
         capacity_profile
-            .validate_pool_declarations(&workload_config, query_blocking_config)
+            .validate_pool_declarations(&workload_config, cpu_config)
             .map_err(|error| {
                 CoordinatorApplicationError::new(
                     CoordinatorApplicationErrorKind::WorkloadControlOpen,
@@ -377,44 +368,27 @@ impl CoordinatorExecutionRuntimeOwner {
                     format!("install result window capacity: {error}"),
                 )
             })?;
-        let query_cpu = QueryCpuExecutorOwner::try_new(query_cpu_config).map_err(|error| {
+        let dispatcher = DispatchExecutorOwner::new();
+        let mut cpu = CoordinatorCpuExecutorOwner::try_new(cpu_config).map_err(|error| {
             CoordinatorApplicationError::new(
-                CoordinatorApplicationErrorKind::QueryCpuExecutorOpen,
+                CoordinatorApplicationErrorKind::CoordinatorCpuOpen,
                 error,
             )
         })?;
-        let query_cpu_executor = query_cpu.executor();
-        let query_blocking =
-            QueryBlockingExecutorOwner::try_new(query_blocking_config).map_err(|error| {
-                CoordinatorApplicationError::new(
-                    CoordinatorApplicationErrorKind::QueryBlockingExecutorOpen,
-                    error,
-                )
-            })?;
-        let query_blocking_executor = query_blocking.executor();
-        connector_blocking_io
-            .install_original_executors(query_cpu_executor, query_blocking_executor.clone())
-            .map_err(|error| {
-                CoordinatorApplicationError::new(
-                    CoordinatorApplicationErrorKind::WorkloadControlOpen,
-                    format!("install original connector executors: {error}"),
-                )
-            })?;
-        let internal_result_cpu =
-            InternalResultCpuOwner::try_new(query_blocking_config, &mut workload.owner).map_err(
+        let internal_result_cpu_runtime =
+            InternalResultCpu::bind_for_composition(&mut cpu, &mut workload.owner).map_err(
                 |error| {
                     CoordinatorApplicationError::new(
-                        CoordinatorApplicationErrorKind::InternalResultCpuOpen,
+                        CoordinatorApplicationErrorKind::CoordinatorCpuOpen,
                         error,
                     )
                 },
             )?;
-        let internal_result_cpu_runtime = internal_result_cpu.runtime();
         connector_blocking_io
             .install_provider_creator_cpu(internal_result_cpu_runtime.clone())
             .map_err(|error| {
                 CoordinatorApplicationError::new(
-                    CoordinatorApplicationErrorKind::InternalResultCpuOpen,
+                    CoordinatorApplicationErrorKind::CoordinatorCpuOpen,
                     error.to_string(),
                 )
             })?;
@@ -423,7 +397,6 @@ impl CoordinatorExecutionRuntimeOwner {
             .capture_sources(
                 &workload_config,
                 result_profile,
-                &query_blocking_executor,
                 &internal_result_cpu_runtime,
             )
             .map_err(|error| {
@@ -498,10 +471,8 @@ impl CoordinatorExecutionRuntimeOwner {
             deadline_supervisor,
             root_admission: workload.root_admission,
             workload_observation: workload.observation,
-            query_cpu,
-            query_blocking,
-            query_blocking_executor,
-            internal_result_cpu,
+            dispatcher,
+            cpu,
             _retained_internal_result_cpu_runtime: internal_result_cpu_runtime,
             result_capacity,
             terminal_error: None,
@@ -615,21 +586,15 @@ impl CoordinatorExecutionRuntimeOwner {
         self.shutdown_executors_until(deadline).await
     }
 
-    /// Durable Host tails may still need the original ordinary executor after
-    /// statement Roots have drained. Join it only after those tails actually
-    /// close, using the same Host deadline and the same unique process owners.
+    /// Join the command dispatcher and fixed CPU owner after the Host tails.
     async fn shutdown_executors_until(&mut self, deadline: Instant) -> Result<(), String> {
-        trace_shutdown_stage("query_cpu_join_started");
-        self.query_cpu.shutdown_until(deadline).await?;
-        trace_shutdown_stage("query_cpu_joined");
+        trace_shutdown_stage("dispatcher_join_started");
+        self.dispatcher.shutdown_until(deadline).await?;
+        trace_shutdown_stage("dispatcher_joined");
 
-        trace_shutdown_stage("query_blocking_join_started");
-        self.query_blocking.shutdown_until(deadline).await?;
-        trace_shutdown_stage("query_blocking_joined");
-
-        trace_shutdown_stage("internal_result_cpu_join_started");
-        self.internal_result_cpu.shutdown_until(deadline).await?;
-        trace_shutdown_stage("internal_result_cpu_joined");
+        trace_shutdown_stage("coordinator_cpu_join_started");
+        self.cpu.shutdown_until(deadline).await?;
+        trace_shutdown_stage("coordinator_cpu_joined");
 
         self.shutdown_complete = true;
         self.terminal_error.take().map_or(Ok(()), Err)
@@ -639,9 +604,8 @@ impl CoordinatorExecutionRuntimeOwner {
         self.close_admission();
         self.deadline_supervisor.abort_for_process_exit();
         self.supervisor.abandon_for_process_exit();
-        self.query_cpu.request_shutdown_for_process_exit();
-        self.query_blocking.request_shutdown_for_process_exit();
-        self.internal_result_cpu.request_shutdown_for_process_exit();
+        self.dispatcher.request_shutdown_for_process_exit();
+        self.cpu.request_shutdown_for_process_exit();
         self.workload.take();
         self.shutdown_complete = true;
     }
@@ -751,8 +715,8 @@ impl CoordinatorExecutionRuntimeOwner {
         self.workload_observation.clone()
     }
 
-    fn query_blocking_executor(&self) -> QueryBlockingExecutor {
-        self.query_blocking_executor.clone()
+    fn dispatch_executor(&self) -> DispatchExecutor {
+        self.dispatcher.executor()
     }
 
     fn is_shutdown_complete(&self) -> bool {
@@ -905,7 +869,7 @@ impl CoordinatorLogicalExecutionRuntimeConfig {
 
     #[cfg(test)]
     fn test_capacity_profile(
-        query_blocking: QueryBlockingExecutorConfig,
+        query_blocking: CoordinatorCpuExecutorConfig,
     ) -> crate::workload::CoordinatorWorkloadCapacityProfile {
         crate::workload::original_owner_test_profile(query_blocking)
     }
@@ -927,9 +891,9 @@ impl CoordinatorLogicalExecutionRuntimeConfig {
                 novarocks_workload_control::ResultCapacityConfig::V1,
             )
             .expect("test result profile"),
-            Self::test_capacity_profile(QueryBlockingExecutorConfig::new(
-                DEFAULT_QUERY_BLOCKING_WORKER_COUNT,
-                DEFAULT_QUERY_BLOCKING_QUEUE_CAPACITY,
+            Self::test_capacity_profile(CoordinatorCpuExecutorConfig::new(
+                DEFAULT_COORDINATOR_CPU_WORKER_COUNT,
+                DEFAULT_COORDINATOR_CPU_WORKER_COUNT,
             )),
         )
     }
@@ -1065,12 +1029,6 @@ pub struct CoordinatorExecutionConfig {
     /// one that configuration failed to supply.
     coordination_budgets: CoordinationBudgets,
     transport_budget: CoordinatorTaskTransportBudget,
-    /// Positive root-result payload credit placed on every fetch.
-    /// Elastic process-wide workers for already-admitted CPU preparation.
-    query_cpu_executor_config: QueryCpuExecutorConfig,
-    /// Fixed process-wide workers for legacy synchronous query command edges.
-    query_blocking_executor_config: QueryBlockingExecutorConfig,
-    /// Fixed process-wide worker and waiting bounds for synchronous result decode.
     logical_execution_supervisor: LogicalExecutionSupervisorConfig,
     workload: WorkloadConfig,
     result_profile: CoordinatorResultCapacityProfile,
@@ -1122,13 +1080,6 @@ impl CoordinatorExecutionConfig {
             task_update_retry_policy: TaskUpdateRetryPolicy::default(),
             coordination_budgets: CoordinationBudgets::DEFAULT,
             transport_budget: CoordinatorTaskTransportBudget::DEFAULT,
-            query_cpu_executor_config: QueryCpuExecutorConfig::with_idle_keepalive(
-                DEFAULT_QUERY_CPU_IDLE_KEEPALIVE,
-            ),
-            query_blocking_executor_config: QueryBlockingExecutorConfig::new(
-                DEFAULT_QUERY_BLOCKING_WORKER_COUNT,
-                DEFAULT_QUERY_BLOCKING_QUEUE_CAPACITY,
-            ),
             capacity_profile: logical_runtime.capacity_profile,
             logical_execution_supervisor: logical_runtime.supervisor,
             workload: logical_runtime.workload,
@@ -1205,8 +1156,10 @@ impl CoordinatorExecutionConfig {
             NonZeroUsize::new(7).unwrap(),
             Duration::from_millis(25),
         )?;
-        let inputs =
-            CoordinatorCapacityInputs::try_new(policy, self.query_blocking_executor_config)?;
+        let inputs = CoordinatorCapacityInputs::try_new(
+            policy,
+            self.capacity_profile.inputs().cpu_capacity(),
+        )?;
         self.capacity_profile = CoordinatorWorkloadCapacityProfile::try_for(
             inputs,
             &self.workload,
@@ -1253,24 +1206,6 @@ impl CoordinatorExecutionConfig {
     ) -> Self {
         self.coordination_budgets = coordination;
         self.transport_budget = transport;
-        self
-    }
-
-    /// Server composition freezes the elastic planning worker reuse window
-    /// before the Coordinator opens any process runtime. This is not a query
-    /// capacity setting.
-    pub fn with_query_cpu_executor_config(mut self, config: QueryCpuExecutorConfig) -> Self {
-        self.query_cpu_executor_config = config;
-        self
-    }
-
-    /// Server composition freezes the bounded legacy command-worker capacity
-    /// before opening any Coordinator runtime.
-    pub fn with_query_blocking_executor_config(
-        mut self,
-        config: QueryBlockingExecutorConfig,
-    ) -> Self {
-        self.query_blocking_executor_config = config;
         self
     }
 
@@ -1521,8 +1456,6 @@ impl CoordinatorApplicationHost {
             execution.logical_execution_supervisor,
             execution.workload.clone(),
             execution.result_profile,
-            execution.query_cpu_executor_config,
-            execution.query_blocking_executor_config,
             capacity_profile,
         )?;
         let catalog_runtime_projection =
@@ -2122,7 +2055,7 @@ impl CoordinatorApplicationHost {
             dependencies,
             vocabulary,
             instance,
-            executor: self.execution_runtime_owner.query_blocking_executor(),
+            executor: self.state_store_opening.as_ref()?.executor(),
             policy: host.run_policy(),
         })
     }
@@ -2135,8 +2068,21 @@ impl CoordinatorApplicationHost {
 
     /// Cloneable submission handle for synchronous command edges whose
     /// provider contracts are not asynchronous yet.
-    pub(crate) fn query_blocking_executor(&self) -> QueryBlockingExecutor {
-        self.execution_runtime_owner.query_blocking_executor()
+    pub(crate) fn dispatch_executor(&self) -> DispatchExecutor {
+        self.execution_runtime_owner.dispatch_executor()
+    }
+
+    pub(crate) fn install_executor_observations(
+        &self,
+        registry: &crate::metrics::CoordinatorMetricsRegistry,
+    ) -> Result<(), String> {
+        registry.install_executor_observations(
+            self.execution_runtime_owner.dispatcher.observation(),
+            self.data_runtime.connector_blocking_io().observation(),
+            self.state_store_opening
+                .as_ref()
+                .map(CoordinatorStateStoreOpening::executor_observation),
+        )
     }
 
     /// Cloneable handle for the one process-owned Connector blocking-I/O
@@ -2304,6 +2250,11 @@ impl CoordinatorApplicationHost {
                 "failed to signal coordinator heartbeat manager before process exit"
             );
         }
+        self.data_runtime
+            .request_connector_io_shutdown_for_process_exit();
+        if let Some(opening) = self.state_store_opening.as_ref() {
+            opening.request_executor_shutdown_for_process_exit();
+        }
         self.execution_runtime_owner.abandon_for_process_exit();
     }
 
@@ -2311,9 +2262,8 @@ impl CoordinatorApplicationHost {
         let Some(opening) = self.state_store_opening.as_mut() else {
             return Ok(());
         };
-        let executor = self.execution_runtime_owner.query_blocking_executor();
         opening
-            .start(&executor)
+            .start()
             .map_err(CoordinatorApplicationError::original_state_store)?;
         let deadline = opening.deadline();
         let open = std::future::poll_fn(|cx| opening.poll_open(cx, &mut self.state_store_host));
@@ -2338,7 +2288,7 @@ impl CoordinatorApplicationHost {
                 .state_store_opening
                 .as_mut()
                 .expect("original opening custody")
-                .evidence_progress(ready, &executor)
+                .evidence_progress(ready)
                 .map_err(CoordinatorApplicationError::original_state_store)?;
             let sweeper = crate::state_store::AbandonedAttemptSweeper::new(
                 store,
@@ -2496,6 +2446,13 @@ impl CoordinatorApplicationHost {
             });
         }
         trace_shutdown_stage("outgoing_joined");
+        self.data_runtime
+            .shutdown_connector_io_until(deadline)
+            .await
+            .map_err(|error| match primary_error.as_ref() {
+                Some(primary) => format!("{primary}; cleanup failed: {error}"),
+                None => error,
+            })?;
         // The same cadence's final pass borrows the Host-owned evidence
         // inventory. A waiting timeout retains that inventory and queued debt.
         if let Some(sweeper) = self.abandoned_attempt_sweeper.as_ref() {
@@ -2508,9 +2465,7 @@ impl CoordinatorApplicationHost {
                         opening.retain_evidence_failure(cause);
                     }
                 }
-                Err(_) => {
-                    return Err("coordinator original StateStore evidence remains pending".into());
-                }
+                Err(_) => return Err(self.pending_state_store_shutdown("evidence")),
             }
         }
         trace_shutdown_stage("state_store_final_sweep_returned");
@@ -2522,15 +2477,21 @@ impl CoordinatorApplicationHost {
         drop(self.mv_repository.take());
         trace_shutdown_stage("mv_repository_dropped");
         if let Some(opening) = self.state_store_opening.as_mut() {
-            let executor = self.execution_runtime_owner.query_blocking_executor();
             let close = std::future::poll_fn(|cx| {
-                opening.poll_close(&mut self.state_store_host, &executor, deadline, cx)
+                opening.poll_close(&mut self.state_store_host, deadline, cx)
             });
             trace_shutdown_stage("state_store_close_started");
             match tokio::time::timeout_at(deadline.into(), close).await {
                 Ok(Ok(())) => {
-                    self.state_store_opening.take();
                     trace_shutdown_stage("state_store_closed");
+                    opening
+                        .shutdown_executor_until(deadline)
+                        .await
+                        .map_err(|error| match primary_error.as_ref() {
+                            Some(primary) => format!("{primary}; cleanup failed: {error}"),
+                            None => error.to_string(),
+                        })?;
+                    self.state_store_opening.take();
                 }
                 Ok(Err(error)) => {
                     return Err(match primary_error {
@@ -2538,9 +2499,7 @@ impl CoordinatorApplicationHost {
                         None => error.to_string(),
                     });
                 }
-                Err(_) => {
-                    return Err("coordinator original StateStore close remains pending".into());
-                }
+                Err(_) => return Err(self.pending_state_store_shutdown("close")),
             }
         }
         if self.state_store_host.is_none()
@@ -2563,6 +2522,18 @@ impl CoordinatorApplicationHost {
         self.topology
             .as_ref()
             .expect("coordinator cluster backend service is installed before host open returns")
+    }
+
+    fn pending_state_store_shutdown(&self, phase: &str) -> String {
+        let message = format!("coordinator original StateStore {phase} remains pending");
+        match self
+            .state_store_opening
+            .as_ref()
+            .and_then(CoordinatorStateStoreOpening::pending_settlement_spawn_failure)
+        {
+            Some(error) => format!("{message}: {error}"),
+            None => message,
+        }
     }
 }
 
@@ -2602,7 +2573,7 @@ mod tests {
     };
     use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
     use async_trait::async_trait;
-    use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryCpuExecutorConfig};
+    use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
     use novarocks_state_store::{
         StateStoreError, StateStoreErrorKind, StateStoreOpenRequest, StateStoreProviderDescriptor,
         StateStoreProviderFactory, StateStoreProviderInstance,
@@ -2630,7 +2601,7 @@ mod tests {
     #[tokio::test]
     async fn deadline_supervisor_keeps_an_observed_join_terminal_on_shutdown_retry() {
         let profile =
-            crate::workload::original_owner_test_profile(QueryBlockingExecutorConfig::new(
+            crate::workload::original_owner_test_profile(CoordinatorCpuExecutorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
             ));
@@ -2638,12 +2609,8 @@ mod tests {
             crate::workload::original_owner_test_workload(),
         )
         .unwrap();
-        let mut blocking = novarocks_query::cpu::QueryBlockingExecutorOwner::try_new(
-            profile.inputs().query_blocking_capacity(),
-        )
-        .unwrap();
         let mut cpu = crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new(
-            profile.inputs().query_blocking_capacity(),
+            profile.inputs().cpu_capacity(),
             &mut workload.owner,
         )
         .unwrap();
@@ -2651,7 +2618,6 @@ mod tests {
             .capture_sources(
                 &crate::workload::original_owner_test_workload(),
                 CoordinatorResultCapacityProfile::for_test(),
-                &blocking.executor(),
                 &cpu.runtime(),
             )
             .unwrap();
@@ -2676,13 +2642,11 @@ mod tests {
         let retried = supervisor.shutdown_after_workload_drained().await;
         let deadline = Instant::now() + Duration::from_secs(1);
         let cpu_exit = cpu.shutdown_until(deadline).await;
-        let blocking_exit = blocking.shutdown_until(deadline).await;
         // Observe all original exits before assertions can unwind the fixture.
         assert!(was_pending);
         assert_eq!(joined, Ok(()));
         assert_eq!(retried, Ok(()));
         assert!(cpu_exit.is_ok());
-        assert!(blocking_exit.is_ok());
     }
 
     #[tokio::test]
@@ -2702,13 +2666,8 @@ mod tests {
             ),
             crate::workload::original_owner_test_workload(),
             CoordinatorResultCapacityProfile::for_test(),
-            QueryCpuExecutorConfig::with_idle_keepalive(Duration::from_millis(20)),
-            QueryBlockingExecutorConfig::new(
-                NonZeroUsize::new(1).unwrap(),
-                NonZeroUsize::new(1).unwrap(),
-            ),
             super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
-                QueryBlockingExecutorConfig::new(
+                CoordinatorCpuExecutorConfig::new(
                     NonZeroUsize::new(1).unwrap(),
                     NonZeroUsize::new(1).unwrap(),
                 ),
@@ -2752,13 +2711,8 @@ mod tests {
             ),
             crate::workload::original_owner_test_workload(),
             CoordinatorResultCapacityProfile::for_test(),
-            QueryCpuExecutorConfig::with_idle_keepalive(Duration::from_millis(20)),
-            QueryBlockingExecutorConfig::new(
-                NonZeroUsize::new(1).unwrap(),
-                NonZeroUsize::new(1).unwrap(),
-            ),
             super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
-                QueryBlockingExecutorConfig::new(
+                CoordinatorCpuExecutorConfig::new(
                     NonZeroUsize::new(1).unwrap(),
                     NonZeroUsize::new(1).unwrap(),
                 ),
@@ -2813,13 +2767,8 @@ mod tests {
             ),
             crate::workload::original_owner_test_workload(),
             CoordinatorResultCapacityProfile::for_test(),
-            QueryCpuExecutorConfig::with_idle_keepalive(Duration::from_millis(20)),
-            QueryBlockingExecutorConfig::new(
-                NonZeroUsize::new(1).unwrap(),
-                NonZeroUsize::new(1).unwrap(),
-            ),
             super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
-                QueryBlockingExecutorConfig::new(
+                CoordinatorCpuExecutorConfig::new(
                     NonZeroUsize::new(1).unwrap(),
                     NonZeroUsize::new(1).unwrap(),
                 ),
@@ -2954,16 +2903,18 @@ mod tests {
         let (release, held) = std::sync::mpsc::channel();
         let (started, entered) = tokio::sync::oneshot::channel();
         let (returned, exited) = tokio::sync::oneshot::channel();
-        let mut job = host.connector_blocking_io_supervisor().prepare_cpu_owned(
-            vec![pin],
-            (responsibility, Some(started), held, Some(returned)),
-            |input, _| {
-                let _ = input.1.take().unwrap().send(());
-                input.2.recv().expect("release original Connector call");
-                let _ = input.3.take().unwrap().send(());
-                Some(())
-            },
-        );
+        let mut job = host
+            .connector_blocking_io_supervisor()
+            .prepare_split_enumeration(
+                vec![pin],
+                (responsibility, Some(started), held, Some(returned)),
+                |input, _| {
+                    let _ = input.1.take().unwrap().send(());
+                    input.2.recv().expect("release original Connector call");
+                    let _ = input.3.take().unwrap().send(());
+                    Some(())
+                },
+            );
         std::future::poll_fn(|cx| {
             let _ = job.poll_progress(cx);
             std::task::Poll::Ready(())

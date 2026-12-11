@@ -18,8 +18,8 @@
 //! Coordinator-owned StateStore consumer support.
 //!
 //! The provider-neutral host lifecycle and provider registry belong to
-//! `novarocks-state-store-runtime`. This module retains only Coordinator's
-//! business-consumer metrics, abandonment sweep driver, and test fixtures.
+//! `novarocks-state-store-runtime`. Coordinator owns the physical execution
+//! of original phases and drives the abandoned-attempt sweep.
 
 #[cfg(test)]
 pub mod metrics;
@@ -35,3 +35,4 @@ mod consumer_failure_tests;
 pub use sweeper::AbandonedAttemptSweeper;
 
 pub(crate) mod execution;
+pub(crate) mod executor;

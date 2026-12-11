@@ -37,6 +37,20 @@ impl From<QueryCancellationView> for CpuWorkControl {
     }
 }
 impl CpuWorkControl {
+    pub(super) fn queue_cancellation(&self) -> Option<QueryCancellationView> {
+        match self {
+            Self::Statement(view) => Some(view.clone()),
+            Self::ExistingMetadataObligation { .. } => None,
+        }
+    }
+
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        match self {
+            Self::Statement(view) => view.deadline(),
+            Self::ExistingMetadataObligation { control, .. } => Some(control.deadline()),
+        }
+    }
+
     // Only the positive-payload settlement port calls this constructor after
     // its original MIO has recorded publication_obligation_started.
     pub(super) fn existing_metadata_obligation(context: &ConnectorRequestContext) -> Self {

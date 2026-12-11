@@ -2186,7 +2186,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn original_worker_cause_survives_joined_registration_until_explicit_disposition() {
-        use crate::cpu::{QueryBlockingExecutorConfig, QueryBlockingExecutorOwner};
+        use crate::cpu::{CoordinatorCpuExecutorConfig, CoordinatorCpuExecutorOwner};
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct OriginalPanic(Arc<AtomicUsize>);
         impl Drop for OriginalPanic {
@@ -2227,7 +2227,7 @@ mod tests {
         let (registration, _, release) =
             install_backend_component_runtime(&registry.handle(), exact, Vec::new());
         let mut registration = borrowed(&registration);
-        let mut workers = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
+        let mut workers = CoordinatorCpuExecutorOwner::try_new(CoordinatorCpuExecutorConfig::new(
             NonZeroUsize::new(1).unwrap(),
             NonZeroUsize::new(1).unwrap(),
         ))

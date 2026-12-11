@@ -45,7 +45,7 @@ use novarocks_iceberg::storage_inspector::{
 use novarocks_native_adapter::CoordinatorTaskTransportBudget;
 use novarocks_native_adapter::worker_application::{BackendCatalogDeployment, WorkerServerConfig};
 use novarocks_query::coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig};
-use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryCpuExecutorConfig};
+use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
     ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext, ConnectorTableMetadata,
@@ -678,7 +678,6 @@ pub(crate) fn compose_coordinator_role_config(
     )
     .context("compose coordinator original-source workload capacity profile")?;
     // The fifth input and the actual pool consume one frozen configuration.
-    let query_blocking_config = capacity_profile.inputs().query_blocking_capacity();
     let logical_runtime = CoordinatorLogicalExecutionRuntimeConfig::new(
         logical_supervisor,
         workload,
@@ -744,15 +743,7 @@ pub(crate) fn compose_coordinator_role_config(
     .with_task_execution_budgets(
         task_execution_budgets.coordination,
         task_execution_budgets.transport,
-    )
-    .with_query_cpu_executor_config(QueryCpuExecutorConfig::with_idle_keepalive(
-        Duration::from_millis(
-            runtime_config
-                .coordinator_workload
-                .planning_idle_keepalive_ms,
-        ),
-    ))
-    .with_query_blocking_executor_config(query_blocking_config);
+    );
     let backend_open = ClusterWorkerOpenConfig::new(
         config.cluster.role,
         node_version.clone(),
@@ -962,9 +953,6 @@ fn compose_coordinator_workload_runtime(
             "runtime.coordinator_workload.logical_remote_cleanup_timeout_ms must be nonzero"
         );
     }
-    if input.planning_idle_keepalive_ms == 0 {
-        anyhow::bail!("runtime.coordinator_workload.planning_idle_keepalive_ms must be nonzero");
-    }
     let rows = LogicalExecutionRowsConfig::new(
         nonzero(
             "logical_rows_delivery_capacity",
@@ -987,17 +975,13 @@ fn compose_coordinator_workload_runtime(
     .with_remote_cleanup_timeout(Duration::from_millis(
         input.logical_remote_cleanup_timeout_ms,
     ));
-    let query_blocking = QueryBlockingExecutorConfig::new(
-        NonZeroUsize::new(runtime.actual_query_blocking_workers())
-            .ok_or_else(|| anyhow!("runtime.query_blocking_worker_threads must be nonzero"))?,
-        NonZeroUsize::new(runtime.query_blocking_queue_capacity)
-            .ok_or_else(|| anyhow!("runtime.query_blocking_queue_capacity must be nonzero"))?,
+    let cpu = CoordinatorCpuExecutorConfig::for_workers(
+        NonZeroUsize::new(runtime.actual_exec_threads())
+            .ok_or_else(|| anyhow!("coordinator CPU worker count must be nonzero"))?,
     );
-    let capacity_inputs = CoordinatorCapacityInputs::try_new(
-        compose_coordinator_capacity_config(runtime)?,
-        query_blocking,
-    )
-    .context("construct unvalidated coordinator RPC capacity inputs")?;
+    let capacity_inputs =
+        CoordinatorCapacityInputs::try_new(compose_coordinator_capacity_config(runtime)?, cpu)
+            .context("construct unvalidated coordinator RPC capacity inputs")?;
     Ok((supervisor, workload, result_profile, capacity_inputs))
 }
 
@@ -1321,22 +1305,15 @@ mod tests {
     #[test]
     fn coordinator_configuration_with_one_worker_does_not_derive_a_topology_limit() {
         let mut config = crate::app_config::NovaRocksConfig::default();
-        config.runtime.query_blocking_worker_threads = 1;
-        config.runtime.query_blocking_queue_capacity = 1;
+        config.runtime.pipeline_exec_thread_pool_thread_num = 1;
         let (_, workload, result, inputs) =
             compose_coordinator_workload_runtime(&config.runtime).unwrap();
         let transport = compose_task_execution_budgets(&config).unwrap().transport;
         let profile =
             CoordinatorWorkloadCapacityProfile::try_for(inputs, &workload, result, transport)
                 .unwrap();
-        assert_eq!(
-            profile
-                .inputs()
-                .query_blocking_capacity()
-                .worker_threads()
-                .get(),
-            1
-        );
+        assert_eq!(profile.inputs().cpu_capacity().worker_threads().get(), 1);
+        assert_eq!(profile.inputs().cpu_capacity().queue_capacity().get(), 1);
         assert_eq!(profile.policy().scope_limit(), 8192);
         assert_eq!(transport.max_backend_queued_bytes(), 512 * 1024 * 1024);
     }
@@ -1352,8 +1329,8 @@ mod tests {
         assert_eq!(inputs.policy().scope_limit(), 8192);
         assert_eq!(inputs.policy().scope_limit(), workload.scope_records_limit);
         assert_eq!(
-            inputs.query_blocking_capacity().worker_threads().get(),
-            config.runtime.actual_query_blocking_workers()
+            inputs.cpu_capacity().worker_threads().get(),
+            config.runtime.actual_exec_threads()
         );
 
         config

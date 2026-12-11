@@ -991,7 +991,7 @@ mod tests {
         },
         rpc::data_runtime::CoordinatorDataRuntime,
         task_execution::{
-            blocking_io::tests::{OriginalExecutorsFixture, until},
+            blocking_io::tests::until,
             error::TaskExecutionError,
             host::{
                 custody::tests::WithdrawalInbox,
@@ -1046,9 +1046,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn original_source_joins_dormant_split_close_before_returning_its_roles() {
         let handle = Handle::current();
-        let data = CoordinatorDataRuntime::new(handle.clone());
+        let mut data = CoordinatorDataRuntime::new(handle.clone());
         let blocking = data.connector_blocking_io().clone();
-        let mut workers = OriginalExecutorsFixture::install(&blocking);
         let execution =
             QueryExecutionId::new(QueryId::new(19, 25), AttemptId::new(1).unwrap()).unwrap();
         let (release, released) = mpsc::channel();
@@ -1061,7 +1060,7 @@ mod tests {
             plan,
             BTreeMap::new(),
             Arc::new(CountingWake::default()),
-            data,
+            data.clone(),
             Arc::default(),
         )
         .unwrap();
@@ -1180,7 +1179,11 @@ mod tests {
             .seal_actor(inbox.registration().actor())
             .unwrap();
         inbox.finish();
-        workers.shutdown().await;
+        data.shutdown_connector_io_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1332,9 +1335,8 @@ mod tests {
         let action = started.id;
 
         let handle = Handle::current();
-        let data = CoordinatorDataRuntime::new(handle.clone());
+        let mut data = CoordinatorDataRuntime::new(handle.clone());
         let blocking = data.connector_blocking_io().clone();
-        let mut workers = OriginalExecutorsFixture::install(&blocking);
         let (release, released) = mpsc::channel();
         let mut release = CloseRelease(Some(release));
         let (plan, enumerations, closes) =
@@ -1345,7 +1347,7 @@ mod tests {
             plan,
             BTreeMap::new(),
             Arc::new(CountingWake::default()),
-            data,
+            data.clone(),
             Arc::default(),
         )
         .unwrap();
@@ -1663,6 +1665,10 @@ mod tests {
         ledger.remove_scope(scope.id()).unwrap();
         assert!(ledger.is_empty());
         drop(original);
-        workers.shutdown().await;
+        data.shutdown_connector_io_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
     }
 }

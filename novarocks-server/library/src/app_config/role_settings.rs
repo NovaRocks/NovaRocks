@@ -283,8 +283,6 @@ pub(crate) fn apply_runtime_and_state(
         "task-status-subscription-error-budget" => task_status_subscription_error_budget: "Count",
         "optimizer-query-mem-limit-bytes" => optimizer_query_mem_limit_bytes: "Bytes",
         "connector-split-initial-dynamic-filter-wait-cap-ms" => connector_split_initial_dynamic_filter_wait_cap_ms: "Milliseconds",
-        "query-blocking-worker-threads" => query_blocking_worker_threads: "Count",
-        "query-blocking-queue-capacity" => query_blocking_queue_capacity: "Count",
     });
     settings!("novarocks.runtime.", runtime, Worker, {
         "exchange-transport-timeout-ms" => exchange_transport_timeout_ms: "Milliseconds",
@@ -359,7 +357,6 @@ pub(crate) fn apply_runtime_and_state(
         "logical-rows-delivery-capacity" => logical_rows_delivery_capacity: "Count",
         "logical-replacement-reservation-ms" => logical_replacement_reservation_ms: "Milliseconds",
         "logical-remote-cleanup-timeout-ms" => logical_remote_cleanup_timeout_ms: "Milliseconds",
-        "planning-idle-keepalive-ms" => planning_idle_keepalive_ms: "Milliseconds",
     });
     settings!("novarocks.runtime.cache.", runtime.cache, Worker, {
         "page-cache-enable" => page_cache_enable: "Boolean",

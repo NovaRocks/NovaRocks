@@ -47,6 +47,7 @@ use crate::statistics::command::StatisticsCommandExecutor;
 use crate::view::command::ViewCommandExecutor;
 
 use crate::query::compiler::CoordinatorQueryCompiler;
+use novarocks_query::cpu::DispatchExecutor;
 
 /// Leaf ports used by SQL query preparation.
 ///
@@ -69,6 +70,7 @@ pub(crate) struct QueryCompilerPorts {
     mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
     mv_candidate_reader: MvCandidateReader,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
+    dispatch_executor: DispatchExecutor,
     connector_blocking_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
 }
 
@@ -90,6 +92,7 @@ impl QueryCompilerPorts {
         mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
         mv_candidate_reader: MvCandidateReader,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
+        dispatch_executor: DispatchExecutor,
         connector_blocking_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
         constant_policy: novarocks_functions::ConstantValidation,
         static_plan_carrier: CompiledPackageCarrier,
@@ -111,6 +114,7 @@ impl QueryCompilerPorts {
             mv_readiness,
             mv_candidate_reader,
             mv_storage_observation,
+            dispatch_executor,
             connector_blocking_io,
         }
     }
@@ -148,7 +152,7 @@ pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompi
         ports.mv_readiness,
         ports.mv_candidate_reader,
         ports.mv_storage_observation,
-        ports.connector_blocking_io,
+        (ports.dispatch_executor, ports.connector_blocking_io),
         ports.constant_policy,
         ports.sealed_functions,
     )
@@ -175,6 +179,7 @@ pub struct DmlEnginePorts {
     write_runtime: Option<(
         crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
         crate::rpc::data_runtime::CoordinatorDataRuntime,
+        DispatchExecutor,
     )>,
 }
 
@@ -223,8 +228,9 @@ impl DmlEnginePorts {
         mut self,
         blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
         data: crate::rpc::data_runtime::CoordinatorDataRuntime,
+        dispatch: DispatchExecutor,
     ) -> Self {
-        self.write_runtime = Some((blocking, data));
+        self.write_runtime = Some((blocking, data, dispatch));
         self
     }
 
@@ -257,7 +263,9 @@ impl DmlEnginePorts {
         .with_connector_runtime(self.connector_runtime.clone())
         .with_state_store_original(self.state_store.clone());
         match &self.write_runtime {
-            Some((blocking, data)) => kernel.with_write_runtime(blocking.clone(), data.clone()),
+            Some((blocking, data, dispatch)) => {
+                kernel.with_write_runtime(blocking.clone(), data.clone(), dispatch.clone())
+            }
             None => kernel,
         }
     }

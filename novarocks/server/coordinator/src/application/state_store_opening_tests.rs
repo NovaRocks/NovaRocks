@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Host close-field composition with the real FA port and QA ordinary worker.
+//! Host close-field composition with the real StateStore execution port.
 //! The private operation only drops its own resource; it is not SQLite logic.
 use super::*;
+use crate::state_store::executor::StateStoreExecutor;
 use futures::task::AtomicWaker;
-use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryBlockingExecutorOwner};
 use novarocks_state_store::{
     InstanceScope, StateStoreBlockingExit as Exit, StateStoreBlockingOrigin as Origin,
     StateStoreBlockingOriginal as Original, StateStoreBlockingPhase as Phase,
@@ -27,7 +27,7 @@ use novarocks_state_store::{
     StateStoreBlockingSourceVocabulary, StateStoreError, StateStoreErrorKind, StateStoreProviderId,
 };
 use std::{
-    num::{NonZeroU64, NonZeroUsize},
+    num::NonZeroU64,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -83,7 +83,7 @@ impl Gate {
             }
         })
         .await
-        .expect("actual ordinary worker reached its rescueable gate");
+        .expect("actual worker reached its rescueable gate");
     }
 }
 struct Rescue(Arc<Gate>);
@@ -143,6 +143,12 @@ impl Original for CloseOriginal {
         Ok(())
     }
     fn run_original_phase(&self, request: Request) {
+        assert!(
+            std::thread::current()
+                .name()
+                .unwrap()
+                .starts_with("state-store-")
+        );
         assert_eq!(Some(request), *self.request.lock().unwrap());
         self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(gate) = &self.health_gate {
@@ -250,17 +256,13 @@ fn fixture(
     health_gate: Option<Arc<Gate>>,
     release_pin: Option<mpsc::Sender<()>>,
 ) -> (
-    QueryBlockingExecutorOwner,
+    StateStoreExecutor,
     InstanceClose,
     Arc<CloseOriginal>,
     Arc<Resource>,
     Arc<AtomicUsize>,
 ) {
-    let executor_owner = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
-        NonZeroUsize::new(1).unwrap(),
-        NonZeroUsize::new(1).unwrap(),
-    ))
-    .unwrap();
+    let executor_owner = StateStoreExecutor::new();
     let executor = executor_owner.executor();
     let drops = Arc::new(AtomicUsize::new(0));
     let resource = Arc::new(Resource(drops.clone()));
@@ -289,8 +291,7 @@ fn fixture(
         vocabulary,
         original.scope,
         StateStoreRunPolicy::default(),
-    )
-    .unwrap();
+    );
     let context = owner.context(Instant::now() + Duration::from_secs(5));
     let source: Arc<dyn Original> = original.clone();
     let mut borrower = None;
@@ -307,11 +308,11 @@ fn fixture(
     };
     (executor_owner, close, original, resource, drops)
 }
-async fn join_worker(owner: &mut QueryBlockingExecutorOwner) {
+async fn join_worker(owner: &mut StateStoreExecutor) {
     owner
         .shutdown_until(Instant::now() + Duration::from_secs(3))
         .await
-        .expect("actual ordinary worker joined");
+        .expect("actual StateStore worker joined");
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn external_pin_release_advances_by_original_owner_backoff_without_source_wake() {

@@ -20,7 +20,6 @@
 use super::*;
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoBacking, ConnectorBlockingIoSupervisor, ConnectorOperationJob,
-    tests::OriginalExecutorsFixture,
 };
 use novarocks_workload_control::joint_admission::{JointProgressDriver, ResponsibilityConfig};
 use novarocks_workload_control::{
@@ -41,7 +40,7 @@ struct AliasCase {
     source: Option<ConnectorBlockingIoResponsibility>,
     backing: Option<ConnectorBlockingIoBacking>,
     job: Option<ConnectorOperationJob<()>>,
-    physical: Option<OriginalExecutorsFixture>,
+    physical: Option<ConnectorBlockingIoSupervisor>,
     supervisor: Option<ConnectorBlockingIoSupervisor>,
     next_owner: Option<novarocks_workload_control::WorkOwner>,
 }
@@ -112,9 +111,8 @@ async fn actual_last_backing_scope_cut(deadline: Instant) {
     let old_scope = source.scope().unwrap();
     let backing = source.retain_backing();
     let supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
-    let physical = OriginalExecutorsFixture::install(&supervisor);
     let destroyed = Arc::new(AtomicUsize::new(0));
-    let job = supervisor.prepare_cpu_retirement(
+    let job = supervisor.prepare_split_source_close(
         vec![source.join_pin()],
         ActualCaptureDrop(destroyed.clone()),
         finish_original_capture,
@@ -132,8 +130,8 @@ async fn actual_last_backing_scope_cut(deadline: Instant) {
         source: Some(source),
         backing: Some(backing),
         job: Some(job),
-        physical: Some(physical),
-        supervisor: Some(supervisor),
+        supervisor: Some(supervisor.clone()),
+        physical: Some(supervisor),
         next_owner: None,
     })));
     let c = retained.0.as_mut().unwrap();
@@ -199,7 +197,12 @@ async fn actual_last_backing_scope_cut(deadline: Instant) {
     tokio::time::timeout_at(deadline.into(), next_scope.wait_released())
         .await
         .unwrap();
-    c.physical.as_mut().unwrap().shutdown().await;
+    c.physical
+        .as_mut()
+        .unwrap()
+        .shutdown_until(std::time::Instant::now() + std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
     drop((
         c.physical.take(),
         c.supervisor.take(),
