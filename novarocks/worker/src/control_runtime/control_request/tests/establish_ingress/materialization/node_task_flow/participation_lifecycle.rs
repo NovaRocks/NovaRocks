@@ -284,7 +284,7 @@ fn quiesce_fence_waits_for_the_earlier_task_lane_without_stopping_other_handoffs
         |scene, participation, resources| {
             let task = compiled_root_task(participation);
             let bundle = resources.host.bundle.as_ref().expect("real preparation");
-            let _preparation_release = ReleasePreparationGate(bundle.prepare.clone());
+            let preparation_release = ReleasePreparationGate(bundle.prepare.clone());
             scene
                 .node
                 .set_status_handoff_hold_for_test(participation, Some(task))
@@ -370,6 +370,18 @@ fn quiesce_fence_waits_for_the_earlier_task_lane_without_stopping_other_handoffs
                 )));
             }
             drop(delivery);
+            // The outer scenario submits Abort after this callback returns.
+            // Keep Prepare parked until that Abort's Task Stop has returned.
+            let node = scene.node.clone();
+            resources.abort_regression = Some(std::thread::spawn(move || {
+                let _preparation_release = preparation_release;
+                assert!(
+                    wait_until(|| node
+                        .preparation_fixture_inventory(participation, task)
+                        .is_some_and(|inventory| inventory.stopped && inventory.stop_call_exited)),
+                    "the original Abort did not finish Task Stop while Prepare was parked"
+                );
+            }));
             Ok(None)
         },
         shutdown,
