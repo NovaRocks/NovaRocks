@@ -29,13 +29,12 @@ use std::sync::{Arc, Mutex};
 
 use super::query_catalog::{CatalogResolutionError, CatalogResolutionResult};
 use crate::connector::backend::ResolvedTableStatisticsPin;
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorPreparedSourceRead, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
-};
+use novarocks_connector_api::connector::read_stack::ConnectorPreparedSourceRead;
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorControlPlanningPin, ConnectorTableMetadata,
 };
 use novarocks_connector_types::{ConnectorReadSelector, ConnectorTableHandle};
+use novarocks_connector_types::{ConnectorReadSourceProjection, ConnectorReadSourceSelection};
 use novarocks_query::api::ExactBindingReceiptStore;
 use novarocks_sql::binding::{SqlTableBindingAllocator, SqlTableBindingId, SqlTableBindingScopeId};
 use novarocks_sql::planning::catalog::{
@@ -1495,12 +1494,12 @@ mod tests {
     fn prepared_source_selectors_keep_exact_endpoints_and_original_admission() {
         use ConnectorReadSourceProjection as P;
         use ConnectorReadSourceSelection as S;
-        use novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow;
         use novarocks_connector_api::connector::{
             ConnectorChangeWindowFacts as A, ConnectorChangeWindowNegativeWeight,
             ConnectorChangeWindowNetZeroBasis, ConnectorChangeWindowNotIncrementalReason,
             ConnectorChangeWindowPartitionImpact as I, ConnectorChangeWindowVolume,
         };
+        use novarocks_connector_types::ConnectorReadChangeWindow;
         let window = S::ChangeWindow(ConnectorReadChangeWindow::new(7, 19));
         let difference = A::Difference {
             negative_weight: ConnectorChangeWindowNegativeWeight::Absent,

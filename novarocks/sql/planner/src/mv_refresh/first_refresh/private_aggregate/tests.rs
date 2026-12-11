@@ -538,9 +538,9 @@ fn assert_signed_state_output(
 
 #[test]
 fn private_aggregate_partition_rebuild_signs_only_the_proved_identity_scope() {
-    use novarocks_connector_api::connector::{
+    use novarocks_connector_types::{
         ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
-        read_stack::{ConnectorExactSourcePartitionField, ConnectorExactSourcePartitionSlice},
+        ConnectorExactSourcePartitionField, ConnectorExactSourcePartitionSlice,
     };
     use std::sync::Arc;
 

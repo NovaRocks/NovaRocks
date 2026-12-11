@@ -25,12 +25,13 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
-    ConnectorChangePartition, ConnectorChangePartitionField, ConnectorChangePartitionTransform,
-    ConnectorChangePartitionValue, ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
-    ConnectorChangeWindowNetZeroBasis, ConnectorChangeWindowNotIncrementalReason,
-    ConnectorChangeWindowPartitionImpact, ConnectorChangeWindowPartitionImpactBuilder,
-    ConnectorChangeWindowVolume, ConnectorRequestContext,
+    ConnectorChangePartition, ConnectorChangePartitionField, ConnectorChangeWindowFacts,
+    ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowNetZeroBasis,
+    ConnectorChangeWindowNotIncrementalReason, ConnectorChangeWindowPartitionImpact,
+    ConnectorChangeWindowPartitionImpactBuilder, ConnectorChangeWindowVolume,
+    ConnectorRequestContext,
 };
+use novarocks_connector_types::{ConnectorChangePartitionTransform, ConnectorChangePartitionValue};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::delete_semantics::{DeleteSet, PositionSource};

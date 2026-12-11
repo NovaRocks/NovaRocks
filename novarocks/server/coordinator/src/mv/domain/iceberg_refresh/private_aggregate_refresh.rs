@@ -21,9 +21,7 @@ use super::*;
 mod repair_to_slice;
 pub(crate) use repair_to_slice::PreparedAggregateRepairToSlice;
 
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorPreparedSourceRead, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
-};
+use novarocks_connector_api::connector::read_stack::ConnectorPreparedSourceRead;
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight, ConnectorMarkerKey,
     ConnectorRequestContext,
@@ -31,6 +29,7 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{
     ConnectorCanonicalReadPoint, IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType,
 };
+use novarocks_connector_types::{ConnectorReadSourceProjection, ConnectorReadSourceSelection};
 use novarocks_connector_types::{
     StatisticsDataVersion, StatisticsEvidence, StatisticsMetric, StatisticsMetricRequest,
     StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,

@@ -992,8 +992,7 @@ pub struct SqlMvPrivateAggregatePartitionReplaceInput<'a> {
     pub source_slices: &'a [SqlMvPartitionSourceBinding],
     pub state_target: &'a crate::compiler::SqlMvContentApplyTarget,
     pub group_key_ordinals: &'a [usize],
-    pub affected:
-        &'a novarocks_connector_api::connector::read_stack::ConnectorExactSourcePartitionSlice,
+    pub affected: &'a novarocks_connector_types::ConnectorExactSourcePartitionSlice,
     pub routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
 }
 

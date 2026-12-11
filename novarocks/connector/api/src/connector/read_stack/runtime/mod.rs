@@ -23,10 +23,12 @@
 //! generic adapter in the sibling module; FE and BE consume only these values
 //! and the service traits below.
 
-use novarocks_connector_types::ConnectorReadBinding;
 use novarocks_connector_types::ConnectorReadRelationKind;
 use novarocks_connector_types::ConnectorReadRelationVersion;
 use novarocks_connector_types::{ConnectorExpression, Constraint, TupleDomain};
+use novarocks_connector_types::{
+    ConnectorReadBinding, ConnectorReadChangeWindow, ConnectorReadSourceProjection,
+};
 use std::any::Any;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,11 +51,8 @@ use crate::connector::{
 
 mod source_preparation;
 pub use source_preparation::{
-    ConnectorExactPartitionSliceOutcome, ConnectorExactPartitionSliceVolume,
-    ConnectorExactSourcePartitionField, ConnectorExactSourcePartitionSlice,
     ConnectorPreparedSourceRead, ConnectorPreparedSourceReadFuture,
-    ConnectorReadSourcePreparationRequest, ConnectorReadSourceProjection,
-    ConnectorReadSourceSelection, ConnectorReadSplitPreparation,
+    ConnectorReadSourcePreparationRequest, ConnectorReadSplitPreparation,
 };
 
 #[derive(Clone)]
@@ -455,29 +454,6 @@ impl ConnectorReadRelation {
         ConnectorReadTransactionHandle,
     ) {
         (self.kind, self.table, self.transaction)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ConnectorReadChangeWindow {
-    from_snapshot_id: i64,
-    to_snapshot_id: i64,
-}
-
-impl ConnectorReadChangeWindow {
-    pub const fn new(from_snapshot_id: i64, to_snapshot_id: i64) -> Self {
-        Self {
-            from_snapshot_id,
-            to_snapshot_id,
-        }
-    }
-
-    pub const fn from_snapshot_id(&self) -> i64 {
-        self.from_snapshot_id
-    }
-
-    pub const fn to_snapshot_id(&self) -> i64 {
-        self.to_snapshot_id
     }
 }
 

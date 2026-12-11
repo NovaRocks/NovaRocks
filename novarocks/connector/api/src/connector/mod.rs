@@ -211,8 +211,7 @@ pub use provider::{
 };
 pub use read::{
     ConnectorBatchBudget, ConnectorBeginScanRequest, ConnectorChangePartition,
-    ConnectorChangePartitionField, ConnectorChangePartitionTransform,
-    ConnectorChangePartitionValue, ConnectorChangeWindowExactPartitionImpact,
+    ConnectorChangePartitionField, ConnectorChangeWindowExactPartitionImpact,
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
     ConnectorChangeWindowNetZeroBasis, ConnectorChangeWindowNotIncrementalReason,
     ConnectorChangeWindowPartitionImpact, ConnectorChangeWindowPartitionImpactBuilder,

@@ -169,6 +169,14 @@ pub use range_scope::ConnectorRangeScope;
 mod read_selection;
 pub use read_selection::*;
 
+mod source_preparation;
+pub use source_preparation::{
+    ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
+    ConnectorExactPartitionSliceOutcome, ConnectorExactPartitionSliceVolume,
+    ConnectorExactSourcePartitionField, ConnectorExactSourcePartitionSlice,
+    ConnectorReadChangeWindow, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
+};
+
 mod decode;
 pub use decode::*;
 

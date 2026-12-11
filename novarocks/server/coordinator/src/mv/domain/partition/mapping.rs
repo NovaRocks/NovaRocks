@@ -18,20 +18,18 @@
 use crate::mv::domain::model::{MvPartitionKey, MvPartitionKeyField, MvPartitionValue};
 use crate::mv::domain::persistence::source_bindings::MvDirectOutputSources;
 use crate::mv::domain::storage_observation::MvSourceSchemaObservation;
-use novarocks_connector_api::connector::{
-    ConnectorChangePartition, ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
-};
+use novarocks_connector_api::connector::ConnectorChangePartition;
+use novarocks_connector_types::{ConnectorChangePartitionTransform, ConnectorChangePartitionValue};
 use novarocks_mv::persistence::codec::TargetPartitionTransform;
 use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
 use novarocks_mv::persistence::schema::{MvPartitionContract, MvPartitionTransformContract};
 
 use crate::mv::domain::model::AffectedTargetPartitions;
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorExactSourcePartitionField, ConnectorPreparedSourceRead,
-};
+use novarocks_connector_api::connector::read_stack::ConnectorPreparedSourceRead;
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowPartitionImpact, ConnectorControlPlanningPin,
 };
+use novarocks_connector_types::ConnectorExactSourcePartitionField;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 #[derive(Debug)]
@@ -409,8 +407,11 @@ mod tests {
     use crate::mv::domain::test_admission::KeyedProjectionFixture as ProjectionFixture;
     use bytes::Bytes;
     use novarocks_connector_api::connector::{
-        ConnectorChangePartition, ConnectorChangePartitionField, ConnectorChangePartitionTransform,
-        ConnectorChangePartitionValue, ConnectorRequestContext, MvObservedSourceField,
+        ConnectorChangePartition, ConnectorChangePartitionField, ConnectorRequestContext,
+        MvObservedSourceField,
+    };
+    use novarocks_connector_types::{
+        ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
     };
     use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
     use novarocks_mv::persistence::codec::{

@@ -40,6 +40,9 @@ use novarocks_connector_types::{
     StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
     StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
 };
+use novarocks_connector_types::{
+    ConnectorReadChangeWindow, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
+};
 use novarocks_mv::persistence::{
     codec::PhysicalFieldLogicalIdentity,
     identity::FieldIdentity,

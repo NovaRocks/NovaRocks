@@ -16,18 +16,18 @@
 // under the License.
 
 use novarocks_connector_types::{
-    ConnectorReadSelector, ConnectorScanAdmission, ConnectorScanSelection,
+    ConnectorChangePartitionTransform, ConnectorChangePartitionValue, ConnectorReadSelector,
+    ConnectorReadSourceProjection, ConnectorScanAdmission, ConnectorScanSelection,
 };
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
-use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 
-use super::read_stack::ConnectorReadSourceProjection;
 use super::{
     ConnectorError, ConnectorErrorKind, ConnectorPredicateDisposition, ConnectorProviderBindingKey,
     ConnectorRequestContext, ConnectorScanHandle, ConnectorSplit, ConnectorStaticPredicate,
@@ -455,23 +455,6 @@ impl ConnectorChangePartitionField {
     pub fn value(&self) -> &ConnectorChangePartitionValue {
         &self.value
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum ConnectorChangePartitionTransform {
-    Identity,
-    Year,
-    Month,
-    Day,
-    Hour,
-    Bucket { buckets: NonZeroU32 },
-    Truncate { width: NonZeroU32 },
-}
-
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum ConnectorChangePartitionValue {
-    Null,
-    String(Arc<str>),
 }
 
 impl ConnectorChangePartition {

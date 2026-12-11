@@ -18,8 +18,9 @@
 //! Iceberg table_changes relation facts derived from one admitted table observation.
 
 use crate::iceberg::spec::{SnapshotRef, TableMetadata};
-use novarocks_connector_api::connector::read_stack::{ConnectorReadChangeWindow, SchemaTableName};
+use novarocks_connector_api::connector::read_stack::SchemaTableName;
 use novarocks_connector_types::ConnectorError;
+use novarocks_connector_types::ConnectorReadChangeWindow;
 
 use super::column_handle::{corrupt, invalid, unsupported};
 use super::{

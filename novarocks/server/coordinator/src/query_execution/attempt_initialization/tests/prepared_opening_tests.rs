@@ -351,7 +351,7 @@ impl ProviderReadMetadata for Provider {
         &self,
         _: &read::ConnectorSession,
         _: &read::SchemaTableName,
-        _: read::ConnectorReadChangeWindow,
+        _: novarocks_connector_types::ConnectorReadChangeWindow,
     ) -> Result<Option<Table>, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }

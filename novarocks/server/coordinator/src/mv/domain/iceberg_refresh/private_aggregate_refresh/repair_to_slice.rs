@@ -27,16 +27,19 @@ use crate::catalog_application::{
 use crate::mv::domain::storage_observation::observe_source_schema;
 use crate::query_execution::mv_assembly::refresh_preparation::captured_sources::CapturedRefreshSource;
 use arrow::datatypes::DataType;
-use novarocks_connector_api::connector::ConnectorChangePartitionTransform::Identity;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorExactPartitionSliceVolume, ConnectorExactSourcePartitionField,
-    ConnectorExactSourcePartitionSlice, ConnectorPreparedSourceRead,
-    ConnectorReadSourcePreparationRequest, ConnectorReadSourceProjection,
-    ConnectorReadSourceSelection,
+    ConnectorPreparedSourceRead, ConnectorReadSourcePreparationRequest,
 };
 use novarocks_connector_api::connector::{
-    ConnectorChangePartition, ConnectorChangePartitionValue, ConnectorChangeWindowFacts,
-    ConnectorChangeWindowPartitionImpact, ConnectorRequestContext,
+    ConnectorChangePartition, ConnectorChangeWindowFacts, ConnectorChangeWindowPartitionImpact,
+    ConnectorRequestContext,
+};
+use novarocks_connector_types::ConnectorChangePartitionTransform::Identity;
+use novarocks_connector_types::ConnectorChangePartitionValue;
+use novarocks_connector_types::{
+    ConnectorExactPartitionSliceVolume, ConnectorExactSourcePartitionField,
+    ConnectorExactSourcePartitionSlice, ConnectorReadSourceProjection,
+    ConnectorReadSourceSelection,
 };
 use novarocks_connector_types::{
     ConnectorReadSelector, IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType,
@@ -342,9 +345,8 @@ fn identity_partition_keys<'a>(
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use novarocks_connector_api::connector::{
-        ConnectorChangePartitionField, ConnectorChangePartitionTransform,
-    };
+    use novarocks_connector_api::connector::ConnectorChangePartitionField;
+    use novarocks_connector_types::ConnectorChangePartitionTransform;
 
     #[test]
     fn impact_keys_keep_integral_null_and_reject_wrong_coordinates_or_carriers() {

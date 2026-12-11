@@ -1102,22 +1102,20 @@ async fn prepare_observation(
                 to_snapshot_id,
                 ..
             } => K::Delta {
-                window:
-                    novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(
-                        *from_snapshot_id,
-                        *to_snapshot_id,
-                    ),
+                window: novarocks_connector_types::ConnectorReadChangeWindow::new(
+                    *from_snapshot_id,
+                    *to_snapshot_id,
+                ),
             },
             ProviderReadRelationNeed::TableChanges {
                 start_snapshot_id,
                 end_snapshot_id,
                 ..
             } => K::TableChanges {
-                window:
-                    novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(
-                        *start_snapshot_id,
-                        *end_snapshot_id,
-                    ),
+                window: novarocks_connector_types::ConnectorReadChangeWindow::new(
+                    *start_snapshot_id,
+                    *end_snapshot_id,
+                ),
             },
             ProviderReadRelationNeed::MvContentTarget {
                 target_snapshot_id, ..
@@ -1937,7 +1935,7 @@ fn open_relation(
             .get_change_window_plan(
                 session,
                 table,
-                novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(
+                novarocks_connector_types::ConnectorReadChangeWindow::new(
                     *from_snapshot_id,
                     *to_snapshot_id,
                 ),

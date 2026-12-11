@@ -24,10 +24,11 @@ use crate::catalog_application::query_bindings::{
 use crate::connector::schema_creation;
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadChangeWindow, ConnectorReadOriginalTableObservation,
-    ConnectorReadRelationPreparationKind, ConnectorReadRelationPreparationRequest, SchemaTableName,
+    ConnectorReadOriginalTableObservation, ConnectorReadRelationPreparationKind,
+    ConnectorReadRelationPreparationRequest, SchemaTableName,
 };
 use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution};
+use novarocks_connector_types::ConnectorReadChangeWindow;
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorReadSelector, ConnectorTableIdentity,
 };

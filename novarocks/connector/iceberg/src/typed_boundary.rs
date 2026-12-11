@@ -53,15 +53,16 @@ use novarocks_connector_api::connector::read_stack::{
     Assignment, ConnectorDeleteConditionOutcome, ConnectorDeleteTargetFacts,
     ConnectorMvPartitionValue, ConnectorMvTargetPartitionSelection, ConnectorReadAttemptAccessMint,
     ConnectorReadAttemptAccessReacquirer, ConnectorReadAttemptAccessSealer,
-    ConnectorReadAttemptAccessSource, ConnectorReadAttemptRuntime, ConnectorReadChangeWindow,
-    ConnectorReadPublicSchema, ConnectorReadRequestControl, ConnectorReadRequestControlFactory,
-    ConnectorReadTableHandle, ConnectorSession, ConnectorSplitBatch, ConnectorSplitSource,
-    ConnectorTableHandle as _, DynamicFilterSnapshot, OrderedAssignments, SchemaTableName,
-    SplitPruningBasis, SplitPruningLedger, SystemTableUnitHint,
+    ConnectorReadAttemptAccessSource, ConnectorReadAttemptRuntime, ConnectorReadPublicSchema,
+    ConnectorReadRequestControl, ConnectorReadRequestControlFactory, ConnectorReadTableHandle,
+    ConnectorSession, ConnectorSplitBatch, ConnectorSplitSource, ConnectorTableHandle as _,
+    DynamicFilterSnapshot, OrderedAssignments, SchemaTableName, SplitPruningBasis,
+    SplitPruningLedger, SystemTableUnitHint,
 };
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorRequestContext, MvExactPartitionTransform,
 };
+use novarocks_connector_types::ConnectorReadChangeWindow;
 use novarocks_connector_types::ConnectorReadRelationVersion;
 use novarocks_connector_types::{
     Bound, ConnectorExpression, ConnectorReadMetadataRequest, ConnectorReadMetadataVersion,
@@ -183,10 +184,8 @@ type RequestPinnedPhysicalTables = Arc<Mutex<HashMap<SchemaTableName, IcebergPhy
 use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::{
     IcebergObservedSourceReadFacts, IcebergPreparedSourceRead, PreparedRelations,
 };
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadSourcePreparationRequest, ConnectorReadSourceProjection,
-    ConnectorReadSourceSelection,
-};
+use novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparationRequest;
+use novarocks_connector_types::{ConnectorReadSourceProjection, ConnectorReadSourceSelection};
 /// FE-only provenance. The wire relation keeps its original snapshot/domain;
 /// this receipt selects the original frozen access author for fresh proofs.
 #[derive(Clone)]
@@ -2848,7 +2847,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         &self,
         _session: &ConnectorSession,
         name: &SchemaTableName,
-        window: novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow,
+        window: novarocks_connector_types::ConnectorReadChangeWindow,
     ) -> Result<Option<Self::Table>, ConnectorError> {
         if system_relation_of(name.table_name()).is_some() {
             return Ok(None);
@@ -5268,11 +5267,11 @@ mod mv_target_selection_tests {
     #[test]
     fn partition_replacement_source_slice_prunes_complete_to_and_rejects_unaligned_spec() {
         use crate::typed_read::exact_source_slice::IcebergExactSourcePartitionSlice;
-        use novarocks_connector_api::connector::read_stack::{
-            ConnectorExactSourcePartitionField, ConnectorExactSourcePartitionSlice,
-        };
-        use novarocks_connector_api::connector::{
+        use novarocks_connector_types::{
             ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
+        };
+        use novarocks_connector_types::{
+            ConnectorExactSourcePartitionField, ConnectorExactSourcePartitionSlice,
         };
 
         let (_executor, _warehouse, boundary, _) =
@@ -6085,10 +6084,7 @@ mod attempt_access_tests {
         let delta_request = R::new(
             name.clone(),
             K::Delta {
-                window:
-                    novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(
-                        40, 41,
-                    ),
+                window: novarocks_connector_types::ConnectorReadChangeWindow::new(40, 41),
             },
         );
         let delta_facts = executor

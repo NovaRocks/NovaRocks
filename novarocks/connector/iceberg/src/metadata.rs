@@ -5161,7 +5161,7 @@ mod plan_splits_pruning_tests {
             metadata.table.clone(),
             metadata.source_read_facts().unwrap().clone(),
             object.clone(),
-            novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(from, to),
+            novarocks_connector_types::ConnectorReadChangeWindow::new(from, to),
             revision(from),
             revision(to),
         )

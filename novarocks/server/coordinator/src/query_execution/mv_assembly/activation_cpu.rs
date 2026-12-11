@@ -132,8 +132,7 @@ pub(crate) enum AggregateDeltaAnalysis {
     StatePartition {
         source_slices: Vec<SqlMvPartitionSourceBinding>,
         group_key_ordinals: Vec<usize>,
-        affected:
-            novarocks_connector_api::connector::read_stack::ConnectorExactSourcePartitionSlice,
+        affected: novarocks_connector_types::ConnectorExactSourcePartitionSlice,
     },
 }
 

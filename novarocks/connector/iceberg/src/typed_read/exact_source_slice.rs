@@ -19,14 +19,12 @@
 
 use std::collections::BTreeMap;
 
-use novarocks_connector_api::connector::read_stack::{
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorChangePartitionTransform, ConnectorChangePartitionValue};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{
     ConnectorExactPartitionSliceVolume, ConnectorExactSourcePartitionSlice,
 };
-use novarocks_connector_api::connector::{
-    ConnectorChangePartitionTransform, ConnectorChangePartitionValue, ConnectorOperationControl,
-    ConnectorRequestContext,
-};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::iceberg::spec::{PartitionSpec, TableMetadata, Transform};
 use crate::read_model::IcebergReadFile;

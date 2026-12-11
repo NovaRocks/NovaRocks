@@ -81,8 +81,9 @@ pub(crate) async fn capture_private_aggregate_state_input(
 ) -> Result<Arc<CapturedRefreshSources>, PreparationError> {
     use novarocks_catalog_types::naming::TableIdentity;
     use novarocks_connector_api::connector::read_stack::{
-        ConnectorReadChangeWindow, ConnectorReadSourcePreparationRequest, SchemaTableName,
+        ConnectorReadSourcePreparationRequest, SchemaTableName,
     };
+    use novarocks_connector_types::ConnectorReadChangeWindow;
     use novarocks_connector_types::ConnectorReadSelector;
 
     let state = plan

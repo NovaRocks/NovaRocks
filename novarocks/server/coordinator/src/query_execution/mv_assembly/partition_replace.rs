@@ -22,12 +22,13 @@ use std::sync::Arc;
 
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorExactPartitionSliceVolume, ConnectorExactSourcePartitionSlice,
     ConnectorMvTargetPartitionSelection, ConnectorPreparedSourceRead,
     ConnectorReadSourcePreparationRequest,
 };
-use novarocks_connector_api::connector::{
-    ConnectorChangePartitionValue, ConnectorChangeWindowFacts, ConnectorRequestContext,
+use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorRequestContext};
+use novarocks_connector_types::ConnectorChangePartitionValue;
+use novarocks_connector_types::{
+    ConnectorExactPartitionSliceVolume, ConnectorExactSourcePartitionSlice,
 };
 use novarocks_mv::persistence::schema::MvPartitionContract;
 use novarocks_sql::planning::mv::{
@@ -74,10 +75,9 @@ pub(crate) async fn prepare_aggregate_partition_replace(
     context: &ConnectorRequestContext,
 ) -> Result<Option<PreparedAggregatePartitionReplace>, PreparationError> {
     use crate::mv::domain::refresh::planning::RefreshStateBaseline;
-    use novarocks_connector_api::connector::{
-        ConnectorChangePartitionTransform::Identity, ConnectorChangeWindowPartitionImpact,
-        read_stack::ConnectorExactSourcePartitionField,
-    };
+    use novarocks_connector_api::connector::ConnectorChangeWindowPartitionImpact;
+    use novarocks_connector_types::ConnectorChangePartitionTransform::Identity;
+    use novarocks_connector_types::ConnectorExactSourcePartitionField;
     let Some(isolation) = candidate.aggregate_partition_isolation.as_ref() else {
         return Ok(None);
     };
@@ -251,7 +251,7 @@ impl PreparedPartitionReplacementReads {
                     )?;
                     binding.install_prepared_source_read(
                         read.receipt.clone(),
-                        novarocks_connector_api::connector::read_stack::ConnectorReadSourceProjection::To,
+                        novarocks_connector_types::ConnectorReadSourceProjection::To,
                         pin.clone(),
                     )?;
                     Ok(binding)

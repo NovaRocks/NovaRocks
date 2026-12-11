@@ -47,15 +47,15 @@ use super::page_stream::{
     ConnectorPageStream, ConnectorTurn, FileReaderFirstBatch, OwnedConnectorPageStream,
 };
 use super::runtime::{
-    ConnectorAdmittedReadProviderFactory, ConnectorReadChangeWindow, ConnectorReadColumnBinding,
-    ConnectorReadColumnHandle, ConnectorReadConstraint, ConnectorReadDynamicFilter,
-    ConnectorReadDynamicFilterSnapshot, ConnectorReadFilterApplication,
-    ConnectorReadLimitApplication, ConnectorReadMetadata, ConnectorReadPageSourceProvider,
-    ConnectorReadRelation, ConnectorReadSplit, ConnectorReadSplitFacts, ConnectorReadSplitManager,
-    ConnectorReadSplitSource, ConnectorReadSystemTablePlan, ConnectorReadTableHandle,
-    ConnectorReadTransactionHandle, binding_error, column_handle, column_value, execution_input,
-    execution_value, map_constraint, map_tuple_domain, split_handle, split_value, table_handle,
-    table_value, transaction_handle, transaction_value, type_error,
+    ConnectorAdmittedReadProviderFactory, ConnectorReadColumnBinding, ConnectorReadColumnHandle,
+    ConnectorReadConstraint, ConnectorReadDynamicFilter, ConnectorReadDynamicFilterSnapshot,
+    ConnectorReadFilterApplication, ConnectorReadLimitApplication, ConnectorReadMetadata,
+    ConnectorReadPageSourceProvider, ConnectorReadRelation, ConnectorReadSplit,
+    ConnectorReadSplitFacts, ConnectorReadSplitManager, ConnectorReadSplitSource,
+    ConnectorReadSystemTablePlan, ConnectorReadTableHandle, ConnectorReadTransactionHandle,
+    binding_error, column_handle, column_value, execution_input, execution_value, map_constraint,
+    map_tuple_domain, split_handle, split_value, table_handle, table_value, transaction_handle,
+    transaction_value, type_error,
 };
 use super::{
     Assignment, BoundsMatch, ColumnHandle, ColumnValueBounds, ConnectorMvTargetPartitionSelection,
@@ -67,6 +67,7 @@ use crate::connector::{
     CatalogHandle, ConnectorError, ConnectorExecutionResources, ConnectorInstanceDescriptor,
     ConnectorPinnedFileSet, ConnectorRequestContext,
 };
+use novarocks_connector_types::ConnectorReadChangeWindow;
 
 /// One concrete provider type family.  The associated values never escape the
 /// adapter: their only cross-role representation is an opaque SPI handle.
@@ -221,7 +222,7 @@ pub struct ProviderPreparedSourceRead<T> {
     source: T,
     window_facts: Option<crate::connector::ConnectorChangeWindowFacts>,
     to_metadata: Arc<crate::connector::ConnectorTableMetadata>,
-    exact_partition_slice: Option<super::ConnectorExactPartitionSliceOutcome>,
+    exact_partition_slice: Option<novarocks_connector_types::ConnectorExactPartitionSliceOutcome>,
 }
 
 impl<T> ProviderPreparedSourceRead<T> {
@@ -240,7 +241,7 @@ impl<T> ProviderPreparedSourceRead<T> {
     pub const fn exact_partition_slice(
         source: T,
         to_metadata: Arc<crate::connector::ConnectorTableMetadata>,
-        outcome: super::ConnectorExactPartitionSliceOutcome,
+        outcome: novarocks_connector_types::ConnectorExactPartitionSliceOutcome,
     ) -> Self {
         Self {
             source,
@@ -305,7 +306,7 @@ pub trait ProviderReadMetadata: ProviderReadRuntime {
         _session: &ConnectorSession,
         _request: &super::runtime::ConnectorReadSourcePreparationRequest,
         _source: &Self::PreparedSourceRead,
-        _projection: super::runtime::ConnectorReadSourceProjection,
+        _projection: novarocks_connector_types::ConnectorReadSourceProjection,
     ) -> Result<Self::Table, ConnectorError> {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
@@ -909,7 +910,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
                 .await?;
             let is_window = matches!(
                 request.selection(),
-                super::runtime::ConnectorReadSourceSelection::ChangeWindow(_)
+                novarocks_connector_types::ConnectorReadSourceSelection::ChangeWindow(_)
             );
             if is_window != prepared.window_facts.is_some() {
                 return Err(ConnectorError::new(
@@ -941,7 +942,7 @@ impl<P: ProviderReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
         &self,
         session: &ConnectorSession,
         source: &super::runtime::ConnectorPreparedSourceRead,
-        projection: super::runtime::ConnectorReadSourceProjection,
+        projection: novarocks_connector_types::ConnectorReadSourceProjection,
     ) -> Result<ConnectorReadTableHandle, ConnectorError> {
         if source.binding() != &self.binding {
             return Err(binding_error());
@@ -2018,7 +2019,7 @@ mod tests {
             _session: &ConnectorSession,
             _request: &super::super::ConnectorReadSourcePreparationRequest,
             source: &Self::PreparedSourceRead,
-            _projection: super::super::ConnectorReadSourceProjection,
+            _projection: novarocks_connector_types::ConnectorReadSourceProjection,
         ) -> Result<Self::Table, ConnectorError> {
             assert_eq!(source.ordinal, 41);
             self.created_calls.fetch_add(1, Ordering::SeqCst);
@@ -2449,9 +2450,8 @@ mod tests {
         window_facts: Option<crate::connector::ConnectorChangeWindowFacts>,
         facts: ProbeSourceFacts,
     ) -> super::super::ConnectorPreparedSourceRead {
-        use crate::connector::read_stack::{
-            ConnectorReadChangeWindow, ConnectorReadSourcePreparationRequest,
-        };
+        use crate::connector::read_stack::ConnectorReadSourcePreparationRequest;
+        use novarocks_connector_types::ConnectorReadChangeWindow;
         let object = crate::connector::ConnectorTableObjectId::try_new(bytes::Bytes::from_static(
             b"source-object",
         ))
@@ -2505,7 +2505,7 @@ mod tests {
     #[test]
     fn prepared_source_projects_only_the_capabilities_of_its_closed_decision() {
         use crate::connector::ConnectorChangeWindowFacts as A;
-        use crate::connector::read_stack::ConnectorReadSourceProjection as P;
+        use novarocks_connector_types::ConnectorReadSourceProjection as P;
         let provider = Arc::new(Probe::new());
         let adapter = ReadRuntimeAdapter::new(Arc::clone(&provider));
         use crate::connector::{
@@ -2566,12 +2566,14 @@ mod tests {
 
     #[test]
     fn unaligned_partition_replacement_never_projects_an_unrestricted_source() {
-        use super::super::ConnectorReadSourceProjection as P;
-        use super::super::{
+        use novarocks_connector_types::ConnectorReadSourceProjection as P;
+        use novarocks_connector_types::{
+            ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
+        };
+        use novarocks_connector_types::{
             ConnectorExactPartitionSliceOutcome, ConnectorExactSourcePartitionField,
             ConnectorExactSourcePartitionSlice,
         };
-        use crate::connector::{ConnectorChangePartitionTransform, ConnectorChangePartitionValue};
 
         let provider = Arc::new(Probe::new());
         let adapter = ReadRuntimeAdapter::new(Arc::clone(&provider));
@@ -2614,7 +2616,7 @@ mod tests {
 
     #[test]
     fn prepared_source_rejects_foreign_bindings_and_payloads_before_projection() {
-        use crate::connector::read_stack::ConnectorReadSourceProjection as P;
+        use novarocks_connector_types::ConnectorReadSourceProjection as P;
         let provider = Arc::new(Probe::new());
         let adapter = ReadRuntimeAdapter::new(Arc::clone(&provider));
         let mut foreign = Probe::new();
@@ -2648,7 +2650,7 @@ mod tests {
 
     #[test]
     fn prepared_source_projects_into_another_request_of_the_same_exact_binding() {
-        use crate::connector::read_stack::ConnectorReadSourceProjection;
+        use novarocks_connector_types::ConnectorReadSourceProjection;
         let original = ReadRuntimeAdapter::new(Arc::new(Probe::new()));
         let request = ReadRuntimeAdapter::new(Arc::new(Probe::new()));
         let source = prepared_source(&original, None);
@@ -2664,7 +2666,7 @@ mod tests {
 
     #[test]
     fn prepared_source_aliases_retain_facts_without_the_original_request_inventory() {
-        use crate::connector::read_stack::ConnectorReadSourceProjection;
+        use novarocks_connector_types::ConnectorReadSourceProjection;
         let inventory_drops = Arc::new(AtomicU64::new(0));
         let facts_drops = Arc::new(AtomicU64::new(0));
         let provider = Arc::new(Probe {

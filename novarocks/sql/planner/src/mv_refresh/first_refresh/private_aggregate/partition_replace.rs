@@ -25,9 +25,9 @@ use crate::{
         payload::PlanValuesNode,
     },
 };
-use novarocks_connector_api::connector::{
+use novarocks_connector_types::{
     ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
-    read_stack::ConnectorExactSourcePartitionSlice,
+    ConnectorExactSourcePartitionSlice,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, OperatorFunction};
 

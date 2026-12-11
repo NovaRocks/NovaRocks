@@ -19,10 +19,9 @@
 
 use super::async_facts::PreparationError;
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorPreparedSourceRead, ConnectorReadSourceSelection,
-};
+use novarocks_connector_api::connector::read_stack::ConnectorPreparedSourceRead;
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorTableMetadata};
+use novarocks_connector_types::ConnectorReadSourceSelection;
 use novarocks_connector_types::{
     ConnectorExactSemanticRevision, ConnectorProviderBindingKey, ConnectorTableObjectId,
 };

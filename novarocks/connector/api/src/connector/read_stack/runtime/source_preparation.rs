@@ -18,96 +18,21 @@
 //! One original source preparation, projected by its exact read generation.
 //!
 //! This process-local receipt retains Provider facts, not an access grant or
-//! executable callback. attempts still obtain their own access and
+//! executable callback. Attempts still obtain their own access and
 //! perform the observations required by the selected immutable endpoints.
 
-use super::{ConnectorReadChangeWindow, OpaquePayload, SchemaTableName};
+use super::{OpaquePayload, SchemaTableName};
 use crate::connector::{
-    ConnectorChangePartitionTransform, ConnectorChangePartitionValue, ConnectorChangeWindowFacts,
-    ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
+    ConnectorChangeWindowFacts, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
     ConnectorProcessLocalPayload, ConnectorTableHandle, ConnectorTableMetadata,
     ConnectorTableObjectId,
 };
-use novarocks_connector_types::ConnectorReadBinding;
+use novarocks_connector_types::{
+    ConnectorExactPartitionSliceOutcome, ConnectorExactPartitionSliceVolume,
+    ConnectorExactSourcePartitionSlice, ConnectorReadBinding, ConnectorReadChangeWindow,
+    ConnectorReadSourceProjection, ConnectorReadSourceSelection,
+};
 use std::sync::Arc;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ConnectorReadSourceSelection {
-    Snapshot(i64),
-    /// The data snapshot of the original Current observation, projected
-    /// through that observation's declared schema.
-    CurrentAtSnapshot(i64),
-    ChangeWindow(ConnectorReadChangeWindow),
-}
-
-impl ConnectorReadSourceSelection {
-    pub const fn to_snapshot_id(self) -> i64 {
-        match self {
-            Self::Snapshot(snapshot) | Self::CurrentAtSnapshot(snapshot) => snapshot,
-            Self::ChangeWindow(window) => window.to_snapshot_id(),
-        }
-    }
-}
-
-/// An ordered source coordinate for a target partition field proved by MV mapping.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct ConnectorExactSourcePartitionField {
-    pub source_field_id: bytes::Bytes,
-    pub transform: ConnectorChangePartitionTransform,
-}
-
-/// Physical data-file metrics over all files included by the exact source
-/// predicate. Delete applicability can decrease the logical result row count.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ConnectorExactPartitionSliceVolume {
-    pub record_count: u128,
-    pub file_size_in_bytes: u128,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ConnectorExactPartitionSliceOutcome {
-    Proven(ConnectorExactPartitionSliceVolume),
-    NotAligned,
-}
-
-/// The complete inverse image of affected target keys at the enclosing To pin.
-/// The provider must prove it can evaluate this predicate exactly before
-/// admitting the read. It may not turn it into an unrestricted snapshot read.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorExactSourcePartitionSlice {
-    fields: Arc<[ConnectorExactSourcePartitionField]>,
-    keys: Arc<[Vec<ConnectorChangePartitionValue>]>,
-}
-
-impl ConnectorExactSourcePartitionSlice {
-    pub fn try_new(
-        fields: Vec<ConnectorExactSourcePartitionField>,
-        keys: Arc<[Vec<ConnectorChangePartitionValue>]>,
-    ) -> Result<Self, ConnectorError> {
-        if fields.is_empty()
-            || fields.iter().any(|field| field.source_field_id.is_empty())
-            || keys.iter().any(|key| key.len() != fields.len())
-            || keys.windows(2).any(|pair| pair[0] >= pair[1])
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "exact source partition slice requires fields and ordered distinct complete keys",
-            ));
-        }
-        Ok(Self {
-            fields: fields.into(),
-            keys,
-        })
-    }
-
-    pub fn fields(&self) -> &[ConnectorExactSourcePartitionField] {
-        &self.fields
-    }
-
-    pub fn keys(&self) -> &[Vec<ConnectorChangePartitionValue>] {
-        &self.keys
-    }
-}
 
 /// The original object's pin and exact revisions. A snapshot selection has no
 /// From revision; an empty source retains its original SkipEmpty disposition
@@ -244,14 +169,6 @@ impl ConnectorReadSourcePreparationRequest {
     pub const fn to_revision(&self) -> &ConnectorExactSemanticRevision {
         &self.to_revision
     }
-}
-
-/// A projection cannot choose a new endpoint or change the prepared decision.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ConnectorReadSourceProjection {
-    To,
-    From,
-    Delta,
 }
 
 // Design: ADR-0207 (docs/adr/ADR-0207-single-prepared-change-window-and-frozen-source-endpoints.md)

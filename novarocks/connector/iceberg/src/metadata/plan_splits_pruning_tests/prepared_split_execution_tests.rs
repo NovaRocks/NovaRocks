@@ -28,14 +28,15 @@ use crate::typed_boundary::IcebergTypedBoundary;
 use crate::typed_read::HiveTransactionHandle;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorPreparedSourceRead, ConnectorReadDynamicFilterSnapshot, ConnectorReadRequestControl,
-    ConnectorReadSourceProjection, ConnectorReadSplitOpenRequest, ConnectorReadSplitPreparation,
-    ConnectorReadSplitSource, ConnectorSession,
+    ConnectorReadSplitOpenRequest, ConnectorReadSplitPreparation, ConnectorReadSplitSource,
+    ConnectorSession,
 };
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis, ConnectorOriginalResultScope,
     ConnectorProcessLocalPayload, ProviderMetadataCpuInput, ProviderMetadataCpuPort,
     ProviderMetadataCpuSource,
 };
+use novarocks_connector_types::ConnectorReadSourceProjection;
 use novarocks_connector_types::TupleDomain;
 use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorTableObjectBindingFailure,
@@ -329,7 +330,7 @@ async fn source_fixture_with_history(
             request.observed_table().clone(),
             request.observed_source_facts().clone(),
             request.object_id().clone(),
-            novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(
+            novarocks_connector_types::ConnectorReadChangeWindow::new(
                 snapshots[1],
                 snapshots[1],
             ),
@@ -655,9 +656,10 @@ fn snapshot_mut(value: &mut serde_json::Value, id: i64) -> &mut serde_json::Valu
 #[test]
 fn change_window_entries_emit_every_expected_range_through_the_natural_final_batch() {
     use novarocks_connector_api::connector::read_stack::{
-        ConnectorReadChangeWindow, ConnectorReadRelationPreparationKind,
-        ConnectorReadRelationPreparationRequest, SchemaTableName,
+        ConnectorReadRelationPreparationKind, ConnectorReadRelationPreparationRequest,
+        SchemaTableName,
     };
+    use novarocks_connector_types::ConnectorReadChangeWindow;
 
     let (executor, _warehouse, provider) = provider();
     executor.block_on(async {
@@ -1042,7 +1044,7 @@ fn actual_snapshot_to_without_from_reads_its_frozen_table_after_later_append() {
         assert!(fixture.prepared.request().from_revision().is_none());
         assert!(matches!(
             fixture.prepared.request().selection(),
-            novarocks_connector_api::connector::read_stack::ConnectorReadSourceSelection::Snapshot(id)
+            novarocks_connector_types::ConnectorReadSourceSelection::Snapshot(id)
                 if id == fixture.to
         ));
         fixture.observe(|value| {

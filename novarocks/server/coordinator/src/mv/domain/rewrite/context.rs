@@ -26,10 +26,8 @@ use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use bytes::Bytes;
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::ConnectorChangeWindowFacts;
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadChangeWindow, ConnectorReadSourceSelection,
-};
 use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorTableObjectId};
+use novarocks_connector_types::{ConnectorReadChangeWindow, ConnectorReadSourceSelection};
 use novarocks_mv::persistence::{
     codec::{
         BindingDocument, InterpretationDocument, SourceFieldReference, StateRole,

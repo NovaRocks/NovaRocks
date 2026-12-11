@@ -40,6 +40,9 @@ use novarocks_connector_types::{
     ConnectorTableObjectId, ConnectorTablePlanningFacts, ConnectorValueType, Constraint,
     MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, ProviderBindingEpoch,
 };
+use novarocks_connector_types::{
+    ConnectorReadChangeWindow, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
+};
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_workload_control::{CancellationReason, ResultWindowClass};
 use std::collections::BTreeSet;
@@ -1496,7 +1499,7 @@ impl ConnectorOriginalResultScopeCheck for RoutingMustNotRunPreparation {
 #[test]
 fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts() {
     use crate::catalog_application::query_bindings::QueryPreparedSourceSelector;
-    use novarocks_connector_api::connector::read_stack::ConnectorReadSourceProjection as P;
+    use novarocks_connector_types::ConnectorReadSourceProjection as P;
     let instance = ConnectorInstanceId::parse("catalog.analytics").unwrap();
     let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([7; 32]));
     let owner = ConnectorProviderBindingKey {

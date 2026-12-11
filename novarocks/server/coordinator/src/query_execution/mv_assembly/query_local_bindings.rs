@@ -23,8 +23,7 @@ use std::sync::Arc;
 
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorMvPartitionValue, ConnectorMvTargetPartitionSelection,
-    ConnectorReadSourceProjection as Projection, MAX_MV_TARGET_PARTITION_KEYS,
+    ConnectorMvPartitionValue, ConnectorMvTargetPartitionSelection, MAX_MV_TARGET_PARTITION_KEYS,
     MAX_MV_TARGET_PARTITION_VALUE_BYTES,
 };
 use novarocks_connector_api::connector::{
@@ -32,6 +31,7 @@ use novarocks_connector_api::connector::{
     MvExactPartitionTransform,
 };
 use novarocks_connector_types::ConnectorReadSelector;
+use novarocks_connector_types::ConnectorReadSourceProjection as Projection;
 
 use crate::catalog_application::query_bindings::{
     MvTargetReadAdmission, QueryScanMaterialization, QueryTableBinding, QueryTableBindingKey,

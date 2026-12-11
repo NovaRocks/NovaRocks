@@ -290,7 +290,7 @@ where
         &self,
         _session: &ConnectorSession,
         _name: &SchemaTableName,
-        _window: novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow,
+        _window: novarocks_connector_types::ConnectorReadChangeWindow,
     ) -> Result<Option<Self::Table>, ConnectorError> {
         Ok(None)
     }

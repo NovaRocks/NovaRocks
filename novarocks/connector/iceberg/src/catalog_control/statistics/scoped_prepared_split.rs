@@ -28,7 +28,6 @@ use crate::typed_read::IcebergPlannedDataFile;
 use crate::typed_read::prepared_source_proof::{
     validate_prepared_endpoint, validate_referenced_specs, validate_window_lineage,
 };
-use novarocks_connector_api::connector::read_stack::ConnectorReadSourceProjection;
 use novarocks_connector_api::connector::read_stack::adapter::{
     ProviderReadRuntime, ProviderReadSplitOpenRequest, ProviderReadSplitSource,
 };
@@ -36,6 +35,7 @@ use novarocks_connector_api::connector::{
     ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
     ProviderMetadataCpuPort,
 };
+use novarocks_connector_types::ConnectorReadSourceProjection;
 use std::{
     future::Future,
     pin::Pin,

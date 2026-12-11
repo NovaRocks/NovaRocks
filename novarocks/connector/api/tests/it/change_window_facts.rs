@@ -20,10 +20,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use novarocks_connector_api::connector::read_stack::ConnectorReadSourceProjection as Projection;
 use novarocks_connector_api::connector::{
-    ConnectorChangePartition, ConnectorChangePartitionField, ConnectorChangePartitionTransform,
-    ConnectorChangePartitionValue, ConnectorChangeWindowFacts as Facts,
+    ConnectorChangePartition, ConnectorChangePartitionField, ConnectorChangeWindowFacts as Facts,
     ConnectorChangeWindowNegativeWeight as Negative, ConnectorChangeWindowNetZeroBasis as Zero,
     ConnectorChangeWindowNotIncrementalReason as Reason,
     ConnectorChangeWindowPartitionImpact as Impact,
@@ -31,6 +29,8 @@ use novarocks_connector_api::connector::{
     ConnectorChangeWindowVolume as Volume, ConnectorRequestContext, ConnectorStopOwner,
 };
 use novarocks_connector_types::ConnectorErrorKind;
+use novarocks_connector_types::ConnectorReadSourceProjection as Projection;
+use novarocks_connector_types::{ConnectorChangePartitionTransform, ConnectorChangePartitionValue};
 
 fn context(max_bytes: usize) -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(

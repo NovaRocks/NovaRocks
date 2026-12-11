@@ -495,8 +495,9 @@ impl MvRefreshPreparationIo {
     ) -> Result<(), PreparationError> {
         use crate::mv::domain::refresh::planning::RefreshStateBaseline;
         use novarocks_connector_api::connector::read_stack::{
-            ConnectorReadChangeWindow, ConnectorReadSourcePreparationRequest, SchemaTableName,
+            ConnectorReadSourcePreparationRequest, SchemaTableName,
         };
+        use novarocks_connector_types::ConnectorReadChangeWindow;
         let RefreshStateBaseline::SnapshotBacked {
             previous_sources, ..
         } = baseline;

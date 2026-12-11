@@ -23,11 +23,8 @@ use crate::catalog::SnapshotLoading;
 use crate::change_planning::ChangeWindowPlan;
 use crate::iceberg::spec::SchemaRef;
 use crate::loaded_table::{IcebergAttemptTableAccess, IcebergPhysicalTable};
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorExactPartitionSliceOutcome, ConnectorReadChangeWindow,
-    ConnectorReadSourcePreparationRequest, ConnectorReadSourceSelection,
-    adapter::ProviderPreparedSourceRead,
-};
+use novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparationRequest;
+use novarocks_connector_api::connector::read_stack::adapter::ProviderPreparedSourceRead;
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorOriginalResultScope, ConnectorProcessLocalPayload,
     ConnectorRequestContext, ConnectorRowMutationCurrent, ConnectorTableMetadata,
@@ -36,6 +33,9 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{
     CatalogHandle, ConnectorExactSemanticRevision, ConnectorProviderBindingKey,
     ConnectorTableObjectId,
+};
+use novarocks_connector_types::{
+    ConnectorExactPartitionSliceOutcome, ConnectorReadChangeWindow, ConnectorReadSourceSelection,
 };
 use std::{
     future::Future,
@@ -1134,9 +1134,7 @@ mod tests {
                     observed.table.clone(),
                     facts.clone(),
                     object.clone(),
-                    novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(
-                        from, 42,
-                    ),
+                    novarocks_connector_types::ConnectorReadChangeWindow::new(from, 42),
                     revision(from),
                     revision(42),
                 ),
@@ -1191,7 +1189,7 @@ mod tests {
             observed.table.clone(),
             refs,
             object.clone(),
-            novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(999, 42),
+            novarocks_connector_types::ConnectorReadChangeWindow::new(999, 42),
             revision(999),
             revision(42),
         );

@@ -2411,9 +2411,8 @@ async fn plan_prepared_base_partitions(
     let receipt = captured
         .receipt(Some(revision))
         .ok_or("partition planning has no original typed window")?;
-    let novarocks_connector_api::connector::read_stack::ConnectorReadSourceSelection::ChangeWindow(
-        window,
-    ) = receipt.request().selection()
+    let novarocks_connector_types::ConnectorReadSourceSelection::ChangeWindow(window) =
+        receipt.request().selection()
     else {
         return Err("partition planning cannot use a snapshot as a window".into());
     };
