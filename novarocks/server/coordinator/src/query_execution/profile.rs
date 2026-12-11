@@ -2140,7 +2140,7 @@ mod tests {
     #[test]
     fn exchange_output_preserves_each_task_and_missing_counter() {
         let make_task = |name, rows: Option<i64>| {
-            let task = RuntimeProfile::new(name);
+            let task = super::RuntimeProfile::new(name);
             let counters = task
                 .child("EXCHANGE_SINK (plan_node_id=13)")
                 .child(super::OPERATOR_COUNTERS);
