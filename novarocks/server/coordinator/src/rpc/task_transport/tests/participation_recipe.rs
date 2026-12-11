@@ -302,7 +302,12 @@ impl ParticipationOnly {
             .operations
             .iter()
             .map(|wire| {
-                codec::decode_operation(wire, FieldPath::root("participation_only")).map_err(|_| {
+                codec::decode_operation(
+                    wire,
+                    FieldPath::root("participation_only"),
+                    std::time::Instant::now(),
+                )
+                .map_err(|_| {
                     Status::invalid_argument("participation-only operation did not decode")
                 })
             })

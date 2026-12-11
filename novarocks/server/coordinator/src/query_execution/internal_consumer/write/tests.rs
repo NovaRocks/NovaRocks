@@ -457,6 +457,7 @@ impl ActualWriteRun {
                         novarocks_task_codec::operation::decode_operation(
                             &wire,
                             novarocks_proto_codec::FieldPath::root("same_original_write_create"),
+                            std::time::Instant::now(),
                         )
                         .expect("the same accepted Create decodes")
                     else {
@@ -519,6 +520,7 @@ impl ActualWriteRun {
                     decode_operation(
                         &wire,
                         novarocks_proto_codec::FieldPath::root("original_write_progress"),
+                        std::time::Instant::now(),
                     )
                     .map(|original| match original {
                         D::CreateTask(original) => ("Create", original.request().identity()),

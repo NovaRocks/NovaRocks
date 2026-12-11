@@ -3319,7 +3319,7 @@ mod tests {
             1,
             &[],
             &filter,
-            &crate::connector::read_stack::ConnectorTurnControl::new().1,
+            &crate::connector::read_stack::testkit::ConnectorTurnTestControl::new().1,
         ) {
             Ok(_) => panic!("latching during creation must reject the stream"),
             Err(error) => error,
@@ -3352,7 +3352,7 @@ mod tests {
                 1,
                 &[],
                 &filter,
-                &crate::connector::read_stack::ConnectorTurnControl::new().1,
+                &crate::connector::read_stack::testkit::ConnectorTurnTestControl::new().1,
             )
             .expect("stream is valid before its first provider callback");
 
@@ -3582,7 +3582,7 @@ mod tests {
         assert_eq!(prepared.control().retained_input_bytes(), 4);
         let error = match prepared.promote(
             &later_filter,
-            &crate::connector::read_stack::ConnectorTurnControl::new().1,
+            &crate::connector::read_stack::testkit::ConnectorTurnTestControl::new().1,
         ) {
             Ok(_) => panic!("invalid live filter cannot publish a stream"),
             Err(error) => error,

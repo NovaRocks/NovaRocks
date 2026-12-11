@@ -7890,6 +7890,7 @@ pub(crate) mod tests {
                 novarocks_task_codec::operation::decode_operation(
                     &operation,
                     FieldPath::root("operation"),
+                    std::time::Instant::now(),
                 )
                 .expect("the codec admits the create")
             else {

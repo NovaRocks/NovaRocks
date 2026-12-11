@@ -119,6 +119,7 @@ pub fn encode_establish_participation_operation(
             descriptors: credential.descriptors().to_vec(),
         },
         *query_options,
+        std::time::Instant::now(),
     ))
 }
 

@@ -20,17 +20,18 @@
 
 use futures::StreamExt;
 use novarocks_spi::connector::ConnectorError;
+use novarocks_spi::connector::read_stack::testkit::ConnectorTurnTestControl;
 use novarocks_spi::connector::read_stack::{
-    ConnectorPreparationProgress, ConnectorTurn, ConnectorTurnControl, OwnedConnectorPageStream,
-    PageSourceMetrics, SourcePage,
+    ConnectorPreparationProgress, ConnectorTurn, OwnedConnectorPageStream, PageSourceMetrics,
+    SourcePage,
 };
 
-pub(crate) fn begin_test_turn(host: &mut ConnectorTurnControl) {
+pub(crate) fn begin_test_turn(host: &mut ConnectorTurnTestControl) {
     host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
 }
 
-pub(crate) fn connector_test_turn() -> (ConnectorTurnControl, ConnectorTurn) {
-    let (mut host, turn) = ConnectorTurnControl::new();
+pub(crate) fn connector_test_turn() -> (ConnectorTurn) {
+    let (mut host, turn) = ConnectorTurnTestControl::new();
     begin_test_turn(&mut host);
     (host, turn)
 }
@@ -39,7 +40,7 @@ pub(crate) fn connector_test_turn() -> (ConnectorTurnControl, ConnectorTurn) {
 pub(crate) struct DrivenStream<'r> {
     runtime: &'r tokio::runtime::Runtime,
     stream: Option<OwnedConnectorPageStream>,
-    host: ConnectorTurnControl,
+    host: ConnectorTurnTestControl,
     ended: bool,
 }
 
@@ -47,7 +48,7 @@ impl<'r> DrivenStream<'r> {
     pub(crate) fn new(
         runtime: &'r tokio::runtime::Runtime,
         stream: OwnedConnectorPageStream,
-        host: ConnectorTurnControl,
+        host: ConnectorTurnTestControl,
     ) -> Self {
         Self {
             runtime,

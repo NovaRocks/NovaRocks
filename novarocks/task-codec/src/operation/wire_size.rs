@@ -721,15 +721,20 @@ mod tests {
             operations: vec![novarocks::TaskControlOperation::default(); 33],
         };
         assert_eq!(
-            decode_operation_batch(&oversized, budget, path.clone())
+            decode_operation_batch(&oversized, budget, path.clone(), std::time::Instant::now())
                 .expect_err("reject 33 items before inspecting a malformed operation")
                 .kind(),
             &ProtocolErrorKind::OutOfRange
         );
         assert_eq!(
-            decode_control_operation_batch(&oversized_control, budget, path.clone())
-                .expect_err("reject 33 items before inspecting a malformed control operation")
-                .kind(),
+            decode_control_operation_batch(
+                &oversized_control,
+                budget,
+                path.clone(),
+                std::time::Instant::now()
+            )
+            .expect_err("reject 33 items before inspecting a malformed control operation")
+            .kind(),
             &ProtocolErrorKind::OutOfRange
         );
         assert!(decode_apply_response_limit(0, path.clone()).is_err());

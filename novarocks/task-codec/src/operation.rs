@@ -30,6 +30,7 @@ use novarocks_execution_types::operation::{
 use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::time::Instant;
 
 use novarocks_execution_types::CatalogManagementMode;
 use novarocks_execution_types::task_execution::creation::{FrozenBytes, TaskCreationInput};
@@ -400,10 +401,11 @@ fn decode_task_domains(
     Ok(domains)
 }
 
-/// Decodes one operation from a batch.
+/// Decodes one operation from a batch at the receiver's local time.
 pub fn decode_operation(
     src: &novarocks::TaskOperation,
     path: FieldPath,
+    now: Instant,
 ) -> Result<DecodedOperation, ProtocolError> {
     let envelope_src = src.envelope.as_ref().ok_or_else(|| {
         missing(
@@ -606,6 +608,7 @@ pub fn decode_operation(
                     participation,
                     envelope,
                     path.field("update_participation"),
+                    now,
                 )?,
             ))
         }
@@ -701,6 +704,7 @@ fn decode_update_participation(
     src: &novarocks::UpdateParticipationRequest,
     envelope: OperationEnvelope,
     path: FieldPath,
+    now: Instant,
 ) -> Result<DecodedUpdateParticipation, ProtocolError> {
     let command = src.command.as_ref().ok_or_else(|| {
         missing(
@@ -760,8 +764,7 @@ fn decode_update_participation(
                 // An Internal computation can inherit its Root deadline while
                 // its synthetic execution options omit session run time.
                 (limit, Some(remaining)) if limit.is_none_or(|limit| remaining <= limit) => Some(
-                    std::time::Instant::now()
-                        .checked_add(std::time::Duration::from_millis(remaining))
+                    now.checked_add(std::time::Duration::from_millis(remaining))
                         .ok_or_else(|| {
                             invalid(
                                 establish_path.clone().field("query_deadline_remaining_ms"),
@@ -902,6 +905,7 @@ pub fn decode_operation_batch(
     src: &novarocks::ApplyTaskOperationsRequest,
     budget: TransportBudget,
     path: FieldPath,
+    now: Instant,
 ) -> Result<Vec<DecodedOperation>, ProtocolError> {
     let encoded_len = src.encoded_len();
     if !apply_batch_fits(budget, src.operations.len(), encoded_len) {
@@ -915,6 +919,7 @@ pub fn decode_operation_batch(
         operations.push(decode_operation(
             operation,
             path.clone().field("operations").index(index),
+            now,
         )?);
     }
     Ok(operations)
@@ -926,8 +931,9 @@ pub fn decode_ordinary_operation_batch(
     src: &novarocks::ApplyTaskOperationsRequest,
     budget: TransportBudget,
     path: FieldPath,
+    now: Instant,
 ) -> Result<Vec<DecodedOperation>, ProtocolError> {
-    let operations = decode_operation_batch(src, budget, path.clone())?;
+    let operations = decode_operation_batch(src, budget, path.clone(), now)?;
     if operations.iter().any(is_small_control) {
         return Err(invalid(
             path.field("operations"),
@@ -949,6 +955,7 @@ pub fn decode_ordinary_operation_batch_with_skip(
     budget: TransportBudget,
     skip: &[bool],
     path: FieldPath,
+    now: Instant,
 ) -> Result<Vec<Option<DecodedOperation>>, ProtocolError> {
     if skip.len() != src.operations.len() {
         return Err(invalid(
@@ -1024,7 +1031,7 @@ pub fn decode_ordinary_operation_batch_with_skip(
             )?;
             operations.push(None);
         } else {
-            let decoded = decode_operation(operation, item_path)?;
+            let decoded = decode_operation(operation, item_path, now)?;
             operations.push(Some(decoded));
         }
     }
@@ -1074,6 +1081,7 @@ pub fn decode_control_operation_batch(
     src: &novarocks::ApplyTaskControlOperationsRequest,
     budget: TransportBudget,
     path: FieldPath,
+    now: Instant,
 ) -> Result<Vec<DecodedOperation>, ProtocolError> {
     if !apply_batch_fits(budget, src.operations.len(), src.encoded_len()) {
         return Err(out_of_range(
@@ -1146,6 +1154,7 @@ pub fn decode_control_operation_batch(
                 operation: Some(operation),
             },
             control_path,
+            now,
         )?);
     }
     Ok(operations)
@@ -1931,13 +1940,14 @@ pub fn encode_advance_participation_domain(
     }
 }
 
-/// Encodes one establish.
+/// Encodes one Establish using the sender's local time to measure its remaining budget.
 pub fn encode_establish_participation(
     request: &EstablishParticipation,
     catalog: &catalog::ParticipationCatalogAssignment,
     initial_runtime_filter: novarocks::RuntimeFilterContribution,
     initial_credential: novarocks::ParticipationCredentialDomain,
     query_options: novarocks::QueryOptions,
+    now: Instant,
 ) -> novarocks::TaskOperation {
     novarocks::TaskOperation {
         envelope: Some(encode_envelope(request.envelope())),
@@ -1961,7 +1971,7 @@ pub fn encode_establish_participation(
                         )),
                         query_deadline_remaining_ms: request.query_deadline().map(|deadline| {
                             deadline
-                                .saturating_duration_since(std::time::Instant::now())
+                                .saturating_duration_since(now)
                                 .as_millis()
                                 .try_into()
                                 .expect("remaining duration fits the original query run time")

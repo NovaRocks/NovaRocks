@@ -32,7 +32,8 @@ fn a_cooperating_stream_is_runnable_then_resumes_without_losing_chunks() {
     let cooperating = scan_stream_pending_count(ScanStreamPending::Cooperate);
     let waiting = scan_stream_pending_count(ScanStreamPending::Wait);
 
-    host.begin(Instant::now());
+    let started_at = Instant::now();
+    host.begin_slice(started_at, Duration::ZERO);
     let first = scan.drive_for_test(&state).unwrap();
     assert!(first.output.is_none());
     assert!(matches!(first.next, NextStep::Runnable));
@@ -40,7 +41,7 @@ fn a_cooperating_stream_is_runnable_then_resumes_without_losing_chunks() {
     assert_eq!(control.polls.load(Ordering::Acquire), 1);
     assert!(scan_stream_pending_count(ScanStreamPending::Cooperate) > cooperating);
 
-    host.begin(Instant::now() + Duration::from_secs(3600));
+    host.begin_slice(started_at, Duration::from_secs(3600));
     for value in [21, 34] {
         let step = scan.drive_for_test(&state).unwrap();
         assert!(matches!(step.next, NextStep::Runnable));

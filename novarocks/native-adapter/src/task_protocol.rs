@@ -180,7 +180,7 @@ pub(crate) async fn apply_task_operations_with_ownership_at(
     {
         // The authoritative decoder supplies the exact rejection without
         // touching the Worker ticket owner.
-        return match decode_ordinary_operation_batch(&request, budget, root) {
+        return match decode_ordinary_operation_batch(&request, budget, root, Instant::now()) {
             Err(error) => Err(tonic::Status::invalid_argument(error.to_string())),
             Ok(_) => unreachable!("the batch or envelope precondition was false"),
         };
@@ -290,6 +290,7 @@ pub(crate) async fn apply_task_operations_with_ownership_at(
         TransportBudget::DEFAULT,
         &skip,
         FieldPath::root("apply_task_operations"),
+        Instant::now(),
     )
     .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
     // A compiled-package process bounds every create's package here, before
@@ -348,6 +349,7 @@ pub(crate) async fn apply_task_control_operations_with_ownership_at(
         &request,
         TransportBudget::DEFAULT,
         FieldPath::root("apply_task_control_operations"),
+        Instant::now(),
     )
     .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
     let response = ApplyResponseBudget::new(

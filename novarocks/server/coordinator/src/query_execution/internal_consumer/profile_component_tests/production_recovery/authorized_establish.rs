@@ -187,6 +187,7 @@ pub(super) async fn cancel_original_authorized_handoff(
             novarocks_task_codec::operation::decode_operation(
                 wire,
                 novarocks_proto_codec::FieldPath::root("original_authorized_cancel"),
+                std::time::Instant::now(),
             )
         })
         .collect::<Result<Vec<_>, _>>()

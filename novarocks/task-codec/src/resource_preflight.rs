@@ -1131,7 +1131,11 @@ mod tests {
                 &fragment,
                 &metadata,
             );
-            match decode_operation(&operation, FieldPath::root("operation"))? {
+            match decode_operation(
+                &operation,
+                FieldPath::root("operation"),
+                std::time::Instant::now(),
+            )? {
                 DecodedOperation::CreateTask(create) => Ok(create),
                 other => panic!("expected a create, got {other:?}"),
             }

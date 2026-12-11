@@ -784,7 +784,7 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
         let provider: &dyn ProviderReadPageSourceProvider<IcebergExecutionReadRuntime> = &provider;
         let assert_first =
             |mut stream: OwnedConnectorPageStream,
-             mut host: novarocks_spi::connector::read_stack::ConnectorTurnControl| {
+             mut host: novarocks_spi::connector::read_stack::testkit::ConnectorTurnTestControl| {
                 begin_test_turn(&mut host);
                 let page = runtime
                     .block_on(stream.next())

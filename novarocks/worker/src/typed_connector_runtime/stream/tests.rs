@@ -173,6 +173,7 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
     use novarocks_execution::connector::{SplitQueueKey, SplitQueueRegistry};
     use novarocks_execution::exec::chunk::ChunkSlotSchema;
     use novarocks_execution::exec::node::scan::{BoundScanRanges, ScanExitProof, ScanSource};
+    use novarocks_execution::exec::pipeline::driver_step::ConnectorTurnControl;
     use novarocks_execution::runtime_filter::{
         RuntimeFilterConsumerContract, RuntimeFilterContractViolation, RuntimeFilterSessionRef,
     };
@@ -182,9 +183,8 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
     use novarocks_spi::connector::read_stack::{
         ColumnHandle, CompleteAllDynamicFilter, ConnectorPageStream, ConnectorReadDynamicFilter,
         ConnectorReadRelation, ConnectorReadRelationKind, ConnectorReadSplit, ConnectorSession,
-        ConnectorSplit, ConnectorTurnControl, ConnectorValueType, PageSourceMetrics,
-        adapter::ProviderReadRuntime, adapter::ReadRuntimeAdapter,
-        runtime::ConnectorReadAssignment,
+        ConnectorSplit, ConnectorValueType, PageSourceMetrics, adapter::ProviderReadRuntime,
+        adapter::ReadRuntimeAdapter, runtime::ConnectorReadAssignment,
     };
     use novarocks_spi::connector::{
         CatalogHandle, CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor,

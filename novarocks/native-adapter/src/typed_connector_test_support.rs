@@ -557,6 +557,7 @@ mod tests {
     use arrow::array::{ArrayRef, Int64Array};
     use novarocks_cluster_types::UniqueId;
     use novarocks_execution::connector::{SplitQueueConfig, SplitQueueKey, SplitQueueRegistry};
+    use novarocks_execution::exec::pipeline::driver_step::ConnectorTurnControl;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_local_program::SlotId;
     use novarocks_proto::connector_read as dto;
@@ -566,8 +567,8 @@ mod tests {
     use novarocks_spi::connector::read_stack::{
         ConnectorPageStream, ConnectorPreparationControl, ConnectorPreparationProgress,
         ConnectorPreparationStart, ConnectorPreparedPageSource, ConnectorReadDynamicFilter,
-        ConnectorReadPageSourceProvider, ConnectorTurn, ConnectorTurnControl,
-        OwnedConnectorPageStream, PageSourceMetrics, SourcePage,
+        ConnectorReadPageSourceProvider, ConnectorTurn, OwnedConnectorPageStream,
+        PageSourceMetrics, SourcePage,
     };
     use novarocks_spi::connector::{
         ConnectorError, ConnectorErrorKind, ConnectorStopOwner, ConnectorStopView,

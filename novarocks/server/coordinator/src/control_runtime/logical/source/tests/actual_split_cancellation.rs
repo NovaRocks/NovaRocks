@@ -502,6 +502,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
                     match novarocks_task_codec::operation::decode_operation(
                         wire,
                         novarocks_proto_codec::FieldPath::root("original_split_cancel_frontier"),
+                        std::time::Instant::now(),
                     ) {
                         Ok(D::AcquireParticipationAdmissionTicket(original)) => {
                             ("Acquire", Some(original.participation()), None)
@@ -570,6 +571,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
             novarocks_task_codec::operation::decode_operation(
                 wire,
                 novarocks_proto_codec::FieldPath::root("original_split_abort"),
+                std::time::Instant::now(),
             )
             .unwrap()
         })

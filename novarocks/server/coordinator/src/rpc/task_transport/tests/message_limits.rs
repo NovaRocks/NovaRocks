@@ -302,6 +302,7 @@ async fn a_create_above_the_old_grouping_target_reaches_the_production_decoder()
             &request,
             transport,
             novarocks_proto_codec::FieldPath::root("request"),
+            std::time::Instant::now(),
         )
         .unwrap();
         assert_eq!(decoded.len(), 1);

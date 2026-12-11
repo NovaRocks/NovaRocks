@@ -146,7 +146,7 @@ fn establish_request(
         LeaseValidFor::new(Duration::from_millis(wait)).unwrap(),
     )
 }
-fn encoded_establish(value: &EstablishParticipation) -> novarocks::TaskOperation {
+fn encoded_establish(value: &EstablishParticipation, now: Instant) -> novarocks::TaskOperation {
     let catalog =
         stored_message::<catalog::ParticipationCatalogAssignment>(value.catalog_binding().as_ref())
             .unwrap();
@@ -168,42 +168,114 @@ fn encoded_establish(value: &EstablishParticipation) -> novarocks::TaskOperation
             descriptors: material.descriptors().to_vec(),
         },
         options,
+        now,
     )
 }
 
 #[test]
-fn establish_preserves_a_root_deadline_with_synthetic_query_options() {
+fn establish_projects_the_same_deadline_bytes_at_the_same_send_time() {
+    use novarocks::task_operation::Operation;
+    use novarocks::update_participation_request::Command;
+    use novarocks_proto_codec::ProtocolErrorKind;
+
     let (participation, _) = pair(1);
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    let request = establish_request(
-        participation,
-        Arc::new(WireContent::new(MANAGED_CATALOG_DOMAIN_TAG, catalog(0))),
-        Arc::new(WireContent::new(
-            ESTABLISH_FILTER_DOMAIN_TAG,
-            contribution(1),
-        )),
-        Arc::new(WireContent::new(
-            ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
-            novarocks::QueryOptions::default(),
-        )),
-        credential(1, false),
-        30_000,
-    )
-    .with_query_deadline(Some(deadline));
-    let encoded = encoded_establish(&request);
-    assert_eq!(size::establish(&request).unwrap(), encoded.encoded_len());
-    let batch = encode_operation_batch(vec![encoded], TransportBudget::DEFAULT).unwrap();
-    let decoded =
-        decode_operation_batch(&batch, TransportBudget::DEFAULT, FieldPath::root("batch")).expect(
-            "a governed Root may use synthetic execution options for an Internal computation",
+    let sent_at = Instant::now() + Duration::from_secs(1);
+    let received_at = sent_at + Duration::from_secs(11);
+    let path = FieldPath::root("batch");
+    let cases = [
+        (None, None, None),
+        (None, Some(sent_at - Duration::from_millis(1)), Some(0)),
+        // An Internal computation can inherit a deadline without a session limit.
+        (
+            None,
+            Some(sent_at + Duration::from_micros(30_000_123)),
+            Some(30_000),
+        ),
+        (
+            Some(8),
+            Some(sent_at + Duration::from_micros(8_999)),
+            Some(8),
+        ),
+    ];
+    for (limit, deadline, remaining_ms) in cases {
+        let request = establish_request(
+            participation,
+            Arc::new(WireContent::new(MANAGED_CATALOG_DOMAIN_TAG, catalog(0))),
+            Arc::new(WireContent::new(
+                ESTABLISH_FILTER_DOMAIN_TAG,
+                contribution(1),
+            )),
+            Arc::new(WireContent::new(
+                ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+                novarocks::QueryOptions {
+                    query_max_run_time_ms: limit,
+                    ..Default::default()
+                },
+            )),
+            credential(1, false),
+            30_000,
+        )
+        .with_query_deadline(deadline);
+        let encoded = encoded_establish(&request, sent_at);
+        assert_eq!(
+            encoded.encode_to_vec(),
+            encoded_establish(&request, sent_at).encode_to_vec()
         );
-    let DecodedOperation::UpdateParticipation(operation) = &decoded[0] else {
-        panic!("expected an UpdateParticipation");
-    };
-    let Some(UpdateParticipation::Establish(establish)) = operation.as_neutral() else {
-        panic!("expected an Establish");
-    };
-    assert!(establish.query_deadline().is_some());
+        assert_eq!(size::establish(&request).unwrap(), encoded.encoded_len());
+        let Some(Operation::UpdateParticipation(update)) = &encoded.operation else {
+            panic!("expected an UpdateParticipation");
+        };
+        let Some(Command::Establish(wire)) = &update.command else {
+            panic!("expected an Establish");
+        };
+        assert_eq!(wire.query_deadline_remaining_ms, remaining_ms);
+
+        let mut batch = encode_operation_batch(vec![encoded], TransportBudget::DEFAULT).unwrap();
+        let decoded =
+            decode_operation_batch(&batch, TransportBudget::DEFAULT, path.clone(), received_at)
+                .expect("the receiver restores the deadline from its own local clock");
+        let DecodedOperation::UpdateParticipation(operation) = &decoded[0] else {
+            panic!("expected an UpdateParticipation");
+        };
+        let Some(UpdateParticipation::Establish(establish)) = operation.as_neutral() else {
+            panic!("expected an Establish");
+        };
+        assert_eq!(
+            establish.query_deadline(),
+            remaining_ms.map(|ms| received_at + Duration::from_millis(ms)),
+        );
+
+        if let Some(limit) = limit {
+            for invalid_budget in [None, Some(limit + 1)] {
+                let Some(Operation::UpdateParticipation(update)) =
+                    &mut batch.operations[0].operation
+                else {
+                    panic!("expected an UpdateParticipation");
+                };
+                let Some(Command::Establish(wire)) = &mut update.command else {
+                    panic!("expected an Establish");
+                };
+                wire.query_deadline_remaining_ms = invalid_budget;
+                let error = decode_operation_batch(
+                    &batch,
+                    TransportBudget::DEFAULT,
+                    path.clone(),
+                    received_at,
+                )
+                .unwrap_err();
+                assert_eq!(error.kind(), &ProtocolErrorKind::InvalidValue);
+                assert_eq!(
+                    error.path(),
+                    &path
+                        .field("operations")
+                        .index(0)
+                        .field("update_participation")
+                        .field("establish")
+                        .field("query_deadline_remaining_ms"),
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -249,7 +321,10 @@ fn acquire_establish_and_renew_match_original_wire_at_scalar_and_nested_length_b
             credential(width as u64, width != 0),
             width.max(1) as u64,
         );
-        ordinary(size::establish(&value), encoded_establish(&value));
+        ordinary(
+            size::establish(&value),
+            encoded_establish(&value, Instant::now()),
+        );
         // Initial LeaseSequence is genuinely zero; optional default messages
         // remain present, while their scalar/empty repeated fields are omitted.
         assert_eq!(value.initial_lease_sequence(), LeaseSequence::INITIAL);
@@ -316,9 +391,9 @@ fn managed_catalog_assignments_have_exact_establish_and_advance_wire_sizes() {
             1000,
         )
         .with_required_task_catalogs(true);
-        let actual = encoded_establish(&value);
+        let actual = encoded_establish(&value, Instant::now());
         let DecodedOperation::UpdateParticipation(decoded) =
-            decode_operation(&actual, FieldPath::root("request")).unwrap()
+            decode_operation(&actual, FieldPath::root("request"), Instant::now()).unwrap()
         else {
             panic!("encoded Establish must decode as an update");
         };

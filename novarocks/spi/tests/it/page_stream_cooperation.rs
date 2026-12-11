@@ -15,7 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::read_stack::ConnectorTurnControl;
+use novarocks_spi::connector::read_stack::testkit::ConnectorTurnTestControl;
+use novarocks_spi::connector::read_stack::testkit::ConnectorTurnTestControl;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -34,7 +35,7 @@ impl Wake for Wakes {
 
 #[test]
 fn an_expired_point_self_wakes_once_and_then_resumes() {
-    let (mut host, turn) = ConnectorTurnControl::new();
+    let (mut host, turn) = ConnectorTurnTestControl::new();
     let observation = host.observation();
     let wakes = Arc::new(Wakes::default());
     let waker = Waker::from(wakes.clone());
@@ -53,7 +54,7 @@ fn an_expired_point_self_wakes_once_and_then_resumes() {
 
 #[test]
 fn cloned_stream_cooperation_points_use_the_hosts_next_turn_and_same_counter() {
-    let (mut host, turn) = ConnectorTurnControl::new();
+    let (mut host, turn) = ConnectorTurnTestControl::new();
     let next_split = turn.clone();
     let observation = host.observation();
     let wakes = Arc::new(Wakes::default());
@@ -83,7 +84,7 @@ fn cloned_stream_cooperation_points_use_the_hosts_next_turn_and_same_counter() {
 
 #[test]
 fn file_wait_preserves_the_original_cooperation_decision() {
-    let (mut host, turn) = ConnectorTurnControl::new();
+    let (mut host, turn) = ConnectorTurnTestControl::new();
     let observation = host.observation();
     let wakes = Arc::new(Wakes::default());
     let waker = Waker::from(wakes.clone());

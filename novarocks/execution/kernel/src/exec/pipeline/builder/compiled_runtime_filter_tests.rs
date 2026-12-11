@@ -2650,8 +2650,7 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
             tracker,
             state.error_state(),
         ));
-        let (mut host, connector) =
-            novarocks_spi::connector::read_stack::ConnectorTurnControl::new();
+        let (mut host, connector) = crate::exec::pipeline::driver_step::ConnectorTurnControl::new();
         host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
         operator.bind_connector_turn(connector, host.observation());
         operator.prepare().unwrap();

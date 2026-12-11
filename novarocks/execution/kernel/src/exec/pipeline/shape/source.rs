@@ -227,7 +227,7 @@ impl<K: SourceKernel + OperatorLifecycle> OperatorLifecycle for Source<K> {
     fn bind_connector_turn(
         &mut self,
         turn: novarocks_spi::connector::read_stack::ConnectorTurn,
-        observation: novarocks_spi::connector::read_stack::ConnectorTurnObservation,
+        observation: crate::exec::pipeline::driver_step::ConnectorTurnObservation,
     ) {
         self.kernel.bind_connector_turn(turn, observation);
     }

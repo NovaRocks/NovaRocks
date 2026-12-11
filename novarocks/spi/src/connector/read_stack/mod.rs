@@ -45,6 +45,8 @@ pub mod split;
 pub mod split_source;
 pub mod static_facts;
 pub mod system_table;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
 pub mod value;
 mod work_memory;
 
@@ -66,8 +68,8 @@ pub use page_source::{
     SourcePage,
 };
 pub use page_stream::{
-    ConnectorPageStream, ConnectorTurn, ConnectorTurnControl, ConnectorTurnObservation, Cooperate,
-    FileReaderFirstBatch, OwnedConnectorPageStream,
+    ConnectorPageStream, ConnectorTurn, ConnectorTurnPort, Cooperate, FileReaderFirstBatch,
+    OwnedConnectorPageStream,
 };
 pub use predicate::{
     Bound, ConnectorExpression, ConnectorFunctionName, Constraint, Domain,

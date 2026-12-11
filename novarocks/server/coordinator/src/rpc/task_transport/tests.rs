@@ -940,8 +940,12 @@ impl TaskWirePeer {
             .operations
             .iter()
             .map(|operation| {
-                codec::decode_operation(operation, FieldPath::root("single_root_peer"))
-                    .map_err(|_| Status::invalid_argument("single-root operation did not decode"))
+                codec::decode_operation(
+                    operation,
+                    FieldPath::root("single_root_peer"),
+                    std::time::Instant::now(),
+                )
+                .map_err(|_| Status::invalid_argument("single-root operation did not decode"))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let release_gate = {

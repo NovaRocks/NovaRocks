@@ -248,7 +248,11 @@ mod tests {
             envelope: Some(envelope_value),
             operation: Some(novarocks::task_operation::Operation::CreateTask(create)),
         };
-        match decode_operation(&operation, FieldPath::root("operation"))? {
+        match decode_operation(
+            &operation,
+            FieldPath::root("operation"),
+            std::time::Instant::now(),
+        )? {
             DecodedOperation::CreateTask(create) => Ok(create),
             other => panic!("expected a create, got {other:?}"),
         }
@@ -403,6 +407,7 @@ mod tests {
             &batch,
             TransportBudget::DEFAULT,
             FieldPath::root("batch"),
+            std::time::Instant::now(),
         )
         .unwrap();
         for (raw, decoded) in batch.operations.iter().zip(decoded) {
@@ -1314,6 +1319,7 @@ mod tests {
             },
             TransportBudget::DEFAULT,
             FieldPath::root("batch"),
+            std::time::Instant::now(),
         )
         .expect("the acquisition request is legal");
         let DecodedOperation::AcquireParticipationAdmissionTicket(decoded_request) = decoded[0]
@@ -1343,6 +1349,7 @@ mod tests {
                 },
                 TransportBudget::DEFAULT,
                 FieldPath::root("batch"),
+                std::time::Instant::now(),
             )
             .expect_err("admission epoch is required before worker admission")
             .kind(),
@@ -1366,6 +1373,7 @@ mod tests {
                 },
                 TransportBudget::DEFAULT,
                 FieldPath::root("batch"),
+                std::time::Instant::now(),
             )
             .expect_err("an all-zero admission epoch must fail")
             .kind(),
@@ -1460,9 +1468,13 @@ mod tests {
                 },
             ],
         };
-        let decoded =
-            decode_operation_batch(&request, TransportBudget::DEFAULT, FieldPath::root("batch"))
-                .expect("legal batch");
+        let decoded = decode_operation_batch(
+            &request,
+            TransportBudget::DEFAULT,
+            FieldPath::root("batch"),
+            std::time::Instant::now(),
+        )
+        .expect("legal batch");
         assert_eq!(decoded.len(), 2);
         assert_eq!(decoded[0].kind(), OperationKind::CreateTask);
         assert_eq!(
@@ -1511,7 +1523,8 @@ mod tests {
             decode_operation_batch(
                 &too_many,
                 TransportBudget::DEFAULT,
-                FieldPath::root("batch")
+                FieldPath::root("batch"),
+                std::time::Instant::now(),
             )
             .expect_err("over the item budget")
             .kind(),
@@ -1523,8 +1536,13 @@ mod tests {
             operations: Vec::new(),
         };
         assert!(
-            decode_operation_batch(&empty, TransportBudget::DEFAULT, FieldPath::root("batch"))
-                .is_err(),
+            decode_operation_batch(
+                &empty,
+                TransportBudget::DEFAULT,
+                FieldPath::root("batch"),
+                std::time::Instant::now()
+            )
+            .is_err(),
             "an empty batch is not a batch"
         );
     }
@@ -1637,6 +1655,7 @@ mod tests {
             &establish(0, 1),
             TransportBudget::DEFAULT,
             FieldPath::root("batch"),
+            std::time::Instant::now(),
         )
         .expect("sequence zero with matched descriptors is the legal shape");
         let DecodedOperation::UpdateParticipation(DecodedUpdateParticipation::Establish(request)) =
@@ -1662,6 +1681,7 @@ mod tests {
             &missing_ticket,
             TransportBudget::DEFAULT,
             FieldPath::root("batch"),
+            std::time::Instant::now(),
         )
         .expect_err("an establish must carry its admission ticket id");
         assert_eq!(error.kind(), &ProtocolErrorKind::MissingField);
@@ -1686,7 +1706,8 @@ mod tests {
             decode_operation_batch(
                 &missing_options,
                 TransportBudget::DEFAULT,
-                FieldPath::root("batch")
+                FieldPath::root("batch"),
+                std::time::Instant::now(),
             )
             .expect_err("query options are an immutable establish fact")
             .path()
@@ -1697,7 +1718,8 @@ mod tests {
             decode_operation_batch(
                 &establish(1, 1),
                 TransportBudget::DEFAULT,
-                FieldPath::root("batch")
+                FieldPath::root("batch"),
+                std::time::Instant::now(),
             )
             .expect_err("an establish may only carry the initial sequence")
             .detail(),
@@ -1710,7 +1732,8 @@ mod tests {
             decode_operation_batch(
                 &establish(0, 2),
                 TransportBudget::DEFAULT,
-                FieldPath::root("batch")
+                FieldPath::root("batch"),
+                std::time::Instant::now(),
             )
             .expect_err("two announcements may not repeat one lease id")
             .detail(),
@@ -1752,9 +1775,13 @@ mod tests {
                 )),
             }],
         };
-        let decoded =
-            decode_operation_batch(&request, TransportBudget::DEFAULT, FieldPath::root("batch"))
-                .expect("legal advance");
+        let decoded = decode_operation_batch(
+            &request,
+            TransportBudget::DEFAULT,
+            FieldPath::root("batch"),
+            std::time::Instant::now(),
+        )
+        .expect("legal advance");
         let sentinel = SECRET_SENTINEL;
         match &decoded[0] {
             DecodedOperation::UpdateParticipation(command) => {
@@ -1809,8 +1836,13 @@ mod tests {
             )),
         });
         assert!(
-            decode_operation_batch(&open, TransportBudget::DEFAULT, FieldPath::root("batch"))
-                .is_ok()
+            decode_operation_batch(
+                &open,
+                TransportBudget::DEFAULT,
+                FieldPath::root("batch"),
+                std::time::Instant::now()
+            )
+            .is_ok()
         );
 
         // The defect this catches: the decoder pinned an edge open to version
@@ -1832,7 +1864,8 @@ mod tests {
             decode_operation_batch(
                 &second_version,
                 TransportBudget::DEFAULT,
-                FieldPath::root("batch")
+                FieldPath::root("batch"),
+                std::time::Instant::now(),
             )
             .is_ok(),
             "a producer's later edge-open decision carries a later version"
@@ -1850,7 +1883,8 @@ mod tests {
             decode_operation_batch(
                 &zero_version,
                 TransportBudget::DEFAULT,
-                FieldPath::root("batch")
+                FieldPath::root("batch"),
+                std::time::Instant::now(),
             )
             .is_err(),
             "an edge-open version is nonzero"
@@ -1868,7 +1902,8 @@ mod tests {
             decode_operation_batch(
                 &empty_edges,
                 TransportBudget::DEFAULT,
-                FieldPath::root("batch")
+                FieldPath::root("batch"),
+                std::time::Instant::now(),
             )
             .is_err(),
             "an edge-open must name an edge"
@@ -1883,8 +1918,13 @@ mod tests {
             )),
         });
         assert!(
-            decode_operation_batch(&filter, TransportBudget::DEFAULT, FieldPath::root("batch"))
-                .is_err(),
+            decode_operation_batch(
+                &filter,
+                TransportBudget::DEFAULT,
+                FieldPath::root("batch"),
+                std::time::Instant::now()
+            )
+            .is_err(),
             "a domain version is nonzero"
         );
 
@@ -1904,7 +1944,8 @@ mod tests {
             decode_operation_batch(
                 &no_domain,
                 TransportBudget::DEFAULT,
-                FieldPath::root("batch")
+                FieldPath::root("batch"),
+                std::time::Instant::now(),
             )
             .is_err(),
             "an update with no domain change is meaningless"
@@ -1938,9 +1979,13 @@ mod tests {
                 )),
             }],
         };
-        let decoded =
-            decode_operation_batch(&request, TransportBudget::DEFAULT, FieldPath::root("batch"))
-                .expect("a standalone terminal marker is a legal assignment");
+        let decoded = decode_operation_batch(
+            &request,
+            TransportBudget::DEFAULT,
+            FieldPath::root("batch"),
+            std::time::Instant::now(),
+        )
+        .expect("a standalone terminal marker is a legal assignment");
         match &decoded[0] {
             DecodedOperation::UpdateTask(update) => match &update.domains()[0] {
                 super::domain::DecodedTaskDomain::SplitAssignment { intent, .. } => {
@@ -1963,8 +2008,13 @@ mod tests {
             assignment.no_more_splits = false;
         }
         assert!(
-            decode_operation_batch(&silent, TransportBudget::DEFAULT, FieldPath::root("batch"))
-                .is_err(),
+            decode_operation_batch(
+                &silent,
+                TransportBudget::DEFAULT,
+                FieldPath::root("batch"),
+                std::time::Instant::now()
+            )
+            .is_err(),
             "an assignment with neither splits nor a terminal marker is empty"
         );
     }
@@ -1990,7 +2040,8 @@ mod tests {
             decode_operation_batch(
                 &cancel(None),
                 TransportBudget::DEFAULT,
-                FieldPath::root("batch")
+                FieldPath::root("batch"),
+                std::time::Instant::now(),
             )
             .is_err(),
             "an operation without an envelope has no identity or deadline"
@@ -2006,7 +2057,8 @@ mod tests {
             decode_operation_batch(
                 &zero_wait,
                 TransportBudget::DEFAULT,
-                FieldPath::root("batch")
+                FieldPath::root("batch"),
+                std::time::Instant::now(),
             )
             .is_err(),
             "a zero wait is not a deadline"
@@ -2022,7 +2074,8 @@ mod tests {
             decode_operation_batch(
                 &unbounded_wait,
                 TransportBudget::DEFAULT,
-                FieldPath::root("batch")
+                FieldPath::root("batch"),
+                std::time::Instant::now(),
             )
             .expect_err("over the representable range")
             .kind(),
@@ -2044,8 +2097,13 @@ mod tests {
             }],
         };
         assert!(
-            decode_operation_batch(&request, TransportBudget::DEFAULT, FieldPath::root("batch"))
-                .is_err(),
+            decode_operation_batch(
+                &request,
+                TransportBudget::DEFAULT,
+                FieldPath::root("batch"),
+                std::time::Instant::now()
+            )
+            .is_err(),
             "a create must address the participation of its own backend"
         );
     }
@@ -2087,7 +2145,8 @@ mod tests {
                     operations: vec![update.clone()]
                 },
                 TransportBudget::DEFAULT,
-                FieldPath::root("ordinary")
+                FieldPath::root("ordinary"),
+                std::time::Instant::now(),
             )
             .is_err()
         );
@@ -2098,6 +2157,7 @@ mod tests {
             &control,
             TransportBudget::DEFAULT,
             FieldPath::root("control"),
+            std::time::Instant::now(),
         )
         .unwrap();
         assert_eq!(decoded[0].envelope().kind(), OperationKind::UpdateTask);
@@ -2136,7 +2196,8 @@ mod tests {
                     operations: vec![mixed]
                 },
                 TransportBudget::DEFAULT,
-                FieldPath::root("ordinary")
+                FieldPath::root("ordinary"),
+                std::time::Instant::now(),
             )
             .is_ok()
         );
@@ -2167,6 +2228,7 @@ mod tests {
                 },
                 TransportBudget::DEFAULT,
                 FieldPath::root("ordinary"),
+                std::time::Instant::now(),
             )
             .is_err(),
             "a control mutation cannot silently use the ordinary method"
@@ -2177,6 +2239,7 @@ mod tests {
             &control,
             TransportBudget::DEFAULT,
             FieldPath::root("control"),
+            std::time::Instant::now(),
         )
         .expect("control roundtrip");
         assert!(matches!(
@@ -2289,9 +2352,13 @@ mod tests {
         )
         .expect("inside the transport budget");
 
-        let decoded =
-            decode_operation_batch(&batch, TransportBudget::DEFAULT, FieldPath::root("batch"))
-                .expect("what was encoded must decode");
+        let decoded = decode_operation_batch(
+            &batch,
+            TransportBudget::DEFAULT,
+            FieldPath::root("batch"),
+            std::time::Instant::now(),
+        )
+        .expect("what was encoded must decode");
         assert_eq!(decoded.len(), 4);
         assert_eq!(
             decoded
@@ -2701,6 +2768,7 @@ mod tests {
             &batch,
             TransportBudget::DEFAULT,
             FieldPath::root("control"),
+            std::time::Instant::now(),
         )
         .expect("control decodes");
         assert!(

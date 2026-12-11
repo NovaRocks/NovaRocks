@@ -118,6 +118,7 @@ fn claim_batch_hold(
         request,
         novarocks_task_codec::TransportBudget::DEFAULT,
         novarocks_proto_codec::FieldPath::root("hold_target"),
+        std::time::Instant::now(),
     )
     .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
     for operation in operations {

@@ -196,7 +196,7 @@ pub trait OperatorLifecycle: Send {
     fn bind_connector_turn(
         &mut self,
         _turn: novarocks_spi::connector::read_stack::ConnectorTurn,
-        _observation: novarocks_spi::connector::read_stack::ConnectorTurnObservation,
+        _observation: crate::exec::pipeline::driver_step::ConnectorTurnObservation,
     ) {
     }
 

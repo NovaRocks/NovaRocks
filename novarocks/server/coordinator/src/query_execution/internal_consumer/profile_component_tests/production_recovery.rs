@@ -337,6 +337,7 @@ async fn drive<F: Future>(
                     match novarocks_task_codec::operation::decode_operation(
                         &operation,
                         novarocks_proto_codec::FieldPath::root("original_successor_timeout"),
+                        std::time::Instant::now(),
                     ) {
                         Ok(DecodedOperation::AcquireParticipationAdmissionTicket(_)) => {
                             acquired += 1;
@@ -1081,6 +1082,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
             match novarocks_task_codec::operation::decode_operation(
                 &operation,
                 novarocks_proto_codec::FieldPath::root("original_successor"),
+                std::time::Instant::now(),
             )
             .unwrap()
             {

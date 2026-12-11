@@ -28,8 +28,9 @@ use novarocks_fs::{
     FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
 };
 use novarocks_spi::connector::ConnectorErrorKind;
+use novarocks_spi::connector::read_stack::testkit::ConnectorTurnTestControl;
 use novarocks_spi::connector::read_stack::{
-    ConnectorTurnControl, DynamicFilter, OwnedConnectorPageStream, SplitWeight, TupleDomain,
+    DynamicFilter, OwnedConnectorPageStream, SplitWeight, TupleDomain,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
@@ -1705,7 +1706,7 @@ fn page_ids(page: SourcePage) -> Vec<i64> {
 fn drain_stream(
     harness: &Harness,
     stream: &mut OwnedConnectorPageStream,
-    host: &mut ConnectorTurnControl,
+    host: &mut ConnectorTurnTestControl,
 ) -> Vec<i64> {
     use futures::StreamExt;
     harness._runtime.block_on(async {

@@ -27,9 +27,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
 
 use futures::Stream;
 use futures::future::BoxFuture;
@@ -98,72 +96,24 @@ pub trait ConnectorPageStream: Stream<Item = Result<SourcePage, ConnectorError>>
 /// A page stream owned by the one host driver that polls it.
 pub type OwnedConnectorPageStream = Pin<Box<dyn ConnectorPageStream>>;
 
-/// Host-owned time limit and cooperation counter for one driver's streams.
-struct ConnectorTurnState {
-    epoch: Instant,
-    turn_end_nanos: AtomicU64,
-    yields: AtomicU64,
-}
+/// Host clock and yield accounting at a single cooperation point.
+pub trait ConnectorTurnPort: Send + Sync {
+    fn is_elapsed(&self) -> bool;
 
-impl ConnectorTurnState {
-    fn elapsed_nanos(&self, now: Instant) -> u64 {
-        u64::try_from(now.saturating_duration_since(self.epoch).as_nanos()).unwrap_or(u64::MAX)
-    }
-
-    fn elapsed(&self) -> bool {
-        self.elapsed_nanos(Instant::now()) >= self.turn_end_nanos.load(Ordering::Acquire)
-    }
-}
-
-// Design: ADR-0313 (docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)
-/// The host's unique authority to start a turn for a set of connector streams.
-pub struct ConnectorTurnControl(Arc<ConnectorTurnState>);
-
-impl ConnectorTurnControl {
-    pub fn new() -> (Self, ConnectorTurn) {
-        let state = Arc::new(ConnectorTurnState {
-            epoch: Instant::now(),
-            turn_end_nanos: AtomicU64::new(u64::MAX),
-            yields: AtomicU64::new(0),
-        });
-        (Self(Arc::clone(&state)), ConnectorTurn(state))
-    }
-
-    /// Freeze the host's end time before polling any stream in this turn.
-    pub fn begin(&mut self, turn_end: Instant) {
-        self.0
-            .turn_end_nanos
-            .store(self.0.elapsed_nanos(turn_end), Ordering::Release);
-    }
-
-    /// Freeze a duration without overflowing the host clock's Instant range.
-    pub fn begin_slice(&mut self, started_at: Instant, slice: Duration) {
-        let end = started_at
-            .checked_add(slice)
-            .map_or(u64::MAX, |end| self.0.elapsed_nanos(end));
-        self.0.turn_end_nanos.store(end, Ordering::Release);
-    }
-
-    pub fn observation(&self) -> ConnectorTurnObservation {
-        ConnectorTurnObservation(Arc::clone(&self.0))
-    }
-}
-
-/// Host-side observation used to distinguish a CPU yield from an I/O wait.
-#[derive(Clone)]
-pub struct ConnectorTurnObservation(Arc<ConnectorTurnState>);
-
-impl ConnectorTurnObservation {
-    pub fn yields(&self) -> u64 {
-        self.0.yields.load(Ordering::Acquire)
-    }
+    /// Records a yield if the turn has elapsed. An optional wait can carry a
+    /// decision already taken before the next poll.
+    fn try_yield(&self, already_elapsed: bool) -> bool;
 }
 
 /// Provider authority to cooperate at an existing work boundary.
 #[derive(Clone)]
-pub struct ConnectorTurn(Arc<ConnectorTurnState>);
+pub struct ConnectorTurn(Arc<dyn ConnectorTurnPort>);
 
 impl ConnectorTurn {
+    pub fn new(port: Arc<dyn ConnectorTurnPort>) -> Self {
+        Self(port)
+    }
+
     pub fn cooperate(&self) -> Cooperate {
         Cooperate {
             turn: self.clone(),
@@ -197,7 +147,7 @@ impl Cooperate {
     /// Adapt this same point to a file reader's optional wait. A running turn
     /// needs no boxed future. A chosen yield is charged only when polled.
     pub fn into_optional_wait(mut self) -> Option<BoxFuture<'static, ()>> {
-        if matches!(self.phase, CooperationPhase::Check) && self.turn.0.elapsed() {
+        if matches!(self.phase, CooperationPhase::Check) && self.turn.0.is_elapsed() {
             self.phase = CooperationPhase::YieldOnPoll;
             return Some(Box::pin(self));
         }
@@ -210,12 +160,11 @@ impl Future for Cooperate {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let should_yield = match std::mem::replace(&mut self.phase, CooperationPhase::Ready) {
-            CooperationPhase::Check => self.turn.0.elapsed(),
-            CooperationPhase::YieldOnPoll => true,
+            CooperationPhase::Check => self.turn.0.try_yield(false),
+            CooperationPhase::YieldOnPoll => self.turn.0.try_yield(true),
             CooperationPhase::Ready => false,
         };
         if should_yield {
-            self.turn.0.yields.fetch_add(1, Ordering::AcqRel);
             cx.waker().wake_by_ref();
             Poll::Pending
         } else {

@@ -22,13 +22,14 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use crate::exec::pipeline::driver_step::ConnectorTurnControl;
 use arrow::array::{ArrayRef, Int32Array};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use futures::Stream;
 use futures::future::BoxFuture;
 use novarocks_local_program::SlotId;
-use novarocks_spi::connector::read_stack::{ConnectorTurn, ConnectorTurnControl, Cooperate};
+use novarocks_spi::connector::read_stack::{ConnectorTurn, Cooperate};
 
 use super::*;
 use crate::exec::chunk::ChunkSchema;
