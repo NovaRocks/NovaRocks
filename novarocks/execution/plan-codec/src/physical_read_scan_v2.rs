@@ -34,7 +34,7 @@ use crate::{
     physical_schema_v2::{DecodedSchemas, EncodedSchemas, SchemaCodecError},
     physical_type_v2::TypeCodecError,
 };
-use novarocks_connector_contract as c;
+use novarocks_connector_types as c;
 use novarocks_physical_plan::NodeId;
 use novarocks_proto::{connector_read as cv, physical_package_v2 as w};
 use novarocks_proto_codec::{FieldPath, ProtocolError, connector_read as codec};

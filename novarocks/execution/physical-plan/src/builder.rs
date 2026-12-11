@@ -1247,7 +1247,7 @@ pub struct PlanBuilder {
     edges: BTreeMap<EdgeId, Edge>,
     write_layouts: BTreeMap<
         (FragmentId, NodeId),
-        novarocks_connector_contract::ConnectorWriteLayoutRecipeDraft,
+        novarocks_connector_types::ConnectorWriteLayoutRecipeDraft,
     >,
     runtime_filters: BTreeMap<RuntimeFilterId, RuntimeFilter>,
     result_port: Option<ResultPort>,
@@ -1312,7 +1312,7 @@ impl PlanBuilder {
         &mut self,
         fragment: FragmentId,
         node: NodeId,
-        draft: novarocks_connector_contract::ConnectorWriteLayoutRecipeDraft,
+        draft: novarocks_connector_types::ConnectorWriteLayoutRecipeDraft,
     ) -> Result<(), BuildError> {
         match self.write_layouts.entry((fragment, node)) {
             Entry::Vacant(entry) => {

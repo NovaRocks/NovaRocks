@@ -21,13 +21,13 @@ use crate::catalog_application::query_bindings::{
 };
 use bytes::Bytes;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-use novarocks_spi::connector::read_stack::adapter::{
+use novarocks_connector_api::connector::read_stack::adapter::{
     ProviderReadColumnBinding, ProviderReadFilterApplication, ProviderReadLimitApplication,
     ProviderReadMetadata, ProviderReadRuntime, ProviderReadSplitManager, ProviderReadSplitSource,
     ProviderReadSystemTablePlan, ReadRuntimeAdapter,
 };
-use novarocks_spi::connector::read_stack::*;
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::read_stack::*;
+use novarocks_connector_api::connector::*;
 use novarocks_workload_control::{CancellationReason, ResultWindowClass};
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -43,7 +43,7 @@ struct LateColumn;
 impl ColumnHandle for LateColumn {}
 #[derive(Debug)]
 struct LateSplit;
-impl novarocks_spi::connector::read_stack::ConnectorSplit for LateSplit {
+impl novarocks_connector_api::connector::read_stack::ConnectorSplit for LateSplit {
     fn retained_size_in_bytes(&self) -> u64 {
         0
     }
@@ -150,7 +150,7 @@ impl ProviderReadMetadata for LateProvider {
     ) -> futures::future::BoxFuture<
         'a,
         Result<
-            novarocks_spi::connector::read_stack::adapter::ProviderPreparedSourceRead<
+            novarocks_connector_api::connector::read_stack::adapter::ProviderPreparedSourceRead<
                 Self::PreparedSourceRead,
             >,
             ConnectorError,
@@ -204,8 +204,8 @@ impl ProviderReadMetadata for LateProvider {
             let facts = (request.selection(), source.object.clone());
             let metadata = Arc::clone(&source.metadata);
             Ok(match request.selection() {
-                ConnectorReadSourceSelection::Snapshot(_) | ConnectorReadSourceSelection::CurrentAtSnapshot(_) => novarocks_spi::connector::read_stack::adapter::ProviderPreparedSourceRead::snapshot(facts, metadata),
-                ConnectorReadSourceSelection::ChangeWindow(_) => novarocks_spi::connector::read_stack::adapter::ProviderPreparedSourceRead::change_window(facts, ConnectorChangeWindowFacts::Difference {
+                ConnectorReadSourceSelection::Snapshot(_) | ConnectorReadSourceSelection::CurrentAtSnapshot(_) => novarocks_connector_api::connector::read_stack::adapter::ProviderPreparedSourceRead::snapshot(facts, metadata),
+                ConnectorReadSourceSelection::ChangeWindow(_) => novarocks_connector_api::connector::read_stack::adapter::ProviderPreparedSourceRead::change_window(facts, ConnectorChangeWindowFacts::Difference {
                     negative_weight: ConnectorChangeWindowNegativeWeight::Absent,
                     partition_impact: ConnectorChangeWindowPartitionImpact::Unpartitioned,
                     volume: ConnectorChangeWindowVolume {
@@ -241,18 +241,18 @@ impl ProviderReadMetadata for LateProvider {
 
     type PreparedRelation = (
         Self::Table,
-        Option<novarocks_spi::connector::read_stack::SystemTableUnitHint>,
+        Option<novarocks_connector_api::connector::read_stack::SystemTableUnitHint>,
     );
     fn prepare_relation<'a>(
         &'a self,
-        session: &'a novarocks_spi::connector::read_stack::ConnectorSession,
-        request: &'a novarocks_spi::connector::read_stack::ConnectorReadRelationPreparationRequest,
+        session: &'a novarocks_connector_api::connector::read_stack::ConnectorSession,
+        request: &'a novarocks_connector_api::connector::read_stack::ConnectorReadRelationPreparationRequest,
     ) -> futures::future::BoxFuture<
         'a,
-        Result<Option<Self::PreparedRelation>, novarocks_spi::connector::ConnectorError>,
+        Result<Option<Self::PreparedRelation>, novarocks_connector_types::ConnectorError>,
     > {
         Box::pin(async move {
-            use novarocks_spi::connector::read_stack::ConnectorReadRelationPreparationKind as K;
+            use novarocks_connector_api::connector::read_stack::ConnectorReadRelationPreparationKind as K;
             *self.relation_purpose.lock().unwrap() = Some(request.purpose());
             let name = request.name();
             match request.kind() {
@@ -310,8 +310,8 @@ impl ProviderReadMetadata for LateProvider {
                 | K::RowMutationMatch { .. }
                 | K::FrozenMvTarget { .. }
                 | K::FrozenMvContentTarget { .. } => {
-                    Err(novarocks_spi::connector::ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                    Err(novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::Unsupported,
                         "fixture has no original write-target observation",
                     ))
                 }
@@ -335,12 +335,12 @@ impl ProviderReadMetadata for LateProvider {
         prepared: Self::PreparedRelation,
     ) -> Result<
         Option<
-            novarocks_spi::connector::read_stack::adapter::ProviderReadOpenedRelation<Self::Table>,
+            novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation<Self::Table>,
         >,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_types::ConnectorError,
     > {
         Ok(Some(
-            novarocks_spi::connector::read_stack::adapter::ProviderReadOpenedRelation::new(
+            novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation::new(
                 prepared.0, prepared.1,
             ),
         ))
@@ -405,9 +405,9 @@ impl ProviderReadMetadata for LateProvider {
         creation: &mut ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorReadPublicSchema,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
-        use novarocks_connector_contract::{
+        use novarocks_connector_types::{
             ConnectorReadExecutionSchema, ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape,
             PureProviderCompileError,
         };
@@ -830,7 +830,7 @@ fn original_provider_completion_fixture(
                 let mut value = QueryTableBinding::local(resolved, id);
                 value.admission = QueryTableBindingAdmission::Exact(lease.clone());
                 value.scan_materialization = Some(QueryScanMaterialization {
-                    table: novarocks_spi::connector::ConnectorTableHandle::try_new(
+                    table: novarocks_connector_types::ConnectorTableHandle::try_new(
                         instance.clone(),
                         Bytes::from_static(b"orders"),
                     )
@@ -1280,7 +1280,7 @@ fn frozen_mv_target_routing_preserves_exact_provider_facts_and_generic_history()
     )
     .unwrap();
     let materialization = QueryScanMaterialization {
-        table: novarocks_spi::connector::ConnectorTableHandle::try_new(
+        table: novarocks_connector_types::ConnectorTableHandle::try_new(
             instance.clone(),
             Bytes::from_static(b"orders"),
         )
@@ -1481,7 +1481,7 @@ impl ConnectorOriginalResultScopeCheck for RoutingMustNotRunPreparation {
 #[test]
 fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts() {
     use crate::catalog_application::query_bindings::QueryPreparedSourceSelector;
-    use novarocks_spi::connector::read_stack::ConnectorReadSourceProjection as P;
+    use novarocks_connector_api::connector::read_stack::ConnectorReadSourceProjection as P;
     let instance = ConnectorInstanceId::parse("catalog.analytics").unwrap();
     let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([7; 32]));
     let owner = ConnectorProviderBindingKey {
@@ -1503,7 +1503,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
                 definition_facts: ConnectorTableDefinitionFacts::empty(),
                 version: Some(Bytes::from_static(b"schema-To41")),
                 statistics_data_version: None,
-                table: novarocks_spi::connector::ConnectorTableHandle::try_new(
+                table: novarocks_connector_types::ConnectorTableHandle::try_new(
                     instance.clone(),
                     Bytes::from_static(handle),
                 )

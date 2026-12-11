@@ -44,7 +44,7 @@ use std::time::Duration;
 
 use crate::exec::pipeline::driver_step::ConnectorTurnObservation;
 use futures::future::BoxFuture;
-use novarocks_spi::connector::read_stack::ConnectorTurn;
+use novarocks_connector_api::connector::read_stack::ConnectorTurn;
 use tracing::warn;
 
 use super::output_filter::{

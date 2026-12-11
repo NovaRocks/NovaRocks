@@ -25,7 +25,7 @@ use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding, cancellation::QueryCancellationView,
 };
-use novarocks_spi::connector::ConnectorInstanceId;
+use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_workload_control::joint_admission as joint;
 use std::{
     future::Future,
@@ -192,8 +192,8 @@ impl Drop for OriginalStatisticsCpuCause {
 // the same positive factory/offer/receipt and explicitly limits its Provider
 // substitution to this component; it proves no Provider IO profile.
 struct OriginalStatisticsCpuPhase {
-    descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-    epoch: novarocks_spi::connector::ProviderBindingEpoch,
+    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+    epoch: novarocks_connector_types::ProviderBindingEpoch,
     calls: std::sync::atomic::AtomicUsize,
     panic: bool,
     cause_drops: Arc<std::sync::atomic::AtomicUsize>,
@@ -205,11 +205,11 @@ impl Drop for OriginalStatisticsCpuPhase {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
-impl novarocks_spi::connector::StatisticsSchemaCpuSource for OriginalStatisticsCpuPhase {
-    fn descriptor(&self) -> &novarocks_spi::connector::ConnectorInstanceDescriptor {
+impl novarocks_connector_api::connector::StatisticsSchemaCpuSource for OriginalStatisticsCpuPhase {
+    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
         &self.descriptor
     }
-    fn incarnation(&self) -> novarocks_spi::connector::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
         self.epoch
     }
     fn run_schema(&self) {
@@ -225,11 +225,11 @@ impl novarocks_spi::connector::StatisticsSchemaCpuSource for OriginalStatisticsC
 
 // Copying the lease's public identity cannot qualify another concrete factory.
 struct ForeignStatisticsCpuPhase(Arc<OriginalStatisticsCpuPhase>);
-impl novarocks_spi::connector::StatisticsSchemaCpuSource for ForeignStatisticsCpuPhase {
-    fn descriptor(&self) -> &novarocks_spi::connector::ConnectorInstanceDescriptor {
+impl novarocks_connector_api::connector::StatisticsSchemaCpuSource for ForeignStatisticsCpuPhase {
+    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
         &self.0.descriptor
     }
-    fn incarnation(&self) -> novarocks_spi::connector::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
         self.0.epoch
     }
     fn run_schema(&self) {
@@ -238,9 +238,8 @@ impl novarocks_spi::connector::StatisticsSchemaCpuSource for ForeignStatisticsCp
 }
 
 async fn original_statistics_scoped_cpu_case(panic: bool) {
-    use novarocks_spi::connector::{
-        ConnectorInstanceDescriptor, ConnectorProviderId, ProviderBindingEpoch, StatisticsCpuInput,
-    };
+    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorProviderId, ProviderBindingEpoch};
+    use novarocks_connector_api::connector::StatisticsCpuInput;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let mut owner = InternalResultCpuOwner::try_new_for_test().unwrap();
     let (mut typed, (control, stage, capacity)) = typed_statistics_custody(&mut owner);

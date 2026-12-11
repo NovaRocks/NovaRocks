@@ -28,7 +28,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use novarocks_catalog_types::schema::{ColumnDefault, validate_column_default};
 use novarocks_scalar_types::{TemporalType, TemporalValue};
-use novarocks_spi::connector::{ConnectorColumnDefault, ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorColumnDefault, ConnectorError, ConnectorErrorKind};
 
 /// A stored default uses the provider's actual target precision, just as a
 /// value assigned by an ordinary write does.
@@ -74,13 +74,13 @@ pub(crate) fn temporal_default_literal(
 /// admission continues to consume the typed literal, without this formatting.
 pub(crate) fn discover_column_default(
     field: &crate::iceberg::spec::NestedField,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-) -> Result<Option<Arc<str>>, novarocks_connector_contract::PureProviderCompileError<ConnectorError>>
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+) -> Result<Option<Arc<str>>, novarocks_connector_types::PureProviderCompileError<ConnectorError>>
 {
     use arrow::temporal_conversions::{
         date32_to_datetime, time64us_to_time, timestamp_us_to_datetime,
     };
-    use novarocks_spi::connector::DiscoveredColumn;
+    use novarocks_connector_api::connector::DiscoveredColumn;
     use std::fmt::Write;
 
     let Some(literal) = field.write_default.as_ref() else {

@@ -448,7 +448,7 @@ pub(crate) fn validate_document_expiry_update(update: &TableUpdate) -> Result<()
             if removals.iter().all(|key| {
                 key.strip_prefix("novarocks.doc.v2.rev.")
                     .is_some_and(|identity| {
-                        novarocks_spi::connector::DocumentIdentity::parse_hex(identity).is_ok()
+                        novarocks_connector_api::connector::DocumentIdentity::parse_hex(identity).is_ok()
                     })
             }) =>
         {
@@ -481,7 +481,7 @@ mod tests {
     use crate::commit::model::AttemptToken;
     use crate::iceberg::NamespaceIdent;
     use crate::iceberg::spec::{SnapshotReference, SnapshotRetention};
-    use novarocks_spi::connector::ConnectorWriteOperationId;
+    use novarocks_connector_types::ConnectorWriteOperationId;
     use std::collections::HashMap;
 
     fn parts(shape: RequestShape) -> FrozenRequestParts {

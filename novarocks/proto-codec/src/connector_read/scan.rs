@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use novarocks_proto::connector_read as dto;
-use novarocks_spi::connector::read_stack::{ConnectorExpression, ConnectorValueType, TupleDomain};
+use novarocks_connector_types::{ConnectorExpression, ConnectorValueType, TupleDomain};
 use prost::Message;
 
 use crate::{FieldPath, ProtocolError};

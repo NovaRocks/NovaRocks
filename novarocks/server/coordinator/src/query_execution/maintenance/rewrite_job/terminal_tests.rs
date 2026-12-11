@@ -373,12 +373,9 @@ async fn originating_mutation_failure_keeps_one_cause_through_product_and_statem
     use novarocks_scalar_types::{
         CompileControlError, owned_resources::layout::LayoutResourceError,
     };
-    use novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion;
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorMutationFailure, ConnectorWriteAbortOutcome,
-        ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
-        LakePublicationFamily, LakePublicationId, LakePublicationTarget,
-    };
+    use novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion;
+    use novarocks_connector_types::{ConnectorError, LakePublicationFamily, LakePublicationId, LakePublicationTarget};
+    use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorWriteAbortOutcome, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
     let control =
         CompileControlError::Source(SharedFailureCause::new(LayoutResourceError::Arithmetic));
     let mutation = ConnectorMutationFailure::from_connector(ConnectorError::compile_interruption(
@@ -546,9 +543,7 @@ async fn originating_mutation_failure_keeps_one_cause_through_product_and_statem
 
 #[tokio::test]
 async fn provider_terminal_message_and_original_cause_survive_statement_projection() {
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorErrorKind, ConnectorTableObjectBindingFailure,
-    };
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableObjectBindingFailure};
     for error in [
         ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -612,7 +607,7 @@ fn generic_terminal_failure_keeps_its_neutral_detail_without_formatting() {
     impl std::error::Error for PrivateFailure {}
     impl FailureProjection for PrivateFailure {
         fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported.failure_fact()
+            novarocks_connector_types::ConnectorErrorKind::Unsupported.failure_fact()
         }
     }
     let fact = PrivateFailure.failure_fact();
@@ -632,7 +627,7 @@ fn generic_terminal_failure_keeps_its_neutral_detail_without_formatting() {
 
 #[test]
 fn unmarked_connector_diagnostics_cannot_replace_the_neutral_terminal_detail() {
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     let error = ConnectorError::new(
         ConnectorErrorKind::Unsupported,
         "private SDK response context must remain retained",

@@ -75,7 +75,7 @@ pub(crate) async fn send_operations_in(
     clock: &dyn MonotonicClock,
     lifecycle: Option<&LifecycleStarts>,
     selected: &mut Option<RpcCallSource>,
-    action_tail: &mut Option<novarocks_resource_contract::ExistingOwnerRetentionPin>,
+    action_tail: &mut Option<novarocks_resource_api::ExistingOwnerRetentionPin>,
     reply_plan: novarocks_task_codec::resource_preflight::OperationReplyDecodePlan,
 ) -> Result<(), OperationDispatchResult> {
     let method = match &request {

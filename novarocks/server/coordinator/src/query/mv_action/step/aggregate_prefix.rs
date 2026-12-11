@@ -288,7 +288,8 @@ mod tests {
     use novarocks_mv::{
         aggregate_refresh::AggregateStateWindow, persistence::identity::DocumentRevision,
     };
-    use novarocks_spi::connector::{ConnectorTableObjectId, DocumentIdentity};
+    use novarocks_connector_types::ConnectorTableObjectId;
+    use novarocks_connector_api::connector::DocumentIdentity;
 
     #[test]
     fn prefix_receipt_refuses_a_new_result_snapshot_or_state_window() {

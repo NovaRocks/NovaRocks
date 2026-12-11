@@ -19,7 +19,7 @@ use std::error::Error;
 use std::fmt::{Display, Formatter};
 
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::storage_authority::failure::{AuthorityFailure, AuthorityFailureReason};
 

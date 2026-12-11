@@ -19,9 +19,9 @@
 //! host polls it, with one fresh turn per read.
 
 use futures::StreamExt;
-use novarocks_spi::connector::ConnectorError;
-use novarocks_spi::connector::read_stack::testkit::ConnectorTurnTestControl;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_api::connector::read_stack::testkit::ConnectorTurnTestControl;
+use novarocks_connector_api::connector::read_stack::{
     ConnectorPreparationProgress, ConnectorTurn, OwnedConnectorPageStream, PageSourceMetrics,
     SourcePage,
 };

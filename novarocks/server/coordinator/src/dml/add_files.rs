@@ -21,11 +21,8 @@
 //! intent for it, including after an unknown or a negative adjudication.
 
 use novarocks_proto_codec::lifecycle::QueryOptions;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard,
-    LakePublicationFamily, LakePublicationId, LakePublicationStatementTag, LakePublicationTarget,
-    LakePublicationTerminal,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LakePublicationFamily, LakePublicationId, LakePublicationStatementTag, LakePublicationTarget, LakePublicationTerminal};
+use novarocks_connector_api::connector::{ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard};
 
 use crate::dml::attempt::{
     DmlPublicationAdjudication, DmlPublicationAdjudicationOutcome, DmlPublicationAttempt,
@@ -135,7 +132,7 @@ impl DmlService {
         command: AddFilesCommand,
         retained: Option<(
             crate::catalog_application::resolver::TargetBackend,
-            novarocks_spi::connector::ConnectorControlPlanningPin,
+            novarocks_connector_api::connector::ConnectorControlPlanningPin,
         )>,
         context: &RequestContext,
         query_options: Option<&QueryOptions>,

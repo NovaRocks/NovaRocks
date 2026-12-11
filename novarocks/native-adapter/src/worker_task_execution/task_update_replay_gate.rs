@@ -26,7 +26,7 @@ use novarocks_execution::connector::SplitQueues;
 use novarocks_execution::connector::scan_queue::TestSplitConsumptionGate;
 use novarocks_execution_types::{TaskDomainUpdate, TaskIdentity, TaskOperationId, UpdateTask};
 use novarocks_failpoint::scope::{ControlCancellation, ProcessBinding};
-use novarocks_spi::connector::ConnectorStopView;
+use novarocks_connector_api::connector::ConnectorStopView;
 use novarocks_worker::TestTaskUpdateConsumptionReservation;
 use tokio::sync::Notify;
 
@@ -386,7 +386,7 @@ mod tests {
         SplitSequence,
     };
     use novarocks_failpoint::QueryLifecycleFaultKind;
-    use novarocks_spi::connector::ConnectorStopOwner;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
 
     #[derive(Debug)]
     struct Content;

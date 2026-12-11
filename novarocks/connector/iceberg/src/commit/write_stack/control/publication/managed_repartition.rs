@@ -23,9 +23,8 @@ use crate::document_storage::keyed::{envelope, keys};
 use crate::iceberg::spec::Operation;
 use crate::iceberg::spec::TableMetadata;
 use crate::iceberg::{Error, ErrorKind, TableUpdate};
-use novarocks_spi::connector::{
-    ConnectorDocumentPublicationSlotUpdate, ConnectorError, DocumentIdentity,
-};
+use novarocks_connector_api::connector::{ConnectorDocumentPublicationSlotUpdate, DocumentIdentity};
+use novarocks_connector_types::ConnectorError;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
@@ -339,7 +338,7 @@ mod tests {
         FormatVersion, Transform, UnboundPartitionField, UnboundPartitionSpecBuilder,
     };
     use bytes::Bytes;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorDocumentFormat, ConnectorSlotName, ConnectorSlotValue,
     };
     use std::collections::BTreeMap;

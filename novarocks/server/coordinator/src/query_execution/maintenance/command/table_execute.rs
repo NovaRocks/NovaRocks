@@ -44,12 +44,8 @@ use novarocks_query::{
 };
 use novarocks_result_types::ClientPresentationFamily;
 use novarocks_scalar_types::PureCompileControl;
-use novarocks_spi::connector::{
-    ConnectorColumnPosition, ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
-    ConnectorExpireSnapshotsExecute, ConnectorInstanceId, ConnectorMaintenanceDuration,
-    ConnectorMaintenanceRetention, ConnectorPropertyChange, ConnectorProviderBindingKey,
-    ConnectorRequestContext, ConnectorSchemaChange, DdlPropertyValue,
-};
+use novarocks_connector_api::connector::{ConnectorColumnPosition, ConnectorControlPlanningPin, ConnectorExpireSnapshotsExecute, ConnectorPropertyChange, ConnectorRequestContext, ConnectorSchemaChange};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMaintenanceDuration, ConnectorMaintenanceRetention, ConnectorProviderBindingKey, DdlPropertyValue};
 use novarocks_sql_parser::{Span, ast::TrinoTableExecute};
 use novarocks_table_maintenance::MaintenanceTarget;
 
@@ -239,7 +235,7 @@ impl MaintenanceCommandExecutor {
                 older_than_ms,
                 duration,
             } => {
-                use novarocks_spi::connector::REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY;
+                use novarocks_connector_types::REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY;
                 let retention = frozen_retention(
                     execution,
                     &planning,
@@ -277,7 +273,7 @@ impl MaintenanceCommandExecutor {
                 duration,
                 clean_expired_metadata,
             } => {
-                use novarocks_spi::connector::EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY;
+                use novarocks_connector_types::EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY;
                 let retention = frozen_retention(
                     execution,
                     &planning,

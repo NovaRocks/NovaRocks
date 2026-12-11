@@ -146,10 +146,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, StaticCredentialReference,
-        StorageCredentialScopePrefix,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, StaticCredentialReference, StorageCredentialScopePrefix};
 
     use super::*;
     use crate::{
@@ -262,7 +259,7 @@ mod tests {
             StorageCredentialScopePrefix::try_from_normalized("s3://warehouse/")
                 .expect("scope prefix"),
             AuthorityCapabilityPath::CredentialsEndpoint {
-                table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+                table: novarocks_connector_api::connector::CredentialTableIdentity::try_new(
                     vec![std::sync::Arc::from("sales")],
                     std::sync::Arc::from("orders"),
                     std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
@@ -270,7 +267,7 @@ mod tests {
                 .unwrap(),
                 principal: StaticCredentialReference::try_new("vending", "g1")
                     .expect("vending principal"),
-                routing: novarocks_spi::connector::CredentialRoutingContext::try_new(
+                routing: novarocks_connector_api::connector::CredentialRoutingContext::try_new(
                     "https://catalog.example/credentials",
                     [],
                 )

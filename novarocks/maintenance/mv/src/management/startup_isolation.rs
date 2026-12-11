@@ -40,7 +40,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
-use novarocks_spi::connector::ConnectorTableIdentity;
+use novarocks_connector_types::ConnectorTableIdentity;
 
 use super::{
     DeploymentOwner, IsolationEvidence, ManagedMvTarget, ManagementTimestamp, ProcessIncarnation,
@@ -289,9 +289,7 @@ impl std::error::Error for StartupIsolationError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorTableObjectId,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorTableObjectId};
 
     fn owner() -> DeploymentOwner {
         DeploymentOwner::parse("deployment-a").expect("owner")

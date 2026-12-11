@@ -275,7 +275,7 @@ pub(super) fn read_single_static_catalog(
     index: usize,
     process: WorkerProcessId,
     catalog: &str,
-) -> Result<novarocks_spi::connector::CatalogHandle> {
+) -> Result<novarocks_connector_types::CatalogHandle> {
     let deadline = context.deadline();
     let probe = ManifestProbe::new(context, index)?;
     let committed = probe.commitment(process, deadline)?;

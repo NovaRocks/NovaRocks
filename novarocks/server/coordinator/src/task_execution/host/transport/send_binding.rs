@@ -41,7 +41,7 @@ use novarocks_execution_types::{
     OperationEnvelope, SplitAssignmentIntent, TaskDomainUpdate, TaskIdentity, TaskOperationId,
     UpdateTask,
 };
-use novarocks_resource_contract::ExistingOwnerRetentionPin;
+use novarocks_resource_api::ExistingOwnerRetentionPin;
 use std::{
     any::Any,
     collections::{BTreeMap, BTreeSet},

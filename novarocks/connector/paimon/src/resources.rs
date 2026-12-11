@@ -17,11 +17,8 @@
 
 use std::time::Instant;
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorExecutionResources, ConnectorOutputMemoryToken,
-    ConnectorRequestContext, ConnectorResourceClass, ConnectorResourceReservation,
-    ConnectorStopView,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorOutputMemoryToken, ConnectorRequestContext, ConnectorResourceClass, ConnectorResourceReservation, ConnectorStopView};
 
 /// Request liveness shared by FE planning and BE execution. It owns no ledger.
 #[derive(Clone)]

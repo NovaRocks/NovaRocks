@@ -44,15 +44,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorManagedPartitionSpecPreview, ConnectorManagedPartitionSpecPreviewRequest,
-    ConnectorPreReadyWritePlanningProof, ConnectorPreReadyWritePlanningRequest,
-    ConnectorProviderBindingKey, ConnectorRequestContext, ConnectorRowMutationPreparationOutcome,
-    ConnectorRowMutationPreparationRequest, ConnectorWriteControl,
-    ConnectorWritePreparationOutcome, ConnectorWritePreparationRequest, MvExactPartitionField,
-    ProviderBindingEpoch,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{ConnectorManagedPartitionSpecPreview, ConnectorManagedPartitionSpecPreviewRequest, ConnectorPreReadyWritePlanningProof, ConnectorPreReadyWritePlanningRequest, ConnectorRequestContext, ConnectorRowMutationPreparationOutcome, ConnectorRowMutationPreparationRequest, ConnectorWriteControl, ConnectorWritePreparationOutcome, ConnectorWritePreparationRequest, MvExactPartitionField};
 
 use crate::metadata::IcebergMetadata;
 use crate::metadata_context::IcebergMetadataContext;
@@ -117,10 +110,10 @@ impl ConnectorWriteControl for IcebergWriteControl {
         &self,
         field: Option<&str>,
         index: usize,
-        control: &dyn novarocks_spi::connector::ConnectorOperationControl,
-    ) -> Result<novarocks_spi::connector::ConnectorPartitionTransform, ConnectorError> {
+        control: &dyn novarocks_connector_api::connector::ConnectorOperationControl,
+    ) -> Result<novarocks_connector_api::connector::ConnectorPartitionTransform, ConnectorError> {
         crate::table_properties::parse_optional_partitioning_element(field, index, control)
-            .map_err(novarocks_spi::connector::InvalidTableProperty::from_property_error)
+            .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)
     }
 
     fn preview_managed_partition_spec(
@@ -256,16 +249,8 @@ mod tests {
     use arrow::datatypes::{DataType, Field};
     use bytes::Bytes;
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorManagedPartitionField,
-        ConnectorManagedPartitionSpecObservation, ConnectorManagedPartitionSpecReplacement,
-        ConnectorManagedPartitionTransform, ConnectorPreReadyWritePlanningRequest,
-        ConnectorProviderId, ConnectorTableHandle, ConnectorWriteActivationIntent,
-        ConnectorWriteActivationRequest, ConnectorWriteActivationSource, ConnectorWriteBaseVersion,
-        ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-        ConnectorWriteIntent, ConnectorWriteOperationId, ConnectorWritePreparation,
-        ConnectorWriteTargetRef, MvExactPartitionTransform,
-    };
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId, ConnectorTableHandle, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteOperationId};
+    use novarocks_connector_api::connector::{ConnectorManagedPartitionField, ConnectorManagedPartitionSpecObservation, ConnectorManagedPartitionSpecReplacement, ConnectorManagedPartitionTransform, ConnectorPreReadyWritePlanningRequest, ConnectorWriteActivationIntent, ConnectorWriteActivationRequest, ConnectorWriteActivationSource, ConnectorWriteBaseVersion, ConnectorWriteIntent, ConnectorWritePreparation, ConnectorWriteTargetRef, MvExactPartitionTransform};
 
     use crate::access_binding::IcebergReadBinding;
     use crate::catalog_control::IcebergCatalogControlState;
@@ -276,7 +261,7 @@ mod tests {
     fn request_context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024 * 1024,
             4 * 1024 * 1024,
         )
@@ -368,9 +353,8 @@ mod tests {
 
     #[test]
     fn repartition_property_parsing_uses_the_admitted_write_control() {
-        use novarocks_spi::connector::{
-            ConnectorPartitionTransform, ConnectorWrite, InvalidTableProperty,
-        };
+        use novarocks_connector_api::connector::{ConnectorPartitionTransform, ConnectorWrite};
+        use novarocks_connector_types::InvalidTableProperty;
 
         let (_executor, _warehouse, control) = control();
         let owner = control.binding_key().clone();

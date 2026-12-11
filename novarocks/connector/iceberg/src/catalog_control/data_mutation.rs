@@ -30,17 +30,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 #[cfg(test)]
-use novarocks_spi::connector::ExternalMutationEffect;
-use novarocks_spi::connector::{
-    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutation,
-    ConnectorDataMutationExecuteRequest, ConnectorDataMutationOperation, ConnectorDataMutationPlan,
-    ConnectorDataMutationPlanSummary, ConnectorDataMutationPlanningRequest,
-    ConnectorDataMutationReceipt, ConnectorDataMutationReconcileRequest, ConnectorDeleteCondition,
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationFailure,
-    ConnectorMutationFailureKind, ConnectorMutationOperationId, ConnectorOperationControl,
-    ConnectorProcessLocalPayload, ConnectorProviderBindingKey, ConnectorRequestContext,
-    DELETE_KIND, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
-};
+use novarocks_connector_api::connector::ExternalMutationEffect;
+use novarocks_connector_api::connector::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutation, ConnectorDataMutationExecuteRequest, ConnectorDataMutationOperation, ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary, ConnectorDataMutationPlanningRequest, ConnectorDataMutationReceipt, ConnectorDataMutationReconcileRequest, ConnectorDeleteCondition, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorOperationControl, ConnectorProcessLocalPayload, ConnectorRequestContext, DELETE_KIND, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId, ConnectorProviderBindingKey};
 
 use super::add_files::procedure_error;
 use crate::catalog::CatalogTableName;
@@ -1078,7 +1070,7 @@ impl IcebergDataMutationAdapter {
         backend: Arc<dyn IcebergDataMutationBackend>,
     ) -> Result<Self, ConnectorError> {
         let descriptor = ConnectorInstanceDescriptor {
-            provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")?,
+            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")?,
             instance_id: key.instance_id.clone(),
         };
         Ok(Self {
@@ -1347,7 +1339,7 @@ impl ConnectorDataMutation for IcebergDataMutationAdapter {
         let fresh_context;
         let observation_context = if matches!(
             request.operation_kind.as_ref(),
-            novarocks_spi::connector::REGISTER_EXISTING_FILES_KIND | DELETE_KIND
+            novarocks_connector_api::connector::REGISTER_EXISTING_FILES_KIND | DELETE_KIND
         ) {
             fresh_context = request.context.clone().after_external_effect();
             &fresh_context
@@ -1485,7 +1477,7 @@ fn unknown_reconciliation_failure(
     detail: &'static str,
 ) -> ConnectorMutationFailure {
     match request.operation_kind.as_ref() {
-        novarocks_spi::connector::REGISTER_EXISTING_FILES_KIND => {
+        novarocks_connector_api::connector::REGISTER_EXISTING_FILES_KIND => {
             publication::registration_unknown(detail)
         }
         DELETE_KIND => original_commit_failure(

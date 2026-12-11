@@ -40,7 +40,7 @@ use crate::runtime::mem_tracker::MemTracker;
 use novarocks_local_program::SlotId;
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
-use novarocks_spi::connector::{ConnectorOutputMemoryToken, SharedSourceHold};
+use novarocks_connector_api::connector::{ConnectorOutputMemoryToken, SharedSourceHold};
 
 use super::memory::{ChunkAccounting, ChunkMemoryCharge, chunk_bytes_i64, record_batch_bytes};
 use super::schema::{

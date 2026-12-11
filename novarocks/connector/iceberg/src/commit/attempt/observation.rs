@@ -38,13 +38,9 @@ use crate::commit::staging::StagingBase;
 use crate::iceberg::{Error, ErrorKind, Result};
 use async_trait::async_trait;
 #[cfg(test)]
-use novarocks_spi::connector::LakePublicationDisposition;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMutationFailure, ConnectorMutationFailureKind,
-    ConnectorOperationControl, ConnectorProcessLocalPayload, ConnectorProviderBindingKey,
-    ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence,
-    ExternalMutationFinalization, ExternalMutationOutcome,
-};
+use novarocks_connector_types::LakePublicationDisposition;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
+use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorOperationControl, ConnectorProcessLocalPayload, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
 use std::collections::BTreeMap;
 #[cfg(test)]
 use std::collections::BTreeSet;
@@ -136,10 +132,10 @@ impl<R: Clone> PublicationReceipts<R> {
     pub(crate) fn for_effects(applied: R, no_op: R) -> Self {
         Self { applied, no_op }
     }
-    fn for_effect(&self, effect: novarocks_spi::connector::ExternalMutationEffect) -> R {
+    fn for_effect(&self, effect: novarocks_connector_api::connector::ExternalMutationEffect) -> R {
         match effect {
-            novarocks_spi::connector::ExternalMutationEffect::Applied => self.applied.clone(),
-            novarocks_spi::connector::ExternalMutationEffect::NoOp => self.no_op.clone(),
+            novarocks_connector_api::connector::ExternalMutationEffect::Applied => self.applied.clone(),
+            novarocks_connector_api::connector::ExternalMutationEffect::NoOp => self.no_op.clone(),
         }
     }
 }
@@ -203,7 +199,7 @@ pub(crate) struct PublicationJournal<R> {
 }
 struct RetainedKeyedOperation {
     operation: IcebergCommitOperation,
-    observation: novarocks_spi::connector::KeyedDocumentObservationRequest,
+    observation: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
 }
 impl<R> Clone for PublicationJournal<R> {
     fn clone(&self) -> Self {
@@ -262,7 +258,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
     /// back-reference to the journal or its externally visible evidence.
     pub(crate) fn for_keyed_operation(
         operation: &IcebergCommitOperation,
-        observation: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        observation: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> Self {
         let mut journal = Self::for_runtime(operation.token(), operation.runtime());
         journal.keyed_operation = Some(Arc::new(RetainedKeyedOperation {
@@ -274,7 +270,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
 
     pub(crate) fn keyed_observation_request(
         &self,
-    ) -> Option<&novarocks_spi::connector::KeyedDocumentObservationRequest> {
+    ) -> Option<&novarocks_connector_api::connector::KeyedDocumentObservationRequest> {
         self.keyed_operation
             .as_ref()
             .map(|owner| &owner.observation)
@@ -622,7 +618,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         let entry = state.entries.get(&entry.0)?;
         match &entry.phase {
             EntryPhase::Concluded(DispatchEvidence::Applied { proof })
-                if proof.effect == novarocks_spi::connector::ExternalMutationEffect::Applied =>
+                if proof.effect == novarocks_connector_api::connector::ExternalMutationEffect::Applied =>
             {
                 scope
                     .matches_targets(&entry.checked.descriptor.targets)
@@ -763,7 +759,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         ) && entry.positive_proof.is_some())
         {
             self.activity.as_ref().map(|owner| {
-                owner.enter(novarocks_spi::connector::CatalogActivityPhase::Finalization)
+                owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::Finalization)
             })
         } else {
             None
@@ -782,7 +778,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = state.entries.get_mut(&entry_ref.0).ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "Publication finalization requires an entry owned by this journal",
             )
         })?;
@@ -795,7 +791,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         ) && entry.positive_proof.is_some());
         if !positively_applied {
             return Err(ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "Publication finalization requires positive applied evidence",
             ));
         }
@@ -810,7 +806,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             .clone()?;
         if grant.expired() {
             return Err(ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::DeadlineExceeded,
+                novarocks_connector_types::ConnectorErrorKind::DeadlineExceeded,
                 "Publication finalization deadline elapsed; no new finalization I/O may start",
             ));
         }
@@ -1672,9 +1668,9 @@ impl<R> DispatchClaim<R> {
             tokio::select! {
                 result=barrier.wait(preparation)=>result?,
                 _=preparation.stop().stopped()=>return Err(Error::new(ErrorKind::Unexpected,"Publication barrier cancelled")
-                    .with_source(novarocks_spi::connector::ConnectorError::new(novarocks_spi::connector::ConnectorErrorKind::Cancelled,"Publication barrier cancelled"))),
+                    .with_source(novarocks_connector_types::ConnectorError::new(novarocks_connector_types::ConnectorErrorKind::Cancelled,"Publication barrier cancelled"))),
                 _=tokio::time::sleep_until(preparation.deadline().into())=>return Err(Error::new(ErrorKind::Unexpected,"Publication barrier deadline elapsed")
-                    .with_source(novarocks_spi::connector::ConnectorError::new(novarocks_spi::connector::ConnectorErrorKind::DeadlineExceeded,"Publication barrier deadline elapsed"))),
+                    .with_source(novarocks_connector_types::ConnectorError::new(novarocks_connector_types::ConnectorErrorKind::DeadlineExceeded,"Publication barrier deadline elapsed"))),
             }
             preparation.check_active().map_err(|error| {
                 Error::new(ErrorKind::Unexpected, "Publication preparation stopped").with_source(error)
@@ -1884,10 +1880,8 @@ mod tests {
     use crate::commit::staging::PreparedChange;
     use crate::iceberg::spec::{FormatVersion, TableMetadata};
     use bytes::Bytes;
-    use novarocks_spi::connector::{
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId,
-        ConnectorProviderId, ExternalMutationEffect, ProviderBindingEpoch,
-    };
+    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ProviderBindingEpoch};
+    use novarocks_connector_api::connector::ExternalMutationEffect;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Clone, Copy)]
@@ -2145,7 +2139,7 @@ mod tests {
         };
         use crate::commit::attempt::prepared::PublicationPreparer;
         use crate::iceberg::spec::TableProperties;
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             CatalogActivityPhase as P, CatalogActivityReader, CatalogScopeIdentity,
         };
         use std::collections::HashMap;
@@ -2703,7 +2697,7 @@ mod tests {
         use crate::commit::overwrite::preparer_tests::data;
         use crate::commit::staging::StagingEngine;
         use crate::iceberg::spec::Struct;
-        use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
         use std::time::{Duration, Instant};
 
         for behavior in [
@@ -2986,7 +2980,7 @@ mod tests {
         operation: OperationToken,
         attribution: AttributionPlan,
     ) -> (PublicationJournal<String>, ConnectorRequestContext) {
-        use novarocks_spi::connector::ConnectorStopOwner;
+        use novarocks_connector_api::connector::ConnectorStopOwner;
         let journal = PublicationJournal::new(operation);
         let evidence = ExternalMutationEvidence::try_new(
             2,
@@ -3023,10 +3017,8 @@ mod tests {
     #[tokio::test]
     async fn keyed_slot_d14_settles_only_original_owned_cleanup() {
         use crate::commit::model::{ArtifactKind, ArtifactWriter};
-        use novarocks_spi::connector::{
-            CatalogHandle, CatalogVersion, ConnectorTableIdentity, ConnectorTableObjectId,
-            KeyedDocumentObservationRequest,
-        };
+        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorTableIdentity, ConnectorTableObjectId};
+        use novarocks_connector_api::connector::KeyedDocumentObservationRequest;
         for committed in [true, false] {
             let fixture = Fixture::new();
             let operation = &fixture.operation;
@@ -3718,7 +3710,7 @@ mod tests {
             }
         }
         let (journal, preparation) = catalog_journal();
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let barrier = Arc::new(Held {
             entered: tokio::sync::Notify::new(),
@@ -3743,7 +3735,7 @@ mod tests {
     }
     #[tokio::test]
     async fn catalog_receipt_seeds_follow_recorded_effect_and_survive_late_bridge_failure() {
-        use novarocks_spi::connector::ExternalMutationEffect;
+        use novarocks_connector_api::connector::ExternalMutationEffect;
         for effect in [
             ExternalMutationEffect::Applied,
             ExternalMutationEffect::NoOp,
@@ -3853,7 +3845,7 @@ mod tests {
             )
             .unwrap();
         assert!(
-            matches!(journal.catalog_entry_outcome(entry), ExternalMutationOutcome::KnownCommitted { effect: novarocks_spi::connector::ExternalMutationEffect::Applied, receipt, .. } if receipt == "original property mutation")
+            matches!(journal.catalog_entry_outcome(entry), ExternalMutationOutcome::KnownCommitted { effect: novarocks_connector_api::connector::ExternalMutationEffect::Applied, receipt, .. } if receipt == "original property mutation")
         );
     }
 

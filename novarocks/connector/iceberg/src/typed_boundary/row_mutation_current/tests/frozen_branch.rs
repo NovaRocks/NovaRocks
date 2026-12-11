@@ -16,16 +16,12 @@
 // under the License.
 
 use super::super::*;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadRelationPreparationKind, ConnectorReadRelationPreparationRequest,
     adapter::ProviderReadMetadata,
 };
-use novarocks_spi::connector::{
-    ConnectorRowMutationIntent, ConnectorRowMutationPreparationOutcome,
-    ConnectorRowMutationPreparationRequest, ConnectorTableIdentity, ConnectorTableRequest,
-    ConnectorTableResolution, ConnectorWriteControl, ConnectorWriteOperationId,
-    ConnectorWriteTargetRef, StatisticsReader,
-};
+use novarocks_connector_api::connector::{ConnectorRowMutationIntent, ConnectorRowMutationPreparationOutcome, ConnectorRowMutationPreparationRequest, ConnectorTableRequest, ConnectorTableResolution, ConnectorWriteControl, ConnectorWriteTargetRef, StatisticsReader};
+use novarocks_connector_types::{ConnectorTableIdentity, ConnectorWriteOperationId};
 
 // The typed relation reads the signed branch snapshot using the admitted current declaration.
 #[test]

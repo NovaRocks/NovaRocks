@@ -16,9 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_spi::connector::{
-    ConnectorCodecError, ConnectorCodecErrorKind, ConnectorEncodedPayload, ConnectorFieldPath,
-};
+use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind, ConnectorEncodedPayload, ConnectorFieldPath};
 
 struct ObservedDecoder {
     calls: Arc<AtomicUsize>,
@@ -31,8 +29,8 @@ impl ConnectorWriteFragmentWireDecoder for ObservedDecoder {
     fn decode_commit_fragment_payload(
         &self,
         payload: &ConnectorEncodedPayload,
-        _author: &novarocks_spi::connector::ConnectorPayloadRetentionGuard,
-    ) -> Result<novarocks_spi::connector::write_stack::ConnectorCommitFragment, ConnectorCodecError>
+        _author: &novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+    ) -> Result<novarocks_connector_api::connector::write_stack::ConnectorCommitFragment, ConnectorCodecError>
     {
         self.calls.fetch_add(1, Ordering::AcqRel);
         *self.alias.lock().unwrap() = Some(payload.payload().clone());

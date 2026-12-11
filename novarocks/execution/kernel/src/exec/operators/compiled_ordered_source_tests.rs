@@ -30,7 +30,7 @@ use crate::runtime::task::ExecutionResult;
 use futures::{Stream, future::BoxFuture};
 use novarocks_expression_types::{RootOrdinal, RootScope};
 use novarocks_scalar_types::EvaluationDemand;
-use novarocks_spi::connector::read_stack::{ConnectorTurn, Cooperate};
+use novarocks_connector_api::connector::read_stack::{ConnectorTurn, Cooperate};
 use std::future::Future;
 use std::{
     pin::Pin,

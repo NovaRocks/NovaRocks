@@ -23,7 +23,7 @@ use novarocks_native_adapter::root_record_assembly::{
     RootRecordAssembly, RootRecordAssemblyError, RootRecordDomain,
 };
 use novarocks_native_adapter::root_statistics_codec::STATISTICS_HEADER_BYTES;
-use novarocks_spi::connector::ConnectorPayloadRetentionGuard;
+use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
 
 // Author two valid StatisticsArtifactV1 records directly from the documented
 // framing contract. This assembly oracle does not depend on a producer cursor.

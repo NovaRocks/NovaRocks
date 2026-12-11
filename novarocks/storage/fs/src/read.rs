@@ -24,7 +24,7 @@ use std::time::Instant;
 use arrow::array::UInt64Array;
 use arrow::record_batch::RecordBatch;
 use bytes::{Bytes, BytesMut};
-use novarocks_spi::connector::StorageAccessDomainId;
+use novarocks_connector_types::StorageAccessDomainId;
 
 use crate::{
     BoundFile, DataCachePolicy, FileCancellation, FileError, FileErrorKind, FileIdentity,

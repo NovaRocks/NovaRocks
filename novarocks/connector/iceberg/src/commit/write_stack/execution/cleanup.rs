@@ -21,16 +21,15 @@
 use super::{StagedPathJournal, error};
 use crate::access_binding::IcebergReadBinding;
 use crate::iceberg::io::FileIO;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorRequestContext,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 
 pub(super) struct UnsealedWriterCleanup {
     binding: IcebergReadBinding,
     original: ConnectorRequestContext,
     location: String,
     phase: Option<CleanupPhase>,
-    stream_cleanup: Option<novarocks_spi::connector::ConnectorIoCleanupFuture>,
+    stream_cleanup: Option<novarocks_connector_api::connector::ConnectorIoCleanupFuture>,
 }
 struct CleanupPhase {
     request: ConnectorRequestContext,

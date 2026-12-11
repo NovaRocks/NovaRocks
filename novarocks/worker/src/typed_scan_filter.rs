@@ -23,7 +23,7 @@ use std::sync::Arc;
 use novarocks_execution::runtime_filter::{
     RuntimeFilterConsumerContract, RuntimeFilterContractViolation, RuntimeFilterSessionRef,
 };
-use novarocks_spi::connector::read_stack::ConnectorReadDynamicFilter;
+use novarocks_connector_api::connector::read_stack::ConnectorReadDynamicFilter;
 
 /// Builds one live provider dynamic filter from an already-decoded scan carrier.
 ///

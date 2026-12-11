@@ -18,7 +18,7 @@
 //! Typed pins in the original prepaid ClaimRecord; no new holder allocation.
 use super::*;
 use crate::WorkloadProgressNotification;
-use novarocks_resource_contract::{ExistingOwnerRetentionPin, RetentionOwner, RetentionPinError};
+use novarocks_resource_api::{ExistingOwnerRetentionPin, RetentionOwner, RetentionPinError};
 
 #[derive(Clone, Copy)]
 pub(super) enum ClaimCustody {

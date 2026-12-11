@@ -23,10 +23,8 @@
 use super::{ExtraPropertyWrite, project_raw_table_property_set};
 use crate::iceberg::spec::FormatVersion;
 use novarocks_failure_types::{FailureFact, FailureProjection};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorPropertyChange,
-    DdlPropertyValue,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, DdlPropertyValue};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorPropertyChange};
 use std::{
     collections::{BTreeMap, HashSet},
     error::Error,
@@ -98,7 +96,7 @@ pub(crate) fn prepare_create_table_properties(
     control: &dyn ConnectorOperationControl,
 ) -> Result<PreparedCreateTableProperties, ConnectorError> {
     prepare_create_table_properties_inner(properties, comment, control)
-        .map_err(novarocks_spi::connector::InvalidTableProperty::from_property_error)
+        .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)
 }
 
 /// Validate evaluated user properties for the existing document-managed staged
@@ -117,7 +115,7 @@ pub(crate) fn prepare_mv_staged_storage(
     }
     if storage.location.as_deref().is_some_and(str::is_empty) {
         return Err(
-            novarocks_spi::connector::InvalidTableProperty::from_property_error(invalid(
+            novarocks_connector_types::InvalidTableProperty::from_property_error(invalid(
                 "Iceberg materialized-view location cannot be empty",
             )),
         );

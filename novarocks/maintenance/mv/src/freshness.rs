@@ -26,9 +26,7 @@ use crate::persistence::exact_revision::{
 };
 use crate::persistence::identity::{NativeDataVersion, ObjectIdentity};
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_spi::connector::{
-    ConnectorCanonicalReadPoint, ConnectorError, ConnectorExactSemanticRevision,
-};
+use novarocks_connector_types::{ConnectorCanonicalReadPoint, ConnectorError, ConnectorExactSemanticRevision};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -395,7 +393,7 @@ pub fn mv_publication_freshness(
 mod tests {
     use super::*;
     use crate::persistence::test_support::relation;
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
     #[test]
     fn named_grace_uses_the_original_query_time_at_nanosecond_precision() {
@@ -501,7 +499,7 @@ mod tests {
 
     #[test]
     fn binding_checks_the_object_and_each_publication_carries_its_own_snapshot() {
-        use novarocks_spi::connector::{ConnectorProviderId, ConnectorTableObjectId};
+        use novarocks_connector_types::{ConnectorProviderId, ConnectorTableObjectId};
         let object =
             ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"iceberg object")).unwrap();
         let revision = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(

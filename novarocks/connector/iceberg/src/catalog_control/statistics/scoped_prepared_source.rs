@@ -23,17 +23,13 @@ use crate::catalog::SnapshotLoading;
 use crate::change_planning::ChangeWindowPlan;
 use crate::iceberg::spec::SchemaRef;
 use crate::loaded_table::{IcebergAttemptTableAccess, IcebergPhysicalTable};
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorExactPartitionSliceOutcome, ConnectorReadChangeWindow,
     ConnectorReadSourcePreparationRequest, ConnectorReadSourceSelection,
     adapter::ProviderPreparedSourceRead,
 };
-use novarocks_spi::connector::{
-    CatalogHandle, ConnectorChangeWindowFacts, ConnectorExactSemanticRevision,
-    ConnectorOriginalResultScope, ConnectorProcessLocalPayload, ConnectorProviderBindingKey,
-    ConnectorRequestContext, ConnectorRowMutationCurrent, ConnectorTableMetadata,
-    ConnectorTableObjectId, ProviderMetadataCpuPort,
-};
+use novarocks_connector_types::{CatalogHandle, ConnectorExactSemanticRevision, ConnectorProviderBindingKey, ConnectorTableObjectId};
+use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorOriginalResultScope, ConnectorProcessLocalPayload, ConnectorRequestContext, ConnectorRowMutationCurrent, ConnectorTableMetadata, ProviderMetadataCpuPort};
 use std::{
     future::Future,
     pin::Pin,
@@ -151,8 +147,8 @@ type ReacquiredSource = (Arc<IcebergAttemptTableAccess>, IcebergPhysicalTable);
 type AccessLoader = Pin<Box<dyn Future<Output = Result<ReacquiredSource, ConnectorError>> + Send>>;
 
 pub(crate) struct Work {
-    descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-    incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+    incarnation: novarocks_connector_types::ProviderBindingEpoch,
     catalog: CatalogHandle,
     runtime: Arc<crate::metadata_context::IcebergMetadataContext>,
     request: ConnectorReadSourcePreparationRequest,
@@ -263,7 +259,7 @@ impl Work {
             || info.table_uuid.as_deref() != Some(metadata.uuid().to_string().as_str())
         {
             return Err(ConnectorError::table_object_binding(
-                novarocks_spi::connector::ConnectorTableObjectBindingFailure::Replaced,
+                novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced,
                 "source pin UUID differs from its original table object",
             ));
         }
@@ -418,13 +414,13 @@ impl Work {
             }
             _ => crate::metadata::TableMetadataProjection::SnapshotTo(to),
         };
-        let request = novarocks_spi::connector::ConnectorTableRequest {
-            table: novarocks_spi::connector::ConnectorTableIdentity {
+        let request = novarocks_connector_api::connector::ConnectorTableRequest {
+            table: novarocks_connector_types::ConnectorTableIdentity {
                 instance_id: self.descriptor.instance_id.clone(),
                 namespace: Arc::from(self.request.name().schema_name()),
                 table: Arc::from(self.request.name().table_name()),
             },
-            resolution: novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
+            resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
             context: self.context.clone(),
         };
         let to_metadata = crate::metadata::with_pure_schema_creation(&self.context, |creation| {
@@ -517,7 +513,7 @@ pub(crate) fn frozen_snapshot_schema(
         .ok_or_else(|| invalid("frozen source schema is absent"))
 }
 fn check_revision(
-    descriptor: &novarocks_spi::connector::ConnectorInstanceDescriptor,
+    descriptor: &novarocks_connector_types::ConnectorInstanceDescriptor,
     object: &ConnectorTableObjectId,
     snapshot: i64,
     actual: &ConnectorExactSemanticRevision,
@@ -536,8 +532,8 @@ fn check_revision(
 }
 impl IcebergMetadataCpuOriginal {
     pub(crate) fn prepared_source(
-        descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-        incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+        incarnation: novarocks_connector_types::ProviderBindingEpoch,
         catalog: CatalogHandle,
         runtime: Arc<crate::metadata_context::IcebergMetadataContext>,
         request: ConnectorReadSourcePreparationRequest,
@@ -860,11 +856,8 @@ mod tests {
         SortOrder, Summary, TableMetadataBuilder, Type,
     };
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_spi::connector::{
-        CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorOriginalResultScopeCheck, ConnectorProviderId, OriginalResultCheckError,
-        ProviderBindingEpoch, ProviderMetadataCpuInput,
-    };
+    use novarocks_connector_types::{CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
+    use novarocks_connector_api::connector::{ConnectorOriginalResultScopeCheck, OriginalResultCheckError, ProviderMetadataCpuInput};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -911,9 +904,7 @@ mod tests {
 
     #[test]
     fn typed_source_revision_checks_the_original_provider_object_and_numeric_endpoint() {
-        use novarocks_spi::connector::{
-            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        };
+        use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
         let descriptor = ConnectorInstanceDescriptor {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
             instance_id: ConnectorInstanceId::parse("source").unwrap(),
@@ -957,7 +948,7 @@ mod tests {
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             256 * 1024,
             1024 * 1024,
         )
@@ -1059,14 +1050,14 @@ mod tests {
                 crate::metadata::TableMetadataBuildInput {
                     descriptor: &descriptor,
                     incarnation,
-                    request: novarocks_spi::connector::ConnectorTableRequest {
-                        table: novarocks_spi::connector::ConnectorTableIdentity {
+                    request: novarocks_connector_api::connector::ConnectorTableRequest {
+                        table: novarocks_connector_types::ConnectorTableIdentity {
                             instance_id: descriptor.instance_id.clone(),
                             namespace: "db".into(),
                             table: "t".into(),
                         },
                         resolution:
-                            novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
+                            novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
                         context: context.clone(),
                     },
                     loaded: physical,
@@ -1089,13 +1080,13 @@ mod tests {
             .unwrap()
         };
         let name =
-            novarocks_spi::connector::read_stack::SchemaTableName::try_new("db", "t").unwrap();
+            novarocks_connector_api::connector::read_stack::SchemaTableName::try_new("db", "t").unwrap();
         let original_facts = observed
             .source_read_facts()
             .unwrap()
             .value::<IcebergObservedSourceReadFacts>(descriptor.instance_id.as_str())
             .unwrap();
-        let refs = novarocks_spi::connector::ConnectorProcessLocalPayload::new(
+        let refs = novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
             ConnectorProviderBindingKey {
                 instance_id: descriptor.instance_id.clone(),
                 incarnation,
@@ -1127,7 +1118,7 @@ mod tests {
                     observed.table.clone(),
                     facts.clone(),
                     object.clone(),
-                    novarocks_spi::connector::read_stack::ConnectorReadChangeWindow::new(from, 42),
+                    novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(from, 42),
                     revision(from),
                     revision(42),
                 ),
@@ -1168,8 +1159,8 @@ mod tests {
             assert_eq!(prepared.to_metadata.schema().field(0).name(), "id");
             assert_eq!(prepared.window_facts, match from {
                 None => None,
-                Some(42) => Some(ConnectorChangeWindowFacts::NetZero(novarocks_spi::connector::ConnectorChangeWindowNetZeroBasis::SameSnapshot)),
-                Some(from) => Some(ConnectorChangeWindowFacts::NotIncremental(novarocks_spi::connector::ConnectorChangeWindowNotIncrementalReason::SnapshotAncestryBroken { from_snapshot_id: from })),
+                Some(42) => Some(ConnectorChangeWindowFacts::NetZero(novarocks_connector_api::connector::ConnectorChangeWindowNetZeroBasis::SameSnapshot)),
+                Some(from) => Some(ConnectorChangeWindowFacts::NotIncremental(novarocks_connector_api::connector::ConnectorChangeWindowNotIncrementalReason::SnapshotAncestryBroken { from_snapshot_id: from })),
             });
             assert_eq!(
                 concrete.calls.load(Ordering::SeqCst),
@@ -1182,7 +1173,7 @@ mod tests {
             observed.table.clone(),
             refs,
             object.clone(),
-            novarocks_spi::connector::read_stack::ConnectorReadChangeWindow::new(999, 42),
+            novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow::new(999, 42),
             revision(999),
             revision(42),
         );

@@ -153,11 +153,11 @@ impl novarocks_catalog::CatalogApplicationPort for AbsentCatalogAdmission {
     }
     fn admit_catalog(
         &self,
-        instance_id: &novarocks_spi::connector::ConnectorInstanceId,
+        instance_id: &novarocks_connector_types::ConnectorInstanceId,
     ) -> novarocks_catalog::CatalogAdmission {
         assert_eq!(
             instance_id,
-            &novarocks_spi::connector::ConnectorInstanceId::parse("catalog").unwrap()
+            &novarocks_connector_types::ConnectorInstanceId::parse("catalog").unwrap()
         );
         self.calls.fetch_add(1, Ordering::SeqCst);
         novarocks_catalog::CatalogAdmission::Absent
@@ -169,7 +169,7 @@ fn absent_external_system_catalog_answers_exact_need_without_listing() {
     use crate::catalog_application::statement::external_listing_tests::{
         FailurePoint, ListingFixture,
     };
-    use novarocks_spi::connector::ConnectorErrorKind;
+    use novarocks_connector_types::ConnectorErrorKind;
     let fixture = ListingFixture::new(FailurePoint::Namespaces, ConnectorErrorKind::Unavailable);
     let application = AbsentCatalogAdmission {
         calls: AtomicUsize::new(0),

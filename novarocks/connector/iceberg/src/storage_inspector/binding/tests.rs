@@ -23,7 +23,7 @@ use crate::iceberg::spec::{
     FormatVersion, ListType, PartitionSpec, PrimitiveType, SortOrder, TableMetadataBuilder,
 };
 use crate::schema_mapping::nominal_declaration::PROPERTY;
-use novarocks_spi::connector::{ConnectorStopOwner, MvSourceFieldCoordinate};
+use novarocks_connector_api::connector::{ConnectorStopOwner, MvSourceFieldCoordinate};
 
 use super::*;
 
@@ -176,16 +176,16 @@ fn nested_selection_preserves_required_and_ignores_unselected_siblings() {
             .type_fact,
     );
     let tags = observe(&source, &[path(&[(0, "attrs"), (1, "tags")], true)]).expect("whole list");
-    let novarocks_spi::connector::ProviderSourceType::Iceberg(leaf) = &tags.paths[0].leaf_type;
+    let novarocks_connector_types::ProviderSourceType::Iceberg(leaf) = &tags.paths[0].leaf_type;
     assert!(matches!(
         leaf.nodes(),
         [
-            novarocks_spi::connector::IcebergSourceTypeNode::List {
+            novarocks_connector_types::IcebergSourceTypeNode::List {
                 element_required: false,
                 ..
             },
-            novarocks_spi::connector::IcebergSourceTypeNode::Primitive(
-                novarocks_spi::connector::IcebergSourcePrimitive::String
+            novarocks_connector_types::IcebergSourceTypeNode::Primitive(
+                novarocks_connector_types::IcebergSourcePrimitive::String
             ),
         ],
     ));

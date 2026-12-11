@@ -18,7 +18,7 @@
 //! Complete catalog metadata for reclamation, without storage materialization.
 
 use crate::iceberg::spec::TableMetadata;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use super::CatalogCommitBase;
 pub(crate) use crate::rest_protocol::endpoints::CatalogMetadataValidator;

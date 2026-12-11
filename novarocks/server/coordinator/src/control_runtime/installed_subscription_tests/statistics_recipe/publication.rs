@@ -21,14 +21,8 @@
 use super::*;
 use crate::fixtures::recipe::ReadCloseGate;
 use crate::statistics::attempt_executor::publication_fixture::OriginalStatisticsPublication;
-use novarocks_spi::connector::{
-    AsyncStatisticsCollectionSession, ConnectorError, ConnectorInstanceDescriptor,
-    ConnectorMutationOperationId, ConnectorProviderId, ConnectorRequestContext,
-    ExternalMutationEffect, ExternalMutationFinalization, ProviderBindingEpoch,
-    StatisticsArtifactDraft, StatisticsDataVersion, StatisticsEvidenceRevision,
-    StatisticsPublicationClose, StatisticsPublicationReady, StatisticsReceipt,
-    StatisticsSessionFuture,
-};
+use novarocks_connector_api::connector::{AsyncStatisticsCollectionSession, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationFinalization, StatisticsArtifactDraft, StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsPublicationClose, StatisticsPublicationReady, StatisticsReceipt, StatisticsSessionFuture};
+use novarocks_connector_types::{ConnectorError, ConnectorInstanceDescriptor, ConnectorMutationOperationId, ConnectorProviderId, ProviderBindingEpoch};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
@@ -121,7 +115,7 @@ impl AsyncStatisticsCollectionSession for ArtifactSession {
         Box::pin(async move {
             self.observation.closes.fetch_add(1, Ordering::AcqRel);
             Err(ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "the publication-only fixture has no provider close owner",
             ))
         })

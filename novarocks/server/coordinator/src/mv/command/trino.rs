@@ -19,10 +19,8 @@ use novarocks_query::{
     },
 };
 use novarocks_scalar_types::PureCompileControl;
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorError,
-    ConnectorProviderBindingKey,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationSession, ConnectorControlPlanningPin};
+use novarocks_connector_types::{ConnectorError, ConnectorProviderBindingKey};
 use novarocks_sql_parser::ast::{ObjectName, StatementProperty, TrinoCreateMaterializedView};
 
 use crate::mv::domain::application::MvCreateStorage;

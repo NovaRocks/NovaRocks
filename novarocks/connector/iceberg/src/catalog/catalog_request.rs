@@ -198,7 +198,7 @@ impl FrozenCatalogPublication {
         &self,
         exists: bool,
     ) -> super::publication_dispatch::PreparationResult<bool> {
-        use novarocks_spi::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
+        use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
         let satisfied = match self.operation {
             CatalogOperation::CreateNamespace => exists,
             CatalogOperation::DropNamespace => !exists,
@@ -480,7 +480,7 @@ fn encode<T: serde::Serialize>(body: &T) -> Result<Vec<u8>> {
     })
 }
 
-fn invalid_target(error: novarocks_spi::connector::ConnectorError) -> Error {
+fn invalid_target(error: novarocks_connector_types::ConnectorError) -> Error {
     Error::new(ErrorKind::DataInvalid, "Invalid catalog publication target").with_source(error)
 }
 

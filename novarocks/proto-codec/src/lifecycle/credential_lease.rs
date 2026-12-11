@@ -22,13 +22,8 @@
 //! TLS-only wire carrier.
 
 use novarocks_proto::novarocks;
-use novarocks_spi::connector::{
-    CatalogCredentialMode, CatalogCredentialPurpose, CredentialConsumerRole,
-    CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath,
-    CredentialRoutingContext, CredentialTableIdentity, MAX_CREDENTIAL_LEASE_ID_BYTES,
-    MAX_CREDENTIAL_LEASE_PREFIXES, MAX_CREDENTIAL_LEASES_PER_QUERY, StorageAccessDomainId,
-    StorageCredentialScopePrefix,
-};
+use novarocks_connector_types::{CatalogCredentialMode, CatalogCredentialPurpose, CredentialConsumerRole, StorageAccessDomainId, StorageCredentialScopePrefix};
+use novarocks_connector_api::connector::{CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath, CredentialRoutingContext, CredentialTableIdentity, MAX_CREDENTIAL_LEASE_ID_BYTES, MAX_CREDENTIAL_LEASE_PREFIXES, MAX_CREDENTIAL_LEASES_PER_QUERY};
 
 use crate::catalog::{CatalogSet, decode_catalog_handle, encode_catalog_handle};
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
@@ -428,16 +423,12 @@ mod tests {
     };
     use crate::FieldPath;
     use novarocks_proto::novarocks;
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, CredentialLeaseDescriptor,
-        CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath,
-        CredentialRoutingContext, CredentialTableIdentity, StorageAccessDomainId,
-        StorageCredentialScopePrefix,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageAccessDomainId, StorageCredentialScopePrefix};
+    use novarocks_connector_api::connector::{CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath, CredentialRoutingContext, CredentialTableIdentity};
     use std::sync::Arc;
 
-    fn credential_table() -> novarocks_spi::connector::CredentialTableIdentity {
-        novarocks_spi::connector::CredentialTableIdentity::try_new(
+    fn credential_table() -> novarocks_connector_api::connector::CredentialTableIdentity {
+        novarocks_connector_api::connector::CredentialTableIdentity::try_new(
             vec![std::sync::Arc::from("sales")],
             std::sync::Arc::from("orders"),
             std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),

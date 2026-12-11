@@ -2794,7 +2794,7 @@ fn handoff_failure(error: QueryExecutionError) -> AttemptPreparationFailure {
 
 /// Preserve the production owner's real refusal; capacity is not a Backend protocol invariant.
 fn write_production_failure(
-    error: novarocks_spi::connector::ConnectorError,
+    error: novarocks_connector_types::ConnectorError,
 ) -> AttemptActivationFailure {
     tracing::debug!(error = %error, "Backend write production registration failed");
     AttemptActivationFailure::new(AttemptPreparationFailure::from_input(

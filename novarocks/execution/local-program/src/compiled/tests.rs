@@ -21,7 +21,7 @@ use crate::SlotId;
 use crate::*;
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
-use novarocks_connector_contract::*;
+use novarocks_connector_types::*;
 use novarocks_functions::FunctionValueType;
 use novarocks_scalar_types::CompilePhase;
 use std::{

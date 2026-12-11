@@ -60,7 +60,7 @@ pub enum CatalogResolutionError {
         error: novarocks_sql::compiler::SqlCompileError,
         original_provider: Option<
             Box<(
-                novarocks_spi::connector::ConnectorError,
+                novarocks_connector_types::ConnectorError,
                 novarocks_failure_types::SharedFailureCause,
             )>,
         >,
@@ -90,8 +90,8 @@ impl CatalogResolutionError {
 
     /// Retain the producer's selected cause across statement memoization and
     /// SQL completion. A message never selects a failure classification.
-    pub fn from_connector(error: novarocks_spi::connector::ConnectorError) -> Self {
-        use novarocks_spi::connector::ConnectorErrorKind;
+    pub fn from_connector(error: novarocks_connector_types::ConnectorError) -> Self {
+        use novarocks_connector_types::ConnectorErrorKind;
         use novarocks_sql::compiler::SqlCompileError;
         let message = error.to_string();
         let source = std::error::Error::source(&error)
@@ -124,7 +124,7 @@ impl CatalogResolutionError {
     pub(crate) fn original_provider(
         &self,
     ) -> Option<(
-        &novarocks_spi::connector::ConnectorError,
+        &novarocks_connector_types::ConnectorError,
         &novarocks_failure_types::SharedFailureCause,
     )> {
         match self {
@@ -138,7 +138,7 @@ impl CatalogResolutionError {
     }
 
     pub(super) fn is_object_outcome(&self) -> bool {
-        use novarocks_spi::connector::ConnectorErrorKind;
+        use novarocks_connector_types::ConnectorErrorKind;
         matches!(self, Self::Missing { .. })
             || self.original_provider().is_some_and(|(error, _)| {
                 matches!(
@@ -222,21 +222,21 @@ pub struct ConnectorQueryTableMaterialization {
     /// The exact sealed metadata used to materialize this SQL relation. It
     /// remains request-local so CREATE can ask the provider for opaque source
     /// field identities without resolving a newer generation.
-    pub source_metadata: novarocks_spi::connector::ConnectorTableMetadata,
+    pub source_metadata: novarocks_connector_api::connector::ConnectorTableMetadata,
     pub columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
     pub row_lineage_metadata_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
-    pub read_table: novarocks_spi::connector::ConnectorTableHandle,
+    pub read_table: novarocks_connector_types::ConnectorTableHandle,
     pub read_schema: arrow::datatypes::SchemaRef,
-    pub read_selector: novarocks_spi::connector::ConnectorReadSelector,
-    pub sql_planning_facts: novarocks_spi::connector::ConnectorTablePlanningFacts,
+    pub read_selector: novarocks_connector_types::ConnectorReadSelector,
+    pub sql_planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts,
     pub statistics_pin: Option<crate::connector::backend::ResolvedTableStatisticsPin>,
-    pub planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+    pub planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
 }
 
 /// Resolve a provider-defined alias while retaining typed absence semantics.
 pub fn load_connector_table_alias_materialization_with_lease_typed(
-    controls: &dyn novarocks_spi::connector::ConnectorControlResolver,
-    context: novarocks_spi::connector::ConnectorRequestContext,
+    controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
+    context: novarocks_connector_api::connector::ConnectorRequestContext,
     catalog: &str,
     namespace: &str,
     alias: &str,
@@ -247,19 +247,19 @@ pub fn load_connector_table_alias_materialization_with_lease_typed(
         catalog,
         namespace,
         alias,
-        novarocks_spi::connector::ConnectorTableResolution::ProviderReadAlias,
+        novarocks_connector_api::connector::ConnectorTableResolution::ProviderReadAlias,
     )
 }
 
 pub(crate) fn load_connector_table_materialization_with_resolution_typed(
-    controls: &dyn novarocks_spi::connector::ConnectorControlResolver,
-    context: novarocks_spi::connector::ConnectorRequestContext,
+    controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
+    context: novarocks_connector_api::connector::ConnectorRequestContext,
     catalog: &str,
     namespace: &str,
     table: &str,
-    resolution: novarocks_spi::connector::ConnectorTableResolution,
+    resolution: novarocks_connector_api::connector::ConnectorTableResolution,
 ) -> CatalogResolutionResult<ConnectorQueryTableMaterialization> {
-    let instance_id = novarocks_spi::connector::ConnectorInstanceId::parse(catalog)
+    let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(catalog)
         .map_err(|error| CatalogResolutionError::failed(error.to_string()))?;
     let planning_pin = controls
         .acquire_current(&instance_id)
@@ -268,13 +268,14 @@ pub(crate) fn load_connector_table_materialization_with_resolution_typed(
 }
 
 pub(super) fn load_connector_table_materialization_at_pin(
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
-    context: novarocks_spi::connector::ConnectorRequestContext,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    context: novarocks_connector_api::connector::ConnectorRequestContext,
     namespace: &str,
     table: &str,
-    resolution: novarocks_spi::connector::ConnectorTableResolution,
+    resolution: novarocks_connector_api::connector::ConnectorTableResolution,
 ) -> CatalogResolutionResult<ConnectorQueryTableMaterialization> {
-    use novarocks_spi::connector::{ConnectorTableIdentity, ConnectorTableRequest};
+    use novarocks_connector_types::ConnectorTableIdentity;
+    use novarocks_connector_api::connector::ConnectorTableRequest;
 
     let instance_id = planning_pin.binding().descriptor().instance_id.clone();
     // The query-wide collector is attached at admitted query preparation, but
@@ -315,14 +316,14 @@ pub(super) fn load_connector_table_materialization_at_pin(
 }
 
 pub(crate) async fn load_connector_table_materialization_with_resolution_async(
-    controls: &dyn novarocks_spi::connector::ConnectorControlResolver,
-    context: novarocks_spi::connector::ConnectorRequestContext,
+    controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
+    context: novarocks_connector_api::connector::ConnectorRequestContext,
     catalog: &str,
     namespace: &str,
     table: &str,
-    resolution: novarocks_spi::connector::ConnectorTableResolution,
+    resolution: novarocks_connector_api::connector::ConnectorTableResolution,
 ) -> CatalogResolutionResult<ConnectorQueryTableMaterialization> {
-    let instance_id = novarocks_spi::connector::ConnectorInstanceId::parse(catalog)
+    let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(catalog)
         .map_err(|error| CatalogResolutionError::failed(error.to_string()))?;
     let planning_pin = controls
         .acquire_current(&instance_id)
@@ -338,13 +339,14 @@ pub(crate) async fn load_connector_table_materialization_with_resolution_async(
 }
 
 pub(super) async fn load_connector_table_materialization_at_pin_async(
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
-    context: novarocks_spi::connector::ConnectorRequestContext,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    context: novarocks_connector_api::connector::ConnectorRequestContext,
     namespace: &str,
     table: &str,
-    resolution: novarocks_spi::connector::ConnectorTableResolution,
+    resolution: novarocks_connector_api::connector::ConnectorTableResolution,
 ) -> CatalogResolutionResult<ConnectorQueryTableMaterialization> {
-    use novarocks_spi::connector::{ConnectorTableIdentity, ConnectorTableRequest};
+    use novarocks_connector_types::ConnectorTableIdentity;
+    use novarocks_connector_api::connector::ConnectorTableRequest;
 
     let instance_id = planning_pin.binding().descriptor().instance_id.clone();
     // The query-wide collector is attached at admitted query preparation, but
@@ -386,12 +388,12 @@ pub(super) async fn load_connector_table_materialization_at_pin_async(
 }
 
 pub(super) fn connector_table_resolution_error(
-    error: novarocks_spi::connector::ConnectorError,
+    error: novarocks_connector_types::ConnectorError,
     namespace: &str,
     table: &str,
 ) -> CatalogResolutionError {
     match error.kind() {
-        novarocks_spi::connector::ConnectorErrorKind::NotFound => {
+        novarocks_connector_types::ConnectorErrorKind::NotFound => {
             CatalogResolutionError::missing(format!("unknown table: {namespace}.{table}"))
         }
         _ => CatalogResolutionError::from_connector(error),
@@ -401,26 +403,26 @@ pub(super) fn connector_table_resolution_error(
 /// Keep the metadata schema and executable read selector from the same request.
 /// Callers must never bind a Historical schema and accidentally read Current.
 fn connector_table_materialization_for_resolution(
-    metadata: novarocks_spi::connector::ConnectorTableMetadata,
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
-    resolution: novarocks_spi::connector::ConnectorTableResolution,
+    metadata: novarocks_connector_api::connector::ConnectorTableMetadata,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    resolution: novarocks_connector_api::connector::ConnectorTableResolution,
 ) -> Result<ConnectorQueryTableMaterialization, String> {
     let mut materialization =
         connector_table_materialization_from_metadata(metadata, planning_pin)?;
-    if let novarocks_spi::connector::ConnectorTableResolution::HistoricalSnapshot(snapshot) =
+    if let novarocks_connector_api::connector::ConnectorTableResolution::HistoricalSnapshot(snapshot) =
         resolution
     {
         materialization.read_selector =
-            novarocks_spi::connector::ConnectorReadSelector::SnapshotId(snapshot);
+            novarocks_connector_types::ConnectorReadSelector::SnapshotId(snapshot);
     }
     Ok(materialization)
 }
 
 pub fn connector_table_materialization_from_metadata(
-    metadata: novarocks_spi::connector::ConnectorTableMetadata,
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+    metadata: novarocks_connector_api::connector::ConnectorTableMetadata,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
 ) -> Result<ConnectorQueryTableMaterialization, String> {
-    use novarocks_spi::connector::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
+    use novarocks_connector_types::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
 
     let mut columns = Vec::new();
     let mut row_lineage_metadata_columns = Vec::new();
@@ -471,7 +473,7 @@ pub fn connector_table_materialization_from_metadata(
         row_lineage_metadata_columns,
         read_table: metadata.table.clone(),
         read_schema: Arc::new(metadata.schema().clone()),
-        read_selector: novarocks_spi::connector::ConnectorReadSelector::Current,
+        read_selector: novarocks_connector_types::ConnectorReadSelector::Current,
         sql_planning_facts: metadata.planning_facts.clone(),
         statistics_pin,
         planning_pin,
@@ -534,7 +536,7 @@ pub fn drop_local_table_registration_if_exists(
 
 #[cfg(test)]
 mod typed_resolution_tests {
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
     use super::{CatalogResolutionError, connector_table_resolution_error};
 

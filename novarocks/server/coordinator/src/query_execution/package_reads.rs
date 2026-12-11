@@ -33,7 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     Bound, ConnectorReadDistribution, ConnectorReadMetadataKind, ConnectorReadOrderingKey,
     ConnectorReadProperties, ConnectorReadPublicFacts, ConnectorReadRelationRecipeDraft,
     ConnectorReadStaticFacts, ConnectorValue, ConnectorValueType, Domain, FrozenConnectorRead,
@@ -45,7 +45,7 @@ use novarocks_physical_plan::{
     RuntimeFilterId, ValueId,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
-use novarocks_spi::connector::read_stack::ConnectorReadColumnHandle;
+use novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle;
 
 use crate::query_execution::package_freeze::PackageFreezeError;
 use crate::query_execution::provider_read_facts::FrozenReadEncoding;
@@ -235,10 +235,10 @@ fn author_read(
         work.control(),
     )
     .map_err(|error| match error {
-        novarocks_connector_contract::PureProviderCompileError::Control(cause) => {
+        novarocks_connector_types::PureProviderCompileError::Control(cause) => {
             PackageFreezeError::Control(cause)
         }
-        novarocks_connector_contract::PureProviderCompileError::Provider(error) => {
+        novarocks_connector_types::PureProviderCompileError::Provider(error) => {
             refused(format!("public read facts: {error}"))
         }
     })?;

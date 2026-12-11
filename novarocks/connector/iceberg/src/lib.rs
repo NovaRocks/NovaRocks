@@ -144,7 +144,7 @@ pub mod read_model;
 pub mod role_binding;
 
 pub use novarocks_fs;
-pub use novarocks_spi;
+pub use novarocks_connector_api;
 
 #[cfg(novarocks_dev_controls)]
 pub mod test_observation;

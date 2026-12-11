@@ -22,7 +22,7 @@ use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_functions::ConstantValue;
 use novarocks_scalar_types::{CompilePhase, FunctionValueType, ValueLogicalType};
-use novarocks_spi::connector::{ConnectorReadSelector, ConnectorTablePlanningFacts};
+use novarocks_connector_types::{ConnectorReadSelector, ConnectorTablePlanningFacts};
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{

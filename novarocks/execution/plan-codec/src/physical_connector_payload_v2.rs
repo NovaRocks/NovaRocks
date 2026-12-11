@@ -24,7 +24,7 @@ use crate::{
     allocation_exit_v2::reserve_exit, binding_index_v2::BindingIndex,
     physical_binding_v2::BindingCodecError,
 };
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
     ConnectorIdentityError, ConnectorInstanceId, ConnectorProviderId,
 };

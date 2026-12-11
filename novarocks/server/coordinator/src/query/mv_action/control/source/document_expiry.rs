@@ -32,12 +32,8 @@ use novarocks_mv::{
         documents::MvDocumentError, keyed_documents::resolve_current_view_documents_with_history,
     },
 };
-use novarocks_spi::connector::{
-    ConnectorControlResolver, ConnectorCurrentView, ConnectorDocumentManagementAdmissionRequest,
-    ConnectorDocumentManagementOperation, ConnectorInstanceId, ConnectorOperationControl,
-    ConnectorViewIdentity, KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation,
-    KeyedMutationIntent,
-};
+use novarocks_connector_api::connector::{ConnectorControlResolver, ConnectorCurrentView, ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorOperationControl, ConnectorViewIdentity, KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation, KeyedMutationIntent};
+use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_sql::planning::mv::SqlMvTarget;
 
 impl ControlSource {
@@ -275,7 +271,7 @@ pub(super) fn uncommitted(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::ConnectorMutationFailureKind;
+    use novarocks_connector_api::connector::ConnectorMutationFailureKind;
 
     #[test]
     fn document_expiry_uncommitted_keeps_the_primary_conflict_and_cleanup_detail() {

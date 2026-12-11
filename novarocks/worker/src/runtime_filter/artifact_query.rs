@@ -31,7 +31,7 @@ use novarocks_execution::runtime_filter::{
     },
     is_aggregate_topn_key_carrier,
 };
-use novarocks_spi::connector::ConnectorScalarValue;
+use novarocks_connector_types::ConnectorScalarValue;
 
 use crate::runtime_filter::artifact::{
     ArtifactBundle, ArtifactKind, ConsumerArtifactProfile, PhysicalArtifact, RangeResidentData,

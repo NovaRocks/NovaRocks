@@ -24,7 +24,7 @@ use crate::query_execution::{
     split_assignment_round::RoundSplitAssignmentPlan,
 };
 use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
-use novarocks_spi::connector::{self as spi, read_stack as read};
+use novarocks_connector_api::connector::{self as spi, read_stack as read};
 use std::sync::Weak;
 
 #[derive(Default)]

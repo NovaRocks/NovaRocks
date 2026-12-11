@@ -22,9 +22,8 @@ use crate::catalog::publication_dispatch::PreparationFailure;
 use crate::commit::attempt::observation::{
     PendingPublicationFinalization, PublicationJournal, PublicationReceipts,
 };
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationReceiving, ConnectorProcessLocalPayload, ConnectorProviderBindingKey,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationReceiving, ConnectorProcessLocalPayload};
+use novarocks_connector_types::ConnectorProviderBindingKey;
 use std::{future::Future, pin::Pin, sync::OnceLock};
 
 type Outcome = ExternalMutationOutcome<ConnectorCatalogMutationReceipt>;
@@ -249,7 +248,7 @@ async fn drop_ordinary_view(
     use crate::catalog::catalog_request::CatalogPublicationRequest;
     use crate::catalog_control::views::current;
     use crate::rest_protocol::view_metadata::ViewObjectKind;
-    use novarocks_spi::connector::ConnectorViewRequest;
+    use novarocks_connector_api::connector::ConnectorViewRequest;
 
     let provider = &original.provider;
     let request = &original.request;

@@ -33,7 +33,7 @@ use arrow::{
     datatypes::DataType,
 };
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
 use std::{
     collections::BTreeSet,

@@ -20,19 +20,19 @@ use super::*;
 fn load_delete_target(
     provider: &IcebergMetadata,
     context: ConnectorRequestContext,
-) -> novarocks_spi::connector::ConnectorTableMetadata {
+) -> novarocks_connector_api::connector::ConnectorTableMetadata {
     provider
         .load_table(
-            novarocks_spi::connector::ConnectorTableRequest {
-                table: novarocks_spi::connector::ConnectorTableIdentity {
+            novarocks_connector_api::connector::ConnectorTableRequest {
+                table: novarocks_connector_types::ConnectorTableIdentity {
                     instance_id: provider.descriptor().instance_id.clone(),
                     namespace: "db".into(),
                     table: "t".into(),
                 },
-                resolution: novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
+                resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
                 context,
             },
-            &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+            &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
                 novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 &mut |_| Ok(()),
                 &mut |_| Ok(()),
@@ -438,7 +438,7 @@ fn metadata_delete_retains_the_predicate_only_for_its_original_request() {
     use crate::commit::model::AddedContent;
     use crate::iceberg::spec::{DataContentType, DataFileBuilder, DataFileFormat, Datum, Struct};
     use crate::typed_read::IcebergColumnHandle;
-    use novarocks_spi::connector::read_stack::{ConnectorValue, Domain, TupleDomain};
+    use novarocks_connector_types::{ConnectorValue, Domain, TupleDomain};
 
     let (executor, _warehouse, base) = exact_provider_with_empty_table();
     let table = current_delete_test_table(&executor, &base);

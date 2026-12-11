@@ -29,12 +29,8 @@ use std::sync::{Arc, Mutex};
 use novarocks_failure_types::{
     BoundedDetail, FailureProjection, SharedFailureCause, connector_reason,
 };
-use novarocks_spi::connector::{
-    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorError, ConnectorErrorKind,
-    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorMutationOperationId,
-    ConnectorPayloadRetentionGuard, ExternalMutationEffect, ExternalMutationEvidence,
-    ExternalMutationFinalization,
-};
+use novarocks_connector_api::connector::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorPayloadRetentionGuard, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId};
 
 use crate::connector::data_mutation::{
     CompletedDataMutation, DataMutationDispatchState, DataMutationIntent, DataMutationSession,
@@ -63,7 +59,7 @@ pub struct AddFilesCommand {
 
 pub(crate) struct ResolvedAddFiles {
     pub(crate) target: crate::catalog_application::resolver::TargetBackend,
-    pub(crate) planning: novarocks_spi::connector::ConnectorControlPlanningPin,
+    pub(crate) planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     pub(crate) arguments: AddFilesArguments,
 }
 
@@ -71,7 +67,7 @@ pub struct PlanAddFilesRequest {
     pub command: AddFilesCommand,
     pub(crate) retained: Option<(
         crate::catalog_application::resolver::TargetBackend,
-        novarocks_spi::connector::ConnectorControlPlanningPin,
+        novarocks_connector_api::connector::ConnectorControlPlanningPin,
     )>,
     pub mutation_operation_id: [u8; 16],
     pub query_options: Option<QueryOptions>,
@@ -306,7 +302,7 @@ impl AddFilesEngine for DmlExecutionKernel {
         )
         .map_err(plan_string_failure)?;
         let instance_id = descriptor.instance_id.clone();
-        let table = novarocks_spi::connector::ConnectorTableIdentity {
+        let table = novarocks_connector_types::ConnectorTableIdentity {
             instance_id: instance_id.clone(),
             namespace: target.namespace.clone().into(),
             table: target.table.clone().into(),
@@ -547,7 +543,7 @@ fn project_committed(completed: CompletedDataMutation) -> AddFilesOutcome {
 
 fn project_uncommitted(
     failure: KnownUncommittedDataMutation,
-    cleanup: novarocks_spi::connector::ExternalMutationFinalization,
+    cleanup: novarocks_connector_api::connector::ExternalMutationFinalization,
 ) -> AddFilesFailure {
     if let ExternalMutationFinalization::Failed(error) = cleanup {
         tracing::warn!(%error, "uncommitted ADD FILES retains incomplete cleanup");
@@ -605,11 +601,8 @@ fn contract_outcome(
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use novarocks_spi::connector::{
-        ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt,
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        ProviderBindingEpoch,
-    };
+    use novarocks_connector_api::connector::{ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt};
+    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
 
     use super::*;
 
@@ -646,7 +639,7 @@ mod tests {
             },
             ProviderBindingEpoch::from_bytes([1; 16]),
             ConnectorMutationOperationId::from_bytes([2; 16]),
-            novarocks_spi::connector::REGISTER_EXISTING_FILES_KIND,
+            novarocks_connector_api::connector::REGISTER_EXISTING_FILES_KIND,
             [3; 32],
             [4; 32],
             [5; 32],

@@ -7,12 +7,8 @@
 
 use bytes::Bytes;
 use novarocks_scalar_types::{CanonicalFactWriter, CharacterKind, ValueKind, ValueTypeRef};
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
-    ConnectorPreparedCreateDocumentTarget, ConnectorProviderBindingKey, ConnectorRequestContext,
-    ConnectorTableMetadata, MvCurrentStorageMapping, MvObservedStorageMapping,
-    MvStorageColumnDeclaration, MvStorageColumnRequest, MvStoragePushdownClass, ProviderSourceType,
-};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext, ConnectorTableMetadata, MvCurrentStorageMapping, MvObservedStorageMapping, MvStorageColumnDeclaration, MvStorageColumnRequest, MvStoragePushdownClass};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ProviderSourceType};
 
 use crate::iceberg::spec::{FormatVersion, NestedField, TableMetadata};
 use crate::schema_mapping::{nominal_declaration::TableNominalDocument, typed_value};
@@ -39,7 +35,7 @@ impl IcebergStorageInspector {
 
     pub fn map_reset_storage(
         &self,
-        target: &novarocks_spi::connector::ConnectorPreparedMvStorageReset,
+        target: &novarocks_connector_api::connector::ConnectorPreparedMvStorageReset,
         columns: &[MvStorageColumnRequest],
         context: ConnectorRequestContext,
     ) -> Result<Vec<MvObservedStorageMapping>, ConnectorError> {
@@ -48,7 +44,7 @@ impl IcebergStorageInspector {
 
     fn map_prepared_storage_fields(
         &self,
-        fields: &[novarocks_spi::connector::ConnectorPreparedCreateFieldBinding],
+        fields: &[novarocks_connector_api::connector::ConnectorPreparedCreateFieldBinding],
         columns: &[MvStorageColumnRequest],
         context: &ConnectorRequestContext,
     ) -> Result<Vec<MvObservedStorageMapping>, ConnectorError> {
@@ -322,7 +318,7 @@ mod tests {
     use novarocks_scalar_types::{
         CharacterType, FunctionValueType, ValueLogicalType, ValueTypeStorageLifetime,
     };
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorColumnDefinition, ConnectorDataType, ConnectorStructField,
     };
     use std::sync::Arc;
@@ -384,7 +380,7 @@ mod tests {
     )> {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(10),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             4096,
             65_536,
         )
@@ -471,7 +467,7 @@ mod tests {
         let fields = mappings(&table);
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(10),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             4096,
             65_536,
         )

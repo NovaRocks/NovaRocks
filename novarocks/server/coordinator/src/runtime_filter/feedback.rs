@@ -9,10 +9,8 @@ use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackD
 use novarocks_execution_types::QueryId;
 use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_proto_codec::lifecycle::QueryExecutionId;
-use novarocks_spi::connector::read_stack::{
-    Bound, ConnectorReadColumnHandle, ConnectorReadDynamicFilterSnapshot, ConnectorValue, Domain,
-    Range, TupleDomain, ValueSet,
-};
+use novarocks_connector_types::{Bound, ConnectorValue, Domain, Range, TupleDomain, ValueSet};
+use novarocks_connector_api::connector::read_stack::{ConnectorReadColumnHandle, ConnectorReadDynamicFilterSnapshot};
 
 use crate::query_execution::attempt_initialization::DeferredScopeBinding;
 use crate::query_execution::split_assignment::ScanNodeKey;

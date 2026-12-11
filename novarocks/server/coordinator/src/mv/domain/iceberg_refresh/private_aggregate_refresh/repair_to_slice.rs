@@ -28,19 +28,10 @@ use crate::mv::domain::storage_observation::observe_source_schema;
 use crate::query_execution::mv_assembly::refresh_preparation::captured_sources::CapturedRefreshSource;
 use arrow::datatypes::DataType;
 use novarocks_mv::persistence::codec::SourceNodeKind;
-use novarocks_spi::connector::{
-    ConnectorChangePartition,
-    ConnectorChangePartitionTransform::Identity,
-    ConnectorChangePartitionValue, ConnectorChangeWindowFacts,
-    ConnectorChangeWindowPartitionImpact, ConnectorReadSelector, ConnectorRequestContext,
-    IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType,
-    read_stack::{
-        ConnectorExactPartitionSliceVolume, ConnectorExactSourcePartitionField,
-        ConnectorExactSourcePartitionSlice, ConnectorPreparedSourceRead,
-        ConnectorReadSourcePreparationRequest, ConnectorReadSourceProjection,
-        ConnectorReadSourceSelection,
-    },
-};
+use novarocks_connector_api::connector::{ConnectorChangePartition, ConnectorChangePartitionValue, ConnectorChangeWindowFacts, ConnectorChangeWindowPartitionImpact, ConnectorRequestContext};
+use novarocks_connector_api::connector::ConnectorChangePartitionTransform::Identity;
+use novarocks_connector_types::{ConnectorReadSelector, IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType};
+use novarocks_connector_api::connector::read_stack::{ConnectorExactPartitionSliceVolume, ConnectorExactSourcePartitionField, ConnectorExactSourcePartitionSlice, ConnectorPreparedSourceRead, ConnectorReadSourcePreparationRequest, ConnectorReadSourceProjection, ConnectorReadSourceSelection};
 use novarocks_sql::planning::mv::first_refresh::{
     SqlMvPartitionSourceBinding, SqlMvPrivateAggregateSourceWindow,
 };
@@ -341,7 +332,7 @@ fn identity_partition_keys<'a>(
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorChangePartitionField, ConnectorChangePartitionTransform,
     };
 

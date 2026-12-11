@@ -42,8 +42,9 @@ use novarocks_sql_parser::{SYNTHETIC, ast, build};
     dead_code,
     reason = "Retained for staged query-execution DML recovery and connector wiring."
 )]
-fn deletion_vector_input_request() -> novarocks_spi::connector::ConnectorWriteInputRequest {
-    use novarocks_spi::connector::{ConnectorWriteFieldRequest, ConnectorWriteInputRequest};
+fn deletion_vector_input_request() -> novarocks_connector_api::connector::ConnectorWriteInputRequest {
+    use novarocks_connector_types::ConnectorWriteFieldRequest;
+    use novarocks_connector_api::connector::ConnectorWriteInputRequest;
 
     ConnectorWriteInputRequest::DeletionVector {
         identity_fields: vec![
@@ -88,9 +89,9 @@ enum DmlRowMutationEffectSet {
 /// statement opens its write session.
 #[derive(Clone)]
 pub(crate) struct DmlChangeStreamPreparations {
-    _write: novarocks_spi::connector::ConnectorWrite,
-    preparation: novarocks_spi::connector::ConnectorRowMutationPreparation,
-    match_observation: Option<novarocks_spi::connector::ConnectorTableMetadata>,
+    _write: novarocks_connector_api::connector::ConnectorWrite,
+    preparation: novarocks_connector_api::connector::ConnectorRowMutationPreparation,
+    match_observation: Option<novarocks_connector_api::connector::ConnectorTableMetadata>,
 }
 
 impl DmlChangeStreamPreparations {
@@ -98,10 +99,10 @@ impl DmlChangeStreamPreparations {
         target: &crate::connector::write_target::ConnectorWriteTargetBinding,
         target_ref: &str,
         effect_set: DmlRowMutationEffectSet,
-        context: novarocks_spi::connector::ConnectorRequestContext,
-        operation_id: novarocks_spi::connector::ConnectorWriteOperationId,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
+        operation_id: novarocks_connector_types::ConnectorWriteOperationId,
     ) -> Result<Self, crate::dml::error::DmlExecutionError> {
-        use novarocks_spi::connector::ConnectorRowMutationIntent;
+        use novarocks_connector_api::connector::ConnectorRowMutationIntent;
 
         let intent = match effect_set {
             DmlRowMutationEffectSet::UpdateMor => ConnectorRowMutationIntent::Update,
@@ -121,12 +122,12 @@ impl DmlChangeStreamPreparations {
     /// than asking the provider again, so one statement never carries two base
     /// versions or two digests.
     fn from_signed(
-        lease: novarocks_spi::connector::ConnectorWrite,
-        preparation: novarocks_spi::connector::ConnectorRowMutationPreparation,
-        observation: &novarocks_spi::connector::ConnectorTableMetadata,
+        lease: novarocks_connector_api::connector::ConnectorWrite,
+        preparation: novarocks_connector_api::connector::ConnectorRowMutationPreparation,
+        observation: &novarocks_connector_api::connector::ConnectorTableMetadata,
     ) -> Self {
         let match_observation = (preparation.strategy()
-            == novarocks_spi::connector::ConnectorRowMutationStrategy::MergeOnRead)
+            == novarocks_connector_api::connector::ConnectorRowMutationStrategy::MergeOnRead)
             .then(|| observation.clone());
         Self {
             _write: lease,
@@ -137,8 +138,8 @@ impl DmlChangeStreamPreparations {
 }
 
 impl DmlRowMutationEffectSet {
-    fn effects(self) -> Vec<novarocks_spi::connector::ConnectorRowMutationEffect> {
-        use novarocks_spi::connector::ConnectorRowMutationEffect;
+    fn effects(self) -> Vec<novarocks_connector_api::connector::ConnectorRowMutationEffect> {
+        use novarocks_connector_api::connector::ConnectorRowMutationEffect;
 
         match self {
             Self::UpdateMor => vec![ConnectorRowMutationEffect::Replace],
@@ -165,13 +166,14 @@ impl DmlRowMutationEffectSet {
 
 fn mor_change_stream_input_request(
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
-    signed: &novarocks_spi::connector::ConnectorMutationMatchContract,
-) -> Result<novarocks_spi::connector::ConnectorWriteInputRequest, String> {
+    signed: &novarocks_connector_api::connector::ConnectorMutationMatchContract,
+) -> Result<novarocks_connector_api::connector::ConnectorWriteInputRequest, String> {
     use novarocks_execution::exec::row_position::{
         ICEBERG_FILE_PATH_COL, ICEBERG_LAST_UPDATED_SEQ_COL, ICEBERG_ROW_ID_COL,
         ICEBERG_ROW_POS_COL,
     };
-    use novarocks_spi::connector::{ConnectorWriteFieldRequest, ConnectorWriteInputRequest};
+    use novarocks_connector_types::ConnectorWriteFieldRequest;
+    use novarocks_connector_api::connector::ConnectorWriteInputRequest;
 
     use novarocks_scalar_types::FunctionValueType;
     let field =
@@ -237,8 +239,8 @@ fn mor_change_stream_input_request(
 /// One logical write target of a row-mutation session paired with the routing
 /// facts the provider signed for it.
 pub(crate) type ChangeStreamRoutedTarget<'a> = (
-    &'a novarocks_spi::connector::write_stack::ConnectorWriteTargetPlan,
-    &'a novarocks_spi::connector::write_stack::ConnectorWriteRouteFacts,
+    &'a novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan,
+    &'a novarocks_connector_api::connector::write_stack::ConnectorWriteRouteFacts,
 );
 
 /// The router's branches, in the order their write target ordinals put them.
@@ -258,7 +260,7 @@ fn change_stream_routed_targets(
 }
 
 pub(crate) fn routed_write_targets(
-    targets: &[novarocks_spi::connector::write_stack::ConnectorWriteTargetPlan],
+    targets: &[novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan],
 ) -> Result<Vec<ChangeStreamRoutedTarget<'_>>, String> {
     let mut routed = Vec::new();
     for target in targets {
@@ -279,8 +281,8 @@ pub(crate) fn routed_write_targets(
 }
 
 pub(crate) fn signed_change_stream_route(
-    target: &novarocks_spi::connector::write_stack::ConnectorWriteTargetPlan,
-    route: &novarocks_spi::connector::write_stack::ConnectorWriteRouteFacts,
+    target: &novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan,
+    route: &novarocks_connector_api::connector::write_stack::ConnectorWriteRouteFacts,
     sink: novarocks_sql::planning::dml::DmlWritePlanInput,
 ) -> DmlChangeStreamRoute {
     let sink = match target.position_materialization() {
@@ -300,7 +302,7 @@ pub(crate) fn signed_change_stream_route(
 pub(crate) fn bind_change_stream_routes(
     target: &crate::catalog_application::resolver::TargetBackend,
     write_session: &ConnectorWriteSession,
-    write_planning_pin: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    write_planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     table_bindings: &QueryTableBindingStore,
 ) -> Result<
     (
@@ -309,7 +311,7 @@ pub(crate) fn bind_change_stream_routes(
     ),
     String,
 > {
-    use novarocks_spi::connector::ConnectorWriteInputShape;
+    use novarocks_connector_types::ConnectorWriteInputShape;
     // The recipes are sealed before the plan is compiled because the plan's
     // writer nodes carry them: a plan and the session that sealed it must not be
     // separable.
@@ -320,7 +322,7 @@ pub(crate) fn bind_change_stream_routes(
     let mut routes = Vec::with_capacity(routed_targets.len());
     let mut statistics_targets = Vec::with_capacity(routed_targets.len());
     let mut last_sink: Option<(
-        novarocks_spi::connector::write_stack::WriteTargetOrdinal,
+        novarocks_connector_types::WriteTargetOrdinal,
         novarocks_sql::planning::dml::DmlWritePlanInput,
     )> = None;
     for (write_target, route) in routed_targets {
@@ -514,7 +516,7 @@ pub(crate) struct PreparedUpdateMutation {
     pub(crate) target_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
     pub(crate) target_ref: String,
     /// The one exact connector generation admitted with this statement.
-    pub(crate) planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+    pub(crate) planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     /// The one write lease this statement will use, derived once here.
     ///
     /// `derive_write_lease` mints a fresh fence cell on every call, so deriving
@@ -522,14 +524,14 @@ pub(crate) struct PreparedUpdateMutation {
     /// through. Deriving once at preparation lets the coordinator establish the
     /// external fence before any writer is dispatched, and staging reuses the
     /// same authority.
-    pub(crate) write: novarocks_spi::connector::ConnectorWrite,
+    pub(crate) write: novarocks_connector_api::connector::ConnectorWrite,
     pub(crate) mor_preparations: Option<DmlChangeStreamPreparations>,
     /// The physical route the provider signed for this statement. Kept as the
     /// neutral strategy rather than re-encoded into the provider's own write-mode
     /// enum, so nothing downstream re-decides it.
-    pub(crate) mode: novarocks_spi::connector::ConnectorRowMutationStrategy,
+    pub(crate) mode: novarocks_connector_api::connector::ConnectorRowMutationStrategy,
     pub(crate) execution: QueryExecutionContext,
-    pub(crate) connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    pub(crate) connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 }
 
 pub(crate) struct PreparedMergeMutation {
@@ -539,9 +541,9 @@ pub(crate) struct PreparedMergeMutation {
     pub(crate) target_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
     pub(crate) target_ref: String,
     /// See [`PreparedUpdateMutation::mode`].
-    pub(crate) table_write_mode: novarocks_spi::connector::ConnectorRowMutationStrategy,
+    pub(crate) table_write_mode: novarocks_connector_api::connector::ConnectorRowMutationStrategy,
     /// The one exact connector generation admitted with this statement.
-    pub(crate) planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+    pub(crate) planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     /// The one write lease this statement will use, derived once here.
     ///
     /// `derive_write_lease` mints a fresh fence cell on every call, so deriving
@@ -549,11 +551,11 @@ pub(crate) struct PreparedMergeMutation {
     /// through. Deriving once at preparation lets the coordinator establish the
     /// external fence before any writer is dispatched, and staging reuses the
     /// same authority.
-    pub(crate) write: novarocks_spi::connector::ConnectorWrite,
+    pub(crate) write: novarocks_connector_api::connector::ConnectorWrite,
     pub(crate) mor_preparations: Option<DmlChangeStreamPreparations>,
     pub(crate) insert_columns_resolved: Option<MergeInsertColumns>,
     pub(crate) execution: QueryExecutionContext,
-    pub(crate) connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    pub(crate) connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 }
 
 pub(super) fn resolve_update_target(
@@ -593,8 +595,8 @@ fn finish_update_mutation_preparation(
     target_ref: String,
     target_binding: crate::connector::write_target::ConnectorWriteTargetBinding,
     execution: &QueryExecutionContext,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
-    operation_id: novarocks_spi::connector::ConnectorWriteOperationId,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    operation_id: novarocks_connector_types::ConnectorWriteOperationId,
 ) -> Result<PreparedUpdateMutation, crate::dml::error::DmlExecutionError> {
     let planning_pin = target_binding.planning_pin().clone();
     // Validate assignments against the Provider's exact target declaration.
@@ -606,12 +608,12 @@ fn finish_update_mutation_preparation(
     let (strategy_lease, strategy_preparation) = target_binding.prepare_row_mutation(
         &target_ref,
         strategy_operation_id,
-        novarocks_spi::connector::ConnectorRowMutationIntent::Update,
+        novarocks_connector_api::connector::ConnectorRowMutationIntent::Update,
         connector_context.clone(),
     )?;
     // UPDATE consumes the Provider's signed merge-on-read route.
     let mode = match strategy_preparation.strategy() {
-        strategy @ novarocks_spi::connector::ConnectorRowMutationStrategy::MergeOnRead => strategy,
+        strategy @ novarocks_connector_api::connector::ConnectorRowMutationStrategy::MergeOnRead => strategy,
         other => {
             return Err(
                 format!("UPDATE cannot be served by row-mutation strategy {other:?}").into(),
@@ -699,8 +701,8 @@ fn finish_merge_mutation_preparation(
     target_ref: String,
     target_binding: crate::connector::write_target::ConnectorWriteTargetBinding,
     execution: &QueryExecutionContext,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
-    operation_id: novarocks_spi::connector::ConnectorWriteOperationId,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    operation_id: novarocks_connector_types::ConnectorWriteOperationId,
 ) -> Result<PreparedMergeMutation, crate::dml::error::DmlExecutionError> {
     let planning_pin = target_binding.planning_pin().clone();
     // The clause composition is a statement fact. The Provider consumes this
@@ -715,7 +717,7 @@ fn finish_merge_mutation_preparation(
     )?;
     // MERGE consumes the same signed merge-on-read route as UPDATE.
     let table_write_mode = match preparations.preparation.strategy() {
-        strategy @ novarocks_spi::connector::ConnectorRowMutationStrategy::MergeOnRead => strategy,
+        strategy @ novarocks_connector_api::connector::ConnectorRowMutationStrategy::MergeOnRead => strategy,
         other => {
             return Err(
                 format!("MERGE cannot be served by row-mutation strategy {other:?}").into(),

@@ -23,7 +23,7 @@ use crate::{
     FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
 };
 use arrow_array::{Float32Array, LargeBinaryArray, StringArray};
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     KernelAbiVersion, LocalProgram, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId,

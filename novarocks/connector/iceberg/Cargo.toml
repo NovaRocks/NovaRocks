@@ -65,14 +65,14 @@ uuid = { workspace = true, features = ["v4", "v7", "serde"] }
 novarocks-fs.workspace = true
 novarocks-functions.workspace = true
 novarocks-sql-parser.workspace = true
-novarocks-connector-contract.workspace = true
+novarocks-connector-types.workspace = true
 novarocks-config-value.workspace = true
 novarocks-config-declaration.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-iceberg-functions.workspace = true
 novarocks-proto-codec.workspace = true
 novarocks-proto.workspace = true
-novarocks-spi.workspace = true
+novarocks-connector-api.workspace = true
 novarocks-scalar-types.workspace = true
 novarocks-value-arrays.workspace = true
 

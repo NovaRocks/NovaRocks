@@ -29,4 +29,4 @@ pub(crate) const CHANGE_OP_COLUMN: &str = "__change_op";
 pub(crate) const CHANGE_OP_INSERT: i8 = 1;
 pub(crate) const CHANGE_OP_DELETE: i8 = -1;
 
-pub(crate) use novarocks_spi::connector::ConnectorRowMutationEffect;
+pub(crate) use novarocks_connector_api::connector::ConnectorRowMutationEffect;

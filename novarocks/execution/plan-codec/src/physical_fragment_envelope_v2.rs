@@ -21,7 +21,7 @@
 
 use crate::physical_change_event_v2::{decode_mutation_effect, encode_mutation_effect};
 use crate::physical_node_v2::*;
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorRowMutationEffect, ConnectorWriteFieldToken, ConnectorWriteRouteId, WriteTargetOrdinal,
 };
 use novarocks_physical_plan as p;

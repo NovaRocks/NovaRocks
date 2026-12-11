@@ -44,7 +44,7 @@ pub(crate) struct AttemptId(u64);
 pub(crate) struct AttemptFailure {
     pub(crate) attempt: AttemptId,
     pub(crate) step: BindingFailure,
-    pub(crate) original: Option<novarocks_spi::connector::ConnectorError>,
+    pub(crate) original: Option<novarocks_connector_types::ConnectorError>,
 }
 
 /// A failed step retains an already-selected original refusal separately from
@@ -52,7 +52,7 @@ pub(crate) struct AttemptFailure {
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) struct BindingStepError {
     pub(crate) step: BindingFailure,
-    pub(crate) original: Option<novarocks_spi::connector::ConnectorError>,
+    pub(crate) original: Option<novarocks_connector_types::ConnectorError>,
 }
 impl fmt::Debug for BindingStepError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -102,7 +102,7 @@ impl From<AttemptFailure> for BindingStepError {
 impl BindingStepError {
     pub(crate) fn from_original(
         step: BindingFailure,
-        original: novarocks_spi::connector::ConnectorError,
+        original: novarocks_connector_types::ConnectorError,
     ) -> Self {
         Self {
             step,
@@ -120,8 +120,8 @@ impl AttemptFailure {
     }
     pub(crate) fn into_connector(
         self,
-        fallback: impl FnOnce(BindingFailure) -> novarocks_spi::connector::ConnectorError,
-    ) -> novarocks_spi::connector::ConnectorError {
+        fallback: impl FnOnce(BindingFailure) -> novarocks_connector_types::ConnectorError,
+    ) -> novarocks_connector_types::ConnectorError {
         self.original.unwrap_or_else(|| fallback(self.step))
     }
 }
@@ -326,7 +326,7 @@ pub(crate) async fn ensure_session_in(
         let properties = Arc::clone(properties);
         async move {
             let _initializer = owner.activity().map(|owner| {
-                owner.enter(novarocks_spi::connector::CatalogActivityPhase::SessionInitializer)
+                owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::SessionInitializer)
             });
             tokio::time::timeout(
                 crate::catalog_runtime::REST_READ_TIMEOUT,
@@ -779,7 +779,7 @@ mod typed_cause_tests {
     use super::*;
     #[test]
     fn private_attempt_debug_keeps_steps_but_never_formats_original_details() {
-        let original = novarocks_spi::connector::ConnectorError::compile_interruption(
+        let original = novarocks_connector_types::ConnectorError::compile_interruption(
             novarocks_scalar_types::CompileControlError::from_domain(
                 novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
             ),

@@ -35,9 +35,9 @@ pub(super) enum ClosedCreatorInput {
     MvRefresh(scoped_mv_refresh::MvRefreshCpuTurn),
     MvRead(Arc<crate::query::mv_read_action::MvReadOriginal>),
     StatisticsPlan(StatisticsPlanCpuInput),
-    StatisticsProvider(novarocks_spi::connector::StatisticsCpuInput),
-    ProviderMetadata(novarocks_spi::connector::ProviderMetadataCpuInput),
-    RewriteProvider(novarocks_spi::connector::RewriteCpuInput),
+    StatisticsProvider(novarocks_connector_api::connector::StatisticsCpuInput),
+    ProviderMetadata(novarocks_connector_api::connector::ProviderMetadataCpuInput),
+    RewriteProvider(novarocks_connector_api::connector::RewriteCpuInput),
 }
 impl ClosedCreatorInput {
     pub(super) fn run_once(&mut self) {
@@ -69,7 +69,7 @@ impl ClosedCreatorInput {
 
 type StatisticsReadCpuPorts = (
     Arc<dyn StatisticsCpuPort>,
-    Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+    Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
 );
 
 impl InternalResultCpu {
@@ -216,10 +216,8 @@ impl StatisticsPlanCpuJob {
     }
 }
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorStatisticsSession, StatisticsCpuInput,
-    StatisticsCpuPort,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorStatisticsSession, StatisticsCpuInput, StatisticsCpuPort};
 use std::{
     num::NonZeroU64,
     task::{Context, Poll},
@@ -246,8 +244,8 @@ pub(super) struct ScopedProviderCreatorCpu {
     cpu: InternalResultCpu,
     scope: WorkScope,
     window: ResultWindowAlias,
-    descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-    incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+    incarnation: novarocks_connector_types::ProviderBindingEpoch,
     source_type: std::any::TypeId,
     mode: CreatorCpuMode,
     control: CpuWorkControl,
@@ -390,7 +388,7 @@ impl InternalResultCpu {
         scope: &WorkScope,
         window: ResultWindowAlias,
         lease: &ConnectorStatisticsSession,
-        planning: &novarocks_spi::connector::ConnectorControlPlanningPin,
+        planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
@@ -619,8 +617,8 @@ impl InternalResultCpu {
         &self,
         scope: &WorkScope,
         window: ResultWindowAlias,
-        descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-        incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+        incarnation: novarocks_connector_types::ProviderBindingEpoch,
         source_type: std::any::TypeId,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
@@ -676,10 +674,10 @@ impl StatisticsCpuFixture {
 
 mod scoped_rewrite;
 
-impl novarocks_spi::connector::ProviderMetadataCpuPort for ScopedProviderCreatorCpu {
+impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ScopedProviderCreatorCpu {
     fn discovery_allocation(
         &self,
-    ) -> Result<Arc<dyn novarocks_spi::connector::DiscoveryAllocation>, ConnectorError> {
+    ) -> Result<Arc<dyn novarocks_connector_api::connector::DiscoveryAllocation>, ConnectorError> {
         if !matches!(
             self.mode,
             CreatorCpuMode::ProviderMetadata | CreatorCpuMode::ProviderMetadataSettlement(_)
@@ -698,7 +696,7 @@ impl novarocks_spi::connector::ProviderMetadataCpuPort for ScopedProviderCreator
 
     fn submit_metadata_in(
         &self,
-        input: &mut Option<novarocks_spi::connector::ProviderMetadataCpuInput>,
+        input: &mut Option<novarocks_connector_api::connector::ProviderMetadataCpuInput>,
     ) -> Result<(), ConnectorError> {
         let original = input.as_ref().ok_or_else(|| {
             ConnectorError::new(

@@ -807,11 +807,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use arrow::datatypes::{Field, Schema};
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorRequestContext, ConnectorStopOwner,
-        ConnectorTableForeignKeyConstraint, ConnectorTableIdentity, ConnectorTablePlanningFacts,
-        ConnectorTableUniqueConstraint,
-    };
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity, ConnectorTablePlanningFacts, ConnectorTableUniqueConstraint};
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
 
     use super::*;
 
@@ -1395,7 +1392,7 @@ mod tests {
                 vec![ConnectorTableUniqueConstraint::new(vec![0])],
                 vec![],
                 vec![],
-                &context,
+                context.max_total_payload_bytes(),
             )
             .unwrap();
             let Operator::LogicalScan(scan) = &mut input.op else {
@@ -1651,7 +1648,7 @@ mod tests {
                 vec![Arc::from("id")],
             )],
             vec![],
-            &context,
+            context.max_total_payload_bytes(),
         )
         .expect("valid typed planning facts");
         let facts = SqlUkFkTableFacts::from_connector_planning_facts(&schema, &planning_facts);

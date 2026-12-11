@@ -24,13 +24,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    ConnectorChangePartition, ConnectorChangePartitionField, ConnectorChangePartitionTransform,
-    ConnectorChangePartitionValue, ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
-    ConnectorChangeWindowNetZeroBasis, ConnectorChangeWindowNotIncrementalReason,
-    ConnectorChangeWindowPartitionImpact, ConnectorChangeWindowPartitionImpactBuilder,
-    ConnectorChangeWindowVolume, ConnectorError, ConnectorErrorKind, ConnectorRequestContext,
-};
+use novarocks_connector_api::connector::{ConnectorChangePartition, ConnectorChangePartitionField, ConnectorChangePartitionTransform, ConnectorChangePartitionValue, ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowNetZeroBasis, ConnectorChangeWindowNotIncrementalReason, ConnectorChangeWindowPartitionImpact, ConnectorChangeWindowPartitionImpactBuilder, ConnectorChangeWindowVolume, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::delete_semantics::{DeleteSet, PositionSource};
 use crate::iceberg::spec::{

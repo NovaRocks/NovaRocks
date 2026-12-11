@@ -34,11 +34,8 @@ use crate::commit::slot_change::{
 };
 use crate::commit::staging::{PreparedChange, Preparer, StagedView, StagingBase};
 use crate::document_storage::{keyed, observation};
-use novarocks_spi::connector::{
-    ConnectorProviderBindingKey, DocumentIdentity, KeyedDocumentObservationRequest,
-    KeyedMarkerWrite, KeyedMutation, KeyedMutationIntent, KeyedMvStorageReset, KeyedRetirement,
-    KeyedSlotChange, MV_RESULT_DOCUMENT_OWNER,
-};
+use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_api::connector::{DocumentIdentity, KeyedDocumentObservationRequest, KeyedMarkerWrite, KeyedMutation, KeyedMutationIntent, KeyedMvStorageReset, KeyedRetirement, KeyedSlotChange, MV_RESULT_DOCUMENT_OWNER};
 use sha2::{Digest, Sha256};
 
 pub(super) fn catalog_operation(documents: &KeyedMutationIntent) -> CatalogOperation {
@@ -56,7 +53,7 @@ pub(super) fn catalog_operation(documents: &KeyedMutationIntent) -> CatalogOpera
 
 struct MarkerPreparer {
     write: KeyedMarkerWrite,
-    expected_metadata: Option<novarocks_spi::connector::ConnectorCommittedVersion>,
+    expected_metadata: Option<novarocks_connector_api::connector::ConnectorCommittedVersion>,
 }
 #[async_trait::async_trait]
 impl Preparer for MarkerPreparer {
@@ -851,7 +848,7 @@ pub(super) async fn execute_async(
     provider: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
     documents: &KeyedMutationIntent,
-    receiving: &novarocks_spi::connector::ConnectorCatalogMutationReceiving,
+    receiving: &novarocks_connector_api::connector::ConnectorCatalogMutationReceiving,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
     let owner = ConnectorProviderBindingKey {
         instance_id: provider.descriptor().instance_id.clone(),
@@ -1106,7 +1103,7 @@ pub(super) async fn execute_async(
         .into_iter()
         .collect();
     receiving.retain_original_owner(
-        novarocks_spi::connector::ConnectorProcessLocalPayload::new(
+        novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
             ConnectorProviderBindingKey {
                 instance_id: provider.descriptor().instance_id.clone(),
                 incarnation: provider.incarnation(),

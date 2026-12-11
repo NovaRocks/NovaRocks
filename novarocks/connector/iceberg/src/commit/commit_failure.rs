@@ -26,9 +26,8 @@ use novarocks_failure_types::connector_reason::{
 use novarocks_failure_types::{
     BoundedDetail, FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause,
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMutationFailure, ConnectorMutationFailureKind,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
 
 use super::model::{CommitOperation, CommitStyle};
 

@@ -18,7 +18,7 @@
 use super::{
     DefinitionAnalysisFailure, RefreshError, definition_analysis_failure, stale_definition_error,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::{
     analyze_error::{AnalyzeError, AnalyzeErrorKind},
     compiler::{

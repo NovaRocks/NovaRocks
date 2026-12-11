@@ -30,13 +30,8 @@ use novarocks_fs::{
     FsAccessHandle, FsAccessResolver, FsAccessResources, FsScheme, ObjectStoreAccessContext,
     ObjectStoreEndpointConfig, ObjectStoreSecretMaterial, RefreshExecutor, StorageAuthorityId,
 };
-use novarocks_spi::connector::{
-    CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, CatalogProperties,
-    CatalogStorageAccessDomainInput, CatalogUncredentialedStorageKind, ConnectorError,
-    ConnectorErrorKind, ConnectorProviderId, ConnectorRequestContext, CredentialRenewalPath,
-    NodeLocalCredentialReference, StaticCredentialReference, StorageAccessDomainId,
-    StorageAccessRequest,
-};
+use novarocks_connector_types::{CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, CatalogProperties, CatalogStorageAccessDomainInput, CatalogUncredentialedStorageKind, ConnectorError, ConnectorErrorKind, ConnectorProviderId, NodeLocalCredentialReference, StaticCredentialReference, StorageAccessDomainId};
+use novarocks_connector_api::connector::{ConnectorRequestContext, CredentialRenewalPath, StorageAccessRequest};
 
 use novarocks_cluster_types::ClusterRole;
 use novarocks_scalar_types::CanonicalFactWriter;
@@ -144,7 +139,7 @@ pub trait IcebergCredentialResolver: Send + Sync {
 #[derive(Clone)]
 enum IcebergStorageAccess {
     NodeLocalObjectStore {
-        owner: novarocks_spi::connector::CatalogHandle,
+        owner: novarocks_connector_types::CatalogHandle,
         access_domain: StorageAccessDomainId,
         endpoint_config: ObjectStoreEndpointConfig,
         credential_reference: NodeLocalCredentialReference,
@@ -155,13 +150,13 @@ enum IcebergStorageAccess {
         credential_reference: StaticCredentialReference,
     },
     DeploymentObjectStore {
-        owner: novarocks_spi::connector::CatalogHandle,
+        owner: novarocks_connector_types::CatalogHandle,
         access_domain: StorageAccessDomainId,
         endpoint_config: ObjectStoreEndpointConfig,
         material: DeploymentS3Material,
     },
     VendedObjectStore {
-        owner: novarocks_spi::connector::CatalogHandle,
+        owner: novarocks_connector_types::CatalogHandle,
         endpoint_config: ObjectStoreEndpointConfig,
         /// The frozen, non-secret catalog definition this node re-opens a
         /// control-plane client from when it acquires for itself (CAD-1 D1).
@@ -173,7 +168,7 @@ enum IcebergStorageAccess {
     },
     Uncredentialed {
         provider_id: ConnectorProviderId,
-        catalog_name: novarocks_spi::connector::ConnectorInstanceId,
+        catalog_name: novarocks_connector_types::ConnectorInstanceId,
         config_format_version: u32,
         non_secret_properties: Vec<CatalogNonSecretProperty>,
     },
@@ -657,7 +652,7 @@ impl IcebergReadBinding {
                 "Iceberg development access requires an uncredentialed Iceberg catalog",
             ));
         }
-        novarocks_spi::connector::DevMemoryCatalogDefinition::try_new(
+        novarocks_connector_api::connector::DevMemoryCatalogDefinition::try_new(
             properties.handle(),
             properties.clone(),
         )
@@ -772,7 +767,7 @@ impl IcebergReadBinding {
             None => IcebergStorageAccess::Uncredentialed {
                 provider_id: ConnectorProviderId::parse("iceberg")
                     .expect("static Iceberg provider id"),
-                catalog_name: novarocks_spi::connector::ConnectorInstanceId::try_from_canonical(
+                catalog_name: novarocks_connector_types::ConnectorInstanceId::try_from_canonical(
                     "iceberg-test",
                 )
                 .expect("build test catalog name"),
@@ -828,16 +823,16 @@ impl IcebergReadBinding {
 
     pub(crate) fn operation_control(
         &self,
-    ) -> Option<Arc<dyn novarocks_spi::connector::ConnectorOperationControl>> {
+    ) -> Option<Arc<dyn novarocks_connector_api::connector::ConnectorOperationControl>> {
         self.request_context.as_ref().map(|request| {
             Arc::new(request.clone())
-                as Arc<dyn novarocks_spi::connector::ConnectorOperationControl>
+                as Arc<dyn novarocks_connector_api::connector::ConnectorOperationControl>
         })
     }
 
     pub(crate) fn deployment_vending_catalog(
         &self,
-    ) -> Option<&novarocks_spi::connector::CatalogHandle> {
+    ) -> Option<&novarocks_connector_types::CatalogHandle> {
         let (Some(properties), Some(IcebergStorageAccess::VendedObjectStore { owner, .. })) =
             (&self.deployment_catalog, &self.storage_access)
         else {
@@ -917,7 +912,7 @@ impl IcebergReadBinding {
     pub(crate) fn selected_io_dependency(
         &self,
         location: &str,
-    ) -> Result<novarocks_spi::connector::SharedDependency, ConnectorError> {
+    ) -> Result<novarocks_resource_api::SharedDependency, ConnectorError> {
         let endpoint = match self.storage_access.as_ref() {
             Some(IcebergStorageAccess::StaticObjectStore {
                 endpoint_config, ..
@@ -959,7 +954,7 @@ impl IcebergReadBinding {
     pub(crate) async fn admit_owned_stream(
         &self,
         location: &str,
-    ) -> Result<Option<novarocks_spi::connector::ConnectorIoPermit>, ConnectorError> {
+    ) -> Result<Option<novarocks_connector_api::connector::ConnectorIoPermit>, ConnectorError> {
         match self.request_context.as_ref() {
             Some(request) => {
                 request
@@ -973,7 +968,7 @@ impl IcebergReadBinding {
     pub(crate) async fn admit_non_http_io(
         &self,
         location: &str,
-    ) -> Result<Option<novarocks_spi::connector::ConnectorIoPermit>, ConnectorError> {
+    ) -> Result<Option<novarocks_connector_api::connector::ConnectorIoPermit>, ConnectorError> {
         let Some(request) = self.request_context.as_ref() else {
             return Ok(None);
         };
@@ -1445,7 +1440,7 @@ impl IcebergReadBinding {
 
     fn ecs_object_store_access(
         &self,
-        owner: &novarocks_spi::connector::CatalogHandle,
+        owner: &novarocks_connector_types::CatalogHandle,
         endpoint_config: &ObjectStoreEndpointConfig,
         definition: &AliyunEcsRamRoleConfig,
         capability: AuthorityCapabilityPath,
@@ -1634,7 +1629,7 @@ fn invalid(message: impl Into<String>) -> ConnectorError {
 /// the authority identity is formed because the identity depends on it.
 fn uncredentialed_access_domain(
     provider_id: &ConnectorProviderId,
-    catalog_name: &novarocks_spi::connector::ConnectorInstanceId,
+    catalog_name: &novarocks_connector_types::ConnectorInstanceId,
     config_format_version: u32,
     non_secret_properties: Vec<CatalogNonSecretProperty>,
     location: &novarocks_fs::FsLocation,
@@ -1861,12 +1856,8 @@ mod tests {
 
     use super::*;
     use novarocks_fs::{FileCancellation, TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_spi::connector::{
-        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-        CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorRangeScope, ConnectorStorageResolver, CredentialConsumerRole,
-        ResolvedVendedS3Access, StorageAccessRequest,
-    };
+    use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId, ConnectorRangeScope, CredentialConsumerRole};
+    use novarocks_connector_api::connector::{ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest};
 
     #[test]
     fn be_range_service_requires_and_preserves_exact_scan_scope() {
@@ -1890,9 +1881,9 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(1);
         let request = ConnectorRequestContext::try_new(
             deadline,
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
-            novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         )
         .expect("connector request");
         let missing = binding
@@ -1904,7 +1895,7 @@ mod tests {
         );
         let scope = ConnectorRangeScope::for_test(1, 2, 3, 4, 5, 6).expect("scope");
         let request = request.with_execution_source(
-            novarocks_spi::connector::ConnectorScanBinding::for_test(scope),
+            novarocks_connector_api::connector::ConnectorScanBinding::for_test(scope),
         );
         let context = binding
             .for_request(request.clone())
@@ -1992,9 +1983,9 @@ mod tests {
             }
             Ok(ResolvedVendedS3Access::new(
                 StorageAccessDomainId::from_bytes(domain),
-                novarocks_spi::connector::CredentialLeaseId::try_from_bytes(lease).unwrap(),
+                novarocks_connector_api::connector::CredentialLeaseId::try_from_bytes(lease).unwrap(),
                 epoch,
-                novarocks_spi::connector::StorageCredentialScopePrefix::try_from_normalized(prefix)
+                novarocks_connector_types::StorageCredentialScopePrefix::try_from_normalized(prefix)
                     .unwrap(),
                 path,
                 None,
@@ -2004,7 +1995,7 @@ mod tests {
     }
 
     struct ExpiredSeedResolver {
-        grant: novarocks_spi::connector::VendedS3SeedGrantId,
+        grant: novarocks_connector_types::VendedS3SeedGrantId,
     }
 
     impl ConnectorStorageResolver for ExpiredSeedResolver {
@@ -2024,7 +2015,7 @@ mod tests {
                 original.matched_prefix().clone(),
                 original.renewal_path().cloned(),
                 Some(self.grant),
-                Some(novarocks_spi::connector::VendedS3SeedMaterial::new(
+                Some(novarocks_connector_api::connector::VendedS3SeedMaterial::new(
                     1,
                     novarocks_fs::SecretValue::new("expired-access"),
                     novarocks_fs::SecretValue::new("expired-secret"),
@@ -2047,13 +2038,13 @@ mod tests {
         .for_request(
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(1),
-                novarocks_spi::connector::ConnectorStopOwner::new().view(),
+                novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                 1024,
                 2048,
             )
             .unwrap()
             .with_storage_resolver(Arc::new(ExpiredSeedResolver {
-                grant: novarocks_spi::connector::VendedS3SeedGrantId::new(),
+                grant: novarocks_connector_types::VendedS3SeedGrantId::new(),
             })),
         );
         binding
@@ -2061,7 +2052,7 @@ mod tests {
             .unwrap();
         let id = StorageAuthorityId::new(
             vended_catalog_properties().handle().clone(),
-            novarocks_spi::connector::StorageCredentialScopePrefix::try_from_normalized(
+            novarocks_connector_types::StorageCredentialScopePrefix::try_from_normalized(
                 "s3://warehouse/table",
             )
             .unwrap(),
@@ -2110,7 +2101,7 @@ mod tests {
             let binding = vending_binding(&runtime, None, false).for_request(
                 ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(1),
-                    novarocks_spi::connector::ConnectorStopOwner::new().view(),
+                    novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                     1024,
                     2048,
                 )
@@ -2147,7 +2138,7 @@ mod tests {
         let binding = vending_binding(&runtime, None, false).for_request(
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(1),
-                novarocks_spi::connector::ConnectorStopOwner::new().view(),
+                novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                 1024,
                 2048,
             )
@@ -2248,8 +2239,8 @@ mod tests {
         .expect("catalog properties")
     }
 
-    fn credential_table() -> novarocks_spi::connector::CredentialTableIdentity {
-        novarocks_spi::connector::CredentialTableIdentity::try_new(
+    fn credential_table() -> novarocks_connector_api::connector::CredentialTableIdentity {
+        novarocks_connector_api::connector::CredentialTableIdentity::try_new(
             vec![std::sync::Arc::from("sales")],
             std::sync::Arc::from("orders"),
             std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
@@ -2257,8 +2248,8 @@ mod tests {
         .expect("table identity")
     }
 
-    fn routing(url: &str) -> novarocks_spi::connector::CredentialRoutingContext {
-        novarocks_spi::connector::CredentialRoutingContext::try_new(
+    fn routing(url: &str) -> novarocks_connector_api::connector::CredentialRoutingContext {
+        novarocks_connector_api::connector::CredentialRoutingContext::try_new(
             url,
             [(Arc::from("x-tenant"), Arc::from("t1"))],
         )
@@ -2435,7 +2426,7 @@ mod tests {
         let reference = StaticCredentialReference::try_new("executor", "v1").expect("reference");
         let announced = CredentialRenewalPath::LoadTableDelegation {
             routing: routing("https://rest/v1/namespaces/sales%1Feu/tables/orders"),
-            table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+            table: novarocks_connector_api::connector::CredentialTableIdentity::try_new(
                 vec![Arc::from("sales"), Arc::from("eu")],
                 Arc::from("orders"),
                 Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
@@ -2486,7 +2477,7 @@ mod tests {
         );
         let announced = CredentialRenewalPath::LoadTableDelegation {
             routing: routing("https://rest/v1/namespaces/sales/tables/orders"),
-            table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+            table: novarocks_connector_api::connector::CredentialTableIdentity::try_new(
                 vec![Arc::from("sales")],
                 Arc::from("orders"),
                 Arc::from("not-a-uuid"),
@@ -2516,7 +2507,7 @@ mod tests {
             ConnectorInstanceId::parse("vended-test").expect("catalog"),
             CatalogVersion::from_bytes([0x61; 32]),
         );
-        let scope = novarocks_spi::connector::StorageCredentialScopePrefix::try_from_normalized(
+        let scope = novarocks_connector_types::StorageCredentialScopePrefix::try_from_normalized(
             "s3://warehouse/table",
         )
         .expect("prefix");
@@ -2661,7 +2652,7 @@ mod tests {
         });
         let request = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             2048,
         )
@@ -2683,11 +2674,7 @@ mod catalog_control_tests {
 
     use super::*;
     use novarocks_fs::{TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_spi::connector::{
-        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-        CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
-        ConnectorProviderId, CredentialConsumerRole,
-    };
+    use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole};
 
     fn control_reference() -> StaticCredentialReference {
         StaticCredentialReference::try_new("coordinator", "v1").expect("control reference")
@@ -2918,10 +2905,7 @@ mod node_local_tests {
     use novarocks_fs::{
         AliyunEcsRamRoleConfig, ObjectStoreProviderPool, TokioFileIoRuntime, TokioFileIoSpawner,
     };
-    use novarocks_spi::connector::{
-        CatalogCredentialBinding, CatalogHandle, CatalogProperty, CatalogVersion,
-        ConnectorInstanceId, CredentialConsumerRole,
-    };
+    use novarocks_connector_types::{CatalogCredentialBinding, CatalogHandle, CatalogProperty, CatalogVersion, ConnectorInstanceId, CredentialConsumerRole};
 
     struct NodeLocalResolver;
     impl IcebergCredentialResolver for NodeLocalResolver {
@@ -3043,7 +3027,7 @@ mod deployment_tests {
     use novarocks_fs::{
         AliyunEcsStorageScope, FileCancellation, TokioFileIoRuntime, TokioFileIoSpawner,
     };
-    use novarocks_spi::connector::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
 
     fn template(runtime: &tokio::runtime::Runtime) -> IcebergReadBinding {
         IcebergReadBinding::new(
@@ -3072,7 +3056,7 @@ mod deployment_tests {
     #[cfg(novarocks_dev_controls)]
     #[test]
     fn development_binding_uses_local_access_and_refuses_object_store_credentials() {
-        use novarocks_spi::connector::CatalogProperty;
+        use novarocks_connector_types::CatalogProperty;
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let resources = template(&runtime).resources;

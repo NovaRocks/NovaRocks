@@ -24,9 +24,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMutationFailure, ConnectorMutationFailureKind,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
 
 use super::commit_failure::{CommitFailureKind, original_commit_failure, validation_failure};
 #[cfg(test)]

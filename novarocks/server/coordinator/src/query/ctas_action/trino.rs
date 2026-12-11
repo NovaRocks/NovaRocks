@@ -54,11 +54,8 @@ use novarocks_query::{
         },
     },
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorRequestContext, ConnectorStagedCreateSession,
-    ConnectorStagedCtasProperties, ConnectorTableIdentity, ConnectorTableRequest,
-    ConnectorTableResolution,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorTableIdentity};
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStagedCreateSession, ConnectorStagedCtasProperties, ConnectorTableRequest, ConnectorTableResolution};
 use novarocks_sql::compiler::{SqlCompileControl, SqlDescribedColumn};
 use novarocks_sql_parser::{
     Span,

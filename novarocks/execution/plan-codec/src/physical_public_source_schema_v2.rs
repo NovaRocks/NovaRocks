@@ -26,7 +26,7 @@ use crate::{
     physical_schema_v2::{DecodedSchemas, SchemaCodecError},
     physical_type_v2::TypeCodecError,
 };
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorError, ConnectorSourceFieldFacts, ConnectorSourceInitialDefault,
     ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape,
 };
@@ -582,7 +582,7 @@ fn decode_core<H, F: ValueSchemaCreationFactory<H>>(
         for fact in &def.field_facts {
             if fact.field_path.is_empty()
                 || fact.field_path.len()
-                    > novarocks_connector_contract::MAX_CONNECTOR_SOURCE_FIELD_PATH_DEPTH
+                    > novarocks_connector_types::MAX_CONNECTOR_SOURCE_FIELD_PATH_DEPTH
             {
                 return Err(invalid("source field path has an invalid occurrence depth").into());
             }

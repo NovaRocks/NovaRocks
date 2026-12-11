@@ -32,12 +32,8 @@ use novarocks_query::{
         TableProcedureArgument, TableProcedureKind, invalid_procedure_argument,
     },
 };
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorCatalogMutationSession,
-    ConnectorControlPlanningPin, ConnectorInstanceId, ConnectorProviderId, ConnectorRefAction,
-    ConnectorRefKind, ConnectorRequestContext, ConnectorTableIdentity, CreateOrReplacePolicy,
-    DdlPropertyValue, DropPolicy, ExternalMutationFinalization, MvStorageObservationPort,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorRefAction, ConnectorRefKind, ConnectorRequestContext, CreateOrReplacePolicy, DropPolicy, ExternalMutationFinalization, MvStorageObservationPort};
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId, ConnectorTableIdentity, DdlPropertyValue};
 use novarocks_sql::semantic::ObjectName;
 use novarocks_sql::semantic::command::{
     AlterIcebergTableSqlCommand, IcebergReferenceKindSql, IcebergReferenceSqlAction,
@@ -111,12 +107,12 @@ pub(crate) fn prepare_resolved_tag(
 /// Execute an Iceberg ref mutation using only the explicit connector-control
 /// and MV storage-observation ports required for MV-target admission.
 pub(crate) fn execute_with_ports(
-    connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
-    storage_observation: &dyn novarocks_spi::connector::MvStorageObservationPort,
+    connector_control: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
+    storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
     readiness: &crate::mv::domain::readiness::MvReadinessPort,
     _current_database: &str,
     stmt: &AlterIcebergTableSqlCommand,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<StatementResult, novarocks_query::api::CommandError> {
     crate::connector::validate_request_context(connector_context)?;
     // 1. Resolve qualified name — must be 3-part (catalog.namespace.table).
@@ -134,11 +130,11 @@ pub(crate) fn execute_with_ports(
 }
 
 pub(crate) fn prepare_target(
-    connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
-    storage_observation: &dyn novarocks_spi::connector::MvStorageObservationPort,
+    connector_control: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
+    storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
     readiness: &crate::mv::domain::readiness::MvReadinessPort,
     table: &ObjectName,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<RefMutationBinding, CommandError> {
     crate::connector::validate_request_context(connector_context)?;
     let (catalog_name, namespace, table_name) = resolve_table_parts(table)?;
@@ -210,11 +206,11 @@ pub(crate) fn prepare_action(
 impl PreparedRefMutation {
     pub(crate) fn execute(
         self,
-        connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+        connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<StatementResult, CommandError> {
         let outcome = crate::connector::mutation::dispatch_catalog_mutation_once_with_lease(
             &self.binding.mutation,
-            novarocks_spi::connector::ConnectorMutationOperationId::new(),
+            novarocks_connector_types::ConnectorMutationOperationId::new(),
             ConnectorCatalogMutationOperation::AlterRef {
                 table: self.binding.table,
                 action: self.action,
@@ -444,7 +440,7 @@ mod tests {
     #[test]
     fn semantic_create_ref_preserves_anchor_and_policy() {
         use novarocks_query::sql::trino_table_command::prepare_trino_create_branch;
-        use novarocks_spi::connector::{DdlPropertyDeclaration, DdlPropertyType};
+        use novarocks_connector_types::{DdlPropertyDeclaration, DdlPropertyType};
         use novarocks_sql::semantic::CatalogSqlCommand;
         use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 

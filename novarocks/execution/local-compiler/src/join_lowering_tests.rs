@@ -26,7 +26,7 @@ use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 
 use super::*;
 use arrow_schema::DataType;
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_program::{
     JoinType, KernelAbiVersion, LocalOperatorOrigin, LocalProgram, NestedLoopJoinType,

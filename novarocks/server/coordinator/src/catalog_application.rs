@@ -30,7 +30,7 @@ use novarocks_catalog::{
     CatalogConfigurationAdmission, CatalogCreateCommand, CatalogDropCommand,
     CatalogRuntimeObservation, CatalogRuntimePublisherSink,
 };
-use novarocks_spi::connector::ConnectorInstanceId;
+use novarocks_connector_types::ConnectorInstanceId;
 #[cfg(test)]
 use uuid::Uuid;
 
@@ -381,7 +381,7 @@ mod drop_reference_tests;
 mod tests {
     use std::sync::Mutex;
 
-    use novarocks_spi::connector::ConnectorProviderId;
+    use novarocks_connector_types::ConnectorProviderId;
 
     use super::*;
 
@@ -486,12 +486,12 @@ mod tests {
         );
         let facts = CatalogConfigurationObservation {
             runtime: current.clone(),
-            control_runtime_id: novarocks_spi::connector::ConnectorControlRuntimeId::new(),
+            control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId::new(),
             configuration: Arc::clone(&configuration),
             session_defaults: Arc::default(),
-            binding_key: novarocks_spi::connector::ConnectorProviderBindingKey {
+            binding_key: novarocks_connector_types::ConnectorProviderBindingKey {
                 instance_id: current.instance_id.clone(),
-                incarnation: novarocks_spi::connector::ProviderBindingEpoch::from_bytes([7; 16]),
+                incarnation: novarocks_connector_types::ProviderBindingEpoch::from_bytes([7; 16]),
             },
         };
         let application = Arc::new(FixedApplication {

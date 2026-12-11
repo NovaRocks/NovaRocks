@@ -38,8 +38,8 @@ use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Int32Array};
 use novarocks_fs::{FileReadContext, FileReaderOptions, ReaderSizing};
-use novarocks_spi::connector::ConnectorError;
-use novarocks_spi::connector::read_stack::{ConnectorTurn, OwnedConnectorPageStream};
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_api::connector::read_stack::{ConnectorTurn, OwnedConnectorPageStream};
 
 use crate::access_binding::IcebergReadBinding;
 

@@ -29,7 +29,7 @@ use crate::{
     physical_properties_v2::PhysicalPropertyProjectionLimits,
     physical_type_v2::{self, DecodedTypeTable, EncodedTypeTable, TypeCodecError},
 };
-use novarocks_connector_contract::ConnectorWriteFieldToken;
+use novarocks_connector_types::ConnectorWriteFieldToken;
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
 use novarocks_scalar_types::{

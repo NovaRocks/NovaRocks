@@ -361,7 +361,7 @@ pub(super) fn program_for_arguments(
 ) -> Arc<LocalProgram> {
     let functions = functions_for_names(names);
     let bytes = source_for_arguments(name, types, &functions);
-    let providers = novarocks_connector_contract::PureProviderProgramCatalog::<
+    let providers = novarocks_connector_api::PureProviderProgramCatalog::<
         std::convert::Infallible,
     >::try_new(&[], vec![], &Control)
     .unwrap();

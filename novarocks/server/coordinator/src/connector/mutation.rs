@@ -17,15 +17,8 @@
 
 //! Application-side execution of one external catalog mutation.
 
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
-    ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest,
-    ConnectorCatalogMutationRequest, ConnectorCatalogMutationResolver,
-    ConnectorCatalogMutationSession, ConnectorError, ConnectorErrorKind, ConnectorInstanceId,
-    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorMutationOperationId,
-    ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence,
-    ExternalMutationFinalization, ExternalMutationOutcome,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest, ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMutationOperationId};
 
 use novarocks_failure_types::{
     FailureFact, FailureProjection, connector_reason::CatalogDdlFailure,
@@ -35,7 +28,7 @@ use std::fmt;
 
 #[derive(Clone, Debug)]
 pub struct CompletedCatalogMutation {
-    pub effect: novarocks_spi::connector::ExternalMutationEffect,
+    pub effect: novarocks_connector_api::connector::ExternalMutationEffect,
     pub finalization: ExternalMutationFinalization,
     pub cleanup: ExternalMutationFinalization,
 }
@@ -123,7 +116,7 @@ pub(crate) fn execute_catalog_mutation_for_command(
 /// Executes and presents a mutation through the exact lease retained during
 /// admission and metadata guards, including its one permitted reconciliation.
 pub(crate) fn execute_catalog_mutation_with_lease(
-    lease: &novarocks_spi::connector::ConnectorCatalogMutationSession,
+    lease: &novarocks_connector_api::connector::ConnectorCatalogMutationSession,
     operation_id: ConnectorMutationOperationId,
     operation: ConnectorCatalogMutationOperation,
     context: ConnectorRequestContext,
@@ -188,7 +181,7 @@ fn table_property_user_error(
 fn is_table_property_failure(cause: &novarocks_failure_types::SharedFailureCause) -> bool {
     cause.failure_fact().class() == novarocks_failure_types::FailureClass::Data
         && cause
-            .downcast_ref::<novarocks_spi::connector::InvalidTableProperty>()
+            .downcast_ref::<novarocks_connector_types::InvalidTableProperty>()
             .is_some()
 }
 
@@ -247,12 +240,12 @@ impl fmt::Display for CatalogMutationCommandFailure {
                     unreachable!("successful finalization is not a command failure")
                 };
                 match completed.effect {
-                    novarocks_spi::connector::ExternalMutationEffect::Applied => write!(
+                    novarocks_connector_api::connector::ExternalMutationEffect::Applied => write!(
                         formatter,
                         "{}",
                         EngineError::commit_known_committed_finalize_failed(failure.to_string())
                     ),
-                    novarocks_spi::connector::ExternalMutationEffect::NoOp => {
+                    novarocks_connector_api::connector::ExternalMutationEffect::NoOp => {
                         fmt::Display::fmt(failure, formatter)
                     }
                 }
@@ -298,7 +291,7 @@ pub(crate) fn namespace_already_exists(
     matches!(
         &original.outcome,
         ResolvedCatalogMutation::KnownUncommitted { failure, .. }
-            if failure.kind() == novarocks_spi::connector::ConnectorMutationFailureKind::AlreadyExists
+            if failure.kind() == novarocks_connector_api::connector::ConnectorMutationFailureKind::AlreadyExists
     )
 }
 
@@ -426,7 +419,7 @@ pub fn resolve_catalog_mutation(
 /// must not silently acquire a newer current generation for the external
 /// mutation.
 pub fn resolve_catalog_mutation_with_lease(
-    lease: &novarocks_spi::connector::ConnectorCatalogMutationSession,
+    lease: &novarocks_connector_api::connector::ConnectorCatalogMutationSession,
     operation_id: ConnectorMutationOperationId,
     operation: ConnectorCatalogMutationOperation,
     context: ConnectorRequestContext,
@@ -450,7 +443,7 @@ pub fn resolve_catalog_mutation_with_lease(
 /// outcome unchanged and must not inspect, replay, clean up, or project after
 /// an unknown result.
 pub fn dispatch_catalog_mutation_once_with_lease(
-    lease: &novarocks_spi::connector::ConnectorCatalogMutationSession,
+    lease: &novarocks_connector_api::connector::ConnectorCatalogMutationSession,
     operation_id: ConnectorMutationOperationId,
     operation: ConnectorCatalogMutationOperation,
     context: ConnectorRequestContext,
@@ -468,11 +461,11 @@ pub fn dispatch_catalog_mutation_once_with_lease(
 /// this future and receiving across cancelled borrows, then reads the original
 /// validated outcome without taking or replaying it. No reconciliation occurs.
 pub async fn dispatch_catalog_mutation_once_with_lease_async_in(
-    lease: &novarocks_spi::connector::ConnectorCatalogMutationSession,
+    lease: &novarocks_connector_api::connector::ConnectorCatalogMutationSession,
     operation_id: ConnectorMutationOperationId,
     operation: ConnectorCatalogMutationOperation,
     context: ConnectorRequestContext,
-    receiving: &novarocks_spi::connector::ConnectorCatalogMutationReceiving,
+    receiving: &novarocks_connector_api::connector::ConnectorCatalogMutationReceiving,
 ) -> Result<(), ConnectorError> {
     lease
         .execute_operation_async_in(operation_id, operation, context, receiving)
@@ -540,7 +533,7 @@ pub(crate) async fn reconcile_catalog_mutation_once_async_in(
 }
 
 fn resolve_outcome(
-    lease: &novarocks_spi::connector::ConnectorCatalogMutationSession,
+    lease: &novarocks_connector_api::connector::ConnectorCatalogMutationSession,
     outcome: ExternalMutationOutcome<ConnectorCatalogMutationReceipt>,
     context: ConnectorRequestContext,
 ) -> ResolvedCatalogMutation {
@@ -591,15 +584,8 @@ mod tests {
 
     use bytes::Bytes;
     use novarocks_query::api::StatementExternalEffectDisposition;
-    use novarocks_spi::connector::{
-        ConnectorCatalogMutation, ConnectorCatalogMutationReceipt,
-        ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
-        ConnectorCatalogMutationResolver, ConnectorControlRuntimeId, ConnectorError,
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationFailure,
-        ConnectorMutationFailureKind, ConnectorProviderId, ConnectorRequestContext, CreatePolicy,
-        ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
-        ExternalMutationOutcome, ProviderBindingEpoch,
-    };
+    use novarocks_connector_api::connector::{ConnectorCatalogMutation, ConnectorCatalogMutationReceipt, ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest, ConnectorCatalogMutationResolver, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorRequestContext, CreatePolicy, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
+    use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
 
     use super::*;
 
@@ -651,7 +637,7 @@ mod tests {
                 });
             }
             Ok(ExternalMutationOutcome::KnownCommitted {
-                cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
                 effect: ExternalMutationEffect::Applied,
                 receipt: ConnectorCatalogMutationReceipt::try_new(
                     self.descriptor.clone(),
@@ -670,9 +656,9 @@ mod tests {
         fn acquire_current_mutation(
             &self,
             _instance_id: &ConnectorInstanceId,
-        ) -> Result<novarocks_spi::connector::ConnectorCatalogMutationSession, ConnectorError>
+        ) -> Result<novarocks_connector_api::connector::ConnectorCatalogMutationSession, ConnectorError>
         {
-            novarocks_spi::connector::ConnectorCatalogMutationSession::new(
+            novarocks_connector_api::connector::ConnectorCatalogMutationSession::new(
                 self.0.descriptor.clone(),
                 ConnectorControlRuntimeId::from_bytes([1; 16]),
                 self.0.incarnation,
@@ -684,7 +670,7 @@ mod tests {
         fn acquire_exact_mutation(
             &self,
             _control_runtime_id: ConnectorControlRuntimeId,
-        ) -> Result<novarocks_spi::connector::ConnectorCatalogMutationSession, ConnectorError>
+        ) -> Result<novarocks_connector_api::connector::ConnectorCatalogMutationSession, ConnectorError>
         {
             unreachable!()
         }
@@ -695,10 +681,10 @@ mod tests {
         fn acquire_current_mutation(
             &self,
             _instance_id: &ConnectorInstanceId,
-        ) -> Result<novarocks_spi::connector::ConnectorCatalogMutationSession, ConnectorError>
+        ) -> Result<novarocks_connector_api::connector::ConnectorCatalogMutationSession, ConnectorError>
         {
             Err(ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "mutation capability is unavailable",
             ))
         }
@@ -706,7 +692,7 @@ mod tests {
         fn acquire_exact_mutation(
             &self,
             _control_runtime_id: ConnectorControlRuntimeId,
-        ) -> Result<novarocks_spi::connector::ConnectorCatalogMutationSession, ConnectorError>
+        ) -> Result<novarocks_connector_api::connector::ConnectorCatalogMutationSession, ConnectorError>
         {
             unreachable!()
         }
@@ -730,7 +716,7 @@ mod tests {
         ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError>
         {
             Err(ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorErrorKind::Internal,
                 "provider violated its outcome contract",
             ))
         }
@@ -748,9 +734,9 @@ mod tests {
         fn acquire_current_mutation(
             &self,
             _instance_id: &ConnectorInstanceId,
-        ) -> Result<novarocks_spi::connector::ConnectorCatalogMutationSession, ConnectorError>
+        ) -> Result<novarocks_connector_api::connector::ConnectorCatalogMutationSession, ConnectorError>
         {
-            novarocks_spi::connector::ConnectorCatalogMutationSession::new(
+            novarocks_connector_api::connector::ConnectorCatalogMutationSession::new(
                 self.0.descriptor.clone(),
                 ConnectorControlRuntimeId::from_bytes([2; 16]),
                 self.0.incarnation,
@@ -762,7 +748,7 @@ mod tests {
         fn acquire_exact_mutation(
             &self,
             _control_runtime_id: ConnectorControlRuntimeId,
-        ) -> Result<novarocks_spi::connector::ConnectorCatalogMutationSession, ConnectorError>
+        ) -> Result<novarocks_connector_api::connector::ConnectorCatalogMutationSession, ConnectorError>
         {
             unreachable!()
         }
@@ -773,7 +759,7 @@ mod tests {
     ) -> ConnectorCatalogMutationOperation {
         ConnectorCatalogMutationOperation::CreateNamespace {
             properties: Vec::new(),
-            namespace: novarocks_spi::connector::ConnectorNamespaceIdentity {
+            namespace: novarocks_connector_types::ConnectorNamespaceIdentity {
                 instance_id,
                 namespace: Arc::from("db"),
             },
@@ -784,7 +770,7 @@ mod tests {
     fn test_context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             1024,
         )
@@ -968,7 +954,8 @@ mod tests {
 
     #[tokio::test]
     async fn namespace_drop_reconciles_once_only_after_validated_unknown() {
-        use novarocks_spi::connector::{ConnectorNamespaceIdentity, DropPolicy};
+        use novarocks_connector_types::ConnectorNamespaceIdentity;
+        use novarocks_connector_api::connector::DropPolicy;
         use std::sync::atomic::Ordering;
         for mode in [
             NamespaceReconciliation::DefiniteRejection,
@@ -1123,7 +1110,7 @@ mod tests {
             MutationDispatchState::PossiblyDispatched,
         ] {
             let error = ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "original contract failure",
             );
             let expected = error.to_string();
@@ -1140,7 +1127,8 @@ mod tests {
 
     #[test]
     fn classified_object_failure_retains_the_mutation_and_connector_source() {
-        use novarocks_spi::connector::{ConnectorErrorKind, ConnectorObjectKind};
+        use novarocks_connector_types::ConnectorErrorKind;
+        use novarocks_connector_api::connector::ConnectorObjectKind;
         use std::error::Error;
 
         let source = ConnectorError::new(ConnectorErrorKind::InvalidRequest, "original source");
@@ -1239,7 +1227,7 @@ mod tests {
     #[test]
     fn command_presentation_preserves_public_location_refusal() {
         use novarocks_failure_types::{FailureClass, connector_reason::ICEBERG_FILESYSTEM_ERROR};
-        use novarocks_spi::connector::ConnectorErrorKind;
+        use novarocks_connector_types::ConnectorErrorKind;
 
         const DETAIL: &str = "Cannot create a table on a non-empty location: s3://warehouse/table";
 
@@ -1367,7 +1355,7 @@ mod tests {
             ),
         ] {
             let source = ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorErrorKind::Internal,
                 "AlreadyExists: misleading text",
             );
             let command =
@@ -1494,7 +1482,7 @@ mod tests {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use novarocks_query::api::StatementExternalEffectDisposition as D;
         let connector = ConnectorError::from_domain(
-            novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+            novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
             novarocks_workload_control::WorkError::Capacity("original publication"),
         );
         let original = std::error::Error::source(&connector)
@@ -1644,7 +1632,7 @@ mod tests {
     }
     #[test]
     fn property_marker_retains_complete_uncommitted_outcome_and_late_effect_through_service() {
-        use novarocks_spi::connector::{ConnectorErrorKind, InvalidTableProperty};
+        use novarocks_connector_types::{ConnectorErrorKind, InvalidTableProperty};
         let original = ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
             "actual property value rejected",
@@ -1727,7 +1715,7 @@ mod tests {
 
     #[test]
     fn ordinary_schema_control_capability_and_internal_causes_keep_original_projection() {
-        use novarocks_spi::connector::{ConnectorErrorKind, InvalidTableProperty};
+        use novarocks_connector_types::{ConnectorErrorKind, InvalidTableProperty};
         for original in [
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,

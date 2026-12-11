@@ -54,7 +54,7 @@ use novarocks_proto_codec::lifecycle::{
 use novarocks_proto_codec::{FieldPath, ProtocolError};
 
 use crate::{invalid, missing, out_of_range};
-use novarocks_spi::connector::CredentialLeaseDescriptor;
+use novarocks_connector_api::connector::CredentialLeaseDescriptor;
 
 /// Largest number of domain changes one operation may carry.
 pub const MAX_DOMAIN_UPDATES: usize = 256;
@@ -949,11 +949,8 @@ mod tests {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_proto_codec::FieldPath;
     use novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor;
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, CredentialLeaseDescriptor,
-        CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath,
-        CredentialRoutingContext, StorageAccessDomainId, StorageCredentialScopePrefix,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageAccessDomainId, StorageCredentialScopePrefix};
+    use novarocks_connector_api::connector::{CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath, CredentialRoutingContext};
 
     #[test]
     fn destination_close_wire_requires_and_preserves_exact_task_identity() {
@@ -1031,7 +1028,7 @@ mod tests {
                 true,
                 Some(CredentialRenewalPath::CredentialsEndpoint {
                     routing,
-                    table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+                    table: novarocks_connector_api::connector::CredentialTableIdentity::try_new(
                         vec![std::sync::Arc::from("sales")],
                         std::sync::Arc::from("orders"),
                         std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),

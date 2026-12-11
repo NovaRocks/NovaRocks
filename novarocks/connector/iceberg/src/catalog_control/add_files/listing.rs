@@ -25,10 +25,8 @@ use futures::StreamExt;
 use novarocks_failure_types::{FailureClass, connector_reason};
 use novarocks_fs::{FsAccessHandle, FsLocation, FsScheme};
 use novarocks_scalar_types::owned_resources::layout::arc_layout;
-use novarocks_spi::connector::{
-    ConnectorAddFilesRecursion, ConnectorError, ConnectorErrorKind, ConnectorListingPageSize,
-    ConnectorOperationControl, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
-};
+use novarocks_connector_api::connector::{ConnectorAddFilesRecursion, ConnectorListingPageSize, ConnectorOperationControl, ConnectorPayloadRetentionGuard, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use opendal::{ErrorKind as StorageErrorKind, Metadata, Operator};
 
 use crate::access_binding::IcebergReadBinding;

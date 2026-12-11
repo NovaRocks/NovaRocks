@@ -112,14 +112,11 @@ struct FixtureCatalogs {
 }
 impl FixtureCatalogs {
     fn new(registry: &SessionPropertyRegistry) -> Self {
-        use novarocks_spi::connector::{
-            ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
-            ProviderBindingEpoch,
-        };
+        use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch};
         let instance_id = ConnectorInstanceId::parse("input_lake").unwrap();
         let identity = CatalogPropertyIdentity {
             attachment_id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
-            control_runtime_id: novarocks_spi::connector::ConnectorControlRuntimeId::from_bytes(
+            control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
                 [1; 16],
             ),
             binding_key: ConnectorProviderBindingKey {
@@ -242,7 +239,7 @@ impl Fixture {
         ));
         let property_registry = SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(
             EmptyCatalogPropertyDeclarationFactory::new(
-                novarocks_spi::connector::ConnectorProviderId::parse("iceberg").unwrap(),
+                novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
             ),
         )])
         .unwrap();

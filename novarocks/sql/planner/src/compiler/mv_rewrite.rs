@@ -24,7 +24,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_spi::connector::{ConnectorExactSemanticRevision, ConnectorTableObjectId};
+use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorTableObjectId};
 use novarocks_sql_parser::ast::{
     Expr, FunctionCall, Ident, Literal, LiteralKind, ObjectName, Query, Select, SelectItem,
     SetExpr, TypeName, Visit, WindowSpecification, walk_expr, walk_function_call, walk_object_name,
@@ -198,7 +198,7 @@ impl SqlMvRewriteSelectionFacts {
     ) -> Result<Self, String> {
         use bytes::Bytes;
 
-        let provider = novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+        let provider = novarocks_connector_types::ConnectorProviderId::parse("iceberg")
             .map_err(|error| format!("construct test MV provider: {error}"))?;
         let publication_inputs = publication_inputs
             .into_iter()
@@ -901,15 +901,15 @@ pub(crate) enum SqlImvAggregateStateRoleContract {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SqlImvAggregateStateColumnContract {
     pub(crate) column_name: String,
-    pub(crate) source_type: novarocks_spi::connector::ProviderSourceType,
+    pub(crate) source_type: novarocks_connector_types::ProviderSourceType,
     pub(crate) role: SqlImvAggregateStateRoleContract,
 }
 
 impl SqlImvAggregateStateColumnContract {
     pub(crate) fn iceberg_primitive(
         &self,
-    ) -> Option<novarocks_spi::connector::IcebergSourcePrimitive> {
-        use novarocks_spi::connector::{IcebergSourceTypeNode, ProviderSourceType};
+    ) -> Option<novarocks_connector_types::IcebergSourcePrimitive> {
+        use novarocks_connector_types::{IcebergSourceTypeNode, ProviderSourceType};
 
         match &self.source_type {
             ProviderSourceType::Iceberg(source) => match source.nodes() {
@@ -922,9 +922,9 @@ impl SqlImvAggregateStateColumnContract {
 
 #[cfg(test)]
 pub(crate) fn test_iceberg_source_primitive(
-    primitive: novarocks_spi::connector::IcebergSourcePrimitive,
-) -> novarocks_spi::connector::ProviderSourceType {
-    use novarocks_spi::connector::{IcebergSourceType, IcebergSourceTypeNode, ProviderSourceType};
+    primitive: novarocks_connector_types::IcebergSourcePrimitive,
+) -> novarocks_connector_types::ProviderSourceType {
+    use novarocks_connector_types::{IcebergSourceType, IcebergSourceTypeNode, ProviderSourceType};
     ProviderSourceType::Iceberg(
         IcebergSourceType::try_new(vec![IcebergSourceTypeNode::Primitive(primitive)])
             .expect("a primitive is a complete Iceberg source type"),
@@ -1269,7 +1269,7 @@ pub struct SqlImvAggregateStateColumnFacts {
 impl SqlImvAggregateStateColumnFacts {
     pub fn try_new(
         column_name: String,
-        source_type: novarocks_spi::connector::ProviderSourceType,
+        source_type: novarocks_connector_types::ProviderSourceType,
         role: SqlImvAggregateStateRoleFacts,
     ) -> Result<Self, String> {
         if column_name.trim().is_empty() {
@@ -2106,7 +2106,7 @@ pub(crate) fn test_aggregate_snapshot(
                     name: column.column_name.clone(),
                     value_type: novarocks_scalar_types::FunctionValueType::new(
                         if column.iceberg_primitive()
-                            == Some(novarocks_spi::connector::IcebergSourcePrimitive::Long)
+                            == Some(novarocks_connector_types::IcebergSourcePrimitive::Long)
                         {
                             arrow::datatypes::DataType::Int64
                         } else {
@@ -2173,7 +2173,7 @@ pub(crate) fn test_aggregate_snapshot(
         novarocks_catalog_types::schema::ColumnDef {
             name: column.column_name.clone(),
             data_type: if column.iceberg_primitive()
-                == Some(novarocks_spi::connector::IcebergSourcePrimitive::Long)
+                == Some(novarocks_connector_types::IcebergSourcePrimitive::Long)
             {
                 arrow::datatypes::DataType::Int64
             } else {
@@ -2235,14 +2235,14 @@ pub(crate) fn test_join_snapshot(aggregate: bool) -> Arc<SqlImvRewriteSnapshot> 
         SqlImvAggregateStateColumnContract {
             column_name: "__agg_state_s".to_string(),
             source_type: test_iceberg_source_primitive(
-                novarocks_spi::connector::IcebergSourcePrimitive::Binary,
+                novarocks_connector_types::IcebergSourcePrimitive::Binary,
             ),
             role: SqlImvAggregateStateRoleContract::Single,
         },
         SqlImvAggregateStateColumnContract {
             column_name: "__agg_state___ivm_row_count".to_string(),
             source_type: test_iceberg_source_primitive(
-                novarocks_spi::connector::IcebergSourcePrimitive::Long,
+                novarocks_connector_types::IcebergSourcePrimitive::Long,
             ),
             role: SqlImvAggregateStateRoleContract::RetractionCount,
         },
@@ -2328,7 +2328,7 @@ pub(crate) fn test_join_snapshot(aggregate: bool) -> Arc<SqlImvRewriteSnapshot> 
                     name: column.column_name.clone(),
                     value_type: novarocks_scalar_types::FunctionValueType::new(
                         if column.iceberg_primitive()
-                            == Some(novarocks_spi::connector::IcebergSourcePrimitive::Long)
+                            == Some(novarocks_connector_types::IcebergSourcePrimitive::Long)
                         {
                             arrow::datatypes::DataType::Int64
                         } else {
@@ -2402,7 +2402,7 @@ pub(crate) fn test_join_snapshot(aggregate: bool) -> Arc<SqlImvRewriteSnapshot> 
         novarocks_catalog_types::schema::ColumnDef {
             name: column.column_name.clone(),
             data_type: if column.iceberg_primitive()
-                == Some(novarocks_spi::connector::IcebergSourcePrimitive::Long)
+                == Some(novarocks_connector_types::IcebergSourcePrimitive::Long)
             {
                 arrow::datatypes::DataType::Int64
             } else {
@@ -2467,14 +2467,14 @@ pub(crate) fn test_branch_union_snapshot() -> Arc<SqlImvRewriteSnapshot> {
             SqlImvAggregateStateColumnContract {
                 column_name: "__agg_state_s".to_string(),
                 source_type: test_iceberg_source_primitive(
-                    novarocks_spi::connector::IcebergSourcePrimitive::Binary,
+                    novarocks_connector_types::IcebergSourcePrimitive::Binary,
                 ),
                 role: SqlImvAggregateStateRoleContract::Single,
             },
             SqlImvAggregateStateColumnContract {
                 column_name: "__agg_state___ivm_row_count".to_string(),
                 source_type: test_iceberg_source_primitive(
-                    novarocks_spi::connector::IcebergSourcePrimitive::Long,
+                    novarocks_connector_types::IcebergSourcePrimitive::Long,
                 ),
                 role: SqlImvAggregateStateRoleContract::RetractionCount,
             },
@@ -2847,7 +2847,7 @@ impl SqlMvRewriteDefinitionFacts {
         revision: &ConnectorExactSemanticRevision,
     ) -> Result<Self, String> {
         use crate::planner::table::{ScanSource, SqlScanKind, SqlTableVersionSelector};
-        use novarocks_spi::connector::ConnectorCanonicalReadPoint;
+        use novarocks_connector_types::ConnectorCanonicalReadPoint;
 
         let publication = &self
             .selection
@@ -4699,7 +4699,7 @@ mod tests {
 
     fn test_revision(object: &str, snapshot: i64) -> ConnectorExactSemanticRevision {
         ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            novarocks_spi::connector::ConnectorProviderId::parse("iceberg").unwrap(),
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
             &test_object_id(object),
             Some(snapshot),
         )

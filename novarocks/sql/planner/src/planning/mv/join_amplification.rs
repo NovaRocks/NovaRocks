@@ -19,7 +19,7 @@
 
 use arrow::datatypes::Schema;
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_spi::connector::{StatisticsEvidence, StatisticsRowCoverage};
+use novarocks_connector_api::connector::{StatisticsEvidence, StatisticsRowCoverage};
 
 use crate::common::JoinKind;
 use crate::optimizer::{
@@ -145,7 +145,7 @@ mod tests {
 
     use arrow::datatypes::{DataType, Field};
     use bytes::Bytes;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidenceRevision,
         StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource,
         StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,

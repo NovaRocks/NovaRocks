@@ -48,13 +48,8 @@ use novarocks_query::{
         StatementActionValue, StatementCommandCompletion,
     },
 };
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
-    ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest,
-    ConnectorCatalogMutationRequest, ConnectorError, ConnectorErrorKind, ConnectorOperationControl,
-    ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence,
-    ExternalMutationOutcome, MvStorageObservationPort, ProviderMetadataCpuPort,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest, ConnectorOperationControl, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationOutcome, MvStorageObservationPort, ProviderMetadataCpuPort};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_workload_control::{ResultWindowAlias, WorkError};
 use std::{
     future::Future,
@@ -209,13 +204,13 @@ enum MutationBinding {
     Namespace(CatalogNamespacePropertyBinding),
 }
 impl MutationBinding {
-    fn mutation(&self) -> &novarocks_spi::connector::ConnectorCatalogMutationSession {
+    fn mutation(&self) -> &novarocks_connector_api::connector::ConnectorCatalogMutationSession {
         match self {
             Self::Table(binding) => binding.mutation(),
             Self::Namespace(binding) => binding.mutation(),
         }
     }
-    fn planning(&self) -> &novarocks_spi::connector::ConnectorControlPlanningPin {
+    fn planning(&self) -> &novarocks_connector_api::connector::ConnectorControlPlanningPin {
         match self {
             Self::Table(binding) => binding.planning(),
             Self::Namespace(binding) => binding.planning(),
@@ -930,7 +925,7 @@ fn prepare_mutation_owned(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::*;
+    use novarocks_connector_api::connector::*;
     use std::{
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
         task::Waker,

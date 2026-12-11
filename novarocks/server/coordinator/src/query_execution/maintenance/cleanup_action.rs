@@ -29,13 +29,10 @@ use novarocks_query::{
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_spi::connector::{
-    ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncObservation, ConnectorCleanupAsyncStart,
-    ConnectorCleanupMaintenanceSession, ConnectorCleanupOperationId, ConnectorControlPlanningPin,
-    ConnectorError, ConnectorMaintenanceRetention, ConnectorOriginalResultScope,
-    ConnectorRequestContext, ConnectorTableObjectId, LakePublicationDisposition,
-    ProviderMetadataCpuPort, SharedDependency,
-};
+use novarocks_connector_api::connector::{ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncObservation, ConnectorCleanupAsyncStart, ConnectorCleanupMaintenanceSession, ConnectorControlPlanningPin, ConnectorOriginalResultScope, ConnectorRequestContext, ProviderMetadataCpuPort};
+use novarocks_connector_types::ConnectorCleanupOperationId;
+use novarocks_resource_api::SharedDependency;
+use novarocks_connector_types::{ConnectorError, ConnectorMaintenanceRetention, ConnectorTableObjectId, LakePublicationDisposition};
 use novarocks_table_maintenance::{
     MaintenanceActionOutcome, MaintenanceActionRequest, MaintenanceTarget, ProcedureMetrics,
     product::{
@@ -701,7 +698,7 @@ mod tests {
     #[test]
     fn partial_cleanup_keeps_external_effect_with_the_original_failure() {
         use novarocks_coordination_types::ExecutionEffect;
-        use novarocks_spi::connector::ConnectorErrorKind;
+        use novarocks_connector_types::ConnectorErrorKind;
 
         let error = ConnectorError::new(ConnectorErrorKind::Cancelled, "original cleanup stopped");
         let terminal =

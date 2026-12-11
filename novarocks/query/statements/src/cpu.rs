@@ -2039,7 +2039,7 @@ mod tests {
 #[cfg(test)]
 mod joint_queue_tests {
     use super::*;
-    use novarocks_resource_contract::SharedDependency;
+    use novarocks_resource_api::SharedDependency;
     use novarocks_workload_control::joint_admission::*;
     use novarocks_workload_control::{
         ControlStorageConfig, WorkClass, WorkOwner, WorkRequest, WorkloadConfig, WorkloadControl,

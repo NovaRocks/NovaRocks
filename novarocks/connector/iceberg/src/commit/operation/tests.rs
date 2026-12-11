@@ -19,10 +19,7 @@ use super::super::model::ArtifactWriteState;
 use super::*;
 use bytes::Bytes;
 use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-use novarocks_spi::connector::{
-    ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-};
+use novarocks_connector_types::{ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
 
 fn operation(
     location: &str,
@@ -72,7 +69,7 @@ async fn stage_ids_are_operation_owned_and_distinct_and_the_loop_is_single_use()
     let error = operation.enter_commit_loop().unwrap_err();
     assert_eq!(
         super::super::attempt::before_dispatch_failure(&error).kind(),
-        novarocks_spi::connector::ConnectorMutationFailureKind::Internal
+        novarocks_connector_api::connector::ConnectorMutationFailureKind::Internal
     );
 }
 

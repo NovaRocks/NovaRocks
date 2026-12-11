@@ -39,10 +39,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use novarocks_secret::SecretValue;
-use novarocks_spi::connector::{
-    CatalogCredentialPurpose, CatalogHandle, CredentialRoutingContext,
-    NodeLocalCredentialReference, StaticCredentialReference, StorageCredentialScopePrefix,
-};
+use novarocks_connector_types::{CatalogCredentialPurpose, CatalogHandle, NodeLocalCredentialReference, StaticCredentialReference, StorageCredentialScopePrefix};
+use novarocks_connector_api::connector::CredentialRoutingContext;
 use tokio::sync::watch;
 
 use crate::{FileError, FileErrorKind, FileResult};
@@ -95,7 +93,7 @@ pub enum AuthorityCapabilityPath {
     CredentialsEndpoint {
         principal: StaticCredentialReference,
         routing: CredentialRoutingContext,
-        table: novarocks_spi::connector::CredentialTableIdentity,
+        table: novarocks_connector_api::connector::CredentialTableIdentity,
     },
     /// Renew through load-table delegation. The table identity is part of the
     /// capability: this path has to know which table to load, which is why it
@@ -109,7 +107,7 @@ pub enum AuthorityCapabilityPath {
     },
     /// The execution node uses its prepared local REST deployment for this
     /// route. The enclosing authority ID carries its exact catalog generation.
-    DeploymentRestRoute(novarocks_spi::connector::CredentialRenewalPath),
+    DeploymentRestRoute(novarocks_connector_api::connector::CredentialRenewalPath),
     /// The consumer's own process already holds the provider capability, so it
     /// renews through that rather than by authenticating a path itself.
     ///
@@ -118,12 +116,12 @@ pub enum AuthorityCapabilityPath {
     /// has it and always names a principal and a path instead, which is what
     /// keeps the two roles' authorities apart even in a single process
     /// (CAD-1 D0 with D9).
-    InProcessProvider(novarocks_spi::connector::VendedS3InProcessAcquisitionIdentity),
+    InProcessProvider(novarocks_connector_api::connector::VendedS3InProcessAcquisitionIdentity),
     /// Material was obtained once and this catalog offers no renewal path at
     /// all. A first-class shape, not a degraded fallback (CAD-1 D11).
     SeededWithoutRenewal {
         /// None names a seedless, non-acquiring capability and grants no access.
-        grant: Option<novarocks_spi::connector::VendedS3SeedGrantId>,
+        grant: Option<novarocks_connector_types::VendedS3SeedGrantId>,
     },
 }
 
@@ -400,7 +398,7 @@ pub trait AuthorityMaterialSource: Send + Sync {
     fn acquire_async<'a>(
         &'a self,
         _deadline: Instant,
-        _request: novarocks_spi::connector::ConnectorRequestContext,
+        _request: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> futures::future::BoxFuture<'a, Result<AuthorityMaterial, AcquisitionFailure>> {
         Box::pin(async { Err(AcquisitionFailure::NoRenewalCapability) })
     }
@@ -695,7 +693,7 @@ impl StorageAuthority {
         &self,
         now: Instant,
         deadline: Instant,
-        request: Option<&novarocks_spi::connector::ConnectorRequestContext>,
+        request: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
     ) -> (RequestStep, Option<RefreshJob>) {
         let mut state = self.shared.lock_state();
 
@@ -804,7 +802,7 @@ impl StorageAuthority {
         &self,
         state: &mut AuthorityState,
         deadline: Instant,
-        request: Option<&novarocks_spi::connector::ConnectorRequestContext>,
+        request: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
     ) -> Option<RefreshJob> {
         if state.inflight.is_some() || !self.shared.id.capability.can_renew() {
             return None;

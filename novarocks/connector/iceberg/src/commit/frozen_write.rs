@@ -313,7 +313,7 @@ fn preflight_schema_inputs(
     facts: &FrozenDataWriteFacts,
     work: &mut SchemaWork<'_>,
 ) -> Result<(), FrozenWriteSchemaError> {
-    use novarocks_connector_contract::{
+    use novarocks_connector_types::{
         MAX_CONNECTOR_WRITER_HANDLE_BYTES, charge_write_schema, validate_write_field_schema,
     };
     fn add(bytes: &mut usize, amount: usize) -> Result<(), FrozenWriteSchemaError> {

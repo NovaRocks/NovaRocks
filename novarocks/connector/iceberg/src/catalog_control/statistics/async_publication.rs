@@ -25,7 +25,7 @@ use crate::commit::attempt::{self, Publisher, RetryPolicy};
 use crate::commit::model::OperationIntent;
 use crate::commit::operation::{IcebergCommitOperation, OperationLimits};
 use crate::commit::staging::{PreparedChange, Preparer};
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoGeometry, ConnectorRequestContext,
     ConnectorStatisticsSession, MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
 };
@@ -88,7 +88,7 @@ impl StatisticsPublicationSource {
         session: &StatisticsSessionBody,
         drafts: Vec<StatisticsArtifactDraft>,
         revision: StatisticsEvidenceRevision,
-        cpu: std::sync::Weak<dyn novarocks_spi::connector::StatisticsCpuPort>,
+        cpu: std::sync::Weak<dyn novarocks_connector_api::connector::StatisticsCpuPort>,
     ) -> Result<Self, ConnectorError> {
         original_io(&session.context)?;
         let snapshot_id = session
@@ -435,7 +435,7 @@ struct ScopedStatisticsPublisher {
     inner: Arc<dyn crate::commit::attempt::prepared::PublicationPreparer>,
     projection: Projection,
     journal: PublicationJournal<StatisticsReceipt>,
-    cpu: std::sync::Weak<dyn novarocks_spi::connector::StatisticsCpuPort>,
+    cpu: std::sync::Weak<dyn novarocks_connector_api::connector::StatisticsCpuPort>,
     pending: std::sync::Mutex<Option<Arc<super::scoped_cpu::StatisticsCpuOriginal>>>,
 }
 #[async_trait::async_trait]
@@ -479,7 +479,7 @@ impl crate::commit::attempt::prepared::PublicationPreparer for ScopedStatisticsP
         self: Arc<Self>,
         request: crate::commit::model::FrozenRequest,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_spi::connector::ProviderBindingEpoch,
+        generation: novarocks_connector_types::ProviderBindingEpoch,
         preparation: ConnectorRequestContext,
     ) -> crate::catalog::publication_dispatch::PreparationResult<
         crate::catalog::publication_dispatch::PreparedPublication,

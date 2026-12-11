@@ -23,7 +23,7 @@ use std::path::Path;
 
 use novarocks_cluster_types::ClusterRole;
 use novarocks_config_value::parse_list;
-use novarocks_connector_contract::CatalogManagementMode;
+use novarocks_connector_types::CatalogManagementMode;
 
 use super::declarations::{
     DeclarationRegistry, PathSelection, PluginActivation, PluginFile, PluginSelector, TrinoRole,

@@ -28,7 +28,8 @@ use arrow::{
 use novarocks_functions::{ConstantPool, ConstantValue};
 use novarocks_query::sql::property_evaluation::DdlPropertyConstantError;
 use novarocks_scalar_types::{CompilePhase, FunctionValueType};
-use novarocks_spi::connector::{ConnectorColumnPath, ConnectorProviderId};
+use novarocks_connector_api::connector::ConnectorColumnPath;
+use novarocks_connector_types::ConnectorProviderId;
 use novarocks_sql::compiler::{RequiredConstantTarget, SqlCompileControl};
 use novarocks_sql_parser::{
     ast::{Expr, LiteralKind, TrinoStatement},

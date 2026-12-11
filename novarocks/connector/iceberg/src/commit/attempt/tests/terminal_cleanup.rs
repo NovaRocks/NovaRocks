@@ -29,11 +29,11 @@ use crate::commit::write_stack::test_support::{
 use crate::commit::write_stack::tests::{
     FrozenRewriteLake, dv_session, fixed_dv_fragment, request_context as write_request_context,
 };
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteAbortProduction, ConnectorWriteControl, ConnectorWriteSessionAbortRequest,
     ConnectorWriterPhysicalContext,
 };
-use novarocks_spi::connector::{ConnectorWriteAbortOutcome, ExternalMutationFinalization};
+use novarocks_connector_api::connector::{ConnectorWriteAbortOutcome, ExternalMutationFinalization};
 
 fn populated_compact_append(
     fixture: &Fixture,

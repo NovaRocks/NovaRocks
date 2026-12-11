@@ -244,15 +244,15 @@ impl OriginalReplyPublisher {
     pub(crate) fn protocol_tail(
         &self,
     ) -> Result<
-        novarocks_resource_contract::ExistingOwnerRetentionPin,
-        novarocks_resource_contract::RetentionPinError,
+        novarocks_resource_api::ExistingOwnerRetentionPin,
+        novarocks_resource_api::RetentionPinError,
     > {
         self.backing
             .action
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .ok_or(novarocks_resource_contract::RetentionPinError::Released)?
+            .ok_or(novarocks_resource_api::RetentionPinError::Released)?
             .retain_protocol_tail()
     }
     pub(crate) fn canonicalize(

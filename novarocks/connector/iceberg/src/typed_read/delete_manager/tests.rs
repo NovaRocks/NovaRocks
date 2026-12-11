@@ -26,7 +26,8 @@ use novarocks_fs::{
     FileCancellation, FileIoRuntime, FileIoSpawner, FsAccessResolver, TokioFileIoRuntime,
     TokioFileIoSpawner,
 };
-use novarocks_spi::connector::read_stack::{SplitWeight, TupleDomain};
+use novarocks_connector_api::connector::read_stack::SplitWeight;
+use novarocks_connector_types::TupleDomain;
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 
@@ -1517,7 +1518,7 @@ impl FlightFixture {
         fs::write(&path, b"immutable-delete-payload").unwrap();
         let access = FsAccessResolver::new()
             .resolve_location(
-                novarocks_spi::connector::StorageAccessDomainId::from_bytes([1; 32]),
+                novarocks_connector_types::StorageAccessDomainId::from_bytes([1; 32]),
                 path.to_string_lossy(),
                 None,
             )

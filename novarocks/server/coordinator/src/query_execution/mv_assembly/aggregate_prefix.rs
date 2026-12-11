@@ -33,7 +33,8 @@ use novarocks_query::{
         OutputContract,
     },
 };
-use novarocks_spi::connector::{ConnectorTableObjectId, DocumentIdentity};
+use novarocks_connector_types::ConnectorTableObjectId;
+use novarocks_connector_api::connector::DocumentIdentity;
 
 use crate::query_execution::{
     artifact::PreparedDistributedAttemptTemplate,
@@ -87,7 +88,7 @@ use novarocks_query::{
     api::StatementBackendHealthFailure,
     preparation::{FrozenReadAccess, ReadAccessSink},
 };
-use novarocks_spi::connector::ConnectorRequestContext;
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_sql::{
     compiler::{
         ProviderReadFact, SqlCapturedCatalog, SqlCompilation, SqlCompileControl,

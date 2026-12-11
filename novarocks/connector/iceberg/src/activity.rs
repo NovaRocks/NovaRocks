@@ -17,11 +17,8 @@
 
 //! Activity follows actual resource/work ownership. It is never publication state.
 
-use novarocks_spi::connector::{
-    CatalogActivityEvents, CatalogActivityPhase as Phase, CatalogActivityReader,
-    CatalogActivitySnapshot, CatalogGenerationActivity, CatalogPhaseActivity, CatalogScopeIdentity,
-    ProviderBindingEpoch,
-};
+use novarocks_connector_api::connector::{CatalogActivityEvents, CatalogActivityPhase as Phase, CatalogActivityReader, CatalogActivitySnapshot, CatalogGenerationActivity, CatalogPhaseActivity, CatalogScopeIdentity};
+use novarocks_connector_types::ProviderBindingEpoch;
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicU64, Ordering},
@@ -171,9 +168,9 @@ impl GenerationActivity {
     }
     pub(crate) fn preparation_failed(
         &self,
-        failure: &novarocks_spi::connector::ConnectorMutationFailure,
+        failure: &novarocks_connector_api::connector::ConnectorMutationFailure,
     ) {
-        use novarocks_spi::connector::ConnectorMutationFailureKind as Kind;
+        use novarocks_connector_api::connector::ConnectorMutationFailureKind as Kind;
         match failure.kind() {
             Kind::Cancelled => {
                 add(&self.counters.cancelled, 1);
@@ -216,11 +213,11 @@ impl crate::resources::IcebergCatalogRuntime {
     pub(crate) fn observe_preparation<T, E>(
         &self,
         prepare: impl FnOnce() -> Result<T, E>,
-        classify: impl FnOnce(&E) -> novarocks_spi::connector::ConnectorMutationFailure,
+        classify: impl FnOnce(&E) -> novarocks_connector_api::connector::ConnectorMutationFailure,
     ) -> Result<T, E> {
         let _preparing = self
             .activity()
-            .map(|owner| owner.enter(novarocks_spi::connector::CatalogActivityPhase::PreDispatch));
+            .map(|owner| owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::PreDispatch));
         let result = prepare();
         if let (Some(owner), Err(error)) = (self.activity(), &result) {
             owner.preparation_failed(&classify(error));
@@ -235,11 +232,11 @@ impl crate::resources::IcebergCatalogRuntime {
     pub(crate) async fn observe_preparation_async<T, E>(
         &self,
         preparation: impl std::future::Future<Output = Result<T, E>>,
-        classify: impl FnOnce(&E) -> novarocks_spi::connector::ConnectorMutationFailure,
+        classify: impl FnOnce(&E) -> novarocks_connector_api::connector::ConnectorMutationFailure,
     ) -> Result<T, E> {
         let _preparing = self
             .activity()
-            .map(|owner| owner.enter(novarocks_spi::connector::CatalogActivityPhase::PreDispatch));
+            .map(|owner| owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::PreDispatch));
         let result = preparation.await;
         if let (Some(owner), Err(error)) = (self.activity(), &result) {
             owner.preparation_failed(&classify(error));
@@ -251,7 +248,7 @@ impl crate::resources::IcebergCatalogRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::{ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
     pub(crate) fn scope(name: &str) -> Arc<CatalogActivity> {
         CatalogActivity::new(CatalogScopeIdentity::new(
             ConnectorProviderId::parse("iceberg").unwrap(),

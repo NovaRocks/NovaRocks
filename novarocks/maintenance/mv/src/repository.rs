@@ -171,7 +171,7 @@ impl MvProjectionVersion {
 pub struct MvProjectionInventoryEntry {
     pub mv_id: i64,
     pub target: MvTarget,
-    pub object_id: novarocks_spi::connector::ConnectorTableObjectId,
+    pub object_id: novarocks_connector_types::ConnectorTableObjectId,
 }
 
 pub(crate) struct MvProjectionInventoryBuilder {
@@ -193,14 +193,14 @@ impl MvProjectionInventoryBuilder {
         &mut self,
         mv_id: i64,
         target: &MvTarget,
-        object: &novarocks_spi::connector::ConnectorTableObjectId,
+        object: &novarocks_connector_types::ConnectorTableObjectId,
     ) -> Result<(), MvRepositoryError> {
         self.entries
             .try_reserve(1)
             .map_err(|_| Self::refusal("MV inventory allocation failed"))?;
         // Copy only the opaque identity bytes. A small locator cannot retain
         // a larger decoder backing through a Bytes alias.
-        let object_id = novarocks_spi::connector::ConnectorTableObjectId::try_new(
+        let object_id = novarocks_connector_types::ConnectorTableObjectId::try_new(
             bytes::Bytes::copy_from_slice(object.as_bytes()),
         )
         .map_err(|error| {
@@ -227,7 +227,7 @@ mod inventory_capacity_tests {
     #[test]
     fn thin_inventory_accepts_more_than_former_entry_and_snapshot_quotas() {
         let mut inventory = MvProjectionInventoryBuilder::new().unwrap();
-        let object = novarocks_spi::connector::ConnectorTableObjectId::try_new(
+        let object = novarocks_connector_types::ConnectorTableObjectId::try_new(
             bytes::Bytes::from_static(b"opaque-object"),
         )
         .unwrap();

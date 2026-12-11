@@ -39,7 +39,7 @@ use novarocks_query::{
         ReadAccessSink,
     },
 };
-use novarocks_spi::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::sync::Arc;
 
@@ -320,10 +320,8 @@ impl StatisticsPlanCpuInput {
         fact: novarocks_sql::compiler::ProviderReadFact,
         access: FinalPlanRuntimeAccess<FrozenProviderRead>,
     ) -> Self {
-        use novarocks_spi::connector::{
-            ConnectorInstanceId, ConnectorTableHandle, StatisticsArtifactIdentity,
-            StatisticsRequiredAggregation, StatisticsScanColumn,
-        };
+        use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
+        use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn};
         let program = StatisticsCollectionProgram::try_new(
             ConnectorTableHandle::try_new(
                 ConnectorInstanceId::parse("catalog.analytics").unwrap(),
@@ -459,8 +457,8 @@ pub(super) fn prepare_statistics_scan(
         return Err(DistributedQueryError::from_source(
             DistributedQueryErrorKind::Rejected,
             novarocks_failure_types::SharedFailureCause::new(
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Unsupported,
                     "statistics collection on system tables is unsupported",
                 ),
             ),
@@ -638,10 +636,9 @@ mod tests {
         Arc<std::sync::atomic::AtomicUsize>,
     ) {
         use arrow::datatypes::DataType;
-        use novarocks_spi::connector::{
-            ConnectorInstanceId, ConnectorTableHandle, StatisticsArtifactIdentity,
-        };
-        use novarocks_spi::connector::{StatisticsRequiredAggregation, StatisticsScanColumn};
+        use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
+        use novarocks_connector_api::connector::StatisticsArtifactIdentity;
+        use novarocks_connector_api::connector::{StatisticsRequiredAggregation, StatisticsScanColumn};
         let instance = ConnectorInstanceId::parse(catalog).unwrap();
         let program = StatisticsCollectionProgram::try_new(
             ConnectorTableHandle::try_new(
@@ -725,7 +722,7 @@ mod tests {
     #[test]
     fn fixed_statistics_scan_refuses_system_targets_before_topology_and_binding() {
         use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use std::error::Error;
         for live in [false, true] {
             for (catalog, namespace, table) in [

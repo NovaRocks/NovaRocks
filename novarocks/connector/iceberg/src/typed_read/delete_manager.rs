@@ -38,9 +38,9 @@ use arrow::record_batch::RecordBatch;
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared, WeakShared};
 use novarocks_fs::FileReadContext;
-use novarocks_spi::connector::ConnectorError;
+use novarocks_connector_types::ConnectorError;
 #[cfg(test)]
-use novarocks_spi::connector::ConnectorErrorKind;
+use novarocks_connector_types::ConnectorErrorKind;
 use roaring::RoaringTreemap;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};

@@ -182,7 +182,7 @@ mod tests {
         TokioFileIoSpawner,
     };
     use bytes::BytesMut;
-    use novarocks_spi::connector::StorageAccessDomainId;
+    use novarocks_connector_types::StorageAccessDomainId;
     use std::num::NonZeroUsize;
     use std::sync::Arc;
 
@@ -324,7 +324,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("temporary directory");
         let path = directory.path().join("prepared.bin");
         std::fs::write(&path, b"abcdefghijkl").expect("fixture");
-        let task_bytes = novarocks_spi::connector::ConnectorIoBytes::default();
+        let task_bytes = novarocks_connector_api::connector::ConnectorIoBytes::default();
         let scan_bytes = task_bytes.child();
         let access = FsAccessResolver::new()
             .resolve_location(
@@ -391,7 +391,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("temporary directory");
         let path = directory.path().join("prepared.bin");
         std::fs::write(&path, b"abcdefghijkl").expect("fixture");
-        let task_bytes = novarocks_spi::connector::ConnectorIoBytes::default();
+        let task_bytes = novarocks_connector_api::connector::ConnectorIoBytes::default();
         let scan_bytes = task_bytes.child();
         let access = FsAccessResolver::new()
             .resolve_location(

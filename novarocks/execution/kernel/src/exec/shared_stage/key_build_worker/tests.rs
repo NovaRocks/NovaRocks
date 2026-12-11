@@ -24,7 +24,7 @@ use crate::exec::{
     pipeline::operator::{ConstructionFailure, InputConstructionOwner},
 };
 use novarocks_scalar_types::CompileControlError;
-use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use std::{
     alloc::Layout,
     num::{NonZeroU32, NonZeroU64},

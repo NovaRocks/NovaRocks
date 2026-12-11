@@ -34,7 +34,8 @@ use novarocks_failure_types::connector_reason::ICEBERG_TOO_MANY_OPEN_PARTITIONS;
 use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, ResourceDimension, ResourceFacts, ResourceScope,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorExecutionResources};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::ConnectorExecutionResources;
 use std::{collections::HashMap, sync::Arc};
 
 // Trino's default idle-writer check interval and minimum size, measured here
@@ -466,8 +467,8 @@ mod tests {
     async fn independent_managed_writers_roll_identical_contents_into_distinct_keys() {
         use crate::commit::write_stack::domain::{IcebergCreationScope, IcebergWriteSessionId};
         use crate::delete_file::IcebergFileFormat;
-        use novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext;
-        use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext;
+        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
         use sha2::{Digest, Sha256};
 
         let table = build_local_fs_test_table("managed_roll", false).await;

@@ -48,7 +48,7 @@ fn live(paths: &[&str]) -> BTreeSet<EntryIdentity> {
 fn optimize_planning_rejects_a_replaced_captured_object_before_dispatch() {
     let uuid = uuid::Uuid::from_u128(42);
     let expected =
-        novarocks_spi::connector::ConnectorTableObjectId::try_new(Bytes::from(uuid.to_string()))
+        novarocks_connector_types::ConnectorTableObjectId::try_new(Bytes::from(uuid.to_string()))
             .unwrap();
     async_plan::validate_expected_rewrite_object(Some(&expected), uuid).unwrap();
     let error =
@@ -56,7 +56,7 @@ fn optimize_planning_rejects_a_replaced_captured_object_before_dispatch() {
             .unwrap_err();
     assert_eq!(
         error.table_object_binding_failure(),
-        Some(novarocks_spi::connector::ConnectorTableObjectBindingFailure::Replaced)
+        Some(novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced)
     );
     assert!(error.to_string().contains("TARGET_REPLACED"));
     assert_eq!(
@@ -316,11 +316,9 @@ fn runtime_for_properties(
 
 #[test]
 fn same_generation_rewrite_and_write_begin_declare_the_same_original_rest_route() {
-    use novarocks_spi::connector::write_stack::session::ConnectorWriteControl;
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-        NetworkServiceOrigin, SharedDependency,
-    };
+    use novarocks_connector_api::connector::write_stack::session::ConnectorWriteControl;
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_resource_api::{NetworkServiceOrigin, SharedDependency};
 
     let (_executor, warehouse, runtime, listener) = admission_runtime("rest");
     let descriptor = ConnectorInstanceDescriptor {
@@ -365,20 +363,20 @@ fn same_generation_rewrite_and_write_begin_declare_the_same_original_rest_route(
 fn admission_context(catalog_type: &str) -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         1024,
         4096,
     )
     .expect("context")
     .with_initiation(if catalog_type == "hive" {
-        novarocks_spi::connector::ConnectorRequestInitiation::Statement
+        novarocks_connector_api::connector::ConnectorRequestInitiation::Statement
     } else {
-        novarocks_spi::connector::ConnectorRequestInitiation::Background
+        novarocks_connector_api::connector::ConnectorRequestInitiation::Background
     })
 }
 
 fn admission_table(
-    instance: novarocks_spi::connector::ConnectorInstanceId,
+    instance: novarocks_connector_types::ConnectorInstanceId,
 ) -> ConnectorTableHandle {
     ConnectorTableHandle::try_new(instance, Bytes::from_static(br#"{"namespace":"db","table":"absent","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).expect("table handle")
 }
@@ -454,7 +452,7 @@ fn rewrite_preparation_retains_complete_input_declarations() {
     .unwrap()
     .metadata;
     let owner = ConnectorProviderBindingKey {
-        instance_id: novarocks_spi::connector::ConnectorInstanceId::parse("ice").unwrap(),
+        instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
         incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
     };
     for row_lineage in [false, true] {
@@ -463,7 +461,7 @@ fn rewrite_preparation_retains_complete_input_declarations() {
             file_size_threshold_bytes: 1024,
         };
         let request = ConnectorDistributedRewritePlanningRequest::try_new(
-            novarocks_spi::connector::ConnectorWriteOperationId::new(),
+            novarocks_connector_types::ConnectorWriteOperationId::new(),
             owner.clone(),
             operation,
             admission_context("hive"),
@@ -471,7 +469,7 @@ fn rewrite_preparation_retains_complete_input_declarations() {
         .unwrap();
         let mut layout = |_| Ok(());
         let mut work = |_| Ok(());
-        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
             novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut layout,
             &mut work,
@@ -519,7 +517,8 @@ fn rewrite_preparation_retains_complete_input_declarations() {
             freeze_rewrite_write_input_request, freeze_write_input_request,
             validate_session_write_input_request,
         };
-        use novarocks_spi::connector::{ConnectorWriteFieldRequest, ConnectorWriteInputRequest};
+        use novarocks_connector_types::ConnectorWriteFieldRequest;
+        use novarocks_connector_api::connector::ConnectorWriteInputRequest;
         let requests = |fields: &[ConnectorWriteFieldBinding]| {
             fields
                 .iter()
@@ -612,9 +611,7 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
     use crate::iceberg::spec::{
         FormatVersion, NestedField, PrimitiveType, Schema, Type, VariantType,
     };
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorProviderId, ConnectorWriteOperationId,
-    };
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId, ConnectorWriteOperationId};
     fn files(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
         fn walk(
             path: &std::path::Path,
@@ -679,7 +676,7 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
         let table = ConnectorTableHandle::try_new(adapter.key.instance_id.clone(), Bytes::from_static(br#"{"namespace":"db","table":"t","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).unwrap();
         let mut context = admission_context("rest");
         context = context
-            .with_initiation(novarocks_spi::connector::ConnectorRequestInitiation::Statement);
+            .with_initiation(novarocks_connector_api::connector::ConnectorRequestInitiation::Statement);
         let observed = adapter
             .runtime
             .observe_table_for_request("db", "t", &context)
@@ -701,13 +698,13 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
             .len();
         let mut layout = |_| Ok(());
         let mut work = |_| Ok(());
-        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
             novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut layout,
             &mut work,
         );
         let error = adapter.plan_rewrite(request, &mut creation).unwrap_err();
-        let novarocks_connector_contract::PureProviderCompileError::Provider(error) = error else {
+        let novarocks_connector_types::PureProviderCompileError::Provider(error) = error else {
             panic!("provider denial")
         };
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
@@ -728,9 +725,7 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
 
 #[test]
 fn planning_refuses_hms_before_rewrite_artifacts() {
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorProviderId, ConnectorWriteOperationId,
-    };
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId, ConnectorWriteOperationId};
     let (_executor, warehouse, runtime, listener) = admission_runtime("hive");
     let descriptor = ConnectorInstanceDescriptor {
         provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
@@ -758,7 +753,7 @@ fn planning_refuses_hms_before_rewrite_artifacts() {
         .expect("request");
         let mut layout = |_| Ok(());
         let mut work = |_| Ok(());
-        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
             novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut layout,
             &mut work,
@@ -766,7 +761,7 @@ fn planning_refuses_hms_before_rewrite_artifacts() {
         let error = adapter
             .plan_rewrite(request, &mut creation)
             .expect_err("catalog admission must refuse planning");
-        let novarocks_connector_contract::PureProviderCompileError::Provider(error) = error else {
+        let novarocks_connector_types::PureProviderCompileError::Provider(error) = error else {
             panic!("catalog admission must retain its provider cause");
         };
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
@@ -779,7 +774,7 @@ fn planning_refuses_hms_before_rewrite_artifacts() {
 fn frozen_rewrite_artifacts_accept_large_groups_and_many_cohorts() {
     let mut artifact = IcebergFrozenRewriteArtifactV1 {
         version: ARTIFACT_VERSION,
-        operation_kind: novarocks_spi::connector::REWRITE_DATA_FILES_KIND.to_string(),
+        operation_kind: novarocks_connector_api::connector::REWRITE_DATA_FILES_KIND.to_string(),
         namespace: "db".to_string(),
         table: "t".to_string(),
         table_uuid: "uuid".to_string(),

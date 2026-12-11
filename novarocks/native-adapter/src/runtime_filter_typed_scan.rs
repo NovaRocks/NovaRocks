@@ -29,7 +29,7 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterConsumerContract, RuntimeFilterContractViolation, RuntimeFilterSessionRef,
 };
 use novarocks_proto_codec::connector_read::{ConnectorTableScanSource, DecodedConnectorReadScan};
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     CompleteAllDynamicFilter, ConnectorReadColumnHandle, ConnectorReadDynamicFilter,
 };
 use novarocks_worker::runtime_filter::typed_scan::{

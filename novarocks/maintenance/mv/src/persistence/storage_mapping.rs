@@ -4,7 +4,7 @@
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
 use bytes::Bytes;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     MvObservedStorageMapping, MvStorageColumnRequest, MvStoragePushdownClass,
 };
 use novarocks_sql::planning::mv::SqlMvCreatePersistenceFacts;

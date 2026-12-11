@@ -17,7 +17,7 @@
 
 //! Same original projection's bounded control-binding phase.
 
-use novarocks_resource_contract::{DependencyFactError, SelectedNetworkOrigin};
+use novarocks_resource_api::{DependencyFactError, SelectedNetworkOrigin};
 use novarocks_workload_control::joint_admission::{
     ControlBindingProposal, InternalManifestBinding, JointAdmission, JointGrantedBatch,
     JointProposalSlotWait, JointTryBegin, RootStageAdmission, RootStageProposal, RootStageReady,

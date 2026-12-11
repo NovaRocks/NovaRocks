@@ -229,9 +229,9 @@ struct ActualWriteRun {
     session: Option<Arc<ConnectorWriteSession>>,
     credentials: Option<Arc<InitialComputationCredentials>>,
     storage: Option<Arc<AttemptCredentialStorage>>,
-    credential_context: Option<novarocks_spi::connector::ConnectorRequestContext>,
-    publication_context: Option<novarocks_spi::connector::ConnectorRequestContext>,
-    publication_stop: novarocks_spi::connector::ConnectorStopOwner,
+    credential_context: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
+    publication_context: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
+    publication_stop: novarocks_connector_api::connector::ConnectorStopOwner,
     requester: Option<novarocks_workload_control::WorkCancellationRequester>,
     stage_scope: novarocks_workload_control::WorkScope,
     plan: novarocks_query::api::PlanSeal,
@@ -904,9 +904,9 @@ impl ActualWriteRun {
                 )
                 .unwrap();
             let expected_kind = if control == CompletionEvent::Cancelled {
-                novarocks_spi::connector::ConnectorErrorKind::Cancelled
+                novarocks_connector_types::ConnectorErrorKind::Cancelled
             } else {
-                novarocks_spi::connector::ConnectorErrorKind::DeadlineExceeded
+                novarocks_connector_types::ConnectorErrorKind::DeadlineExceeded
             };
             assert_eq!(refusal.as_ref().unwrap().kind(), expected_kind);
             if let Some(original) = accepted_before_control {
@@ -932,7 +932,7 @@ impl ActualWriteRun {
             assert!(matches!(
                 outcome,
                 Some(Ok(
-                    novarocks_spi::connector::ConnectorWriteAbortOutcome::KnownUncommitted { .. }
+                    novarocks_connector_api::connector::ConnectorWriteAbortOutcome::KnownUncommitted { .. }
                 ))
             ));
             let recorded = self
@@ -948,7 +948,7 @@ impl ActualWriteRun {
                 assert_eq!(self.token, Some(original));
                 assert_eq!(session.accumulated_row_count().unwrap(), 3);
                 assert_eq!(recorded.abort_production,
-                    Some(novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction::Unproven));
+                    Some(novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::Unproven));
                 assert_eq!(recorded.abort_received_fragments, None);
                 assert_eq!(self.ready.as_ref().unwrap().accepted.row_count(), 3);
             }
@@ -972,7 +972,7 @@ impl ActualWriteRun {
             .await;
             let mut outcome = None;
             call.take_outcome_in(&mut outcome).unwrap();
-            assert!(matches!(outcome, Some(Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }))));
+            assert!(matches!(outcome, Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }))));
             assert_eq!(
                 self.session_fixture
                     .as_ref()
@@ -1261,8 +1261,8 @@ impl ActualWriteRun {
     }
 }
 
-fn arrival_refusal() -> novarocks_spi::connector::ConnectorError {
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+fn arrival_refusal() -> novarocks_connector_types::ConnectorError {
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     ConnectorError::from_domain(
         ConnectorErrorKind::ResourceExhausted,
         novarocks_workload_control::WorkError::Capacity("original Provider arrival refusal"),
@@ -1350,17 +1350,17 @@ async fn run_arrival_order_with_summary_source(
     session
         .retain_computation_credentials(&credentials)
         .unwrap();
-    let publication_stop = novarocks_spi::connector::ConnectorStopOwner::new();
+    let publication_stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
     let deadline = if order.contains(&CompletionEvent::DeadlineExpired) {
         Instant::now()
     } else {
         Instant::now() + Duration::from_secs(60)
     };
-    let publication_context = novarocks_spi::connector::ConnectorRequestContext::try_new(
+    let publication_context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         deadline,
         publication_stop.view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .unwrap();
     let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
@@ -1380,7 +1380,7 @@ async fn run_arrival_order_with_summary_source(
         } else {
             RecipeWriteProtocolRoles::UpstreamWriters
         });
-    let targets = [novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(0).unwrap()];
+    let targets = [novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap()];
     let seed = WriteComputationSeed {
         contract: RootWriteDecodeContract::try_new(
             &targets,
@@ -1512,7 +1512,7 @@ fn admit_write_originals(
         }
     };
     proposal
-        .push_dependency(&novarocks_resource_contract::SharedDependency::LocalHost)
+        .push_dependency(&novarocks_resource_api::SharedDependency::LocalHost)
         .unwrap();
     let mut initial = proposal.submit().unwrap();
     crate::fixtures::recipe::drive_typed(driver);
@@ -1733,12 +1733,8 @@ async fn accepted_ready_then_expired_context_vetoes_only_the_original_publicatio
 async fn distinct_stage_credentials_keep_one_write_union_through_terminal_context_exit() {
     use crate::query_execution::write_session::tests::{commit_unknown, fragment_bytes};
     use novarocks_secret::SecretValue;
-    use novarocks_spi::connector::{
-        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
-        CatalogProperties, ConnectorStorageResolver, CredentialConsumerRole, StorageAccessRequest,
-        StorageCredentialScopePrefix, VendedS3CredentialLeaseContribution,
-        VendedS3CredentialLeaseEntry,
-    };
+    use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogProperties, CredentialConsumerRole, StorageCredentialScopePrefix};
+    use novarocks_connector_api::connector::{ConnectorStorageResolver, StorageAccessRequest, VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry};
     for unknown in [false, true] {
         let (mut identity_owner, client) =
             crate::query_execution::logical_execution_test_profile::process(
@@ -1768,7 +1764,7 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
         let session = Arc::clone(&fixture.session);
         let properties = CatalogProperties::new(
             session.catalog_properties().handle().clone(),
-            novarocks_spi::connector::ConnectorProviderId::parse("iceberg").unwrap(),
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
             1,
             vec![],
             vec![
@@ -1786,7 +1782,7 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
             "s3://warehouse/db/t/metadata/v2.metadata.json",
         )
         .unwrap();
-        let target = novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(0).unwrap();
+        let target = novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap();
         let mut originals = Vec::new();
         let mut selected_lease = None;
         for stage in 0..2 {
@@ -1900,7 +1896,7 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
             selected_lease.unwrap()
         );
         let completion = session.publish_for_test(request_context()).unwrap();
-        assert_eq!(matches!(&completion, novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. }), unknown);
+        assert_eq!(matches!(&completion, novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. }), unknown);
         assert_eq!(fixture.recorded.lock().unwrap().finish, 1);
         assert_eq!(fixture.recorded.lock().unwrap().finish_rows, 7);
         assert_eq!(

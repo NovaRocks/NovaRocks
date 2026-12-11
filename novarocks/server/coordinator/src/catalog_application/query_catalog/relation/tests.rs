@@ -16,10 +16,10 @@
 // under the License.
 
 use super::*;
-use novarocks_connector_contract::PureProviderCompileError;
+use novarocks_connector_types::PureProviderCompileError;
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_spi::connector::ConnectorObjectKind;
-use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_connector_api::connector::ConnectorObjectKind;
+use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use std::collections::HashMap;
 use std::sync::{
     Mutex,
@@ -323,7 +323,7 @@ impl ObservedView {
                 .into(),
             },
             version,
-            Some(novarocks_spi::connector::ConnectorIcebergViewVersion {
+            Some(novarocks_connector_api::connector::ConnectorIcebergViewVersion {
                 uuid: [7; 16],
                 version_id: 8,
             }),

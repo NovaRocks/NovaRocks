@@ -29,10 +29,8 @@ use crate::scan_model::IcebergColumnStats;
 use novarocks_scalar_types::owned_resources::{
     hashmap::fresh_table_layout, layout::arc_layout, vec::original_resize_growth,
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMetadataBacking, ConnectorOperationControl,
-    ConnectorRequestContext,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorMetadataBacking, ConnectorOperationControl, ConnectorRequestContext};
 use std::alloc::Layout;
 use std::fmt::{self, Write};
 

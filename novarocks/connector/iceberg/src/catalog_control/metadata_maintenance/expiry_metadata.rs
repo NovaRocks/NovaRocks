@@ -20,10 +20,8 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorOperationControl,
-    ConnectorOperationControlView, ConnectorRequestContext, ProviderBindingEpoch,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorOperationControlView, ConnectorRequestContext};
 
 use super::RetentionPlan;
 use crate::catalog_control::maintenance_error::invalid_metadata;

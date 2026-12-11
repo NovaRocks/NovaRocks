@@ -21,16 +21,13 @@ mod location;
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog_control::IcebergCatalogControlState;
 use crate::resources::IcebergMetadataResources;
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorMutationOperationId,
-    ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId, CreatePolicy,
-    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
+use novarocks_connector_api::connector::CreatePolicy;
 
 fn context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + std::time::Duration::from_secs(60),
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
@@ -180,7 +177,7 @@ fn prepared_operation_at(runtime: &IcebergMetadataContext, location: &str) -> Pr
         .metadata(metadata)
         .build()
         .expect("table");
-    let publication_id = novarocks_spi::connector::LakePublicationId::new_v7();
+    let publication_id = novarocks_connector_types::LakePublicationId::new_v7();
     PreparedOperation {
         stage_publication: stage_publication_for_test(ConnectorMutationOperationId::from_bytes(
             publication_id.to_bytes(),
@@ -246,7 +243,7 @@ fn applied_publication_requires_every_exact_keyed_property_and_management_slot()
     let document_properties = HashMap::from([
         (
             crate::document_storage::keyed::keys::version_key(
-                novarocks_spi::connector::DocumentIdentity::from_bytes([1; 32]),
+                novarocks_connector_api::connector::DocumentIdentity::from_bytes([1; 32]),
             ),
             "exact-version-envelope".to_string(),
         ),
@@ -389,7 +386,7 @@ fn document_managed_target_cannot_publish_without_application_documents() {
 fn stateless_mv_output_declaration_preserves_nested_required_fields() {
     use arrow::datatypes::{DataType, Field};
     use novarocks_scalar_types::FunctionValueType;
-    use novarocks_spi::connector::{ConnectorDataType, ConnectorStructField};
+    use novarocks_connector_api::connector::{ConnectorDataType, ConnectorStructField};
 
     use crate::catalog_control::type_mapping::{
         schema_fields, schema_fields_with_output_declarations,
@@ -485,7 +482,7 @@ fn aggregate_state_exact_binary_width_is_private_to_its_staged_schema() {
     use crate::iceberg::spec::{PrimitiveType, Type};
     use arrow::datatypes::{DataType, Field};
     use novarocks_scalar_types::FunctionValueType;
-    use novarocks_spi::connector::ConnectorDataType;
+    use novarocks_connector_api::connector::ConnectorDataType;
 
     let columns = [
         ConnectorColumnDefinition {
@@ -539,7 +536,7 @@ fn aggregate_state_exact_binary_width_is_private_to_its_staged_schema() {
 #[test]
 fn schema_nesting_refuses_sync_and_async_ctas_before_any_request() {
     use crate::rest_protocol::test_server::{Script, TestServer};
-    use novarocks_spi::connector::{ConnectorDataType, ConnectorStructField};
+    use novarocks_connector_api::connector::{ConnectorDataType, ConnectorStructField};
     let server = TestServer::start(Script::new());
     let (executor, adapter) = stage_http_adapter(&server);
     let mut data_type = ConnectorDataType::Int;
@@ -579,7 +576,7 @@ fn schema_nesting_refuses_sync_and_async_ctas_before_any_request() {
 #[test]
 fn variant_and_json_columns_and_shredding_properties_refuse_ctas_before_any_request() {
     use crate::rest_protocol::test_server::{Script, TestServer};
-    use novarocks_spi::connector::{ConnectorDataType, ConnectorStructField};
+    use novarocks_connector_api::connector::{ConnectorDataType, ConnectorStructField};
 
     let server = TestServer::start(Script::new());
     let executor = tokio::runtime::Runtime::new().expect("runtime");
@@ -667,7 +664,7 @@ fn variant_and_json_columns_and_shredding_properties_refuse_ctas_before_any_requ
             let mut typed = ctas_defaults(&lease);
             typed.push((
                 "extra_properties".into(),
-                novarocks_spi::connector::DdlPropertyValue::MapVarcharVarchar(
+                novarocks_connector_types::DdlPropertyValue::MapVarcharVarchar(
                     properties
                         .into_iter()
                         .map(|(key, value): (Arc<str>, Arc<str>)| {
@@ -730,7 +727,7 @@ pub(super) fn stage_http_request(
         .unwrap();
     lease
         .prepare_typed_request(
-            novarocks_spi::connector::LakePublicationId::try_from_bytes(operation_id.to_bytes())
+            novarocks_connector_types::LakePublicationId::try_from_bytes(operation_id.to_bytes())
                 .unwrap(),
             operation_id,
             ConnectorTableIdentity {
@@ -740,7 +737,7 @@ pub(super) fn stage_http_request(
             },
             vec![ConnectorColumnDefinition {
                 name: Arc::from("id"),
-                data_type: novarocks_spi::connector::ConnectorDataType::BigInt,
+                data_type: novarocks_connector_api::connector::ConnectorDataType::BigInt,
                 nullable: false,
                 default: None,
             }],
@@ -934,7 +931,7 @@ fn stage_protocol_rejection_and_unknown_keep_distinct_frontiers_without_replay()
 #[test]
 fn stage_preparation_waits_obey_the_original_deadline_and_stop_before_any_post() {
     use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-    use novarocks_spi::connector::ConnectorStopOwner;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
     for blocked in ["config", "namespace"] {
         for cancel in [false, true] {
             let blocked_path = if blocked == "config" {
@@ -1087,8 +1084,8 @@ fn an_undeclared_routing_header_refuses_a_vended_ctas_before_staging() {
 
 fn ordinary_ctas_lease(
     adapter: &IcebergStagedCreateAdapter,
-) -> novarocks_spi::connector::ConnectorStagedCreateSession {
-    use novarocks_spi::connector::{ConnectorControlBinding, ConnectorControlPlanningPin};
+) -> novarocks_connector_api::connector::ConnectorStagedCreateSession {
+    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin};
 
     let descriptor = adapter.descriptor.clone();
     let incarnation = adapter.owner().incarnation;
@@ -1117,9 +1114,9 @@ fn ordinary_ctas_lease(
 }
 
 fn ctas_defaults(
-    lease: &novarocks_spi::connector::ConnectorStagedCreateSession,
-) -> Vec<(Arc<str>, novarocks_spi::connector::DdlPropertyValue)> {
-    use novarocks_spi::connector::DdlPropertyValue;
+    lease: &novarocks_connector_api::connector::ConnectorStagedCreateSession,
+) -> Vec<(Arc<str>, novarocks_connector_types::DdlPropertyValue)> {
+    use novarocks_connector_types::DdlPropertyValue;
 
     lease
         .ctas_property_declarations()
@@ -1133,7 +1130,7 @@ fn ctas_defaults(
 #[test]
 fn ordinary_typed_ctas_retains_evaluated_values_and_real_output_partition_ids() {
     use crate::rest_protocol::test_server::{Script, TestServer};
-    use novarocks_spi::connector::DdlPropertyValue;
+    use novarocks_connector_types::DdlPropertyValue;
 
     let server = TestServer::start(Script::new());
     let (_executor, adapter) = stage_http_adapter(&server);
@@ -1232,7 +1229,7 @@ fn ordinary_typed_ctas_retains_evaluated_values_and_real_output_partition_ids() 
 #[test]
 fn ordinary_typed_ctas_preserves_pre_source_and_bound_schema_failures() {
     use crate::rest_protocol::test_server::{Script, TestServer};
-    use novarocks_spi::connector::{DdlPropertyValue, InvalidTableProperty};
+    use novarocks_connector_types::{DdlPropertyValue, InvalidTableProperty};
 
     let server = TestServer::start(Script::new());
     let (executor, adapter) = stage_http_adapter(&server);
@@ -1314,12 +1311,8 @@ fn ordinary_typed_ctas_preserves_pre_source_and_bound_schema_failures() {
 #[test]
 fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partition() {
     use crate::rest_protocol::test_server::{Script, TestServer};
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogProperties, CatalogVersion, ConnectorControlBinding,
-        ConnectorControlPlanningPin, ConnectorDataType,
-        ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
-        ConnectorDocumentStorageBinding, DdlPropertyValue, InvalidTableProperty,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, DdlPropertyValue, InvalidTableProperty};
+    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorDataType, ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorDocumentStorageBinding};
 
     let server = TestServer::start(Script::new());
     let (executor, adapter) = stage_http_adapter(&server);
@@ -1430,7 +1423,7 @@ fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partitio
                 vec!["id".into()],
                 properties.into(),
                 BTreeMap::from([(
-                    Arc::from(novarocks_spi::connector::CONNECTOR_MV_APPLY_KEY_COLUMN_PROPERTY),
+                    Arc::from(novarocks_connector_types::CONNECTOR_MV_APPLY_KEY_COLUMN_PROPERTY),
                     Arc::from("hidden_key"),
                 )]),
                 original.policy,
@@ -1704,7 +1697,7 @@ fn a_foreign_receipt_is_refused_rather_than_read_as_an_empty_write() {
     let metadata = prepared.staged.table.metadata();
 
     let foreign = ConnectorStagedWriteProof::try_new(
-        novarocks_spi::connector::ConnectorWriteReceipt::try_new(Bytes::from_static(
+        novarocks_connector_api::connector::ConnectorWriteReceipt::try_new(Bytes::from_static(
             b"not an Iceberg staged-create seal",
         ))
         .expect("receipt"),
@@ -1742,10 +1735,9 @@ fn binding_rejects_missing_changed_or_foreign_seal_before_catalog_and_preserves_
         data_branch_plan, paid_fragments, sample_partition, write_query_identity,
     };
     use crate::rest_protocol::test_server::{Script, TestServer};
-    use novarocks_spi::connector::write_stack::{
-        ConnectorWriteControl, ConnectorWriteFinishRequest, WriteTargetOrdinal,
-    };
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::write_stack::{ConnectorWriteControl, ConnectorWriteFinishRequest};
+    use novarocks_connector_types::WriteTargetOrdinal;
+    use novarocks_connector_api::connector::{
         ConnectorWriteAdmissionPurpose, ConnectorWriteReceipt, ExternalMutationOutcome,
     };
     for case in [
@@ -1889,7 +1881,7 @@ fn binding_rejects_missing_changed_or_foreign_seal_before_catalog_and_preserves_
                 row_count: 3,
                 statistics: vec![],
                 publication:
-                    novarocks_spi::connector::write_stack::ConnectorWriteFinishPublication::None,
+                    novarocks_connector_api::connector::write_stack::ConnectorWriteFinishPublication::None,
                 context: context(),
             })
             .unwrap();
@@ -2020,7 +2012,7 @@ fn binding_rejects_missing_changed_or_foreign_seal_before_catalog_and_preserves_
         ));
         assert_eq!(
             control.cleanup_responsibility(&commit).unwrap(),
-            novarocks_spi::connector::ConnectorMetadataCleanupResponsibility::Retained
+            novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained
         );
         {
             let operations = adapter.operations.lock().unwrap();

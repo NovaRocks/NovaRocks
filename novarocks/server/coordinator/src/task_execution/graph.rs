@@ -169,7 +169,7 @@ pub struct TaskNode {
     instance_index: usize,
     task_key: UniqueId,
     split_plan_nodes: Vec<PlanNodeId>,
-    catalog_handles: Arc<[novarocks_spi::connector::CatalogHandle]>,
+    catalog_handles: Arc<[novarocks_connector_types::CatalogHandle]>,
 }
 
 impl TaskNode {

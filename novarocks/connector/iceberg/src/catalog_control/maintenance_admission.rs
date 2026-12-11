@@ -17,7 +17,7 @@
 
 //! Validation shared by the two explicit retention procedures.
 
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorMaintenanceRetention};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMaintenanceRetention};
 
 use crate::catalog_config::{
     EXPIRE_SNAPSHOTS_MIN_RETENTION, EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
@@ -89,7 +89,7 @@ pub(super) fn validate_retention_procedure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::ConnectorMaintenanceDuration;
+    use novarocks_connector_types::ConnectorMaintenanceDuration;
 
     fn inputs(retention: &str, minimum: Option<&str>) -> ConnectorMaintenanceRetention {
         ConnectorMaintenanceRetention {

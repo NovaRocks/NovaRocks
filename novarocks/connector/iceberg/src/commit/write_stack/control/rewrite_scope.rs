@@ -20,8 +20,8 @@
 use super::rewrite_source as own;
 use super::*;
 use crate::metadata::existing_serde_projection::{self as projection, OriginalScope};
-pub(crate) use novarocks_spi::connector::ConnectorScopedBeginCause as Cause;
-use novarocks_spi::connector::{
+pub(crate) use novarocks_connector_api::connector::ConnectorScopedBeginCause as Cause;
+use novarocks_connector_api::connector::{
     ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard, OriginalResultCheckError,
 };
 

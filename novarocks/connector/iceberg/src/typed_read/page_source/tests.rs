@@ -27,11 +27,10 @@ use novarocks_fs::{
     FileCancellation, FileIoRuntime, FileIoSpawner, FileRangeScope, FileRangeService,
     FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
 };
-use novarocks_spi::connector::ConnectorErrorKind;
-use novarocks_spi::connector::read_stack::testkit::ConnectorTurnTestControl;
-use novarocks_spi::connector::read_stack::{
-    DynamicFilter, OwnedConnectorPageStream, SplitWeight, TupleDomain,
-};
+use novarocks_connector_types::ConnectorErrorKind;
+use novarocks_connector_api::connector::read_stack::testkit::ConnectorTurnTestControl;
+use novarocks_connector_api::connector::read_stack::{DynamicFilter, OwnedConnectorPageStream, SplitWeight};
+use novarocks_connector_types::TupleDomain;
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 use parquet::file::properties::WriterProperties;
@@ -173,14 +172,14 @@ fn iceberg_schema() -> IcebergSchema {
 fn typed_bigint_lower_bound_becomes_a_physical_file_predicate() {
     let schema = iceberg_schema();
     let column = IcebergColumnHandle::base_column_of(&schema, 1).expect("id handle");
-    let range = novarocks_spi::connector::read_stack::Range::try_new(
+    let range = novarocks_connector_types::Range::try_new(
         ConnectorValueType::BigInt,
         Bound::Inclusive(ConnectorValue::BigInt(199_000)),
         Bound::Unbounded,
     )
     .expect("lower bound");
     let domain = Domain::new(
-        novarocks_spi::connector::read_stack::ValueSet::of_ranges(
+        novarocks_connector_types::ValueSet::of_ranges(
             ConnectorValueType::BigInt,
             vec![range],
         )
@@ -210,7 +209,7 @@ fn nullable_typed_domain_stays_residual() {
     let schema = iceberg_schema();
     let column = IcebergColumnHandle::base_column_of(&schema, 1).expect("id handle");
     let domain = Domain::new(
-        novarocks_spi::connector::read_stack::ValueSet::of_values(
+        novarocks_connector_types::ValueSet::of_values(
             ConnectorValueType::BigInt,
             vec![ConnectorValue::BigInt(7)],
         )
@@ -414,7 +413,7 @@ fn table_handle(schema: &IcebergSchema, partitioned: bool) -> IcebergTableHandle
         serde_json::to_string(&spec).expect("serialize partition spec"),
     );
     IcebergTableHandle::try_new(IcebergTableHandleParams {
-        schema_table_name: novarocks_spi::connector::read_stack::SchemaTableName::try_new(
+        schema_table_name: novarocks_connector_api::connector::read_stack::SchemaTableName::try_new(
             "sales", "orders",
         )
         .expect("schema table name"),
@@ -572,7 +571,7 @@ impl Harness {
             reader_options: FileReaderOptions::default(),
             scheduled_split_sequence_id: 0,
             dynamic_filter: Arc::new(
-                novarocks_spi::connector::read_stack::CompleteAllDynamicFilter::new(
+                novarocks_connector_api::connector::read_stack::CompleteAllDynamicFilter::new(
                     std::collections::BTreeSet::new(),
                 ),
             ) as Arc<IcebergDynamicFilter>,
@@ -788,7 +787,7 @@ fn whole_file_split(harness: &Harness, groups: usize) -> IcebergSplit {
 fn a_pruned_row_group_is_named_by_its_split_sequence_and_ordinal() {
     let live = LiveDynamicFilter::new(
         Arc::new(
-            novarocks_spi::connector::read_stack::CompleteAllDynamicFilter::new(
+            novarocks_connector_api::connector::read_stack::CompleteAllDynamicFilter::new(
                 std::collections::BTreeSet::new(),
             ),
         ) as Arc<IcebergDynamicFilter>,
@@ -1394,13 +1393,13 @@ fn the_partition_only_fast_path_never_opens_the_data_file() {
 #[test]
 fn the_partition_only_fast_path_may_emit_zero_column_pages() {
     let mut harness = harness(1);
-    let bytes = novarocks_spi::connector::ConnectorIoBytes::default();
-    let stop = novarocks_spi::connector::ConnectorStopOwner::new();
-    let request = novarocks_spi::connector::ConnectorRequestContext::try_new(
+    let bytes = novarocks_connector_api::connector::ConnectorIoBytes::default();
+    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let request = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(10),
         stop.view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .expect("request")
     .with_physical_read_bytes(bytes.child());
@@ -1685,7 +1684,7 @@ impl Harness {
 
 fn no_dynamic_filter() -> Arc<IcebergDynamicFilter> {
     Arc::new(
-        novarocks_spi::connector::read_stack::CompleteAllDynamicFilter::new(
+        novarocks_connector_api::connector::read_stack::CompleteAllDynamicFilter::new(
             std::collections::BTreeSet::new(),
         ),
     ) as Arc<IcebergDynamicFilter>

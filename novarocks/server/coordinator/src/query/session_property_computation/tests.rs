@@ -27,7 +27,7 @@ use novarocks_query::sql::session::registry::{
     PropertyDeclaration, SessionCatalogPropertyAdmission, SessionPropertyError,
     SessionPropertyValue,
 };
-use novarocks_spi::connector::ConnectorProviderId;
+use novarocks_connector_types::ConnectorProviderId;
 use novarocks_workload_control::{
     ResourceConfig, ResultCapacityConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig,
     WorkloadControl,
@@ -449,10 +449,7 @@ pub(crate) fn capture_catalog_read_settings(
 
 #[test]
 fn catalog_read_settings_follow_set_with_and_reset() {
-    use novarocks_spi::connector::{
-        ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorProviderBindingKey,
-        ProviderBindingEpoch,
-    };
+    use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorProviderBindingKey, ProviderBindingEpoch};
     let observations = capture_catalog_read_settings(|name| {
         let generation = match name {
             "ice_default" => 1,

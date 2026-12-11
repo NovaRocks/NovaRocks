@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use novarocks_catalog_types::schema::SqlType;
-use novarocks_spi::connector::ConnectorPartitionTransform;
+use novarocks_connector_api::connector::ConnectorPartitionTransform;
 use novarocks_sql::semantic::command::CommandLiteral;
 use novarocks_sql::semantic::{
     CatalogSqlCommand, IcebergPartitionFieldExpr, ObjectName, StatisticsSqlCommand,

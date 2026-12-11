@@ -19,15 +19,12 @@
 use crate::persistence::keyed_documents::MvPublicViewObservation;
 use std::collections::BTreeSet;
 
-use novarocks_spi::connector::document_storage::{
+use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementAdmission, ConnectorDocumentManagementOperation,
     ConnectorDocumentPublicationSlotUpdate,
 };
-use novarocks_spi::connector::{
-    ConnectorCommittedPartitioning, ConnectorCommittedVersion,
-    ConnectorManagedPartitionSpecReplacement, ConnectorTableObjectId, ConnectorWriteReceipt,
-    LakePublicationId,
-};
+use novarocks_connector_api::connector::{ConnectorCommittedPartitioning, ConnectorCommittedVersion, ConnectorManagedPartitionSpecReplacement, ConnectorWriteReceipt};
+use novarocks_connector_types::{ConnectorTableObjectId, LakePublicationId};
 
 /// The application publication technique selected before provider execution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -117,7 +114,7 @@ pub struct MvRefreshPublicationIntent {
     expected_committed_partitioning: Option<ConnectorCommittedPartitioning>,
     storage_projection_digest: Option<[u8; 32]>,
     configuration_slot_update: Option<ConnectorDocumentPublicationSlotUpdate>,
-    expected_root: Option<novarocks_spi::connector::DocumentIdentity>,
+    expected_root: Option<novarocks_connector_api::connector::DocumentIdentity>,
 }
 
 impl MvRefreshPublicationIntent {
@@ -268,12 +265,12 @@ impl MvRefreshPublicationIntent {
         self.storage_projection_digest
     }
 
-    pub fn with_expected_root(mut self, root: novarocks_spi::connector::DocumentIdentity) -> Self {
+    pub fn with_expected_root(mut self, root: novarocks_connector_api::connector::DocumentIdentity) -> Self {
         self.expected_root = Some(root);
         self
     }
 
-    pub const fn expected_root(&self) -> Option<novarocks_spi::connector::DocumentIdentity> {
+    pub const fn expected_root(&self) -> Option<novarocks_connector_api::connector::DocumentIdentity> {
         self.expected_root
     }
 

@@ -29,15 +29,10 @@ use std::sync::Arc;
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 use novarocks_proto::connector_read as dto;
-use novarocks_spi::connector::read_stack::{
-    Assignment, ConnectorReadColumnHandle, ConnectorReadRelation, ConnectorReadSplit,
-    ConnectorReadTransactionHandle, TupleDomain,
-};
-use novarocks_spi::connector::{
-    ConnectorCodecError, ConnectorCodecErrorKind, ConnectorReadRelationPayload,
-    ConnectorReadSplitCategory, ConnectorReadSplitPayload, ConnectorReadWireDecoder,
-    ConnectorReadWireEncoder,
-};
+use novarocks_connector_api::connector::read_stack::{Assignment, ConnectorReadColumnHandle, ConnectorReadRelation, ConnectorReadSplit, ConnectorReadTransactionHandle};
+use novarocks_connector_types::TupleDomain;
+use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind, ConnectorReadRelationPayload, ConnectorReadSplitCategory, ConnectorReadSplitPayload};
+use novarocks_connector_api::connector::{ConnectorReadWireDecoder, ConnectorReadWireEncoder};
 
 use super::{
     CatalogTableHandle, ConnectorTableScanSource, ScheduledSplit, ValidatedColumnHandle,
@@ -188,27 +183,27 @@ where
             payload.table(),
         ));
         let relation = match payload.kind() {
-            novarocks_spi::connector::read_stack::ConnectorReadRelationKind::Table => {
+            novarocks_connector_types::ConnectorReadRelationKind::Table => {
                 dto::catalog_table_handle::Relation::Table(dto::ConnectorTableHandle {
                     provider_payload,
                 })
             }
-            novarocks_spi::connector::read_stack::ConnectorReadRelationKind::TableFunction => {
+            novarocks_connector_types::ConnectorReadRelationKind::TableFunction => {
                 dto::catalog_table_handle::Relation::TableFunction(
                     dto::ConnectorTableFunctionHandle { provider_payload },
                 )
             }
-            novarocks_spi::connector::read_stack::ConnectorReadRelationKind::ChangeWindow => {
+            novarocks_connector_types::ConnectorReadRelationKind::ChangeWindow => {
                 dto::catalog_table_handle::Relation::ChangeWindow(
                     dto::ConnectorChangeWindowHandle { provider_payload },
                 )
             }
-            novarocks_spi::connector::read_stack::ConnectorReadRelationKind::SystemTable => {
+            novarocks_connector_types::ConnectorReadRelationKind::SystemTable => {
                 dto::catalog_table_handle::Relation::SystemTable(
                     dto::ConnectorSystemTableReference { provider_payload },
                 )
             }
-            novarocks_spi::connector::read_stack::ConnectorReadRelationKind::MergeTable => {
+            novarocks_connector_types::ConnectorReadRelationKind::MergeTable => {
                 dto::catalog_table_handle::Relation::MergeTable(dto::ConnectorMergeTableHandle {
                     provider_payload,
                 })
@@ -419,19 +414,19 @@ where
     ) -> Result<ConnectorReadRelation, ConnectorReadCodecError> {
         let kind = match relation.relation_kind() {
             super::ConnectorRelationKind::Table => {
-                novarocks_spi::connector::read_stack::ConnectorReadRelationKind::Table
+                novarocks_connector_types::ConnectorReadRelationKind::Table
             }
             super::ConnectorRelationKind::TableFunction => {
-                novarocks_spi::connector::read_stack::ConnectorReadRelationKind::TableFunction
+                novarocks_connector_types::ConnectorReadRelationKind::TableFunction
             }
             super::ConnectorRelationKind::ChangeWindow => {
-                novarocks_spi::connector::read_stack::ConnectorReadRelationKind::ChangeWindow
+                novarocks_connector_types::ConnectorReadRelationKind::ChangeWindow
             }
             super::ConnectorRelationKind::SystemTable => {
-                novarocks_spi::connector::read_stack::ConnectorReadRelationKind::SystemTable
+                novarocks_connector_types::ConnectorReadRelationKind::SystemTable
             }
             super::ConnectorRelationKind::MergeTable => {
-                novarocks_spi::connector::read_stack::ConnectorReadRelationKind::MergeTable
+                novarocks_connector_types::ConnectorReadRelationKind::MergeTable
             }
         };
         let payload = ConnectorReadRelationPayload::new(
@@ -485,8 +480,8 @@ fn validate_encoded_relation(
 ) -> Result<(), ConnectorReadCodecError> {
     let table = payload.table().header();
     let view = payload.view().header();
-    if table.category() != novarocks_spi::connector::ConnectorCodecCategory::ReadTable
-        || view.category() != novarocks_spi::connector::ConnectorCodecCategory::ReadView
+    if table.category() != novarocks_connector_types::ConnectorCodecCategory::ReadTable
+        || view.category() != novarocks_connector_types::ConnectorCodecCategory::ReadView
         || table.provider_id() != view.provider_id()
         || table.catalog() != view.catalog()
     {
@@ -606,7 +601,7 @@ pub struct DecodedConnectorReadScan {
     assignments: Vec<Assignment<ConnectorReadColumnHandle>>,
     enforced_predicate: TupleDomain<ConnectorReadColumnHandle>,
     unenforced_predicate: TupleDomain<ConnectorReadColumnHandle>,
-    remaining_expression: Option<novarocks_spi::connector::read_stack::ConnectorExpression>,
+    remaining_expression: Option<novarocks_connector_types::ConnectorExpression>,
 }
 
 impl DecodedConnectorReadScan {
@@ -656,7 +651,7 @@ impl DecodedConnectorReadScan {
 
     pub const fn remaining_expression(
         &self,
-    ) -> Option<&novarocks_spi::connector::read_stack::ConnectorExpression> {
+    ) -> Option<&novarocks_connector_types::ConnectorExpression> {
         self.remaining_expression.as_ref()
     }
 }
@@ -675,9 +670,7 @@ mod compile_control_tests {
     #[test]
     fn provider_domain_adapter_keeps_exact_resource_and_original_codec_path() {
         use novarocks_execution_types::failure::{FailureProjection, SharedFailureCause};
-        use novarocks_spi::connector::{
-            ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath,
-        };
+        use novarocks_connector_types::{ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath};
         let mut ledger =
             ConnectorDecodeLedger::new(ConnectorDecodeLimits::try_new(8, 8, 8, 8, 8).unwrap());
         ledger.charge_raw(7).unwrap();
@@ -714,9 +707,7 @@ mod compile_control_tests {
         use novarocks_execution_types::failure::{
             FailureClass, FailureProjection, SharedFailureCause,
         };
-        use novarocks_spi::connector::{
-            ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath,
-        };
+        use novarocks_connector_types::{ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath};
         let mut ledger =
             ConnectorDecodeLedger::new(ConnectorDecodeLimits::try_new(8, 8, 8, 8, 8).unwrap());
         ledger.charge_raw(7).unwrap();
@@ -798,7 +789,7 @@ mod compile_control_tests {
         }
         use novarocks_execution_types::failure::{FailureProjection, SharedFailureCause};
         let original = ConnectorCodecError::new(
-            novarocks_spi::connector::ConnectorFieldPath::root("payload"),
+            novarocks_connector_types::ConnectorFieldPath::root("payload"),
             ConnectorCodecErrorKind::Capacity,
             "pure compilation was cancelled",
         );

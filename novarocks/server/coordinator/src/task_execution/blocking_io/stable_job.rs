@@ -64,7 +64,7 @@ impl<T: Send + 'static> Drop for ConnectorCallLoan<'_, T> {
 struct Header<T: Send + 'static> {
     call: Mutex<Option<Call<T>>>,
     value: Mutex<Option<T>>,
-    source_close_failure: Mutex<Option<Arc<novarocks_spi::connector::ConnectorError>>>,
+    source_close_failure: Mutex<Option<Arc<novarocks_connector_types::ConnectorError>>>,
     callback_failure: Mutex<Option<novarocks_query::cpu::ExecutorJobFailure>>,
     source_drop_unproven: AtomicBool,
     pins: Box<[ConnectorBlockingIoJoinPin]>,
@@ -341,7 +341,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
     }
     pub(crate) fn source_close_failure(
         &self,
-    ) -> Option<Arc<novarocks_spi::connector::ConnectorError>> {
+    ) -> Option<Arc<novarocks_connector_types::ConnectorError>> {
         self.header()
             .source_close_failure
             .lock()

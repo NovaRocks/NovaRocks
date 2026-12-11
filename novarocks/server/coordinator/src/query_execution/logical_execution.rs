@@ -34,7 +34,7 @@ use novarocks_query::api::{
     ReservedExecutionIdentity,
 };
 use novarocks_query::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
-use novarocks_spi::connector::ConnectorRequestContext;
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_workload_control::WorkOwner;
 use std::sync::{Arc, Mutex};
 
@@ -615,9 +615,8 @@ mod initial_reservation_tests {
         api::{LogicalBackendOpenRequest, LogicalExecutionBackendPort},
         coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     };
-    use novarocks_spi::connector::{
-        ConnectorStopOwner, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_connector_types::{MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
     use std::{
         num::{NonZeroU32, NonZeroUsize},
         time::{Duration, Instant},

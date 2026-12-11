@@ -2445,7 +2445,7 @@ mod typed_domain_creation_tests {
     use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
     };
-    use novarocks_spi::connector::ConnectorStopOwner;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
     use std::sync::Arc;
 
     struct SourceControl;

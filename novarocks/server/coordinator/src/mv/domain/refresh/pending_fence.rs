@@ -28,7 +28,7 @@ use novarocks_mv::{
     },
     product::MvRefreshAttemptIdentity,
 };
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorMarkerKey, ConnectorMarkerValue, ConnectorSnapshotRecord, KeyedDocumentView,
 };
 use std::sync::Arc;

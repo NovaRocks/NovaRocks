@@ -23,13 +23,8 @@ use crate::delete_file::IcebergFileFormat;
 use crate::scan_model::IcebergSchemaFieldDef;
 use crate::wire::dto;
 use arrow::datatypes::{DataType, Field};
-use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-    ConnectorWriteRecipe, ConnectorWriteRecipeCompileError, PureProviderManifestEntry,
-    PureProviderProgramCatalog, PureProviderProgramDefinition,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken};
+use novarocks_connector_api::{ConnectorWriteRecipe, ConnectorWriteRecipeCompileError, PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
 use novarocks_scalar_types::CompileControlError;
 use parquet::{arrow::PARQUET_FIELD_ID_META_KEY, basic::Compression};
 use prost::Message;
@@ -146,7 +141,7 @@ fn delete_handle(branch: IcebergWriteBranch) -> dto::IcebergWriterHandle {
     )
     .unwrap();
     let group = (branch == IcebergWriteBranch::DeletionVector).then(|| {
-        novarocks_connector_contract::ConnectorMutationContributionGroupId::from_bytes([4; 32])
+        novarocks_connector_types::ConnectorMutationContributionGroupId::from_bytes([4; 32])
     });
     encode(
         &IcebergWriterHandle::try_new_delete(branch, table, output(format))
@@ -237,7 +232,7 @@ fn assert_unchanged(draft: &ConnectorWriteRecipeDraft) {
         .zip(draft.input().fields_iter())
     {
         assert_eq!(actual.token(), original.token());
-        assert!(novarocks_connector_contract::arrow_fields_exact(
+        assert!(novarocks_connector_types::arrow_fields_exact(
             actual.field(),
             original.field()
         ));

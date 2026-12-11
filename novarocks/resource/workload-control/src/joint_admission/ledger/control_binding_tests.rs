@@ -27,7 +27,7 @@ fn fixture() -> (WorkloadControl, JointAdmissionHandle, JointProgressDriver) {
 }
 fn network(name: &str) -> SharedDependency {
     SharedDependency::Network(
-        novarocks_resource_contract::NetworkServiceOrigin::from_selected_url(
+        novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
             &url::Url::parse(&format!("https://{name}.example")).unwrap(),
         )
         .unwrap(),

@@ -25,7 +25,7 @@ use crate::iceberg::{TableRequirement, TableUpdate};
 use crate::resources::IcebergMetadataResources;
 use crate::rest_protocol::test_server::{RecordedRequest, Reply, Script, TestServer};
 
-use novarocks_spi::connector::{ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
 use serde_json::json;
 use std::sync::mpsc;
 

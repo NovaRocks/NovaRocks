@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use arrow::datatypes::{DataType, Field, Schema};
 use bytes::Bytes;
-use novarocks_connector_contract::*;
+use novarocks_connector_types::*;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::{
     LocalCompileOptions, compile_fragment, validate_fragment_providers,
@@ -48,7 +48,7 @@ use novarocks_physical_plan::*;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
-use novarocks_spi::connector::ConnectorScalarValue;
+use novarocks_connector_types::ConnectorScalarValue;
 
 use crate::exec::node::scan::ScanOp;
 use crate::exec::operators::ResultSinkBuffer;

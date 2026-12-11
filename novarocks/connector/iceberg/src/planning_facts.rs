@@ -21,14 +21,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
-use novarocks_spi::connector::{
-    CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorColumnDefault, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceId, ConnectorOperationControl, ConnectorRequestContext,
-    ConnectorRetiredReadField, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
-    ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
-    ConnectorTableForeignKeyConstraint, ConnectorTableIdentity, ConnectorTablePlanningFacts,
-    ConnectorTableUniqueConstraint,
-};
+use novarocks_connector_types::{CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorColumnDefault, ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorRetiredReadField, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity, ConnectorTablePlanningFacts, ConnectorTableUniqueConstraint};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 
 use crate::scan_model::{IcebergDataFileInfo, IcebergDeleteFileContent, IcebergTableInfo};
 
@@ -193,7 +187,7 @@ enum PlanningAuthority {
 fn table_planning_columns<'a>(
     input: &IcebergTablePlanningFactsInput<'a>,
     authority: PlanningAuthority,
-    write_inputs: &[novarocks_spi::connector::ConnectorWriteFieldRequest],
+    write_inputs: &[novarocks_connector_types::ConnectorWriteFieldRequest],
 ) -> Result<TablePlanningColumns<'a>, ConnectorError> {
     let control = input.context.original_operation_control();
     let column_facts = input
@@ -335,7 +329,7 @@ pub fn table_planning_facts(
 
 pub(crate) fn table_planning_facts_with_write_inputs(
     input: IcebergTablePlanningFactsInput<'_>,
-    declarations: &[novarocks_spi::connector::ConnectorWriteFieldRequest],
+    declarations: &[novarocks_connector_types::ConnectorWriteFieldRequest],
 ) -> Result<ConnectorTablePlanningFacts, ConnectorError> {
     let TablePlanningColumns {
         column_facts,
@@ -362,7 +356,7 @@ pub(crate) fn table_planning_facts_with_write_inputs(
         unique_constraints,
         foreign_key_constraints,
         partition_source_column_ordinals,
-        input.context,
+        input.context.max_total_payload_bytes(),
     )
 }
 
@@ -378,7 +372,7 @@ pub(crate) fn snapshot_source_planning_facts(
         facts.column_facts,
         facts.unique_constraints,
         facts.foreign_key_constraints,
-        input.context,
+        input.context.max_total_payload_bytes(),
     )
 }
 
@@ -593,11 +587,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use arrow::datatypes::{DataType, Field, Schema};
-    use novarocks_spi::connector::{
-        ConnectorRequestContext, ConnectorTableColumnRole, ConnectorTableColumnSemanticKind,
-        ConnectorTableColumnVisibility, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+    use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_connector_types::{ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
 
     use super::*;
     use crate::scan_model::{
@@ -608,7 +599,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         )

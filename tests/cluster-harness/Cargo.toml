@@ -26,6 +26,7 @@ publish = false
 workspace = true
 
 [dependencies]
+novarocks-connector-types.workspace = true
 novarocks-cluster-types.workspace = true
 anyhow.workspace = true
 axum.workspace = true
@@ -47,7 +48,7 @@ novarocks-result-types.workspace = true
 percent-encoding.workspace = true
 prost.workspace = true
 novarocks-secret.workspace = true
-novarocks-spi.workspace = true
+novarocks-connector-api.workspace = true
 reqwest = { workspace = true, features = ["blocking", "http2", "json", "rustls-tls", "stream"] }
 rcgen.workspace = true
 rustls = { workspace = true, features = ["ring"] }

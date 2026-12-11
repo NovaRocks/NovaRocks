@@ -117,7 +117,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
     where
         F: FnOnce(
                 PublicationDescriptor,
-                novarocks_spi::connector::ProviderBindingEpoch,
+                novarocks_connector_types::ProviderBindingEpoch,
                 ConnectorRequestContext,
             ) -> Fut
             + Send,
@@ -138,7 +138,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
     where
         F: FnOnce(
                 PublicationDescriptor,
-                novarocks_spi::connector::ProviderBindingEpoch,
+                novarocks_connector_types::ProviderBindingEpoch,
                 ConnectorRequestContext,
             ) -> Fut
             + Send,
@@ -151,7 +151,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         let preparing = self
             .activity
             .as_ref()
-            .map(|owner| owner.enter(novarocks_spi::connector::CatalogActivityPhase::PreDispatch));
+            .map(|owner| owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::PreDispatch));
         let entry_ref = JournalEntryRef(claim.key);
         let (descriptor, generation, recorded_cap) = {
             let state = self
@@ -271,11 +271,11 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         let dispatching = self
             .activity
             .as_ref()
-            .map(|owner| owner.enter(novarocks_spi::connector::CatalogActivityPhase::Dispatch));
+            .map(|owner| owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::Dispatch));
         let evidence_wait = self
             .activity
             .as_ref()
-            .map(|owner| owner.enter(novarocks_spi::connector::CatalogActivityPhase::Evidence));
+            .map(|owner| owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::Evidence));
         self.mark_dispatch_start(entry_ref);
         // The journal has entered its original non-abortable evidence interval;
         // subsequent real requests continue as existing Settlement obligations.
@@ -469,12 +469,12 @@ impl<R: Clone + Send + Sync + 'static> PreparedObservedPublisher<R> {
     }
 }
 
-impl PendingPublicationFinalization<novarocks_spi::connector::ConnectorCatalogMutationReceipt> {
+impl PendingPublicationFinalization<novarocks_connector_api::connector::ConnectorCatalogMutationReceipt> {
     /// This concrete catalog adapter stores only actual Applied. A NoOp may
     /// complete successfully, but cannot expose a FE continuation capability.
     pub(crate) fn receive_catalog_applied(
         &self,
-        receiving: &novarocks_spi::connector::ConnectorCatalogMutationReceiving,
+        receiving: &novarocks_connector_api::connector::ConnectorCatalogMutationReceiving,
         original: &ConnectorRequestContext,
     ) -> std::result::Result<(), ConnectorError> {
         if let ExternalMutationOutcome::KnownCommitted {
@@ -494,11 +494,11 @@ impl PendingPublicationFinalization<novarocks_spi::connector::ConnectorCatalogMu
     }
 }
 
-impl PublicationJournal<novarocks_spi::connector::ConnectorCatalogMutationReceipt> {
+impl PublicationJournal<novarocks_connector_api::connector::ConnectorCatalogMutationReceipt> {
     pub(crate) fn observe_catalog_prepared<'a>(
         &self,
         inner: Arc<dyn super::super::prepared::PublicationPreparer>,
-        receiving: &'a novarocks_spi::connector::ConnectorCatalogMutationReceiving,
+        receiving: &'a novarocks_connector_api::connector::ConnectorCatalogMutationReceiving,
         context: &'a ConnectorRequestContext,
     ) -> impl Publisher + 'a {
         CatalogReceivingPublisher {
@@ -509,8 +509,8 @@ impl PublicationJournal<novarocks_spi::connector::ConnectorCatalogMutationReceip
     }
 }
 struct CatalogReceivingPublisher<'a> {
-    inner: PreparedObservedPublisher<novarocks_spi::connector::ConnectorCatalogMutationReceipt>,
-    receiving: &'a novarocks_spi::connector::ConnectorCatalogMutationReceiving,
+    inner: PreparedObservedPublisher<novarocks_connector_api::connector::ConnectorCatalogMutationReceipt>,
+    receiving: &'a novarocks_connector_api::connector::ConnectorCatalogMutationReceiving,
     context: &'a ConnectorRequestContext,
 }
 #[async_trait]
@@ -687,9 +687,7 @@ mod tests {
         DispatchCompletion, FinalizationWork, PreparationFailure, PreparedCatalogDispatch,
     };
     use crate::commit::publication_descriptor::RecoveryPrincipalScope;
-    use novarocks_spi::connector::{
-        ConnectorInstanceDescriptor, ConnectorMutationOperationId, ProviderBindingEpoch,
-    };
+    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorMutationOperationId, ProviderBindingEpoch};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::Notify;
 
@@ -743,7 +741,7 @@ mod tests {
     #[tokio::test]
     async fn duplicate_call_and_statement_stop_do_not_replace_the_live_requests_evidence() {
         let (journal, preparation) = super::super::tests::catalog_journal();
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let entered = Arc::new(Notify::new());
         let exit = Arc::new(Notify::new());
@@ -851,7 +849,7 @@ mod tests {
     #[tokio::test]
     async fn preparation_waits_for_started_work_to_exit_and_preserves_cancellation_kind() {
         let (journal, preparation) = super::super::tests::catalog_journal();
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let entered = Arc::new(Notify::new());
         let exit = Arc::new(Notify::new());
@@ -907,7 +905,7 @@ mod tests {
         assert!(matches!(
             journal.commit_outcome(entry),
             CatalogOutcome::KnownCommitted {
-                effect: novarocks_spi::connector::ExternalMutationEffect::NoOp,
+                effect: novarocks_connector_api::connector::ExternalMutationEffect::NoOp,
                 ..
             }
         ));
@@ -1008,19 +1006,19 @@ mod tests {
         }
     }
     fn activity_scope() -> Arc<crate::activity::CatalogActivity> {
-        crate::activity::CatalogActivity::new(novarocks_spi::connector::CatalogScopeIdentity::new(
-            novarocks_spi::connector::ConnectorProviderId::parse("iceberg").unwrap(),
-            novarocks_spi::connector::ConnectorInstanceId::parse("catalog.activity").unwrap(),
+        crate::activity::CatalogActivity::new(novarocks_connector_api::connector::CatalogScopeIdentity::new(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+            novarocks_connector_types::ConnectorInstanceId::parse("catalog.activity").unwrap(),
             Uuid::now_v7(),
         ))
     }
     #[tokio::test]
     async fn activity_tracks_actual_evidence_exit_then_independent_finalization() {
-        use novarocks_spi::connector::{CatalogActivityPhase as P, CatalogActivityReader};
+        use novarocks_connector_api::connector::{CatalogActivityPhase as P, CatalogActivityReader};
         let (mut journal, preparation) = super::super::tests::catalog_journal();
         let root = activity_scope();
         journal.activity = Some(root.generation());
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let entered = Arc::new(Notify::new());
         let exit = Arc::new(Notify::new());
@@ -1084,12 +1082,12 @@ mod tests {
     }
     #[tokio::test]
     async fn activity_noop_and_original_preparation_stop_never_count_dispatch() {
-        use novarocks_spi::connector::{CatalogActivityPhase as P, CatalogActivityReader};
+        use novarocks_connector_api::connector::{CatalogActivityPhase as P, CatalogActivityReader};
         for cancelled in [false, true] {
             let (mut journal, preparation) = super::super::tests::catalog_journal();
             let root = activity_scope();
             journal.activity = Some(root.generation());
-            let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
             let preparation = preparation.with_additional_stop(stop.view());
             if cancelled {
                 stop.request_stop();
@@ -1112,11 +1110,11 @@ mod tests {
 
     #[tokio::test]
     async fn activity_stop_between_barrier_and_evidence_grant_is_undispatched_and_counted() {
-        use novarocks_spi::connector::{CatalogActivityPhase as P, CatalogActivityReader};
+        use novarocks_connector_api::connector::{CatalogActivityPhase as P, CatalogActivityReader};
         let (mut journal, preparation) = super::super::tests::catalog_journal();
         let root = activity_scope();
         journal.activity = Some(root.generation());
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let claim = journal.claim_dispatch().unwrap();
         let entry = claim
@@ -1152,7 +1150,7 @@ mod tests {
             let observed = match self.0.dispatch(context).await {
                 Ok(observed) => observed.dispatch_evidence(),
                 Err(original) => DispatchEvidence::NotDispatched {
-                    failure: novarocks_spi::connector::ConnectorMutationFailure::from_connector(
+                    failure: novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(
                         original,
                     ),
                 },
@@ -1164,7 +1162,7 @@ mod tests {
     async fn activity_real_blackhole_keeps_evidence_after_stop_and_counts_only_explicit_expiry() {
         use crate::rest_protocol::mutation::prepared::{MutationRoute, PreparedRestMutation};
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::{CatalogActivityPhase as P, CatalogActivityReader};
+        use novarocks_connector_api::connector::{CatalogActivityPhase as P, CatalogActivityReader};
         let server = TestServer::start(
             Script::new()
                 .on(
@@ -1188,7 +1186,7 @@ mod tests {
             .publication_generation
             .bind(journal.current_checked().unwrap().evidence.incarnation())
             .unwrap();
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let active = journal.clone();
         let task = tokio::spawn(async move {
@@ -1283,7 +1281,7 @@ mod tests {
     #[tokio::test]
     async fn nested_publication_cannot_extend_the_original_positive_finalization() {
         let (parent, preparation) = super::super::tests::catalog_journal();
-        let business_stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let business_stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let preparation = preparation.with_additional_stop(business_stop.view());
         let parent_grants = Arc::new(std::sync::Mutex::new(Vec::new()));
         let dispatch = CapturedGrantDispatch {
@@ -1444,7 +1442,7 @@ mod tests {
                     .finalization_context(entry, CatalogEvidencePolicy::default())
                     .unwrap_err()
                     .kind(),
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
             );
             let polls = Arc::new(AtomicUsize::new(0));
             let dispatch = NonAppliedDispatch {
@@ -1475,7 +1473,7 @@ mod tests {
                     .finalization_context(entry, CatalogEvidencePolicy::default())
                     .unwrap_err()
                     .kind(),
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
             );
         }
     }
@@ -1600,7 +1598,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::DeadlineExceeded
+            novarocks_connector_types::ConnectorErrorKind::DeadlineExceeded
         );
         exit.notify_one();
         task.await.unwrap().unwrap();
@@ -1669,13 +1667,13 @@ mod tests {
     struct CatalogCutCapability {
         descriptor: ConnectorInstanceDescriptor,
         epoch: ProviderBindingEpoch,
-        journal: PublicationJournal<novarocks_spi::connector::ConnectorCatalogMutationReceipt>,
+        journal: PublicationJournal<novarocks_connector_api::connector::ConnectorCatalogMutationReceipt>,
         child_drops: Arc<AtomicUsize>,
         finalizations: Arc<AtomicUsize>,
         panic_on_drop: bool,
         no_op: bool,
     }
-    impl novarocks_spi::connector::ConnectorCatalogMutation for CatalogCutCapability {
+    impl novarocks_connector_api::connector::ConnectorCatalogMutation for CatalogCutCapability {
         fn descriptor(&self) -> &ConnectorInstanceDescriptor {
             &self.descriptor
         }
@@ -1684,32 +1682,32 @@ mod tests {
         }
         fn execute(
             &self,
-            _: novarocks_spi::connector::ConnectorCatalogMutationRequest,
+            _: novarocks_connector_api::connector::ConnectorCatalogMutationRequest,
         ) -> std::result::Result<
-            ExternalMutationOutcome<novarocks_spi::connector::ConnectorCatalogMutationReceipt>,
+            ExternalMutationOutcome<novarocks_connector_api::connector::ConnectorCatalogMutationReceipt>,
             ConnectorError,
         > {
             panic!("the original catalog fixture must not use synchronous execution")
         }
         fn reconcile(
             &self,
-            _: novarocks_spi::connector::ConnectorCatalogMutationReconcileRequest,
+            _: novarocks_connector_api::connector::ConnectorCatalogMutationReconcileRequest,
         ) -> std::result::Result<
-            ExternalMutationOutcome<novarocks_spi::connector::ConnectorCatalogMutationReceipt>,
+            ExternalMutationOutcome<novarocks_connector_api::connector::ConnectorCatalogMutationReceipt>,
             ConnectorError,
         > {
             panic!("the original catalog fixture must not replay publication")
         }
         fn execute_async<'a>(
             &'a self,
-            request: novarocks_spi::connector::ConnectorCatalogMutationRequest,
-            receiving: &'a novarocks_spi::connector::ConnectorCatalogMutationReceiving,
+            request: novarocks_connector_api::connector::ConnectorCatalogMutationRequest,
+            receiving: &'a novarocks_connector_api::connector::ConnectorCatalogMutationReceiving,
         ) -> std::pin::Pin<
             Box<
                 dyn Future<
                         Output = std::result::Result<
                             ExternalMutationOutcome<
-                                novarocks_spi::connector::ConnectorCatalogMutationReceipt,
+                                novarocks_connector_api::connector::ConnectorCatalogMutationReceipt,
                             >,
                             ConnectorError,
                         >,
@@ -1718,7 +1716,7 @@ mod tests {
             >,
         > {
             Box::pin(async move {
-                use novarocks_spi::connector::{
+                use novarocks_connector_api::connector::{
                     ConnectorCatalogMutationReceipt, ConnectorProcessLocalPayload,
                 };
                 let receipt = ConnectorCatalogMutationReceipt::try_new(
@@ -1818,17 +1816,13 @@ mod tests {
 
     #[tokio::test]
     async fn catalog_applied_receiving_survives_ready_child_drop_and_noop_grants_nothing() {
-        use novarocks_spi::connector::{
-            ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
-            ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession,
-            ConnectorControlRuntimeId, ConnectorNamespaceIdentity, ConnectorProviderBindingKey,
-            ConnectorStopOwner, DropPolicy,
-        };
+        use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession, ConnectorStopOwner, DropPolicy};
+        use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorNamespaceIdentity, ConnectorProviderBindingKey};
         for (no_op, panic_on_drop) in [(false, false), (false, true), (true, false)] {
             let descriptor = ConnectorInstanceDescriptor {
-                provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                     .unwrap(),
-                instance_id: novarocks_spi::connector::ConnectorInstanceId::parse("catalog-cut")
+                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("catalog-cut")
                     .unwrap(),
             };
             let epoch = ProviderBindingEpoch::from_bytes([2; 16]);

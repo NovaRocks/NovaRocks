@@ -566,7 +566,7 @@ enum DecodedOriginDecision<'a> {
     Inline(physical::ValueOrigin),
     Provider {
         scan_node: physical::NodeId,
-        payload: &'a novarocks_connector_contract::ConnectorEncodedPayload,
+        payload: &'a novarocks_connector_types::ConnectorEncodedPayload,
     },
 }
 

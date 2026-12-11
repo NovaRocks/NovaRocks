@@ -31,7 +31,7 @@ use novarocks_catalog::{
 };
 use novarocks_cluster_types::ClusterRole;
 use novarocks_config_value::parse_list;
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     CatalogHandle, CatalogManagementMode, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
 };
 use novarocks_execution_types::membership::CatalogManifest;

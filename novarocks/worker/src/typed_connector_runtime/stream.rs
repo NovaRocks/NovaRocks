@@ -51,8 +51,8 @@ use novarocks_execution::runtime::task::ExecutionResult;
 use novarocks_execution::runtime::task::connector_failure::{
     ConnectorCallFailure, ConnectorOperation,
 };
-use novarocks_spi::connector::ConnectorError;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_api::connector::read_stack::{
     ConnectorPreparationStart, ConnectorPreparedPageSource, ConnectorReadPageSourceProvider,
     ConnectorTurn, Cooperate, OwnedConnectorPageStream, PageSourceFileMetrics, SourcePage,
 };
@@ -80,7 +80,7 @@ fn create_scan_stream<T>(
 }
 
 fn require_scan_binding(
-    request: &novarocks_spi::connector::ConnectorRequestContext,
+    request: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> ExecutionResult<()> {
     request
         .scan_binding()
@@ -665,7 +665,7 @@ impl ScanChunkStream for TypedConnectorScanStream {
                 runtime,
                 inner: Box::pin(async move {
                     use novarocks_execution::exec::node::scan::ScanExitProof;
-                    use novarocks_spi::connector::read_stack::ConnectorPreparationExit;
+                    use novarocks_connector_api::connector::read_stack::ConnectorPreparationExit;
                     match drained.await {
                         ConnectorPreparationExit::Exited => ScanExitProof::Exited,
                         ConnectorPreparationExit::Unresolved(error) => {

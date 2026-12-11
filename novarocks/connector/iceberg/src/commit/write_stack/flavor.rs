@@ -32,7 +32,7 @@
 //! * `RowMutation` seals one branch per change-event route, each carrying the
 //!   routing facts SQL needs. This is the port of the old
 //!   `activate_row_mutation` route graph: a route's `cohort_id` becomes its
-//!   [`WriteTargetOrdinal`](novarocks_spi::connector::write_stack::WriteTargetOrdinal)
+//!   [`WriteTargetOrdinal`](novarocks_connector_types::WriteTargetOrdinal)
 //!   and its `preparation` is subsumed by the provider-private writer recipe,
 //!   so neither comes back.
 //! * `DistributedRewrite` seals one branch per frozen rewrite group: a data
@@ -40,15 +40,12 @@
 //!   branch when it repacks position deletes.
 
 use crate::commit::model::EntryIdentity;
-use novarocks_connector_contract::ConnectorWriteBinding;
-use novarocks_spi::connector::write_stack::ConnectorManagedPublicationShape;
-use novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference;
-use novarocks_spi::connector::write_stack::session::ConnectorWriteRouteFacts;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorManagedPublicationTechnique,
-    ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteFieldBinding,
-    ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRouteId,
-};
+use novarocks_connector_types::ConnectorWriteBinding;
+use novarocks_connector_api::connector::write_stack::ConnectorManagedPublicationShape;
+use novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference;
+use novarocks_connector_api::connector::write_stack::session::ConnectorWriteRouteFacts;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape};
+use novarocks_connector_api::connector::{ConnectorManagedPublicationTechnique, ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId};
 use sha2::{Digest, Sha256};
 
 use crate::commit::write_stack::domain::{
@@ -383,7 +380,7 @@ pub(crate) fn plan_distributed_rewrite_branches(
     }
     if groups.is_empty() {
         return Err(ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Internal,
+            novarocks_connector_types::ConnectorErrorKind::Internal,
             "Iceberg distributed rewrite requires non-empty frozen groups",
         ));
     }
@@ -709,7 +706,7 @@ fn route_facts<'a>(
                 .map(|ordinal| ConnectorMutationRouteInput::new(binding.token(), ordinal))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    use novarocks_spi::connector::write_stack::{
+    use novarocks_connector_api::connector::write_stack::{
         ConnectorWriteColocation, ConnectorWriteRouteRequirements,
     };
     // Only deletion vectors require one final author per old data file.

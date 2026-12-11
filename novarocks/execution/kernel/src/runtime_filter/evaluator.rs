@@ -29,7 +29,7 @@ use arrow::array::{
     Array, ArrayData, ArrayRef, BooleanArray, LargeStringArray, StringArray, StringViewArray,
 };
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_spi::connector::ConnectorScalarValue;
+use novarocks_connector_types::ConnectorScalarValue;
 use novarocks_value_arrays::{ByteLayout, ValueError, ValueViolation, access::ByteSource};
 
 use super::{

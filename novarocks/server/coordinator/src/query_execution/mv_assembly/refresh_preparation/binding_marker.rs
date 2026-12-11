@@ -15,14 +15,8 @@ use novarocks_mv::{
     },
     persistence::{codec::Marker, keyed_documents::MvKeyedObservedCurrentDocuments},
 };
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
-    ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
-    ConnectorControlPlanningPin, ConnectorDocumentManagementAdmissionRequest,
-    ConnectorDocumentManagementOperation, ConnectorError, ConnectorMutationOperationId,
-    ConnectorOperationControl, ConnectorRequestContext, ExternalMutationFinalization,
-    ExternalMutationOutcome, KeyedMarkerWrite, KeyedMutation, KeyedMutationIntent,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest, ConnectorControlPlanningPin, ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorOperationControl, ConnectorRequestContext, ExternalMutationFinalization, ExternalMutationOutcome, KeyedMarkerWrite, KeyedMutation, KeyedMutationIntent};
+use novarocks_connector_types::{ConnectorError, ConnectorMutationOperationId};
 use std::{collections::BTreeMap, future::Future};
 
 pub(crate) async fn write_binding_marker(

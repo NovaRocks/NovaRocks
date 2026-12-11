@@ -108,7 +108,7 @@ pub(super) async fn projection_inventory<T: ReadAccess + ?Sized>(
 impl StateStoreMvRepository {
     pub async fn find_keyed_by_target_object(
         &self,
-        object: &novarocks_spi::connector::ConnectorTableObjectId,
+        object: &novarocks_connector_types::ConnectorTableObjectId,
     ) -> Result<Option<LoadedKeyedMvProjection>, MvRepositoryError> {
         self.read_repository()
             .find_keyed_by_target_object(object)

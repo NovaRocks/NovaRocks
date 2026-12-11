@@ -21,7 +21,7 @@ use novarocks_fs::{
     ObjectStoreProviderPool, ObjectStoreProviderPoolOptions, ObjectStoreSecretMaterial,
     SecretValue,
 };
-use novarocks_spi::connector::{StaticCredentialReference, StorageAccessDomainId};
+use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
 use opendal::ErrorKind;
 
 #[test]

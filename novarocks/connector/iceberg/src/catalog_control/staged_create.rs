@@ -27,23 +27,8 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use novarocks_catalog_types::naming::normalize_identifier;
-use novarocks_spi::connector::{
-    ConnectorColumnDefinition, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorOperationControl,
-    ConnectorPreparedCreateDocumentTarget, ConnectorPreparedCreateFieldBinding,
-    ConnectorProviderBindingKey, ConnectorRequestContext, ConnectorStagedCreate,
-    ConnectorStagedCreateAbortOutcome, ConnectorStagedCreateAbortRequest,
-    ConnectorStagedCreateMode, ConnectorStagedCreateOperationId,
-    ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest,
-    ConnectorStagedCreatePublicationAdjudicationOutcome,
-    ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublicationPayload,
-    ConnectorStagedCreatePublishOutcome, ConnectorStagedCreatePublishRequest,
-    ConnectorStagedCreateReceipt, ConnectorStagedCreateReceiptPhase, ConnectorStagedCtasProperties,
-    ConnectorStagedTableHandle, ConnectorStagedWritePlanningBinding,
-    ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof, ConnectorTableIdentity,
-    ConnectorVendedS3CredentialLeaseRefresher, DdlPropertyValue, ExternalMutationEffect,
-    ExternalMutationEvidence, ExternalMutationFinalization, ProviderBindingEpoch,
-};
+use novarocks_connector_api::connector::{ConnectorColumnDefinition, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorOperationControl, ConnectorPreparedCreateDocumentTarget, ConnectorPreparedCreateFieldBinding, ConnectorRequestContext, ConnectorStagedCreate, ConnectorStagedCreateAbortOutcome, ConnectorStagedCreateAbortRequest, ConnectorStagedCreateMode, ConnectorStagedCreateOperationId, ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublicationPayload, ConnectorStagedCreatePublishOutcome, ConnectorStagedCreatePublishRequest, ConnectorStagedCreateReceipt, ConnectorStagedCreateReceiptPhase, ConnectorStagedCtasProperties, ConnectorStagedTableHandle, ConnectorStagedWritePlanningBinding, ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof, ConnectorVendedS3CredentialLeaseRefresher, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey, ConnectorTableIdentity, DdlPropertyValue, ProviderBindingEpoch};
 
 use crate::catalog::staged_metadata_path::{StagedMetadataPath, WRITE_METADATA_PATH};
 #[cfg(test)]
@@ -232,8 +217,8 @@ fn prepare_mv_staged_table(
     };
     let control = &request.context;
     let aggregate_state =
-        novarocks_spi::connector::is_aggregate_state_table_name(&request.table.table);
-    let private_storage = novarocks_spi::connector::is_private_mv_table_name(&request.table.table);
+        novarocks_connector_api::connector::is_aggregate_state_table_name(&request.table.table);
+    let private_storage = novarocks_connector_api::connector::is_private_mv_table_name(&request.table.table);
     let mut private_properties = Vec::new();
     let mut sort = None;
     let properties = if private_storage {
@@ -262,7 +247,7 @@ fn prepare_mv_staged_table(
     let final_metadata_path = requested_metadata_path
         .map(|path| StagedMetadataPath::under_warehouse(&path, warehouse, CTAS_STAGING_NAMESPACE))
         .transpose()
-        .map_err(novarocks_spi::connector::InvalidTableProperty::from_property_error)?;
+        .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)?;
     validate_staged_columns(&request.table, &request.columns)?;
     for (key, value) in storage.application_properties() {
         control.check_active()?;
@@ -420,10 +405,10 @@ fn bind_typed_staged_table(
 
 fn prepare_rest_staged_table(
     runtime: &IcebergMetadataContext,
-    request_context: Option<&novarocks_spi::connector::ConnectorRequestContext>,
+    request_context: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
     stage_publication: Option<&StagePublication>,
     operation_id: ConnectorStagedCreateOperationId,
-    publication_id: novarocks_spi::connector::LakePublicationId,
+    publication_id: novarocks_connector_types::LakePublicationId,
     namespace_name: &str,
     table_name: &str,
     table: PreparedStagedTable,
@@ -589,7 +574,7 @@ fn prepare_rest_staged_table(
     let staged = owner
         .materialize_staged_create_response(target, bytes)
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-    novarocks_spi::connector::ConnectorOperationControl::check_active(&finalization)
+    novarocks_connector_api::connector::ConnectorOperationControl::check_active(&finalization)
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
     let crate::catalog::StagedCreateMaterial {
         table,
@@ -651,7 +636,7 @@ fn prepare_rest_staged_table(
             .into_vended_s3_credential_lease_contribution()
             .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?
             .with_renewal_path(
-                novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint {
+                novarocks_connector_api::connector::CredentialRenewalPath::CredentialsEndpoint {
                     routing: announcement,
                     table: identity,
                 },
@@ -732,7 +717,7 @@ fn prepare_rest_staged_table(
             updates: publication_properties,
         });
     }
-    novarocks_spi::connector::ConnectorOperationControl::check_active(&finalization)
+    novarocks_connector_api::connector::ConnectorOperationControl::check_active(&finalization)
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
     Ok(RestStagedTableCreate {
         table,
@@ -792,7 +777,7 @@ struct PreparedOperation {
     final_publication: Option<
         crate::commit::attempt::observation::PublicationJournal<ConnectorStagedCreateReceipt>,
     >,
-    publication_id: novarocks_spi::connector::LakePublicationId,
+    publication_id: novarocks_connector_types::LakePublicationId,
     handle_digest: [u8; 32],
     staged: RestStagedTableCreate,
     planning: Option<ConnectorStagedWritePlanningBinding>,
@@ -930,9 +915,9 @@ impl IcebergStagedCreateAdapter {
     fn staged_cleanup_responsibility(
         &self,
         handle: &ConnectorStagedTableHandle,
-    ) -> Result<novarocks_spi::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
+    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
     {
-        use novarocks_spi::connector::ConnectorMetadataCleanupResponsibility as Responsibility;
+        use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as Responsibility;
         if handle.owner() != &self.owner() {
             return Err(invalid("Iceberg staged cleanup has a foreign handle owner"));
         }
@@ -1004,9 +989,9 @@ impl IcebergStagedCreateAdapter {
         &self,
         handle: ConnectorStagedTableHandle,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_spi::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
+    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
     {
-        use novarocks_spi::connector::ConnectorMetadataCleanupResponsibility as Responsibility;
+        use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as Responsibility;
         if handle.owner() != &self.owner() {
             return Err(invalid("Iceberg staged cleanup has a foreign handle owner"));
         }
@@ -1154,10 +1139,10 @@ impl IcebergStagedCreateAdapter {
 
 async fn prepare_rest_staged_table_async(
     runtime: &IcebergMetadataContext,
-    request_context: Option<&novarocks_spi::connector::ConnectorRequestContext>,
+    request_context: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
     stage_publication: Option<&StagePublication>,
     operation_id: ConnectorStagedCreateOperationId,
-    publication_id: novarocks_spi::connector::LakePublicationId,
+    publication_id: novarocks_connector_types::LakePublicationId,
     namespace_name: &str,
     table_name: &str,
     table: PreparedStagedTable,
@@ -1318,7 +1303,7 @@ async fn prepare_rest_staged_table_async(
     let staged = owner
         .materialize_staged_create_response(target, bytes)
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-    novarocks_spi::connector::ConnectorOperationControl::check_active(&finalization)
+    novarocks_connector_api::connector::ConnectorOperationControl::check_active(&finalization)
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
     let crate::catalog::StagedCreateMaterial {
         table,
@@ -1380,7 +1365,7 @@ async fn prepare_rest_staged_table_async(
             .into_vended_s3_credential_lease_contribution()
             .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?
             .with_renewal_path(
-                novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint {
+                novarocks_connector_api::connector::CredentialRenewalPath::CredentialsEndpoint {
                     routing: announcement,
                     table: identity,
                 },
@@ -1459,7 +1444,7 @@ async fn prepare_rest_staged_table_async(
             updates: publication_properties,
         });
     }
-    novarocks_spi::connector::ConnectorOperationControl::check_active(&finalization)
+    novarocks_connector_api::connector::ConnectorOperationControl::check_active(&finalization)
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
     Ok(RestStagedTableCreate {
         table,
@@ -1508,8 +1493,8 @@ impl IcebergStagedCreateAdapter {
             ),
         ) {
             return Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {
-                failure: novarocks_spi::connector::ConnectorMutationFailure::new(
-                    novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported,
+                failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                    novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                     unsupported.message().to_string(),
                 ),
             });
@@ -1595,7 +1580,7 @@ impl IcebergStagedCreateAdapter {
                             admission.catalog_handle().clone(),
                             request.operation_id,
                             request.table.clone(),
-                            novarocks_spi::connector::ConnectorTableObjectId::try_new(
+                            novarocks_connector_types::ConnectorTableObjectId::try_new(
                                 Bytes::from(staged.table.metadata().uuid().to_string()),
                             )?,
                             crate::storage_inspector::exact_schema_version(
@@ -1649,7 +1634,7 @@ impl IcebergStagedCreateAdapter {
                     }
                 };
                 if let Err(error) =
-                    novarocks_spi::connector::ConnectorOperationControl::check_active(
+                    novarocks_connector_api::connector::ConnectorOperationControl::check_active(
                         &finalization_context,
                     )
                 {
@@ -1798,7 +1783,7 @@ impl IcebergStagedCreateAdapter {
             }
         };
         match outcome {
-            novarocks_spi::connector::ExternalMutationOutcome::KnownCommitted {
+            novarocks_connector_api::connector::ExternalMutationOutcome::KnownCommitted {
                 receipt,
                 finalization,
                 ..
@@ -1810,7 +1795,7 @@ impl IcebergStagedCreateAdapter {
                     finalization,
                 })
             }
-            novarocks_spi::connector::ExternalMutationOutcome::KnownUncommitted {
+            novarocks_connector_api::connector::ExternalMutationOutcome::KnownUncommitted {
                 failure,
                 cleanup,
             } => {
@@ -1821,7 +1806,7 @@ impl IcebergStagedCreateAdapter {
                     Ok(ConnectorStagedCreatePublishOutcome::KnownUncommitted { failure, cleanup })
                 }
             }
-            novarocks_spi::connector::ExternalMutationOutcome::CommitUnknown {
+            novarocks_connector_api::connector::ExternalMutationOutcome::CommitUnknown {
                 failure,
                 evidence,
             } => {
@@ -1923,7 +1908,7 @@ impl IcebergStagedCreateAdapter {
         validate_publish_evidence(&evidence, &prepared, dispatch_operation_id)?;
         if let Some(journal) = &prepared.final_publication
             && let Some(entry) = journal.current_entry()
-            && let novarocks_spi::connector::ExternalMutationOutcome::KnownCommitted {
+            && let novarocks_connector_api::connector::ExternalMutationOutcome::KnownCommitted {
                 receipt,
                 finalization,
                 ..
@@ -1969,7 +1954,7 @@ impl IcebergStagedCreateAdapter {
                             },
                         ),
                     };
-                let novarocks_spi::connector::ExternalMutationOutcome::KnownCommitted {
+                let novarocks_connector_api::connector::ExternalMutationOutcome::KnownCommitted {
                     receipt,
                     finalization,
                     ..
@@ -2048,7 +2033,7 @@ async fn settle_cleanup_entry(
     owner: IcebergStagedCreateAdapter,
     handle: ConnectorStagedTableHandle,
     context: ConnectorRequestContext,
-) -> Result<novarocks_spi::connector::ConnectorMetadataCleanupResponsibility, ConnectorError> {
+) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, ConnectorError> {
     owner.settle_staged_cleanup_async(handle, context).await
 }
 fn owned_future_layout3<A, B, C, F: std::future::Future>(
@@ -2084,7 +2069,7 @@ async fn adjudicate_publication_entry(
 impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
     fn ctas_property_declarations(
         &self,
-    ) -> Result<Vec<novarocks_spi::connector::DdlPropertyDeclaration>, ConnectorError> {
+    ) -> Result<Vec<novarocks_connector_types::DdlPropertyDeclaration>, ConnectorError> {
         crate::table_properties::table_property_declarations()
             .map_err(|error| internal(format!("declare Iceberg CTAS properties: {error}")))
     }
@@ -2095,7 +2080,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
 
     fn validate_ctas_properties(
         &self,
-        properties: &[(Arc<str>, novarocks_spi::connector::DdlPropertyValue)],
+        properties: &[(Arc<str>, novarocks_connector_types::DdlPropertyValue)],
         comment: Option<&str>,
         control: &dyn ConnectorOperationControl,
     ) -> Result<(), ConnectorError> {
@@ -2115,7 +2100,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
 
     fn mv_storage_property_declarations(
         &self,
-    ) -> Result<Vec<novarocks_spi::connector::DdlPropertyDeclaration>, ConnectorError> {
+    ) -> Result<Vec<novarocks_connector_types::DdlPropertyDeclaration>, ConnectorError> {
         crate::table_properties::mv_storage_property_declarations()
             .map_err(|error| internal(format!("declare Iceberg MV storage properties: {error}")))
     }
@@ -2123,9 +2108,9 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
     fn begin_publish_original(
         &self,
         request: ConnectorStagedCreatePublishRequest,
-        observation: novarocks_spi::connector::ConnectorStagedCreatePublicationRecorder,
+        observation: novarocks_connector_api::connector::ConnectorStagedCreatePublicationRecorder,
     ) -> Result<
-        Arc<dyn novarocks_spi::connector::ConnectorStagedCreatePublicationSource>,
+        Arc<dyn novarocks_connector_api::connector::ConnectorStagedCreatePublicationSource>,
         ConnectorError,
     > {
         scoped_publication::begin(self.clone(), request, observation)
@@ -2140,7 +2125,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
     fn cleanup_responsibility(
         &self,
         handle: &ConnectorStagedTableHandle,
-    ) -> Result<novarocks_spi::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
+    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
     {
         self.staged_cleanup_responsibility(handle)
     }
@@ -2152,7 +2137,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         Box<
             dyn std::future::Future<
                     Output = Result<
-                        novarocks_spi::connector::ConnectorMetadataCleanupResponsibility,
+                        novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility,
                         ConnectorError,
                     >,
                 > + Send
@@ -2262,8 +2247,8 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
             ),
         ) {
             return Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {
-                failure: novarocks_spi::connector::ConnectorMutationFailure::new(
-                    novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported,
+                failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                    novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                     unsupported.message().to_string(),
                 ),
             });
@@ -2348,7 +2333,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
                             admission.catalog_handle().clone(),
                             request.operation_id,
                             request.table.clone(),
-                            novarocks_spi::connector::ConnectorTableObjectId::try_new(
+                            novarocks_connector_types::ConnectorTableObjectId::try_new(
                                 Bytes::from(staged.table.metadata().uuid().to_string()),
                             )?,
                             crate::storage_inspector::exact_schema_version(
@@ -2402,7 +2387,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
                     }
                 };
                 if let Err(error) =
-                    novarocks_spi::connector::ConnectorOperationControl::check_active(
+                    novarocks_connector_api::connector::ConnectorOperationControl::check_active(
                         &finalization_context,
                     )
                 {
@@ -2655,7 +2640,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
             }
         };
         match outcome {
-            novarocks_spi::connector::ExternalMutationOutcome::KnownCommitted {
+            novarocks_connector_api::connector::ExternalMutationOutcome::KnownCommitted {
                 receipt,
                 finalization,
                 ..
@@ -2667,7 +2652,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
                     finalization,
                 })
             }
-            novarocks_spi::connector::ExternalMutationOutcome::KnownUncommitted {
+            novarocks_connector_api::connector::ExternalMutationOutcome::KnownUncommitted {
                 failure,
                 cleanup,
             } => {
@@ -2678,7 +2663,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
                     Ok(ConnectorStagedCreatePublishOutcome::KnownUncommitted { failure, cleanup })
                 }
             }
-            novarocks_spi::connector::ExternalMutationOutcome::CommitUnknown {
+            novarocks_connector_api::connector::ExternalMutationOutcome::CommitUnknown {
                 failure,
                 evidence,
             } => {
@@ -2778,7 +2763,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         validate_publish_evidence(&evidence, &prepared, dispatch_operation_id)?;
         if let Some(journal) = &prepared.final_publication
             && let Some(entry) = journal.current_entry()
-            && let novarocks_spi::connector::ExternalMutationOutcome::KnownCommitted {
+            && let novarocks_connector_api::connector::ExternalMutationOutcome::KnownCommitted {
                 receipt,
                 finalization,
                 ..
@@ -2821,7 +2806,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
                             },
                         ),
                     };
-                let novarocks_spi::connector::ExternalMutationOutcome::KnownCommitted {
+                let novarocks_connector_api::connector::ExternalMutationOutcome::KnownCommitted {
                     receipt,
                     finalization,
                     ..
@@ -3097,7 +3082,7 @@ fn operation_marker(operation_id: ConnectorStagedCreateOperationId) -> String {
     uuid::Uuid::from_bytes(operation_id.to_bytes()).to_string()
 }
 
-fn publication_marker(publication_id: novarocks_spi::connector::LakePublicationId) -> String {
+fn publication_marker(publication_id: novarocks_connector_types::LakePublicationId) -> String {
     publication_id.to_string()
 }
 

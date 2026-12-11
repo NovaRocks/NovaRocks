@@ -93,7 +93,7 @@ fn complete_fixture_with_types(
         &mut builder,
         source,
         &types,
-        vec![novarocks_connector_contract::StaticScanDynamicFilter::new(
+        vec![novarocks_connector_types::StaticScanDynamicFilter::new(
             FILTER.get(),
             Arc::from("v0"),
         )],

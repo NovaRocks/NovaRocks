@@ -26,6 +26,7 @@ publish = false
 workspace = true
 
 [dependencies]
+novarocks-connector-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-transport-io.workspace = true
 anyhow.workspace = true
@@ -56,7 +57,7 @@ novarocks-result-types.workspace = true
 novarocks-rpc-trust.workspace = true
 novarocks-proto.workspace = true
 novarocks-secret.workspace = true
-novarocks-spi.workspace = true
+novarocks-connector-api.workspace = true
 parquet.workspace = true
 prost.workspace = true
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }

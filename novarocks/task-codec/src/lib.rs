@@ -158,11 +158,8 @@ mod tests {
     /// so building the pair properly is what makes these tests exercise the
     /// real rule.
     fn credential_descriptor(epoch: u64) -> novarocks::CredentialLeaseDescriptor {
-        use novarocks_spi::connector::{
-            CatalogHandle, CatalogVersion, ConnectorInstanceId, CredentialLeaseDescriptor,
-            CredentialLeaseId, CredentialLeaseProvider, StorageAccessDomainId,
-            StorageCredentialScopePrefix,
-        };
+        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageAccessDomainId, StorageCredentialScopePrefix};
+        use novarocks_connector_api::connector::{CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider};
 
         novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor(
             &CredentialLeaseDescriptor::try_new(

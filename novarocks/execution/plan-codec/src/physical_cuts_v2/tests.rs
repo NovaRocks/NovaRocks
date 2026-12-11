@@ -1199,7 +1199,7 @@ fn actual_wide_imports_preserve_order_and_sample_real_quantum() {
 }
 #[test]
 fn lawful_original_checked_package_cuts_project_without_fake_topology() {
-    use novarocks_connector_contract as c;
+    use novarocks_connector_types as c;
     let instance = c::ConnectorInstanceId::try_from_canonical("lake").unwrap();
     let catalog = c::CatalogHandle::new(instance.clone(), c::CatalogVersion::from_bytes([7; 32]));
     let provider = c::ConnectorProviderId::parse("iceberg").unwrap();

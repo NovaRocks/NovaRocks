@@ -15,32 +15,24 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::write_stack::ConnectorWriteFinishRequest;
-use novarocks_spi::connector::{ConnectorWriteReceipt, ExternalMutationOutcome};
+use novarocks_connector_api::connector::write_stack::ConnectorWriteFinishRequest;
+use novarocks_connector_api::connector::{ConnectorWriteReceipt, ExternalMutationOutcome};
 use std::sync::Arc;
 
 use novarocks_proto_codec::connector_common::encode_connector_payload_message;
-use novarocks_spi::connector::ConnectorControlWriteBinding;
-use novarocks_spi::connector::document_storage::{
+use novarocks_connector_api::connector::ConnectorControlWriteBinding;
+use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
     ConnectorDocumentPublicationDeclaration, ConnectorDocumentStorageBinding,
     ConnectorDocumentStorageManagement, KeyedPublicationIntent,
 };
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorCommitFragment, ConnectorWriteCommitSession, ConnectorWriteProductionProof,
     ConnectorWriterHandle, MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES, ProviderWriteRuntime,
     WriteRuntimeAdapter, WriteStatisticsArtifact, validate_write_fragment_targets,
 };
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorPayloadRetentionGuard, ConnectorProviderBindingKey, ConnectorProviderId,
-    ConnectorWriteControl as LegacyWriteControl, ConnectorWriteFragmentWireDecoder,
-    ConnectorWriteHandleWireEncoder, CredentialLeaseId, ResolvedVendedS3Access,
-    StatisticsArtifactDraft, StatisticsArtifactIdentity, StatisticsRequiredAggregation,
-    StatisticsScanColumn, StorageAccessDomainId, StorageAccessRequest,
-    StorageCredentialScopePrefix,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, StorageAccessDomainId, StorageCredentialScopePrefix};
+use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, ConnectorWriteControl as LegacyWriteControl, ConnectorWriteFragmentWireDecoder, ConnectorWriteHandleWireEncoder, CredentialLeaseId, ResolvedVendedS3Access, StatisticsArtifactDraft, StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn, StorageAccessRequest};
 
 use super::*;
 
@@ -100,10 +92,10 @@ fn catalog_handle() -> CatalogHandle {
     )
 }
 
-fn catalog_properties() -> novarocks_spi::connector::CatalogProperties {
-    novarocks_spi::connector::CatalogProperties::new(
+fn catalog_properties() -> novarocks_connector_types::CatalogProperties {
+    novarocks_connector_types::CatalogProperties::new(
         catalog_handle(),
-        novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+        novarocks_connector_types::ConnectorProviderId::parse("iceberg")
             .expect("static provider ID"),
         1,
         Vec::new(),
@@ -153,7 +145,7 @@ pub(crate) struct Recorded {
     begin_declaration: Option<ConnectorDocumentPublicationDeclaration>,
     capture_begin_context: bool,
     begin_context: Option<ConnectorRequestContext>,
-    begin_catalog_session: novarocks_spi::connector::read_stack::ConnectorCatalogSession,
+    begin_catalog_session: novarocks_connector_api::connector::read_stack::ConnectorCatalogSession,
     pub(crate) finish_future_drops: usize,
     pub(crate) finalization_context:
         Option<Result<Option<ConnectorRequestContext>, ConnectorError>>,
@@ -175,15 +167,15 @@ pub(crate) struct Recorded {
     pub(crate) abort_outcome: Option<ConnectorWriteAbortOutcome>,
     pub(crate) enforce_cleanup_responsibility: bool,
     terminal_committed: Option<(
-        Arc<novarocks_spi::connector::write_stack::ConnectorWriteNeededReady>,
-        novarocks_spi::connector::write_stack::ConnectorWriteCleanupState,
+        Arc<novarocks_connector_api::connector::write_stack::ConnectorWriteNeededReady>,
+        novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState,
     )>,
     pub(crate) abort_production:
-        Option<novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction>,
+        Option<novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction>,
     pub(crate) abort_received_fragments: Option<usize>,
     pub(crate) received_query_registrations: Vec<RecordedQueryRegistration>,
     pub(crate) received_rewritten_targets:
-        Vec<Option<novarocks_spi::connector::read_stack::runtime::ConnectorRewrittenTargetFact>>,
+        Vec<Option<novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact>>,
     pub(crate) query_registration_failure: Option<ConnectorError>,
     pub(crate) panic_query_registration: bool,
     pub(crate) fragment_arrivals: usize,
@@ -193,7 +185,7 @@ pub(crate) struct Recorded {
     pub(crate) reconcile: usize,
     pub(crate) statistics: Vec<WriteStatisticsArtifact>,
     pub(crate) publication: Option<ConnectorWriteFinishPublication>,
-    row_change: Option<Option<novarocks_spi::connector::write_stack::ConnectorWriteRowChange>>,
+    row_change: Option<Option<novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange>>,
     row_change_queries: usize,
     row_change_session: Option<std::sync::Weak<ConnectorWriteSession>>,
     row_change_failure: Option<ConnectorError>,
@@ -299,24 +291,24 @@ impl FakeSession {
     async fn finish_actual_needed_fixture(
         &self,
         outcome: Result<ExternalMutationOutcome<ConnectorWriteReceipt>, ConnectorError>,
-        receiving: &novarocks_spi::connector::write_stack::ConnectorWriteNeededReadyReceiving,
+        receiving: &novarocks_connector_api::connector::write_stack::ConnectorWriteNeededReadyReceiving,
     ) -> Result<
-        novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion,
+        novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion,
         ConnectorError,
     > {
-        let mut outcome = outcome.map(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::from_outcome);
+        let mut outcome = outcome.map(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::from_outcome);
         if let Ok(committed) = &outcome
-            && let novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, .. } = committed {
+            && let novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, .. } = committed {
                 let deferred = self.recorded.lock().unwrap().defer_finish_cleanup;
                 self.recorded.lock().unwrap().terminal_committed = Some((
                     Arc::clone(needed),
-                    if deferred { novarocks_spi::connector::write_stack::ConnectorWriteCleanupState::Pending }
-                    else { novarocks_spi::connector::write_stack::ConnectorWriteCleanupState::Observed(novarocks_spi::connector::ExternalMutationFinalization::Complete) },
+                    if deferred { novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Pending }
+                    else { novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(novarocks_connector_api::connector::ExternalMutationFinalization::Complete) },
                 ));
                 receiving.publish(Arc::clone(needed))?;
                 if deferred {
-                    let Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { cleanup, .. }) = &mut outcome else { unreachable!() };
-                    *cleanup = novarocks_spi::connector::write_stack::ConnectorWriteCleanupState::Pending;
+                    let Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { cleanup, .. }) = &mut outcome else { unreachable!() };
+                    *cleanup = novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Pending;
                     receiving.cleanup_permitted().await;
                     self.recorded.lock().unwrap().cleanup_started += 1;
                     std::future::poll_fn(|_| {
@@ -325,20 +317,20 @@ impl FakeSession {
                         } else { std::task::Poll::Pending }
                     }).await;
                     if self.recorded.lock().unwrap().fail_safe_cleanup {
-                        let Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { cleanup, .. }) = &mut outcome else { unreachable!() };
-                        *cleanup = novarocks_spi::connector::write_stack::ConnectorWriteCleanupState::Observed(novarocks_spi::connector::ExternalMutationFinalization::Failed(
-                            novarocks_spi::connector::ConnectorMutationFailure::new(
-                                novarocks_spi::connector::ConnectorMutationFailureKind::Unavailable,
+                        let Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { cleanup, .. }) = &mut outcome else { unreachable!() };
+                        *cleanup = novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(novarocks_connector_api::connector::ExternalMutationFinalization::Failed(
+                            novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                                novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
                                 "scripted safe cleanup failed after needed finalization",
                             ),
                         ));
                     } else {
-                        let Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { cleanup, .. }) = &mut outcome else { unreachable!() };
-                        *cleanup = novarocks_spi::connector::write_stack::ConnectorWriteCleanupState::Observed(novarocks_spi::connector::ExternalMutationFinalization::Complete);
+                        let Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { cleanup, .. }) = &mut outcome else { unreachable!() };
+                        *cleanup = novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(novarocks_connector_api::connector::ExternalMutationFinalization::Complete);
                     }
                 }
             }
-        if let Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, cleanup }) = &outcome {
+        if let Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, cleanup }) = &outcome {
             self.recorded.lock().unwrap().terminal_committed = Some((Arc::clone(needed), cleanup.clone()));
         }
         outcome
@@ -382,10 +374,10 @@ impl FakeSession {
             .ok_or_else(|| ConnectorError::new(ConnectorErrorKind::Internal, "no scripted outcome"))
     }
 }
-impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSession {
+impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for FakeSession {
     fn existing_finalization_context(
         &self,
-        _: &novarocks_spi::connector::write_stack::ConnectorWriteCommitSession,
+        _: &novarocks_connector_api::connector::write_stack::ConnectorWriteCommitSession,
     ) -> Result<Option<ConnectorRequestContext>, ConnectorError> {
         let mut recorded = self.recorded.lock().unwrap();
         recorded.finalization_context_reads += 1;
@@ -393,13 +385,13 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
     }
     fn begin_write_async<'a>(
         &'a self,
-        request: novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest,
+        request: novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
                     Output = Result<
-                        novarocks_spi::connector::write_stack::ConnectorWriteSessionPlan,
-                        novarocks_spi::connector::ConnectorError,
+                        novarocks_connector_api::connector::write_stack::ConnectorWriteSessionPlan,
+                        novarocks_connector_types::ConnectorError,
                     >,
                 > + Send
                 + 'a,
@@ -414,15 +406,15 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
 
     fn finish_write_async<'a>(
         &'a self,
-        request: novarocks_spi::connector::write_stack::ConnectorWriteFinishRequestRef<'a>,
+        request: novarocks_connector_api::connector::write_stack::ConnectorWriteFinishRequestRef<'a>,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
                     Output = Result<
-                        novarocks_spi::connector::ExternalMutationOutcome<
-                            novarocks_spi::connector::ConnectorWriteReceipt,
+                        novarocks_connector_api::connector::ExternalMutationOutcome<
+                            novarocks_connector_api::connector::ConnectorWriteReceipt,
                         >,
-                        novarocks_spi::connector::ConnectorError,
+                        novarocks_connector_types::ConnectorError,
                     >,
                 > + Send
                 + 'a,
@@ -444,15 +436,15 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
 
     fn finish_write_with_needed_ready_async<'a>(
         &'a self,
-        request: novarocks_spi::connector::write_stack::ConnectorWriteFinishRequestRef<'a>,
+        request: novarocks_connector_api::connector::write_stack::ConnectorWriteFinishRequestRef<'a>,
 
-        receiving: &'a novarocks_spi::connector::write_stack::ConnectorWriteNeededReadyReceiving,
+        receiving: &'a novarocks_connector_api::connector::write_stack::ConnectorWriteNeededReadyReceiving,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
                     Output = Result<
-                        novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion,
-                        novarocks_spi::connector::ConnectorError,
+                        novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion,
+                        novarocks_connector_types::ConnectorError,
                     >,
                 > + Send
                 + 'a,
@@ -475,13 +467,13 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
 
     fn abort_write_async<'a>(
         &'a self,
-        request: novarocks_spi::connector::write_stack::ConnectorWriteSessionAbortRequest<'a>,
+        request: novarocks_connector_api::connector::write_stack::ConnectorWriteSessionAbortRequest<'a>,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
                     Output = Result<
-                        novarocks_spi::connector::ConnectorWriteAbortOutcome,
-                        novarocks_spi::connector::ConnectorError,
+                        novarocks_connector_api::connector::ConnectorWriteAbortOutcome,
+                        novarocks_connector_types::ConnectorError,
                     >,
                 > + Send
                 + 'a,
@@ -495,15 +487,15 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
 
     fn reconcile_write_async<'a>(
         &'a self,
-        request: novarocks_spi::connector::write_stack::ConnectorWriteSessionReconcileRequest<'a>,
+        request: novarocks_connector_api::connector::write_stack::ConnectorWriteSessionReconcileRequest<'a>,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
                     Output = Result<
-                        novarocks_spi::connector::ExternalMutationOutcome<
-                            novarocks_spi::connector::ConnectorWriteReceipt,
+                        novarocks_connector_api::connector::ExternalMutationOutcome<
+                            novarocks_connector_api::connector::ConnectorWriteReceipt,
                         >,
-                        novarocks_spi::connector::ConnectorError,
+                        novarocks_connector_types::ConnectorError,
                     >,
                 > + Send
                 + 'a,
@@ -514,15 +506,15 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
 
     fn reconcile_write_with_needed_ready_async<'a>(
         &'a self,
-        request: novarocks_spi::connector::write_stack::ConnectorWriteSessionReconcileRequest<'a>,
+        request: novarocks_connector_api::connector::write_stack::ConnectorWriteSessionReconcileRequest<'a>,
 
-        receiving: &'a novarocks_spi::connector::write_stack::ConnectorWriteNeededReadyReceiving,
+        receiving: &'a novarocks_connector_api::connector::write_stack::ConnectorWriteNeededReadyReceiving,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
                     Output = Result<
-                        novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion,
-                        novarocks_spi::connector::ConnectorError,
+                        novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion,
+                        novarocks_connector_types::ConnectorError,
                     >,
                 > + Send
                 + 'a,
@@ -536,19 +528,19 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
 
     fn io_profile(
         &self,
-    ) -> Result<novarocks_spi::connector::ConnectorMetadataMaintenanceIoProfile, ConnectorError>
+    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile, ConnectorError>
     {
-        novarocks_spi::connector::ConnectorMetadataMaintenanceIoProfile::try_new(
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile::try_new(
             std::num::NonZeroUsize::new(1).unwrap(),
             std::num::NonZeroU64::new(1024).unwrap(),
             std::num::NonZeroU64::new(1024).unwrap(),
-            vec![novarocks_spi::connector::SharedDependency::LocalHost],
+            vec![novarocks_resource_api::SharedDependency::LocalHost],
         )
     }
     fn cleanup_responsibility(
         &self,
-        commit: &novarocks_spi::connector::write_stack::ConnectorWriteCommitSession,
-    ) -> Result<novarocks_spi::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
+        commit: &novarocks_connector_api::connector::write_stack::ConnectorWriteCommitSession,
+    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
     {
         self.adapter.commit_session(commit)?;
         let recorded = self.recorded.lock().unwrap();
@@ -557,15 +549,15 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
                 &recorded.terminal_committed,
                 Some((
                     _,
-                    novarocks_spi::connector::write_stack::ConnectorWriteCleanupState::Observed(
-                        novarocks_spi::connector::ExternalMutationFinalization::Complete
+                    novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(
+                        novarocks_connector_api::connector::ExternalMutationFinalization::Complete
                     )
                 ))
             )
         {
-            return Ok(novarocks_spi::connector::ConnectorMetadataCleanupResponsibility::Retained);
+            return Ok(novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained);
         }
-        Ok(novarocks_spi::connector::ConnectorMetadataCleanupResponsibility::Disposed)
+        Ok(novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Disposed)
     }
 
     fn begin_write_query(
@@ -575,7 +567,7 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
         targets: &[WriteTargetOrdinal],
         production: Option<Arc<dyn ConnectorWriteProductionProof>>,
         rewritten_target: Option<
-            &novarocks_spi::connector::read_stack::runtime::ConnectorRewrittenTargetFact,
+            &novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact,
         >,
     ) -> Result<(), ConnectorError> {
         let panic = self.recorded.lock().unwrap().panic_query_registration;
@@ -654,7 +646,7 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
         commit: &ConnectorWriteCommitSession,
         _: &ConnectorRequestContext,
     ) -> Result<
-        Option<novarocks_spi::connector::write_stack::ConnectorWriteRowChange>,
+        Option<novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange>,
         ConnectorError,
     > {
         let state = &self.adapter.commit_session(commit)?.0;
@@ -727,10 +719,10 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
                 let ordinal =
                     WriteTargetOrdinal::try_new(u32::try_from(index).expect("bounded ordinal"))?;
                 let handle = self.adapter.wrap_writer_handle(FakeHandle(ordinal.get()));
-                let input = novarocks_spi::connector::ConnectorWriteInputShape::Data {
+                let input = novarocks_connector_types::ConnectorWriteInputShape::Data {
                     fields: vec![
-                        novarocks_spi::connector::ConnectorWriteFieldBinding::try_new_typed(
-                            novarocks_spi::connector::ConnectorWriteFieldToken::from_bytes([1; 32]),
+                        novarocks_connector_types::ConnectorWriteFieldBinding::try_new_typed(
+                            novarocks_connector_types::ConnectorWriteFieldToken::from_bytes([1; 32]),
                             arrow::datatypes::Field::new(
                                 "v",
                                 arrow::datatypes::DataType::Int64,
@@ -763,7 +755,7 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
                     )?,
                 )?;
                 target.with_statistics_contract(
-                    novarocks_spi::connector::write_stack::WriteStatisticsContract::try_new(
+                    novarocks_connector_api::connector::write_stack::WriteStatisticsContract::try_new(
                         &input,
                         vec![requirement],
                     )?,
@@ -790,7 +782,7 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
         &self,
         request: ConnectorWriteSessionAbortRequest<'_>,
     ) -> Result<ConnectorWriteAbortOutcome, ConnectorError> {
-        use novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction;
+        use novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction;
         let mut receiving = self
             .adapter
             .commit_session(request.commit)?
@@ -824,7 +816,7 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
             });
         }
         Ok(ConnectorWriteAbortOutcome::KnownUncommitted {
-            cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+            cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
         })
     }
 
@@ -860,7 +852,7 @@ impl ConnectorWriteHandleWireEncoder for FakeEncoder {
     fn encode_writer_handle_payload(
         &self,
         _handle: &ConnectorWriterHandle,
-    ) -> Result<ConnectorEncodedPayload, novarocks_spi::connector::ConnectorCodecError> {
+    ) -> Result<ConnectorEncodedPayload, novarocks_connector_types::ConnectorCodecError> {
         Ok(encoded_payload(
             ConnectorCodecCategory::WriteHandle,
             bytes::Bytes::from(vec![b'u'; self.payload_bytes]),
@@ -881,8 +873,8 @@ impl ConnectorWriteFragmentWireDecoder for FakeDecoder {
     fn decode_commit_fragment_payload(
         &self,
         _fragment: &ConnectorEncodedPayload,
-        author: &novarocks_spi::connector::ConnectorPayloadRetentionGuard,
-    ) -> Result<ConnectorCommitFragment, novarocks_spi::connector::ConnectorCodecError> {
+        author: &novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+    ) -> Result<ConnectorCommitFragment, novarocks_connector_types::ConnectorCodecError> {
         let (retain, charge) = {
             let mut recorded = self.recorded.lock().unwrap();
             recorded.decoded_fragments += 1;
@@ -896,8 +888,8 @@ impl ConnectorWriteFragmentWireDecoder for FakeDecoder {
             return Ok(self.adapter.wrap_commit_fragment(value));
         };
         let receipt = author.reserve_owned_bytes(bytes).map_err(|error| {
-            novarocks_spi::connector::ConnectorCodecError::from_domain(
-                novarocks_spi::connector::ConnectorFieldPath::root("fake_fragment"),
+            novarocks_connector_types::ConnectorCodecError::from_domain(
+                novarocks_connector_types::ConnectorFieldPath::root("fake_fragment"),
                 error,
             )
         })?;
@@ -915,7 +907,7 @@ impl LegacyWriteControl for UnusedLegacyControl {
 
 pub(crate) fn begin_for_test(
     write_stack_pin: ConnectorWriteStackPin,
-    properties: novarocks_spi::connector::CatalogProperties,
+    properties: novarocks_connector_types::CatalogProperties,
     request: ConnectorWriteBeginRequest,
 ) -> Result<Arc<ConnectorWriteSession>, ConnectorError> {
     let original = Arc::new(Mutex::new(None));
@@ -933,7 +925,7 @@ pub(crate) fn begin_for_test(
 
 pub(crate) fn begin_pending_for_test(
     write_stack_pin: ConnectorWriteStackPin,
-    properties: novarocks_spi::connector::CatalogProperties,
+    properties: novarocks_connector_types::CatalogProperties,
     request: ConnectorWriteBeginRequest,
 ) -> Result<Arc<ConnectorWriteSession>, ConnectorError> {
     let original = Arc::new(Mutex::new(None));
@@ -954,7 +946,7 @@ pub(crate) fn begin_pending_for_test(
 pub(crate) fn drain_call_for_test(
     call: &mut WritePublicationCall,
 ) -> Result<
-    novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion,
+    novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion,
     ConnectorError,
 > {
     futures::executor::block_on(std::future::poll_fn(|cx| call.poll_completed(cx)));
@@ -980,7 +972,7 @@ impl ConnectorWriteSession {
         self: &Arc<Self>,
         context: ConnectorRequestContext,
     ) -> Result<
-        novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion,
+        novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion,
         ConnectorError,
     > {
         let mut call = self.prepare_finish_call(context)?;
@@ -991,7 +983,7 @@ impl ConnectorWriteSession {
         prepared: DecodedPreparedWriteSet,
         context: ConnectorRequestContext,
     ) -> Result<
-        novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion,
+        novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion,
         ConnectorError,
     > {
         self.receive_for_test(prepared)?;
@@ -1050,7 +1042,7 @@ impl Fixture {
                 commit: self.session.plan.commit_session(),
                 context,
                 production:
-                    novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction::Unproven,
+                    novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::Unproven,
             })
             .await
     }
@@ -1061,11 +1053,11 @@ fn fixture(targets: usize, payload_bytes: usize) -> Fixture {
         targets,
         payload_bytes,
         ExternalMutationOutcome::KnownUncommitted {
-            failure: novarocks_spi::connector::ConnectorMutationFailure::new(
-                novarocks_spi::connector::ConnectorMutationFailureKind::Unavailable,
+            failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
                 "scripted",
             ),
-            cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+            cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
         },
     )
 }
@@ -1125,7 +1117,7 @@ fn unopened_fixture_with_encoder(
     let adapter = adapter();
     let binding_key = ConnectorProviderBindingKey {
         instance_id: catalog_handle().catalog_name().clone(),
-        incarnation: novarocks_spi::connector::ProviderBindingEpoch::new(),
+        incarnation: novarocks_connector_types::ProviderBindingEpoch::new(),
     };
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let session_control = Arc::new(FakeSession {
@@ -1147,7 +1139,7 @@ fn unopened_fixture_with_encoder(
     );
     let source_retirement = Arc::clone(&recorded);
     let write_stack_pin = novarocks_catalog::test_support::write_stack_lease(
-        novarocks_spi::connector::ConnectorControlRuntimeId::new(),
+        novarocks_connector_types::ConnectorControlRuntimeId::new(),
         group,
         move || {
             source_retirement.lock().unwrap().source_drops += 1;
@@ -1160,7 +1152,7 @@ fn fixture_with_statistics(targets: usize) -> Fixture {
     let adapter = adapter();
     let binding_key = ConnectorProviderBindingKey {
         instance_id: catalog_handle().catalog_name().clone(),
-        incarnation: novarocks_spi::connector::ProviderBindingEpoch::new(),
+        incarnation: novarocks_connector_types::ProviderBindingEpoch::new(),
     };
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let session_control = Arc::new(FakeSession {
@@ -1170,11 +1162,11 @@ fn fixture_with_statistics(targets: usize) -> Fixture {
         statistics: true,
         recorded: Arc::clone(&recorded),
         finish_outcome: Mutex::new(Some(ExternalMutationOutcome::KnownUncommitted {
-            failure: novarocks_spi::connector::ConnectorMutationFailure::new(
-                novarocks_spi::connector::ConnectorMutationFailureKind::Unavailable,
+            failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
                 "scripted",
             ),
-            cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+            cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
         })),
     });
     let group = ConnectorControlWriteBinding::new(
@@ -1187,7 +1179,7 @@ fn fixture_with_statistics(targets: usize) -> Fixture {
         }),
     );
     let write_stack_pin = novarocks_catalog::test_support::write_stack_lease(
-        novarocks_spi::connector::ConnectorControlRuntimeId::new(),
+        novarocks_connector_types::ConnectorControlRuntimeId::new(),
         group,
         || {},
     );
@@ -1213,12 +1205,12 @@ fn begin_request() -> ConnectorWriteBeginRequest {
     ConnectorWriteBeginRequest {
         catalog_session: Default::default(),
         table: Arc::from("db.t"),
-        target_ref: novarocks_spi::connector::ConnectorWriteTargetRef::main(),
-        intent: novarocks_spi::connector::ConnectorWriteIntent::Append,
-        purpose: novarocks_spi::connector::ConnectorWriteAdmissionPurpose::OrdinaryDml,
-        input: novarocks_spi::connector::ConnectorWriteInputRequest::Data {
+        target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::main(),
+        intent: novarocks_connector_api::connector::ConnectorWriteIntent::Append,
+        purpose: novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose::OrdinaryDml,
+        input: novarocks_connector_api::connector::ConnectorWriteInputRequest::Data {
             fields: vec![
-                novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
+                novarocks_connector_types::ConnectorWriteFieldRequest::try_new_typed(
                     arrow::datatypes::Field::new("v", arrow::datatypes::DataType::Int64, true),
                     novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
@@ -1229,14 +1221,14 @@ fn begin_request() -> ConnectorWriteBeginRequest {
             ],
         },
         base: None,
-        flavor: novarocks_spi::connector::write_stack::ConnectorWriteSessionFlavor::Ordinary,
+        flavor: novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::Ordinary,
         context: request_context(),
     }
 }
 
 struct FakeDocumentManagement {
     descriptor: ConnectorInstanceDescriptor,
-    incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+    incarnation: novarocks_connector_types::ProviderBindingEpoch,
 }
 
 impl ConnectorDocumentStorageManagement for FakeDocumentManagement {
@@ -1244,7 +1236,7 @@ impl ConnectorDocumentStorageManagement for FakeDocumentManagement {
         &self.descriptor
     }
 
-    fn incarnation(&self) -> novarocks_spi::connector::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
         self.incarnation
     }
 
@@ -1261,12 +1253,12 @@ fn application_document_publication() -> (
     KeyedPublicationIntent,
 ) {
     application_document_publication_for(
-        novarocks_spi::connector::ConnectorManagedPublicationTechnique::Full,
+        novarocks_connector_api::connector::ConnectorManagedPublicationTechnique::Full,
     )
 }
 
 fn application_document_publication_for(
-    technique: novarocks_spi::connector::ConnectorManagedPublicationTechnique,
+    technique: novarocks_connector_api::connector::ConnectorManagedPublicationTechnique,
 ) -> (
     ConnectorDocumentPublicationDeclaration,
     KeyedPublicationIntent,
@@ -1277,10 +1269,11 @@ fn application_document_publication_for(
         },
         product::MvTarget,
     };
-    use novarocks_spi::connector::{ConnectorMutationOperationId, mv_storage_table_name};
+    use novarocks_connector_types::ConnectorMutationOperationId;
+    use novarocks_connector_api::connector::mv_storage_table_name;
 
     let instance_id = catalog_handle().catalog_name().clone();
-    let incarnation = novarocks_spi::connector::ProviderBindingEpoch::from_bytes([8; 16]);
+    let incarnation = novarocks_connector_types::ProviderBindingEpoch::from_bytes([8; 16]);
     let descriptor = ConnectorInstanceDescriptor {
         provider_id: ConnectorProviderId::parse("iceberg").expect("provider id"),
         instance_id: instance_id.clone(),
@@ -1297,18 +1290,18 @@ fn application_document_publication_for(
         .and_then(|binding| binding.try_with_document_storage(Some(documents)))
         .expect("control binding");
     let documents =
-        novarocks_spi::connector::ConnectorControlPlanningPin::new(Arc::new(binding), || {})
+        novarocks_connector_api::connector::ConnectorControlPlanningPin::new(Arc::new(binding), || {})
             .derive_document_storage_lease()
             .expect("document storage lease");
 
-    let publication_id = novarocks_spi::connector::LakePublicationId::new_v7();
+    let publication_id = novarocks_connector_types::LakePublicationId::new_v7();
     let table = mv_storage_table_name(ConnectorMutationOperationId::from_bytes([17; 16]));
     let fixture = KeyedProjectionFixture::new(
         MvTarget::from_parts(Some(instance_id.as_str()), "db", &table),
         Some(17),
     );
     let object_id = fixture.object_id.clone();
-    let target = novarocks_spi::connector::ConnectorTableIdentity {
+    let target = novarocks_connector_types::ConnectorTableIdentity {
         instance_id,
         namespace: Arc::from("db"),
         table: Arc::from(table),
@@ -1327,7 +1320,7 @@ fn application_document_publication_for(
             .expect("admission request"),
         )
         .expect("admission");
-    let base = novarocks_spi::connector::ConnectorWriteBaseVersion::try_new(
+    let base = novarocks_connector_api::connector::ConnectorWriteBaseVersion::try_new(
         bytes::Bytes::from_static(b"exact-base"),
     )
     .expect("write base");
@@ -1337,7 +1330,7 @@ fn application_document_publication_for(
         object_id,
         base,
         technique,
-        novarocks_spi::connector::ConnectorManagedPublicationEmptyInputDisposition::CommitEmptyWrite,
+        novarocks_connector_api::connector::ConnectorManagedPublicationEmptyInputDisposition::CommitEmptyWrite,
         None,
         None,
     )
@@ -1369,18 +1362,18 @@ fn application_document_begin_request(
     ConnectorWriteBeginRequest {
         catalog_session: Default::default(),
         table: Arc::from(format!("{}.{}", table.namespace, table.table)),
-        target_ref: novarocks_spi::connector::ConnectorWriteTargetRef::main(),
-        intent: novarocks_spi::connector::ConnectorWriteIntent::Append,
-        purpose: novarocks_spi::connector::ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
-        input: novarocks_spi::connector::ConnectorWriteInputRequest::Data {
-            fields: vec![novarocks_spi::connector::ConnectorWriteFieldRequest::new(
+        target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::main(),
+        intent: novarocks_connector_api::connector::ConnectorWriteIntent::Append,
+        purpose: novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
+        input: novarocks_connector_api::connector::ConnectorWriteInputRequest::Data {
+            fields: vec![novarocks_connector_types::ConnectorWriteFieldRequest::new(
                 arrow::datatypes::Field::new("v", arrow::datatypes::DataType::Int64, true),
             )],
         },
         base: Some(declaration.expected_base().clone()),
         flavor: ConnectorWriteSessionFlavor::ApplicationDocumentPublication {
             declaration: Box::new(declaration),
-            shape: novarocks_spi::connector::write_stack::ConnectorManagedPublicationShape::Data,
+            shape: novarocks_connector_api::connector::write_stack::ConnectorManagedPublicationShape::Data,
         },
         context: request_context(),
     }
@@ -1389,9 +1382,9 @@ fn application_document_begin_request(
 pub(crate) fn request_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .expect("request context")
 }
@@ -1488,8 +1481,8 @@ impl ConnectorStorageResolver for TerminalCredentialCapability {
             1,
             prefix,
             None,
-            Some(novarocks_spi::connector::VendedS3SeedGrantId::new()),
-            Some(novarocks_spi::connector::VendedS3SeedMaterial::new(
+            Some(novarocks_connector_types::VendedS3SeedGrantId::new()),
+            Some(novarocks_connector_api::connector::VendedS3SeedMaterial::new(
                 u64::MAX,
                 novarocks_secret::SecretValue::new("access"),
                 novarocks_secret::SecretValue::new("secret"),
@@ -1555,8 +1548,8 @@ fn evidence() -> ExternalMutationEvidence {
             provider_id: ConnectorProviderId::parse("fake").expect("provider id"),
             instance_id: catalog_handle().catalog_name().clone(),
         },
-        novarocks_spi::connector::ProviderBindingEpoch::new(),
-        novarocks_spi::connector::ConnectorMutationOperationId::new(),
+        novarocks_connector_types::ProviderBindingEpoch::new(),
+        novarocks_connector_types::ConnectorMutationOperationId::new(),
         "write",
         bytes::Bytes::new(),
     )
@@ -1571,18 +1564,18 @@ pub(crate) fn commit_fragment_bytes() -> Vec<u8> {
 
 pub(crate) fn known_committed() -> ExternalMutationOutcome<ConnectorWriteReceipt> {
     ExternalMutationOutcome::KnownCommitted {
-        cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
-        effect: novarocks_spi::connector::ExternalMutationEffect::Applied,
+        cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
+        effect: novarocks_connector_api::connector::ExternalMutationEffect::Applied,
         receipt: ConnectorWriteReceipt::try_new(bytes::Bytes::from_static(b"receipt"))
             .expect("receipt"),
-        finalization: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+        finalization: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
     }
 }
 
 pub(crate) fn commit_unknown() -> ExternalMutationOutcome<ConnectorWriteReceipt> {
     ExternalMutationOutcome::CommitUnknown {
-        failure: novarocks_spi::connector::ConnectorMutationFailure::new(
-            novarocks_spi::connector::ConnectorMutationFailureKind::Unavailable,
+        failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
+            novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
             "scripted commit outcome is unknown",
         ),
         evidence: evidence(),
@@ -1591,7 +1584,7 @@ pub(crate) fn commit_unknown() -> ExternalMutationOutcome<ConnectorWriteReceipt>
 
 #[test]
 fn logical_row_projection_uses_provider_effect_without_committing_or_changing_affected_rows() {
-    use novarocks_spi::connector::write_stack::ConnectorWriteRowChange;
+    use novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange;
     let fixture = fixture_with_outcome(1, 16, known_committed());
     fixture
         .session
@@ -1627,14 +1620,14 @@ fn logical_row_projection_uses_provider_effect_without_committing_or_changing_af
     );
     assert_eq!(fixture.recorded.lock().unwrap().row_change_queries, 3);
     let completed = fixture.session.publish_for_test(request_context()).unwrap();
-    assert!(matches!(completed, novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }));
+    assert!(matches!(completed, novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }));
     assert_eq!(fixture.recorded.lock().unwrap().finish_rows, 1);
     assert_eq!(fixture.session.finish_invocations(), 1);
 }
 
 #[test]
 fn received_row_projection_and_publication_borrow_one_original_packet() {
-    use novarocks_spi::connector::write_stack::ConnectorWriteRowChange;
+    use novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange;
     let fixture = fixture_with_statistics(1);
     let target = WriteTargetOrdinal::try_new(0).unwrap();
     let decoded = fixture
@@ -1870,7 +1863,7 @@ fn unknown_publication_retains_the_same_projected_packet() {
         .unwrap();
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(call.poll_completed(&mut cx).is_ready());
-    assert!(matches!(call.outcome(), Some(Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. }))));
+    assert!(matches!(call.outcome(), Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. }))));
     assert!(call.retains_original_unknown());
     assert!(Arc::ptr_eq(
         &original,
@@ -2006,7 +1999,7 @@ async fn pending_document_async_begin_retains_exact_declaration_and_one_late_bin
     let expected = ConnectorWriteFinishPublication::KeyedDocuments(publication.clone());
     let (write_stack_pin, recorded) = unopened_fixture(1, 16, known_committed());
     let key = write_stack_pin.session().binding_key().clone();
-    let write_lease = novarocks_spi::connector::ConnectorWrite::new(
+    let write_lease = novarocks_connector_api::connector::ConnectorWrite::new(
         key.clone(),
         Arc::new(BindingOnlyControl(key)),
         || {},
@@ -2059,14 +2052,14 @@ async fn pending_document_async_begin_retains_exact_declaration_and_one_late_bin
 #[tokio::test]
 async fn pending_document_async_metadata_only_permission_comes_from_the_declaration() {
     let (declaration, publication) = application_document_publication_for(
-        novarocks_spi::connector::ConnectorManagedPublicationTechnique::MetadataOnly,
+        novarocks_connector_api::connector::ConnectorManagedPublicationTechnique::MetadataOnly,
     );
     let expected = ConnectorWriteFinishPublication::KeyedDocuments(publication.clone());
     let (write_stack_pin, recorded) = unopened_fixture(1, 16, known_committed());
     let original = Arc::new(Mutex::new(None));
     let receiving = WriteBeginReceiving::new(Arc::clone(&original));
     let mut request = application_document_begin_request(declaration.clone());
-    request.intent = novarocks_spi::connector::ConnectorWriteIntent::Append;
+    request.intent = novarocks_connector_api::connector::ConnectorWriteIntent::Append;
     let session = ConnectorWriteSession::begin_pending_application_document_publication_async_in(
         write_stack_pin,
         catalog_properties(),
@@ -2362,9 +2355,7 @@ fn application_document_pending_bind_rejects_a_mismatched_intent_without_finishi
 #[test]
 fn session_encoding_and_sealing_retain_the_original_codec_cause() {
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-    use novarocks_spi::connector::{
-        ConnectorCodecError, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath,
-    };
+    use novarocks_connector_types::{ConnectorCodecError, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath};
 
     struct RefusingEncoder(ConnectorCodecError);
     impl ConnectorWriteHandleWireEncoder for RefusingEncoder {
@@ -2550,11 +2541,11 @@ fn the_coordinator_write_path_composes_from_begin_to_commit() {
         1,
         16,
         ExternalMutationOutcome::KnownUncommitted {
-            failure: novarocks_spi::connector::ConnectorMutationFailure::new(
-                novarocks_spi::connector::ConnectorMutationFailureKind::Unavailable,
+            failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
                 "scripted",
             ),
-            cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+            cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
         },
     );
 
@@ -2600,7 +2591,7 @@ fn the_coordinator_write_path_composes_from_begin_to_commit() {
     let outcome = outcome.unwrap().expect("finish reaches the connector");
     assert!(matches!(
         outcome,
-        novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownUncommitted { .. }
+        novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownUncommitted { .. }
     ));
     assert_eq!(fixture.session.finish_invocations(), 1);
 }
@@ -2846,7 +2837,7 @@ fn a_commit_after_finalization_still_resolves_vended_storage() {
         .expect("finish");
     assert!(matches!(
         outcome,
-        novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }
+        novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }
     ));
     assert_eq!(fixture.recorded.lock().unwrap().finish_rows, 7);
     assert_eq!(
@@ -2880,7 +2871,7 @@ fn a_following_terminal_action_keeps_vended_storage_until_its_context_drops() {
         .prepare_finish_call(request_context())
         .expect("seal write");
     let completed = drain_call_for_test(&mut call).unwrap();
-    assert!(matches!(completed, novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }));
+    assert!(matches!(completed, novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }));
     let terminal_context = call
         .existing_finalization_context()
         .unwrap()
@@ -2915,8 +2906,8 @@ fn an_implicit_empty_seal_reaches_an_invisible_staged_create() {
     let (write_stack_pin, recorded) = unopened_fixture(1, 16, known_committed());
     let mut request = begin_request();
     request.flavor =
-        novarocks_spi::connector::write_stack::ConnectorWriteSessionFlavor::StagedCreate(
-            novarocks_spi::connector::ConnectorTableHandle::try_new(
+        novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::StagedCreate(
+            novarocks_connector_types::ConnectorTableHandle::try_new(
                 catalog_handle().catalog_name().clone(),
                 bytes::Bytes::from_static(b"invisible-staged-target"),
             )
@@ -2931,7 +2922,7 @@ fn an_implicit_empty_seal_reaches_an_invisible_staged_create() {
 
     assert!(matches!(
         outcome,
-        novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }
+        novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }
     ));
     assert_eq!(recorded.lock().unwrap().finish_rows, 0);
     assert_eq!(session.finish_invocations(), 1);
@@ -3074,7 +3065,7 @@ fn publication_call_preserves_real_input_and_transfers_only_after_child_drop() {
     call.take_outcome_in(&mut result).unwrap();
     assert!(matches!(
         result,
-        Some(Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }))
+        Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }))
     ));
     assert_eq!(fixture.recorded.lock().unwrap().finish_rows, 7);
     let recorded = Arc::clone(&fixture.recorded);
@@ -3106,11 +3097,11 @@ fn needed_ready_precedes_actual_safe_cleanup_and_preserves_its_success() {
     let actual = ready.as_ref().unwrap();
     assert_eq!(
         actual.effect(),
-        novarocks_spi::connector::ExternalMutationEffect::Applied
+        novarocks_connector_api::connector::ExternalMutationEffect::Applied
     );
     assert_eq!(
         actual.finalization(),
-        &novarocks_spi::connector::ExternalMutationFinalization::Complete
+        &novarocks_connector_api::connector::ExternalMutationFinalization::Complete
     );
     assert!(call.poll_retirement(&mut cx).is_pending());
     assert_eq!(fixture.recorded.lock().unwrap().cleanup_started, 1);
@@ -3126,10 +3117,10 @@ fn needed_ready_precedes_actual_safe_cleanup_and_preserves_its_success() {
     assert_eq!(fixture.recorded.lock().unwrap().finish_future_drops, 1);
     assert_eq!(
         actual.finalization(),
-        &novarocks_spi::connector::ExternalMutationFinalization::Complete
+        &novarocks_connector_api::connector::ExternalMutationFinalization::Complete
     );
     let outcome = call.outcome().unwrap().as_ref().unwrap();
-    let novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, cleanup } = outcome
+    let novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, cleanup } = outcome
     else {
         panic!("actual committed result")
     };
@@ -3137,8 +3128,8 @@ fn needed_ready_precedes_actual_safe_cleanup_and_preserves_its_success() {
     assert_eq!(needed.finalization(), actual.finalization());
     assert!(matches!(
         cleanup,
-        novarocks_spi::connector::write_stack::ConnectorWriteCleanupState::Observed(
-            novarocks_spi::connector::ExternalMutationFinalization::Failed(_)
+        novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(
+            novarocks_connector_api::connector::ExternalMutationFinalization::Failed(_)
         )
     ));
 }
@@ -3167,7 +3158,7 @@ fn cancelled_close_retains_real_ready_and_continues_same_cleanup_future() {
     );
     assert_eq!(
         call.publication_disposition(),
-        Some(novarocks_spi::connector::LakePublicationDisposition::KnownCommitted)
+        Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted)
     );
     assert!(call.retains_unreceived_outcome());
     assert!(call.local_health_failure().is_some());
@@ -3196,7 +3187,7 @@ fn exact_reconciliation_has_the_same_needed_ready_cleanup_boundary() {
     assert!(call.poll_needed_ready(&mut cx).is_ready());
     assert!(call.needed_ready().is_none());
     let evidence = match call.outcome().unwrap() {
-        Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { evidence, .. }) => evidence.clone(),
+        Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { evidence, .. }) => evidence.clone(),
         _ => panic!("actual original unknown"),
     };
     {
@@ -3247,12 +3238,12 @@ fn child_drop_panic_retains_original_result_and_forbids_repoll_or_transfer() {
     );
     assert_eq!(
         call.publication_disposition(),
-        Some(novarocks_spi::connector::LakePublicationDisposition::KnownCommitted)
+        Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted)
     );
     assert!(call.local_health_failure().is_some());
     assert_eq!(
         call.received_committed_effect(),
-        Some(novarocks_spi::connector::ExternalMutationEffect::Applied)
+        Some(novarocks_connector_api::connector::ExternalMutationEffect::Applied)
     );
     // The getter ran before the actual child destructor, not lazily after
     // this unwind. Its original context is still observable with no repoll.
@@ -3302,7 +3293,7 @@ fn finalization_getter_refusal_keeps_commit_and_original_cause_without_health_fa
     assert!(call.local_health_failure().is_none());
     assert_eq!(
         call.publication_disposition(),
-        Some(novarocks_spi::connector::LakePublicationDisposition::KnownCommitted)
+        Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted)
     );
     fixture.recorded.lock().unwrap().finalization_context = Some(Ok(None));
     for _ in 0..2 {
@@ -3326,7 +3317,7 @@ fn finalization_getter_refusal_keeps_commit_and_original_cause_without_health_fa
     assert_eq!(fixture.recorded.lock().unwrap().finish_future_drops, 1);
     let mut result = None;
     call.take_outcome_in(&mut result).unwrap();
-    assert!(matches!(result, Some(Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }))));
+    assert!(matches!(result, Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }))));
 }
 
 #[test]
@@ -3335,7 +3326,7 @@ fn no_op_child_drop_panic_keeps_the_canonical_absence_of_effect() {
     let ExternalMutationOutcome::KnownCommitted { effect, .. } = &mut outcome else {
         unreachable!()
     };
-    *effect = novarocks_spi::connector::ExternalMutationEffect::NoOp;
+    *effect = novarocks_connector_api::connector::ExternalMutationEffect::NoOp;
     let fixture = publication_fixture_with_outcome(outcome);
     fixture.recorded.lock().unwrap().panic_finish_future_drop = true;
     let mut call = fixture
@@ -3349,11 +3340,11 @@ fn no_op_child_drop_panic_keeps_the_canonical_absence_of_effect() {
     );
     assert_eq!(
         call.publication_disposition(),
-        Some(novarocks_spi::connector::LakePublicationDisposition::KnownCommitted)
+        Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted)
     );
     assert_eq!(
         call.received_committed_effect(),
-        Some(novarocks_spi::connector::ExternalMutationEffect::NoOp)
+        Some(novarocks_connector_api::connector::ExternalMutationEffect::NoOp)
     );
     assert!(call.local_health_failure().is_some());
     assert!(call.poll_completed(&mut cx).is_pending());
@@ -3366,8 +3357,8 @@ fn committed_abort_receives_context_before_its_actual_child_drop_panics() {
     let context = request_context();
     struct OriginalAbortFinalizationScope;
     let scope = context.request_scope_extension_or_insert_with(|| OriginalAbortFinalizationScope);
-    let novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, cleanup } =
-        novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::from_outcome(known_committed())
+    let novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, cleanup } =
+        novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::from_outcome(known_committed())
     else { unreachable!() };
     {
         let mut recorded = fixture.recorded.lock().unwrap();
@@ -3388,12 +3379,12 @@ fn committed_abort_receives_context_before_its_actual_child_drop_panics() {
     assert!(call.retains_unreceived_outcome());
     assert_eq!(
         call.publication_disposition(),
-        Some(novarocks_spi::connector::LakePublicationDisposition::KnownCommitted)
+        Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted)
     );
     assert!(call.local_health_failure().is_some());
     assert_eq!(
         call.received_committed_effect(),
-        Some(novarocks_spi::connector::ExternalMutationEffect::Applied)
+        Some(novarocks_connector_api::connector::ExternalMutationEffect::Applied)
     );
     assert_eq!(
         fixture.recorded.lock().unwrap().finalization_context_reads,
@@ -3419,12 +3410,12 @@ fn committed_abort_receives_context_before_its_actual_child_drop_panics() {
 #[test]
 fn cancellation_after_publication_ready_does_not_erase_the_commit() {
     let fixture = publication_fixture();
-    let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .unwrap();
     let mut call = fixture.session.prepare_finish_call(context).unwrap();
@@ -3435,7 +3426,7 @@ fn cancellation_after_publication_ready_does_not_erase_the_commit() {
     call.take_outcome_in(&mut result).unwrap();
     assert!(matches!(
         result,
-        Some(Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }))
+        Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }))
     ));
 }
 
@@ -3457,7 +3448,7 @@ fn reconciliation_keeps_the_original_unknown_until_the_secondary_result_is_stabl
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(call.poll_completed(&mut cx).is_ready());
     let evidence = match call.outcome().unwrap() {
-        Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { evidence, .. }) => evidence.clone(),
+        Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { evidence, .. }) => evidence.clone(),
         _ => panic!("original unknown result"),
     };
     call.start_reconciliation(evidence.clone(), request_context())
@@ -3479,12 +3470,12 @@ fn reconciliation_keeps_the_original_unknown_until_the_secondary_result_is_stabl
 #[test]
 fn cancellation_between_precheck_and_call_claim_retains_refusal_and_aborts_once() {
     let fixture = publication_fixture();
-    let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .unwrap();
     // This is the real precheck/claim interval, not a timer race or a
@@ -3520,7 +3511,7 @@ fn cancellation_between_precheck_and_call_claim_retains_refusal_and_aborts_once(
     assert_eq!(fixture.recorded.lock().unwrap().abort, 1);
     assert_eq!(
         fixture.recorded.lock().unwrap().abort_production,
-        Some(novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction::Unproven)
+        Some(novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::Unproven)
     );
     assert_eq!(
         refusal.as_ref().unwrap().kind(),
@@ -3537,7 +3528,7 @@ fn cancellation_between_precheck_and_call_claim_retains_refusal_and_aborts_once(
 
 #[test]
 fn abort_evidence_requires_no_registered_production_and_an_empty_inventory() {
-    use novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction as P;
+    use novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction as P;
     let fixture = fixture_with_outcome(1, 16, known_committed());
     let mut call = fixture
         .session
@@ -3630,7 +3621,7 @@ fn abort_child_drop_panic_retains_the_original_abort_result() {
     assert!(call.retains_unreceived_outcome());
     assert_eq!(
         call.publication_disposition(),
-        Some(novarocks_spi::connector::LakePublicationDisposition::KnownUncommitted)
+        Some(novarocks_connector_types::LakePublicationDisposition::KnownUncommitted)
     );
     assert!(call.local_health_failure().is_some());
     assert_eq!(call.received_committed_effect(), None);

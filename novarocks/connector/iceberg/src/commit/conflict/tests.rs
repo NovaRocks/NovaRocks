@@ -26,7 +26,7 @@ use novarocks_failure_types::{
 
 #[test]
 fn commit_failure_projects_the_original_typed_category_and_message() {
-    use novarocks_spi::connector::ConnectorMutationFailureKind::{Conflict, Unavailable};
+    use novarocks_connector_api::connector::ConnectorMutationFailureKind::{Conflict, Unavailable};
 
     let validation = validation_conflict(
         CommitOperation::Write,

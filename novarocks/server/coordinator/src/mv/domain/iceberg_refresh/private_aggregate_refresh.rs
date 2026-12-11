@@ -36,16 +36,9 @@ use novarocks_mv::persistence::{
     publication_facts::MvPublicationInputs,
     rebuild_classification::{RefreshBindingClassification, classify_refresh_observation},
 };
-use novarocks_spi::connector::{
-    ConnectorCanonicalReadPoint, ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
-    ConnectorMarkerKey, ConnectorRequestContext, IcebergSourcePrimitive, IcebergSourceTypeNode,
-    ProviderSourceType, StatisticsDataVersion, StatisticsEvidence, StatisticsMetric,
-    StatisticsMetricRequest, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
-    StatisticsNumericNature, StatisticsRowCoverage,
-    read_stack::{
-        ConnectorPreparedSourceRead, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
-    },
-};
+use novarocks_connector_types::{ConnectorCanonicalReadPoint, IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType};
+use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight, ConnectorMarkerKey, ConnectorRequestContext, StatisticsDataVersion, StatisticsEvidence, StatisticsMetric, StatisticsMetricRequest, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage};
+use novarocks_connector_api::connector::read_stack::{ConnectorPreparedSourceRead, ConnectorReadSourceProjection, ConnectorReadSourceSelection};
 use novarocks_sql::planning::mv::first_refresh::{
     SqlMvPrivateAggregateBranchWindow, SqlMvPrivateAggregateSourceWindow,
     private_aggregate_append_only_extrema_available,
@@ -314,7 +307,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         .await;
     let mut observation = match observation {
         Ok(observed) => Some(observed),
-        Err(novarocks_spi::connector::KeyedDocumentReadError::Invalid(ref cause))
+        Err(novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(ref cause))
             if input.explicit_rebuild
                 && (cause.is_table_object_binding_failure()
                     || cause.kind() == ConnectorErrorKind::CorruptData) =>
@@ -440,7 +433,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
             observation
                 .current
                 .roots
-                .get(novarocks_spi::connector::AGGREGATE_STATE_DOCUMENT_OWNER)
+                .get(novarocks_connector_api::connector::AGGREGATE_STATE_DOCUMENT_OWNER)
                 .filter(|root| !root.dangling)
                 .map(|root| root.identity)
         });
@@ -1128,7 +1121,7 @@ async fn prepare_join_windows(
     context: &ConnectorRequestContext,
 ) -> Result<(Option<PreparedAggregateJoinWindows>, Option<u128>), RefreshError> {
     use crate::query_execution::mv_assembly::refresh_cost::manifest_scan_bytes;
-    use novarocks_spi::connector::read_stack::ConnectorReadSourcePreparationRequest;
+    use novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparationRequest;
 
     let inventory = io.captured_sources();
     let mut windows = Vec::new();
@@ -1736,7 +1729,7 @@ async fn prepare_source_window(
 #[cfg(test)]
 mod distinct_repair_cost_tests {
     use super::*;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         StatisticsBasisRelation, StatisticsEvidenceRevision, StatisticsMetricObservation,
     };
 

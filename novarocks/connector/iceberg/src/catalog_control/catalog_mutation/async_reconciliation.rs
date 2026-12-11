@@ -18,9 +18,8 @@
 //! Read-only asynchronous reconciliation of original catalog mutations.
 
 use super::*;
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationReceiving, ConnectorProcessLocalPayload, ConnectorProviderBindingKey,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationReceiving, ConnectorProcessLocalPayload};
+use novarocks_connector_types::ConnectorProviderBindingKey;
 use std::{future::Future, pin::Pin};
 
 struct Original {
@@ -142,7 +141,7 @@ async fn reconcile_keyed_slot(
     receiving: &ConnectorCatalogMutationReceiving,
 ) -> Result<ReconciliationOutcome, ConnectorError> {
     use crate::commit::publication_descriptor::PositiveAttributionObservation;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         CommitConclusion, CommitProof, ConnectorDocumentStorageObservation,
     };
 
@@ -370,11 +369,11 @@ async fn finish_keyed_reconciliation(
 }
 
 fn slot_writer_observation(
-    object_id: &novarocks_spi::connector::ConnectorTableObjectId,
-    evidence: &novarocks_spi::connector::UnknownCommitEvidence,
+    object_id: &novarocks_connector_types::ConnectorTableObjectId,
+    evidence: &novarocks_connector_api::connector::UnknownCommitEvidence,
 ) -> Result<crate::commit::publication_descriptor::KeyedSlotWriterObservation, ConnectorError> {
     use crate::commit::publication_descriptor::KeyedSlotWriterObservation;
-    use novarocks_spi::connector::UnknownCommitIdentity;
+    use novarocks_connector_api::connector::UnknownCommitIdentity;
 
     let UnknownCommitIdentity::SlotWriter { slot } = &evidence.identity else {
         return Err(invalid(
@@ -396,9 +395,8 @@ fn slot_writer_observation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::{
-        ConnectorSlotName, ConnectorTableObjectId, UnknownCommitEvidence, UnknownCommitIdentity,
-    };
+    use novarocks_connector_api::connector::{ConnectorSlotName, UnknownCommitEvidence, UnknownCommitIdentity};
+    use novarocks_connector_types::ConnectorTableObjectId;
 
     #[test]
     fn keyed_slot_d14_uses_iceberg_encoded_object_identity() {

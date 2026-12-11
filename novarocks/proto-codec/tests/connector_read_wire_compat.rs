@@ -27,9 +27,8 @@ use novarocks_proto_codec::connector_read::{
     decode_tuple_domain, encode_tuple_domain,
 };
 use novarocks_proto_codec::{FieldPath, ProtocolErrorKind};
-use novarocks_spi::connector::read_stack::{
-    Bound, ConnectorValue, ConnectorValueType, Domain, Range, SplitWeight, TupleDomain, ValueSet,
-};
+use novarocks_connector_types::{Bound, ConnectorValue, ConnectorValueType, Domain, Range, TupleDomain, ValueSet};
+use novarocks_connector_api::connector::read_stack::SplitWeight;
 
 fn provider_payload(
     category: common_dto::ConnectorPayloadCategory,

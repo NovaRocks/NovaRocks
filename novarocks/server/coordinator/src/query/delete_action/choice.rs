@@ -35,10 +35,8 @@ use novarocks_query::session_control::{
     GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
     StatementActionValue, StatementCommandCompletion,
 };
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorMutationOperationId, ConnectorRequestContext,
-    LakePublicationFamily, LakePublicationId, LakePublicationTarget,
-};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorMutationOperationId, LakePublicationFamily, LakePublicationId, LakePublicationTarget};
 use std::task::{Context, Poll, ready};
 
 type ChoiceResult = Result<(ConnectorWriteTargetBinding, DeletePath), QueryServiceError>;
@@ -150,8 +148,8 @@ impl DeleteChoice {
         &mut self,
         owner: &mut GovernedActionContext<'_>,
         target: ConnectorWriteTargetBinding,
-        condition: novarocks_spi::connector::ConnectorDeleteCondition,
-        payload: Option<novarocks_spi::connector::ConnectorProcessLocalPayload>,
+        condition: novarocks_connector_api::connector::ConnectorDeleteCondition,
+        payload: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
     ) -> Result<(), QueryServiceError> {
         let publication = LakePublicationId::new_v7();
         let attempt = Arc::new(Mutex::new(DmlPublicationAttempt::new(

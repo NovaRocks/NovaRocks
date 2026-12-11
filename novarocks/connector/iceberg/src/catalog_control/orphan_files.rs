@@ -29,12 +29,8 @@ use novarocks_fs::FsScheme;
 use novarocks_scalar_types::owned_resources::{
     hashmap::fresh_table_layout, vec::original_resize_growth,
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorListingPageSize,
-    ConnectorMaintenanceRetention, ConnectorOperationControl, ConnectorOriginalResultScope,
-    ConnectorOrphanCleanupMetrics, ConnectorRequestContext, ConnectorTableObjectId,
-    LakePublicationDisposition, ProviderBindingEpoch, ProviderMetadataCpuPort,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMaintenanceRetention, ConnectorTableObjectId, LakePublicationDisposition, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{ConnectorListingPageSize, ConnectorOperationControl, ConnectorOriginalResultScope, ConnectorOrphanCleanupMetrics, ConnectorRequestContext, ProviderMetadataCpuPort};
 
 use super::maintenance_admission::{RetentionProcedure, validate_retention_procedure};
 use super::maintenance_error::{filesystem_failure, invalid_metadata};

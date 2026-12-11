@@ -36,7 +36,7 @@ use arrow::record_batch::RecordBatch;
 use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_local_program::SlotId;
 use novarocks_result_types::RootProfileV1;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
 };
 

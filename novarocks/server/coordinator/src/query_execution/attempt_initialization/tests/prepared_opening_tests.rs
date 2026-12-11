@@ -19,7 +19,7 @@
 use super::*;
 use crate::query_execution::backend_execution_adapter::source_cohort::tests as original_source;
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
-use novarocks_spi::connector as spi;
+use novarocks_connector_api::connector as spi;
 use read::adapter::*;
 use spi::read_stack as read;
 use std::collections::BTreeSet;
@@ -50,9 +50,9 @@ async fn with_original_driver<F: Future>(
     }
 }
 
-fn unused() -> spi::ConnectorError {
-    spi::ConnectorError::new(
-        spi::ConnectorErrorKind::Unsupported,
+fn unused() -> novarocks_connector_types::ConnectorError {
+    novarocks_connector_types::ConnectorError::new(
+        novarocks_connector_types::ConnectorErrorKind::Unsupported,
         "unused original opening fixture capability",
     )
 }
@@ -86,7 +86,7 @@ struct Probe {
     changed: Condvar,
     child: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     actual_context: Mutex<Option<spi::ConnectorRequestContext>>,
-    close_error: Option<spi::ConnectorError>,
+    close_error: Option<novarocks_connector_types::ConnectorError>,
 }
 impl Probe {
     fn release_drop(&self) {
@@ -122,16 +122,16 @@ impl Drop for OriginalChild {
     }
 }
 struct OriginalOpen {
-    descriptor: spi::ConnectorInstanceDescriptor,
-    epoch: spi::ProviderBindingEpoch,
+    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+    epoch: novarocks_connector_types::ProviderBindingEpoch,
     probe: Arc<Probe>,
     child: Mutex<Option<OriginalChild>>,
 }
 impl spi::ProviderMetadataCpuSource for OriginalOpen {
-    fn descriptor(&self) -> &spi::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
         &self.descriptor
     }
-    fn incarnation(&self) -> spi::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
         self.epoch
     }
     fn run_metadata(&self) {
@@ -144,7 +144,7 @@ impl ProviderReadSplitSource<Provider> for Source {
         &mut self,
         _: usize,
         _: &read::DynamicFilterSnapshot<Column>,
-    ) -> Result<read::ConnectorSplitBatch<Split>, spi::ConnectorError> {
+    ) -> Result<read::ConnectorSplitBatch<Split>, novarocks_connector_types::ConnectorError> {
         let ledger = self
             .0
             .eof
@@ -159,7 +159,7 @@ impl ProviderReadSplitSource<Provider> for Source {
     fn is_finished(&self) -> bool {
         self.0.next_calls.load(Ordering::SeqCst) != 0
     }
-    fn close(&mut self) -> Result<(), spi::ConnectorError> {
+    fn close(&mut self) -> Result<(), novarocks_connector_types::ConnectorError> {
         assert_eq!(self.0.close_calls.fetch_add(1, Ordering::SeqCst), 0);
         self.0.close_error.clone().map_or(Ok(()), Err)
     }
@@ -175,9 +175,9 @@ impl Drop for Source {
     }
 }
 struct Provider {
-    descriptor: spi::ConnectorInstanceDescriptor,
-    epoch: spi::ProviderBindingEpoch,
-    catalog: spi::CatalogHandle,
+    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+    epoch: novarocks_connector_types::ProviderBindingEpoch,
+    catalog: novarocks_connector_types::CatalogHandle,
     probe: Arc<Probe>,
 }
 impl ProviderReadRuntime for Provider {
@@ -186,10 +186,10 @@ impl ProviderReadRuntime for Provider {
     type Column = Column;
     type Transaction = ();
     type Split = Split;
-    fn descriptor(&self) -> &spi::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
         &self.descriptor
     }
-    fn catalog_handle(&self) -> &spi::CatalogHandle {
+    fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
         &self.catalog
     }
     fn transaction(&self) -> Self::Transaction {}
@@ -199,7 +199,7 @@ impl ProviderReadSplitManager for Provider {
         self: Arc<Self>,
         mut request: ProviderReadSplitOpenRequest<Self>,
         owner: &mut Option<spi::ConnectorProcessLocalPayload>,
-    ) -> Result<ProviderReadSplitOpenFuture<Self>, spi::ConnectorError> {
+    ) -> Result<ProviderReadSplitOpenFuture<Self>, novarocks_connector_types::ConnectorError> {
         assert!(owner.is_none());
         assert_eq!(self.probe.open_calls.fetch_add(1, Ordering::SeqCst), 0);
         assert!(Arc::ptr_eq(&request.table.0, &self.probe.frozen_table));
@@ -221,7 +221,7 @@ impl ProviderReadSplitManager for Provider {
             })),
         });
         *owner = Some(spi::ConnectorProcessLocalPayload::new(
-            spi::ConnectorProviderBindingKey {
+            novarocks_connector_types::ConnectorProviderBindingKey {
                 instance_id: self.descriptor.instance_id.clone(),
                 incarnation: self.epoch,
             },
@@ -264,7 +264,7 @@ impl ProviderReadSplitManager for Provider {
         _: &'a read::Constraint<Column>,
     ) -> futures::future::BoxFuture<
         'a,
-        Result<Box<dyn ProviderReadSplitSource<Self>>, spi::ConnectorError>,
+        Result<Box<dyn ProviderReadSplitSource<Self>>, novarocks_connector_types::ConnectorError>,
     > {
         panic!("prepared opening cannot use ordinary split fallback")
     }
@@ -276,13 +276,13 @@ impl ProviderReadMetadata for Provider {
         &'a self,
         _: &'a read::ConnectorSession,
         _: &'a read::ConnectorReadRelationPreparationRequest,
-    ) -> futures::future::BoxFuture<'a, Result<Option<()>, spi::ConnectorError>> {
+    ) -> futures::future::BoxFuture<'a, Result<Option<()>, novarocks_connector_types::ConnectorError>> {
         Box::pin(async { Err(unused()) })
     }
     fn create_prepared_relation(
         &self,
         _: (),
-    ) -> Result<Option<ProviderReadOpenedRelation<Table>>, spi::ConnectorError> {
+    ) -> Result<Option<ProviderReadOpenedRelation<Table>>, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }
     fn get_table_handle(
@@ -291,22 +291,22 @@ impl ProviderReadMetadata for Provider {
         _: &read::SchemaTableName,
         _: read::ConnectorReadRelationVersion,
         _: Option<&str>,
-    ) -> Result<Option<Table>, spi::ConnectorError> {
+    ) -> Result<Option<Table>, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }
     fn get_pinned_file_set_handle(
         &self,
         _: &read::ConnectorSession,
         _: &read::SchemaTableName,
-        _: &spi::ConnectorPinnedFileSet,
-    ) -> Result<Option<Table>, spi::ConnectorError> {
+        _: &novarocks_connector_types::ConnectorPinnedFileSet,
+    ) -> Result<Option<Table>, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }
     fn get_column_bindings(
         &self,
         _: &read::ConnectorSession,
         _: &Table,
-    ) -> Result<Vec<ProviderReadColumnBinding<Column>>, spi::ConnectorError> {
+    ) -> Result<Vec<ProviderReadColumnBinding<Column>>, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }
     fn apply_filter(
@@ -322,7 +322,7 @@ impl ProviderReadMetadata for Provider {
         _: &read::ConnectorSession,
         _: &Table,
         _: &[read::Assignment<Column>],
-    ) -> Result<Option<Table>, spi::ConnectorError> {
+    ) -> Result<Option<Table>, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }
     fn apply_limit(
@@ -330,14 +330,14 @@ impl ProviderReadMetadata for Provider {
         _: &read::ConnectorSession,
         _: &Table,
         _: u64,
-    ) -> Result<Option<ProviderReadLimitApplication<Table>>, spi::ConnectorError> {
+    ) -> Result<Option<ProviderReadLimitApplication<Table>>, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }
     fn get_system_table_plan(
         &self,
         _: &read::ConnectorSession,
         _: &read::SchemaTableName,
-    ) -> Result<Option<ProviderReadSystemTablePlan<Table>>, spi::ConnectorError> {
+    ) -> Result<Option<ProviderReadSystemTablePlan<Table>>, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }
     fn get_change_window_plan(
@@ -345,38 +345,38 @@ impl ProviderReadMetadata for Provider {
         _: &read::ConnectorSession,
         _: &read::SchemaTableName,
         _: read::ConnectorReadChangeWindow,
-    ) -> Result<Option<Table>, spi::ConnectorError> {
+    ) -> Result<Option<Table>, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }
 }
 impl spi::ConnectorMetadata for Provider {
     fn provider_metadata_cpu_author(
         &self,
-    ) -> Option<(spi::ConnectorProviderBindingKey, std::any::TypeId)> {
+    ) -> Option<(novarocks_connector_types::ConnectorProviderBindingKey, std::any::TypeId)> {
         Some((
-            spi::ConnectorProviderBindingKey {
+            novarocks_connector_types::ConnectorProviderBindingKey {
                 instance_id: self.descriptor.instance_id.clone(),
                 incarnation: self.epoch,
             },
             std::any::TypeId::of::<OriginalOpen>(),
         ))
     }
-    fn instance_id(&self) -> &spi::ConnectorInstanceId {
+    fn instance_id(&self) -> &novarocks_connector_types::ConnectorInstanceId {
         &self.descriptor.instance_id
     }
     fn namespace_exists(
         &self,
         _: spi::ConnectorNamespaceRequest,
-    ) -> Result<bool, spi::ConnectorError> {
+    ) -> Result<bool, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }
-    fn table_exists(&self, _: spi::ConnectorTableRequest) -> Result<bool, spi::ConnectorError> {
+    fn table_exists(&self, _: spi::ConnectorTableRequest) -> Result<bool, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }
     fn list_tables(
         &self,
         _: spi::ConnectorListTablesRequest,
-    ) -> Result<Vec<spi::ConnectorTableIdentity>, spi::ConnectorError> {
+    ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, novarocks_connector_types::ConnectorError> {
         Err(unused())
     }
     fn load_table(
@@ -385,7 +385,7 @@ impl spi::ConnectorMetadata for Provider {
         _: &mut read::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         spi::ConnectorTableMetadata,
-        novarocks_connector_contract::PureProviderCompileError<spi::ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<novarocks_connector_types::ConnectorError>,
     > {
         Err(unused().into())
     }
@@ -399,17 +399,17 @@ impl read::ConnectorReadAttemptAccessSealer for Sealer {
         &self,
         _: &read::ConnectorReadTableHandle,
         mint: read::ConnectorReadAttemptAccessMint,
-    ) -> Result<read::ConnectorReadAttemptAccessSource, spi::ConnectorError> {
+    ) -> Result<read::ConnectorReadAttemptAccessSource, novarocks_connector_types::ConnectorError> {
         Ok(mint.seal(Arc::new(Reacquirer(self.0.clone(), self.1.clone()))))
     }
 
     fn rewritten_target_fact(
         &self,
         frozen: &read::ConnectorReadTableHandle,
-    ) -> Result<read::runtime::ConnectorRewrittenTargetFact, spi::ConnectorError> {
+    ) -> Result<read::runtime::ConnectorRewrittenTargetFact, novarocks_connector_types::ConnectorError> {
         self.0.table(frozen)?;
         Ok(spi::ConnectorProcessLocalPayload::new(
-            spi::ConnectorProviderBindingKey {
+            novarocks_connector_types::ConnectorProviderBindingKey {
                 instance_id: self.1.descriptor.instance_id.clone(),
                 incarnation: self.1.epoch,
             },
@@ -430,7 +430,7 @@ impl read::ConnectorReadAttemptAccessReacquirer for Reacquirer {
         request: &'a spi::ConnectorAttemptContext,
     ) -> futures::future::BoxFuture<
         'a,
-        Result<read::ConnectorReadAttemptRuntime, spi::ConnectorError>,
+        Result<read::ConnectorReadAttemptRuntime, novarocks_connector_types::ConnectorError>,
     > {
         Box::pin(async move {
             assert_eq!(self.1.probe.access_calls.fetch_add(1, Ordering::SeqCst), 0);
@@ -447,25 +447,25 @@ impl spi::ConnectorReadWireEncoder for Encoder {
     fn encode_relation_payload(
         &self,
         _: &read::ConnectorReadRelation,
-    ) -> Result<spi::ConnectorReadRelationPayload, spi::ConnectorCodecError> {
+    ) -> Result<novarocks_connector_types::ConnectorReadRelationPayload, novarocks_connector_types::ConnectorCodecError> {
         panic!("no dispatch before initialization")
     }
     fn encode_column_payload(
         &self,
         _: &read::ConnectorReadColumnHandle,
-    ) -> Result<spi::ConnectorEncodedPayload, spi::ConnectorCodecError> {
+    ) -> Result<novarocks_connector_types::ConnectorEncodedPayload, novarocks_connector_types::ConnectorCodecError> {
         panic!("no dispatch")
     }
     fn encode_transaction_payload(
         &self,
         _: &read::ConnectorReadTransactionHandle,
-    ) -> Result<spi::ConnectorEncodedPayload, spi::ConnectorCodecError> {
+    ) -> Result<novarocks_connector_types::ConnectorEncodedPayload, novarocks_connector_types::ConnectorCodecError> {
         panic!("no dispatch")
     }
     fn encode_split_payload(
         &self,
         _: &read::ConnectorReadSplit,
-    ) -> Result<spi::ConnectorReadSplitPayload, spi::ConnectorCodecError> {
+    ) -> Result<novarocks_connector_types::ConnectorReadSplitPayload, novarocks_connector_types::ConnectorCodecError> {
         panic!("cancelled attempt must not dispatch")
     }
 }
@@ -526,15 +526,15 @@ impl SerialAttemptInitialization for State {
 
 fn prepared_recipe(probe: &Arc<Probe>, plan_node_id: i32) -> RoundSplitSourceRecipe {
     let template = novarocks_catalog::test_support::test_control_binding_for(
-        spi::ConnectorInstanceId::parse("opening-test").unwrap(),
+        novarocks_connector_types::ConnectorInstanceId::parse("opening-test").unwrap(),
         3,
     );
     let descriptor = template.descriptor().clone();
-    let catalog = spi::CatalogHandle::new(
+    let catalog = novarocks_connector_types::CatalogHandle::new(
         descriptor.instance_id.clone(),
-        spi::CatalogVersion::from_bytes([3; 32]),
+        novarocks_connector_types::CatalogVersion::from_bytes([3; 32]),
     );
-    let properties = spi::CatalogProperties::new(
+    let properties = novarocks_connector_types::CatalogProperties::new(
         catalog.clone(),
         descriptor.provider_id.clone(),
         1,
@@ -637,12 +637,12 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     supervisor
         .install_provider_creator_cpu(creator.runtime())
         .unwrap();
-    let original_cause = SharedFailureCause::new(spi::ConnectorError::new(
-        spi::ConnectorErrorKind::CorruptData,
+    let original_cause = SharedFailureCause::new(novarocks_connector_types::ConnectorError::new(
+        novarocks_connector_types::ConnectorErrorKind::CorruptData,
         "original prepared split close refusal",
     ));
-    let close_error = spi::ConnectorError::from_domain(
-        spi::ConnectorErrorKind::CorruptData,
+    let close_error = novarocks_connector_types::ConnectorError::from_domain(
+        novarocks_connector_types::ConnectorErrorKind::CorruptData,
         original_cause.clone(),
     );
     let fact = close_error.failure_fact();
@@ -826,9 +826,9 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         .unwrap();
     assert_eq!(carried, &original_cause);
     assert!(std::ptr::eq(
-        carried.downcast_ref::<spi::ConnectorError>().unwrap(),
+        carried.downcast_ref::<novarocks_connector_types::ConnectorError>().unwrap(),
         original_cause
-            .downcast_ref::<spi::ConnectorError>()
+            .downcast_ref::<novarocks_connector_types::ConnectorError>()
             .unwrap(),
     ));
     assert!(
@@ -857,14 +857,14 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     assert_eq!(
         health
             .cause()
-            .downcast_ref::<spi::ConnectorError>()
+            .downcast_ref::<novarocks_connector_types::ConnectorError>()
             .unwrap()
             .failure_fact(),
         fact
     );
     let after_drop = health
         .cause()
-        .downcast_ref::<spi::ConnectorError>()
+        .downcast_ref::<novarocks_connector_types::ConnectorError>()
         .unwrap();
     let domain = after_drop
         .source()
@@ -873,9 +873,9 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         .unwrap();
     assert_eq!(domain, &original_cause);
     assert!(std::ptr::eq(
-        domain.downcast_ref::<spi::ConnectorError>().unwrap(),
+        domain.downcast_ref::<novarocks_connector_types::ConnectorError>().unwrap(),
         original_cause
-            .downcast_ref::<spi::ConnectorError>()
+            .downcast_ref::<novarocks_connector_types::ConnectorError>()
             .unwrap(),
     ));
     assert_eq!(probe.close_calls.load(Ordering::SeqCst), 1);

@@ -1291,8 +1291,8 @@ fn render_sink(
                     "    route id={} target={} effects=[{}] input=[{}] colocation={} keys=[{}] layout={} layout-keys=[{}] edge=edge{}",
                     format_hex(&route.route_id.to_bytes()),
                     route.write_target_ordinal.get(),
-                    joined(&route.accepted_effects, ",", |effect: &novarocks_spi::connector::ConnectorRowMutationEffect, output: &mut fmt::Formatter<'_>| output.write_str(connector_row_mutation_effect(*effect))),
-                    joined(&route.input_mapping, ",", |(token, value): &(novarocks_spi::connector::ConnectorWriteFieldToken, ValueId), output: &mut fmt::Formatter<'_>| write!(output, "{}->{}", format_hex(&token.to_bytes()), context.value_name(fragment_id, *value))),
+                    joined(&route.accepted_effects, ",", |effect: &novarocks_connector_api::connector::ConnectorRowMutationEffect, output: &mut fmt::Formatter<'_>| output.write_str(connector_row_mutation_effect(*effect))),
+                    joined(&route.input_mapping, ",", |(token, value): &(novarocks_connector_types::ConnectorWriteFieldToken, ValueId), output: &mut fmt::Formatter<'_>| write!(output, "{}->{}", format_hex(&token.to_bytes()), context.value_name(fragment_id, *value))),
                     match &route.requirements.colocation {
                         novarocks_physical_plan::WriteColocation::None => "none",
                         novarocks_physical_plan::WriteColocation::Singleton => "singleton",
@@ -1624,7 +1624,7 @@ macro_rules! format_connector_payload {
     ($payload:expr) => {{ ConnectorPayloadDisplay($payload) }};
 }
 
-struct ConnectorPayloadDisplay<'a>(&'a novarocks_spi::connector::ConnectorEncodedPayload);
+struct ConnectorPayloadDisplay<'a>(&'a novarocks_connector_types::ConnectorEncodedPayload);
 
 impl fmt::Display for ConnectorPayloadDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1672,46 +1672,46 @@ fn format_provider_read(
 }
 
 fn connector_codec_category(
-    category: novarocks_spi::connector::ConnectorCodecCategory,
+    category: novarocks_connector_types::ConnectorCodecCategory,
 ) -> &'static str {
     match category {
-        novarocks_spi::connector::ConnectorCodecCategory::ReadTable => "read-table",
-        novarocks_spi::connector::ConnectorCodecCategory::ReadView => "read-view",
-        novarocks_spi::connector::ConnectorCodecCategory::ReadColumn => "read-column",
-        novarocks_spi::connector::ConnectorCodecCategory::ReadSplit => "read-split",
-        novarocks_spi::connector::ConnectorCodecCategory::WriteHandle => "write-handle",
-        novarocks_spi::connector::ConnectorCodecCategory::CommitFragment => "commit-fragment",
-        novarocks_spi::connector::ConnectorCodecCategory::WriteLayout => "write-layout",
+        novarocks_connector_types::ConnectorCodecCategory::ReadTable => "read-table",
+        novarocks_connector_types::ConnectorCodecCategory::ReadView => "read-view",
+        novarocks_connector_types::ConnectorCodecCategory::ReadColumn => "read-column",
+        novarocks_connector_types::ConnectorCodecCategory::ReadSplit => "read-split",
+        novarocks_connector_types::ConnectorCodecCategory::WriteHandle => "write-handle",
+        novarocks_connector_types::ConnectorCodecCategory::CommitFragment => "commit-fragment",
+        novarocks_connector_types::ConnectorCodecCategory::WriteLayout => "write-layout",
     }
 }
 
 fn connector_relation_kind(
-    kind: novarocks_spi::connector::read_stack::ConnectorReadRelationKind,
+    kind: novarocks_connector_types::ConnectorReadRelationKind,
 ) -> &'static str {
     match kind {
-        novarocks_spi::connector::read_stack::ConnectorReadRelationKind::Table => "table",
-        novarocks_spi::connector::read_stack::ConnectorReadRelationKind::TableFunction => {
+        novarocks_connector_types::ConnectorReadRelationKind::Table => "table",
+        novarocks_connector_types::ConnectorReadRelationKind::TableFunction => {
             "table-function"
         }
-        novarocks_spi::connector::read_stack::ConnectorReadRelationKind::ChangeWindow => {
+        novarocks_connector_types::ConnectorReadRelationKind::ChangeWindow => {
             "change-window"
         }
-        novarocks_spi::connector::read_stack::ConnectorReadRelationKind::SystemTable => {
+        novarocks_connector_types::ConnectorReadRelationKind::SystemTable => {
             "system-table"
         }
-        novarocks_spi::connector::read_stack::ConnectorReadRelationKind::MergeTable => {
+        novarocks_connector_types::ConnectorReadRelationKind::MergeTable => {
             "merge-table"
         }
     }
 }
 
 fn connector_row_mutation_effect(
-    effect: novarocks_spi::connector::ConnectorRowMutationEffect,
+    effect: novarocks_connector_api::connector::ConnectorRowMutationEffect,
 ) -> &'static str {
     match effect {
-        novarocks_spi::connector::ConnectorRowMutationEffect::Delete => "delete",
-        novarocks_spi::connector::ConnectorRowMutationEffect::Replace => "replace",
-        novarocks_spi::connector::ConnectorRowMutationEffect::Insert => "insert",
+        novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete => "delete",
+        novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace => "replace",
+        novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert => "insert",
     }
 }
 
@@ -3988,12 +3988,8 @@ mod tests {
         ExactInputVersion, PipelineDopDomain, PlanVersionId, PredicateGuaranteeKind,
         ProviderColumnReference, ProviderReadReference,
     };
-    use novarocks_spi::connector::read_stack::ConnectorReadBinding;
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorReadRelationPayload,
-    };
+    use novarocks_connector_types::ConnectorReadBinding;
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload};
 
     use super::*;
     use crate::binding::SqlTableBindingId;
@@ -4426,7 +4422,7 @@ mod tests {
                 crate::compiler::ProviderReadRelationNeed::Metadata { .. }
             )
             .then(|| {
-                novarocks_spi::connector::read_stack::ConnectorReadMetadataKind::try_new(
+                novarocks_connector_types::ConnectorReadMetadataKind::try_new(
                     "$fixture-metadata",
                 )
                 .expect("fixture metadata kind")

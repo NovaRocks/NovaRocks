@@ -18,7 +18,7 @@
 //! The original SQL statistics read, outside its borrowed I/O and CPU waiters.
 use super::*;
 use crate::read_snapshot::scoped_capture::{CaptureScope, ReadFailure};
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorOriginalResultScope, ConnectorTableMetadata, ConnectorTableRequest,
     OriginalResultCheckClass, StatisticsSummaryReadOriginal, StatisticsSummaryReadResult,
 };
@@ -45,7 +45,7 @@ pub(super) struct ReadBody {
 const READ_QUOTA_DETAIL: &str = "statistics read original payload check failed";
 #[derive(Debug)]
 struct ReadQuotaFailure {
-    original: novarocks_spi::connector::OriginalResultCheckError,
+    original: novarocks_connector_api::connector::OriginalResultCheckError,
 }
 impl std::fmt::Display for ReadQuotaFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -63,7 +63,7 @@ impl novarocks_failure_types::FailureProjection for ReadQuotaFailure {
     }
 }
 pub(super) fn checked_read(error: ReadFailure) -> ConnectorError {
-    use novarocks_spi::connector::ConnectorScopedBeginCause;
+    use novarocks_connector_api::connector::ConnectorScopedBeginCause;
     match error.into_cause() {
         ConnectorScopedBeginCause::Provider(error) => error,
         ConnectorScopedBeginCause::OriginalResult(error) => {
@@ -185,7 +185,7 @@ impl IcebergMetadataCpuOriginal {
     async fn read_original(
         self: Arc<Self>,
         cpu: Arc<dyn StatisticsCpuPort>,
-        metadata: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+        metadata: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
     ) -> Result<(), ConnectorError> {
         let result = self.drive_read(&cpu, &metadata).await;
         // Ordinary result is received into the original body before this F
@@ -204,7 +204,7 @@ impl IcebergMetadataCpuOriginal {
     async fn drive_read(
         self: &Arc<Self>,
         cpu: &Arc<dyn StatisticsCpuPort>,
-        metadata: &Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+        metadata: &Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
     ) -> Result<(), ConnectorError> {
         {
             let mut loan = BodyLoan::take(self);
@@ -225,7 +225,7 @@ impl IcebergMetadataCpuOriginal {
                 )?,
             );
         }
-        let mut input = Some(novarocks_spi::connector::ProviderMetadataCpuInput(
+        let mut input = Some(novarocks_connector_api::connector::ProviderMetadataCpuInput(
             self.clone(),
         ));
         metadata.submit_metadata_in(&mut input)?;
@@ -311,16 +311,16 @@ async fn run_read(
     futures::future::poll_fn(|cx| cpu.poll_finished(cx)).await
 }
 impl StatisticsSummaryReadOriginal for IcebergMetadataCpuOriginal {
-    fn descriptor(&self) -> &novarocks_spi::connector::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
         &self.descriptor
     }
-    fn incarnation(&self) -> novarocks_spi::connector::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
         self.incarnation
     }
     fn read(
         self: Arc<Self>,
         cpu: Arc<dyn StatisticsCpuPort>,
-        metadata: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+        metadata: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
     ) -> StatisticsSessionFuture<'static, ()> {
         Box::pin(Self::read_original(self, cpu, metadata))
     }
@@ -377,7 +377,7 @@ pub(super) fn error_backing_bytes() -> Result<usize, ConnectorError> {
 mod failure_geometry_tests {
     use super::*;
     use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
-    use novarocks_spi::connector::OriginalResultCheckError;
+    use novarocks_connector_api::connector::OriginalResultCheckError;
     use std::{
         error::Error,
         sync::atomic::{AtomicUsize, Ordering},

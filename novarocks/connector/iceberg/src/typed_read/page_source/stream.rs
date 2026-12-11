@@ -36,8 +36,8 @@ use std::task::{Context, Poll};
 use futures::Stream;
 use futures::future::BoxFuture;
 use novarocks_fs::FileCancellation;
-use novarocks_spi::connector::ConnectorError;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_api::connector::read_stack::{
     ConnectorPageStream, ConnectorPreparationControl, ConnectorPreparationExit,
     ConnectorPreparationProgress, ConnectorTurn, Cooperate, FileReaderFirstBatch,
     OwnedConnectorPageStream, PageSourceMetrics, SourcePage,

@@ -17,9 +17,7 @@
 
 use super::*;
 use crate::session_error::QueryServiceErrorKind;
-use novarocks_spi::connector::{
-    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch,
-};
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn registry() -> SessionPropertyRegistry {
@@ -583,7 +581,7 @@ fn identity(catalog: &str, generation: u64) -> CatalogPropertyIdentity {
     let instance_id = ConnectorInstanceId::parse(catalog).unwrap();
     CatalogPropertyIdentity {
         attachment_id: uuid::Uuid::from_u128(u128::from(generation)),
-        control_runtime_id: novarocks_spi::connector::ConnectorControlRuntimeId::from_bytes(
+        control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
             u128::from(generation).to_be_bytes(),
         ),
         binding_key: ConnectorProviderBindingKey {
@@ -697,7 +695,7 @@ fn same_provider_catalog_defaults_and_overrides_are_instance_bound() {
     assert_eq!(inputs.read_catalog_override(&recreated, "limit"), None);
     assert_eq!(
         inputs.connector_catalog_overrides("first", first.identity().unwrap().control_runtime_id)["limit"],
-        novarocks_spi::connector::read_stack::SessionPropertyValue::Integer(7),
+        novarocks_connector_api::connector::read_stack::SessionPropertyValue::Integer(7),
     );
     assert!(
         inputs

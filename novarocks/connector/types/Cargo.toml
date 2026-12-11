@@ -1,0 +1,30 @@
+[package]
+name = "novarocks-connector-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+novarocks-config-value.workspace = true
+sha2.workspace = true
+url.workspace = true
+serde = { workspace = true, features = ["derive"] }
+uuid = { workspace = true, features = ["serde", "v7"] }
+novarocks-catalog-types.workspace = true
+novarocks-failure-types.workspace = true
+arrow-schema.workspace = true
+bytes.workspace = true
+novarocks-scalar-types.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

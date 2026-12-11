@@ -53,10 +53,8 @@ use novarocks_query::{
     cancellation::QueryCancellationView, coordination::LogicalExecutionSupervisor,
 };
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_spi::connector::{
-    ConnectorInstanceId, ConnectorTableHandle, StatisticsArtifactIdentity,
-    StatisticsRequiredAggregation, StatisticsScanColumn,
-};
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
+use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn};
 use novarocks_workload_control::{
     ResultCapacityConfig, ResultCapacityHandle, WorkloadControl, joint_admission as joint,
 };
@@ -255,7 +253,7 @@ pub(crate) fn admit_statistics_originals(
         }
     };
     proposal
-        .push_dependency(&novarocks_resource_contract::SharedDependency::LocalHost)
+        .push_dependency(&novarocks_resource_api::SharedDependency::LocalHost)
         .unwrap();
     let mut initial = proposal.submit().unwrap();
     drive_typed(driver);

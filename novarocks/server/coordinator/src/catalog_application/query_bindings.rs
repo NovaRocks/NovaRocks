@@ -30,13 +30,11 @@ use std::sync::{Arc, Mutex};
 use super::query_catalog::{CatalogResolutionError, CatalogResolutionResult};
 use crate::connector::backend::ResolvedTableStatisticsPin;
 use novarocks_query::api::ExactBindingReceiptStore;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorPreparedSourceRead, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
 };
-use novarocks_spi::connector::{
-    ConnectorChangeWindowFacts, ConnectorControlPlanningPin, ConnectorReadSelector,
-    ConnectorTableHandle, ConnectorTableMetadata,
-};
+use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorControlPlanningPin, ConnectorTableMetadata};
+use novarocks_connector_types::{ConnectorReadSelector, ConnectorTableHandle};
 use novarocks_sql::binding::{SqlTableBindingAllocator, SqlTableBindingId, SqlTableBindingScopeId};
 use novarocks_sql::planning::catalog::{
     self, MetadataTableKind as SqlMetadataTableKind, ResolvedAnalyzerTable,
@@ -105,7 +103,7 @@ pub enum QueryTableBindingSelector {
     Metadata(SqlMetadataTableKind),
     QualifiedMetadata {
         kind: SqlMetadataTableKind,
-        binding: novarocks_spi::connector::ConnectorProviderBindingKey,
+        binding: novarocks_connector_types::ConnectorProviderBindingKey,
     },
     /// One frozen materialized-view target.  The target UUID distinguishes a
     /// recreated table at the same name, while the snapshot keeps target-state
@@ -115,8 +113,8 @@ pub enum QueryTableBindingSelector {
         frozen_snapshot_id: Option<i64>,
     },
     MvRewriteSnapshot {
-        generation: novarocks_spi::connector::ConnectorControlRuntimeId,
-        object: novarocks_spi::connector::ConnectorTableObjectId,
+        generation: novarocks_connector_types::ConnectorControlRuntimeId,
+        object: novarocks_connector_types::ConnectorTableObjectId,
         snapshot: i64,
         metadata_version: [u8; 32],
     },
@@ -157,7 +155,7 @@ impl QueryTableBindingKey {
         catalog: &str,
         namespace: &str,
         table: &str,
-        ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
+        ordinal: novarocks_connector_types::WriteTargetOrdinal,
     ) -> Self {
         Self::new(
             catalog,
@@ -231,7 +229,7 @@ impl QueryTableBindingKey {
         namespace: &str,
         table: &str,
         kind: SqlMetadataTableKind,
-        binding: Option<&novarocks_spi::connector::ConnectorProviderBindingKey>,
+        binding: Option<&novarocks_connector_types::ConnectorProviderBindingKey>,
     ) -> Self {
         match binding {
             Some(binding) => Self::new(
@@ -270,9 +268,9 @@ impl QueryTableBindingKey {
     }
 
     pub(crate) fn mv_rewrite_snapshot(
-        table: &novarocks_spi::connector::ConnectorTableIdentity,
-        generation: novarocks_spi::connector::ConnectorControlRuntimeId,
-        object: novarocks_spi::connector::ConnectorTableObjectId,
+        table: &novarocks_connector_types::ConnectorTableIdentity,
+        generation: novarocks_connector_types::ConnectorControlRuntimeId,
+        object: novarocks_connector_types::ConnectorTableObjectId,
         snapshot: i64,
         metadata_version: [u8; 32],
     ) -> Self {
@@ -317,19 +315,19 @@ pub enum QueryTableBindingAdmission {
     /// One optional rewrite's exact publication output and read generation.
     MvRewriteSnapshot(
         ConnectorControlPlanningPin,
-        novarocks_spi::connector::ConnectorExactSemanticRevision,
+        novarocks_connector_types::ConnectorExactSemanticRevision,
     ),
     /// One statement's signed mutation target scan and admitted base.
     RowMutationMatch(
         ConnectorControlPlanningPin,
         Option<i64>,
-        novarocks_spi::connector::ConnectorRowMutationPreparationIdentity,
+        novarocks_connector_api::connector::ConnectorRowMutationPreparationIdentity,
         [u8; 32],
     ),
     /// An ordinary Current source sharing the admitted mutation table and base.
     RowMutationCurrent(
         ConnectorControlPlanningPin,
-        novarocks_spi::connector::ConnectorRowMutationCurrent,
+        novarocks_connector_api::connector::ConnectorRowMutationCurrent,
     ),
     /// A provider-frozen read has no independent table-selector materialization.
     /// Its source facts remain opaque in the provider request, while this
@@ -472,8 +470,8 @@ pub struct QueryWriteTargetAdmission {
     /// What SQL is allowed to see: the Arrow layout and field tokens of this
     /// target's input rows, as the write session sealed them for the handle
     /// the plan's writer carries.
-    pub input: novarocks_spi::connector::ConnectorWriteInputShape,
-    pub layout: novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference,
+    pub input: novarocks_connector_types::ConnectorWriteInputShape,
+    pub layout: novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference,
 }
 
 /// Exact provider scan facts retained after admission.  The concrete Iceberg
@@ -488,7 +486,7 @@ pub struct QueryScanMaterialization {
     pub selector: ConnectorReadSelector,
     /// Provider-owned exact file selection for an affected MV target read.
     pub mv_partition_selection:
-        Option<novarocks_spi::connector::read_stack::ConnectorMvTargetPartitionSelection>,
+        Option<novarocks_connector_api::connector::read_stack::ConnectorMvTargetPartitionSelection>,
     pub planning_pin: ConnectorControlPlanningPin,
 }
 
@@ -497,9 +495,9 @@ pub struct MvTargetReadAdmission {
     pub full: QueryScanMaterialization,
     pub affected_partitions: QueryScanMaterialization,
     pub target_table_uuid: String,
-    pub target_object_id: novarocks_spi::connector::ConnectorTableObjectId,
+    pub target_object_id: novarocks_connector_types::ConnectorTableObjectId,
     pub frozen_snapshot_id: Option<i64>,
-    pub original_source: Option<novarocks_spi::connector::ConnectorProcessLocalPayload>,
+    pub original_source: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
 }
 
 impl std::fmt::Debug for QueryScanMaterialization {
@@ -539,7 +537,7 @@ impl QueryTableBinding {
         receipt
             .request()
             .observed_source_facts()
-            .validate_owner(&novarocks_spi::connector::ConnectorProviderBindingKey {
+            .validate_owner(&novarocks_connector_types::ConnectorProviderBindingKey {
                 instance_id: planning.binding().descriptor().instance_id.clone(),
                 incarnation: planning.binding().incarnation(),
             })
@@ -914,7 +912,7 @@ impl QueryTableBindingStore {
     /// while the original runtime observation remains application-owned.
     pub(crate) fn observe_catalog_qualifications(
         &self,
-        candidates: &[novarocks_spi::connector::ConnectorInstanceId],
+        candidates: &[novarocks_connector_types::ConnectorInstanceId],
         catalogs: Option<&dyn novarocks_catalog::CatalogApplicationPort>,
     ) -> Result<
         novarocks_sql::compiler::CatalogQualifications,
@@ -955,7 +953,7 @@ impl QueryTableBindingStore {
 
     pub(super) fn qualified_catalog_read(
         &self,
-        binding: &novarocks_spi::connector::ConnectorProviderBindingKey,
+        binding: &novarocks_connector_types::ConnectorProviderBindingKey,
     ) -> super::query_catalog::CatalogResolutionResult<
         super::quoted_metadata_qualification::QualifiedCatalogRead,
     > {
@@ -973,9 +971,9 @@ impl QueryTableBindingStore {
 
     pub(crate) fn acquire_table_changes_pin(
         &self,
-        binding: &novarocks_spi::connector::ConnectorProviderBindingKey,
+        binding: &novarocks_connector_types::ConnectorProviderBindingKey,
         catalogs: &dyn novarocks_catalog::CatalogApplicationPort,
-        controls: &dyn novarocks_spi::connector::ConnectorControlResolver,
+        controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     ) -> CatalogResolutionResult<ConnectorControlPlanningPin> {
         use super::quoted_metadata_qualification::CatalogReadFenceError;
         self.qualified_catalog_read(binding)?
@@ -992,7 +990,7 @@ impl QueryTableBindingStore {
 
     pub(crate) fn verify_table_changes_pin(
         &self,
-        binding: &novarocks_spi::connector::ConnectorProviderBindingKey,
+        binding: &novarocks_connector_types::ConnectorProviderBindingKey,
         catalogs: &dyn novarocks_catalog::CatalogApplicationPort,
         pin: &ConnectorControlPlanningPin,
     ) -> CatalogResolutionResult<()> {
@@ -1189,9 +1187,9 @@ impl QueryTableBindingStore {
     /// Install the original target observation before completing ordinary Current reads.
     pub(crate) fn register_row_mutation_current(
         &self,
-        original: &novarocks_spi::connector::ConnectorTableMetadata,
+        original: &novarocks_connector_api::connector::ConnectorTableMetadata,
         planning_pin: &ConnectorControlPlanningPin,
-        preparation: &novarocks_spi::connector::ConnectorRowMutationPreparation,
+        preparation: &novarocks_connector_api::connector::ConnectorRowMutationPreparation,
     ) -> Result<(), String> {
         let source = preparation
             .current_source(original)
@@ -1482,8 +1480,8 @@ mod tests {
                 iceberg_row_lineage_metadata_columns: Vec::new(),
                 schema: std::sync::Arc::new(arrow::datatypes::Schema::empty()),
                 binding,
-                selector: novarocks_spi::connector::ConnectorReadSelector::Current,
-                planning_facts: novarocks_spi::connector::ConnectorTablePlanningFacts::empty(),
+                selector: novarocks_connector_types::ConnectorReadSelector::Current,
+                planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
             },
         )
         .expect("test catalog facts materialize")
@@ -1495,8 +1493,8 @@ mod tests {
     fn prepared_source_selectors_keep_exact_endpoints_and_original_admission() {
         use ConnectorReadSourceProjection as P;
         use ConnectorReadSourceSelection as S;
-        use novarocks_spi::connector::read_stack::ConnectorReadChangeWindow;
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::read_stack::ConnectorReadChangeWindow;
+        use novarocks_connector_api::connector::{
             ConnectorChangeWindowFacts as A, ConnectorChangeWindowNegativeWeight,
             ConnectorChangeWindowNetZeroBasis, ConnectorChangeWindowNotIncrementalReason,
             ConnectorChangeWindowPartitionImpact as I, ConnectorChangeWindowVolume,
@@ -1722,7 +1720,7 @@ mod tests {
             "ice",
             "db",
             "orders",
-            novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(0).expect("ordinal"),
+            novarocks_connector_types::WriteTargetOrdinal::try_new(0).expect("ordinal"),
         );
         let writer = store
             .resolve_or_insert(writer_key.clone(), || Ok(local_binding()))
@@ -1772,10 +1770,7 @@ mod tests {
 
     #[test]
     fn mv_rewrite_snapshot_keeps_the_same_name_current_binding_independent() {
-        use novarocks_spi::connector::{
-            ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorTableIdentity,
-            ConnectorTableObjectId,
-        };
+        use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId};
 
         let store = QueryTableBindingStore::try_new().expect("store");
         let table = ConnectorTableIdentity {

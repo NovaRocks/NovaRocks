@@ -21,7 +21,7 @@ use crate::mv::domain::iceberg_refresh::async_preparation::private_aggregate_ref
     AggregateScopedRepairKind, AppendOnlyAggregateKind, PreparedAggregateRepairToSlice,
 };
 use novarocks_mv::product::MvRefreshAttemptIdentity;
-use novarocks_spi::connector::{ConnectorProviderBindingKey, ConnectorWriteOperationId};
+use novarocks_connector_types::{ConnectorProviderBindingKey, ConnectorWriteOperationId};
 use std::sync::Arc;
 
 use super::refresh_artifact::{
@@ -135,11 +135,11 @@ pub(crate) enum AggregateStateDeltaSource {
         window: novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow,
         sliced_to: Option<Arc<PreparedAggregateRepairToSlice>>,
         kind: AggregateScopedRepairKind,
-        facts: novarocks_spi::connector::ConnectorChangeWindowFacts,
+        facts: novarocks_connector_api::connector::ConnectorChangeWindowFacts,
     },
     AppendOnly {
         window: novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow,
-        facts: novarocks_spi::connector::ConnectorChangeWindowFacts,
+        facts: novarocks_connector_api::connector::ConnectorChangeWindowFacts,
         kind: AppendOnlyAggregateKind,
     },
     Partition(super::partition_replace::PreparedAggregatePartitionReplace),
@@ -227,15 +227,15 @@ impl PreparedMvRefreshWrite {
     /// input fields are projected from it without another Provider observation.
     pub(crate) async fn begin_session_in(
         &self,
-        context: novarocks_spi::connector::ConnectorRequestContext,
-        exact_lease: &novarocks_spi::connector::ConnectorWrite,
-        planning_pin: &novarocks_spi::connector::ConnectorControlPlanningPin,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
+        exact_lease: &novarocks_connector_api::connector::ConnectorWrite,
+        planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
         typed_connector_control: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
         target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
         receiving: &crate::query_execution::write_session::WriteBeginReceiving,
     ) -> Result<
         std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_types::ConnectorError,
     > {
         match &self.artifact {
             PreparedMvRefreshWriteArtifact::FirstRefresh(write) => {
@@ -295,29 +295,29 @@ async fn begin_incremental(
     request: &MvIncrementalWriteRequest,
     intent: &MvRefreshPublicationIntent,
     mode: novarocks_mv::product::MvIncrementalWriteMode,
-    context: novarocks_spi::connector::ConnectorRequestContext,
-    exact_lease: &novarocks_spi::connector::ConnectorWrite,
-    planning_pin: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    context: novarocks_connector_api::connector::ConnectorRequestContext,
+    exact_lease: &novarocks_connector_api::connector::ConnectorWrite,
+    planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     typed_connector_control: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
     target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
     receiving: &crate::query_execution::write_session::WriteBeginReceiving,
 ) -> Result<
     std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
-    novarocks_spi::connector::ConnectorError,
+    novarocks_connector_types::ConnectorError,
 > {
     if !exact_lease.matches_provider_binding_key(&request.observed_binding)
         || exact_lease.control_runtime_id() != planning_pin.control_runtime_id()
         || !std::sync::Arc::ptr_eq(target.planning_pin().binding(), planning_pin.binding())
         || target.handle() != request.target_table()
     {
-        return Err(novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+        return Err(novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
             "MV incremental begin differs from its prepared target generation",
         ));
     }
     let fields = target.write_input_fields().map_err(|error| {
-        novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+        novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
             error,
         )
     })?;

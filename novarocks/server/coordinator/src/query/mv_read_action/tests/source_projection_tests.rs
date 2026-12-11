@@ -30,17 +30,17 @@ use novarocks_mv::persistence::{
         observed_current_keyed,
     },
 };
-use novarocks_spi::connector::document_storage::*;
-use novarocks_spi::connector::read_stack::adapter::*;
-use novarocks_spi::connector::read_stack::*;
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::document_storage::*;
+use novarocks_connector_api::connector::read_stack::adapter::*;
+use novarocks_connector_api::connector::read_stack::*;
+use novarocks_connector_api::connector::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::atomic::AtomicUsize,
 };
 
 type CompileResult<T> =
-    Result<T, novarocks_connector_contract::PureProviderCompileError<ConnectorError>>;
+    Result<T, novarocks_connector_types::PureProviderCompileError<ConnectorError>>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum InitialSourceSchema {
@@ -572,7 +572,7 @@ impl SourceFixture {
                 column_facts,
                 vec![],
                 vec![],
-                &context,
+                context.max_total_payload_bytes(),
             )
         } else {
             ConnectorTablePlanningFacts::try_new(
@@ -581,7 +581,7 @@ impl SourceFixture {
                 vec![],
                 vec![],
                 vec![],
-                &context,
+                context.max_total_payload_bytes(),
             )
         }
         .unwrap();
@@ -596,7 +596,7 @@ impl SourceFixture {
                     self.projection.facts.metadata_version().payload().clone()
                 }),
                 statistics_data_version: Some(Self::statistics_version(snapshot)),
-                table: novarocks_spi::connector::ConnectorTableHandle::try_new(
+                table: novarocks_connector_types::ConnectorTableHandle::try_new(
                     self.descriptor.instance_id.clone(),
                     Bytes::from_static(match (source, initial, snapshot) {
                         (true, true, 18) => b"original-source-18",
@@ -829,7 +829,7 @@ impl ConnectorMetadata for SourceFixture {
     }
     fn exact_semantic_revision(
         &self,
-        table: &novarocks_spi::connector::ConnectorTableHandle,
+        table: &novarocks_connector_types::ConnectorTableHandle,
         selector: ConnectorReadSelector,
     ) -> Result<ConnectorExactSemanticRevision, ConnectorError> {
         let source = match table.payload().as_ref() {
@@ -872,7 +872,7 @@ impl ConnectorMetadata for SourceFixture {
     }
     fn read_selector_from_exact_revision(
         &self,
-        table: &novarocks_spi::connector::ConnectorTableHandle,
+        table: &novarocks_connector_types::ConnectorTableHandle,
         revision: &ConnectorExactSemanticRevision,
     ) -> Result<ConnectorReadSelector, ConnectorError> {
         let source = match table.payload().as_ref() {
@@ -911,7 +911,7 @@ pub(super) struct Column;
 impl ColumnHandle for Column {}
 #[derive(Debug)]
 pub(super) struct Split;
-impl novarocks_spi::connector::read_stack::ConnectorSplit for Split {
+impl novarocks_connector_api::connector::read_stack::ConnectorSplit for Split {
     fn retained_size_in_bytes(&self) -> u64 {
         0
     }
@@ -1265,7 +1265,7 @@ impl MvStorageObservationPort for SourceFixture {
         _: &ConnectorControlPlanningPin,
         metadata: &ConnectorTableMetadata,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_spi::connector::MvSourceSchemaObservation, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::MvSourceSchemaObservation, ConnectorError> {
         let (initial, snapshot) = match metadata.table.payload().as_ref() {
             b"original-source-18" => (true, 18),
             b"prepared-source-to-18" => (false, 18),
@@ -1273,7 +1273,7 @@ impl MvStorageObservationPort for SourceFixture {
             _ => panic!("source schema must project the original pin or a retained snapshot"),
         };
         self.schema_projections.fetch_add(1, Ordering::SeqCst);
-        novarocks_spi::connector::MvSourceSchemaObservation::try_new(
+        novarocks_connector_api::connector::MvSourceSchemaObservation::try_new(
             metadata.identity.clone(),
             if initial {
                 self.initial_object()
@@ -1281,7 +1281,7 @@ impl MvStorageObservationPort for SourceFixture {
                 self.object()
             },
             metadata.version.clone().unwrap(),
-            novarocks_spi::connector::MvSourceFormatVersion::V3,
+            novarocks_connector_api::connector::MvSourceFormatVersion::V3,
             Some(snapshot),
             true,
             self.observed_source_fields(initial),
@@ -1293,9 +1293,9 @@ impl MvStorageObservationPort for SourceFixture {
         _: &ConnectorControlPlanningPin,
         metadata: &ConnectorTableMetadata,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_spi::connector::MvRefreshBaseObservation, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::MvRefreshBaseObservation, ConnectorError> {
         assert_eq!(metadata.identity, self.source_identity());
-        novarocks_spi::connector::MvRefreshBaseObservation::try_new(
+        novarocks_connector_api::connector::MvRefreshBaseObservation::try_new(
             metadata.identity.clone(),
             self.initial_object(),
             Some(self.snapshot),
@@ -1307,9 +1307,9 @@ impl MvStorageObservationPort for SourceFixture {
         _: &ConnectorControlPlanningPin,
         metadata: &ConnectorTableMetadata,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_spi::connector::MvSchemaValidationObservation, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::MvSchemaValidationObservation, ConnectorError> {
         let target = &self.projection.facts.interpretation().target;
-        novarocks_spi::connector::MvSchemaValidationObservation::try_new(
+        novarocks_connector_api::connector::MvSchemaValidationObservation::try_new(
             metadata.identity.clone(),
             self.projection
                 .facts
@@ -1331,13 +1331,13 @@ impl MvStorageObservationPort for SourceFixture {
         _: &ConnectorControlPlanningPin,
         metadata: &ConnectorTableMetadata,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_spi::connector::MvRefreshTargetObservation, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::MvRefreshTargetObservation, ConnectorError> {
         let fields = self
             .target_fields()
             .iter()
             .map(|(_, v)| i32::from(v.provider_field_id()[0]))
             .collect();
-        novarocks_spi::connector::MvRefreshTargetObservation::try_new(
+        novarocks_connector_api::connector::MvRefreshTargetObservation::try_new(
             metadata.identity.clone(),
             "original-target".into(),
             3,

@@ -18,9 +18,8 @@
 //! Validation of the provider-neutral commit-fragment carrier.
 
 use novarocks_proto::connector_write as dto;
-use novarocks_spi::connector::{
-    ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorPayloadRetentionGuard,
-};
+use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload};
+use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
 use prost::Message;
 
 use crate::{FieldPath, ProtocolError};
@@ -113,10 +112,7 @@ impl AsRef<[u8]> for RetainedProviderPayload {
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId,
-        ConnectorProviderId,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId};
 
     use super::*;
 

@@ -20,8 +20,8 @@
 use std::sync::Arc;
 
 use novarocks_query::admitted_query_context::RequestContext;
-use novarocks_spi::connector::read_stack::ConnectorDeleteConditionOutcome;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::read_stack::ConnectorDeleteConditionOutcome;
+use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorDeleteCondition, ConnectorProcessLocalPayload,
     ConnectorRequestContext, ConnectorRowMutationStrategy,
 };

@@ -17,7 +17,7 @@
 
 use super::*;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
-use novarocks_spi::connector::read_stack::{ConnectorValueType, ValueSet};
+use novarocks_connector_types::{ConnectorValueType, ValueSet};
 use std::{
     cell::Cell,
     sync::{Arc, Mutex},

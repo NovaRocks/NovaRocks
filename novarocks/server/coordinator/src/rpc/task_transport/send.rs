@@ -24,7 +24,7 @@ pub(super) struct ApplySend {
     pub(super) client: Client,
     pub(super) receipts: AcceptedOperationReceipts,
     pub(super) physical: Option<RpcCallSource>,
-    pub(super) action_tail: Option<novarocks_resource_contract::ExistingOwnerRetentionPin>,
+    pub(super) action_tail: Option<novarocks_resource_api::ExistingOwnerRetentionPin>,
     pub(super) reply_plan: novarocks_task_codec::resource_preflight::OperationReplyDecodePlan,
 }
 
@@ -280,7 +280,7 @@ pub(super) async fn send_operations_in(
     intake: &TaskAckIntakeHandle,
     establishes: &[(TaskOperationId, ParticipationRef)],
     selected: &mut Option<RpcCallSource>,
-    action_tail: &mut Option<novarocks_resource_contract::ExistingOwnerRetentionPin>,
+    action_tail: &mut Option<novarocks_resource_api::ExistingOwnerRetentionPin>,
     reply_plan: novarocks_task_codec::resource_preflight::OperationReplyDecodePlan,
 ) -> Result<proto::ApplyTaskOperationsResponse, OperationDispatchResult> {
     let method = match &request {

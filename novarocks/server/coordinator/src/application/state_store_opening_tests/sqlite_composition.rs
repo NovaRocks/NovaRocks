@@ -24,7 +24,7 @@ use novarocks_mv::{
     persistence::test_support::KeyedProjectionFixture, product::MvTarget,
     state_store_repository::StateStoreMvRepository,
 };
-use novarocks_resource_contract::SharedDependency;
+use novarocks_resource_api::SharedDependency;
 use novarocks_state_store::StateStoreProviderFactory;
 use novarocks_state_store_runtime::{
     StateStoreHostInput, StateStoreProviderRegistration, StateStoreProviderRegistry,

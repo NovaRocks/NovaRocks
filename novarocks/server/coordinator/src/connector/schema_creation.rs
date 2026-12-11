@@ -25,14 +25,11 @@
 
 use std::alloc::Layout;
 
-use novarocks_connector_contract::PureProviderCompileError;
+use novarocks_connector_types::PureProviderCompileError;
 use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
-use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMetadata, ConnectorOperationControl,
-    ConnectorOperationControlView, ConnectorRequestContext, ConnectorTableMetadata,
-    ConnectorTableRequest,
-};
+use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorMetadata, ConnectorOperationControl, ConnectorOperationControlView, ConnectorRequestContext, ConnectorTableMetadata, ConnectorTableRequest};
 
 pub(crate) fn with_schema_creation<T>(
     context: &ConnectorRequestContext,
@@ -122,7 +119,7 @@ async fn prepare_coordinator_table<F>(
     prepare: impl FnOnce() -> F,
 ) -> Result<ConnectorTableMetadata, ConnectorError>
 where
-    F: Future<Output = Result<novarocks_spi::connector::ConnectorTablePreparation, ConnectorError>>,
+    F: Future<Output = Result<novarocks_connector_api::connector::ConnectorTablePreparation, ConnectorError>>,
 {
     observe_schema_control(&control).map_err(ConnectorError::compile_interruption)?;
     let preparation = prepare().await?;
@@ -134,9 +131,9 @@ where
 
 /// Load one view declaration under the caller's original schema control.
 pub(crate) fn load_coordinator_view(
-    metadata: &dyn novarocks_spi::connector::ConnectorViewMetadata,
-    request: novarocks_spi::connector::ConnectorViewRequest,
-) -> Result<novarocks_spi::connector::ConnectorViewMetadataValue, ConnectorError> {
+    metadata: &dyn novarocks_connector_api::connector::ConnectorViewMetadata,
+    request: novarocks_connector_api::connector::ConnectorViewRequest,
+) -> Result<novarocks_connector_api::connector::ConnectorViewMetadataValue, ConnectorError> {
     let control = request.context.original_operation_control();
     with_original_control(control, |creation| metadata.load_view(request, creation))
         .map_err(connector_schema_error)
@@ -144,9 +141,9 @@ pub(crate) fn load_coordinator_view(
 
 /// View I/O completes before borrowing the synchronous type-creation observer.
 pub(crate) async fn load_coordinator_view_async(
-    metadata: &dyn novarocks_spi::connector::ConnectorViewMetadata,
-    request: novarocks_spi::connector::ConnectorViewRequest,
-) -> Result<novarocks_spi::connector::ConnectorViewMetadataValue, ConnectorError> {
+    metadata: &dyn novarocks_connector_api::connector::ConnectorViewMetadata,
+    request: novarocks_connector_api::connector::ConnectorViewRequest,
+) -> Result<novarocks_connector_api::connector::ConnectorViewMetadataValue, ConnectorError> {
     let control = request.context.original_operation_control();
     observe_schema_control(&control).map_err(ConnectorError::compile_interruption)?;
     let preparation = metadata.prepare_view(request).await?;
@@ -171,7 +168,7 @@ pub(crate) fn connector_schema_error(
 /// only the provider's physical/attribute facts, never semantic defaults.
 #[cfg(test)]
 pub(crate) fn declared_test_metadata(
-    header: novarocks_spi::connector::ConnectorTableMetadataHeader,
+    header: novarocks_connector_api::connector::ConnectorTableMetadataHeader,
     source: arrow::datatypes::SchemaRef,
     bindings: Vec<novarocks_scalar_types::FunctionValueType>,
 ) -> ConnectorTableMetadata {
@@ -184,7 +181,7 @@ pub(crate) fn declared_test_metadata(
 
 #[cfg(test)]
 pub(crate) fn declared_test_metadata_with_creation(
-    header: novarocks_spi::connector::ConnectorTableMetadataHeader,
+    header: novarocks_connector_api::connector::ConnectorTableMetadataHeader,
     source: arrow::datatypes::SchemaRef,
     bindings: Vec<novarocks_scalar_types::FunctionValueType>,
     creation: &mut ConnectorReadSchemaCreation<'_>,
@@ -207,7 +204,7 @@ pub(crate) fn declared_test_metadata_with_creation(
     let storage = creation.storage();
     let execution = {
         let (request, work) = creation.observers();
-        novarocks_connector_contract::ConnectorReadExecutionSchema::try_new_observed(
+        novarocks_connector_types::ConnectorReadExecutionSchema::try_new_observed(
             schema,
             bindings.into_boxed_slice(),
             storage,
@@ -221,7 +218,7 @@ pub(crate) fn declared_test_metadata_with_creation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::ConnectorStopOwner;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
 
     #[test]
     fn original_schema_control_source_keeps_its_author_and_interruption_role() {
@@ -268,18 +265,18 @@ mod tests {
         ));
     }
     struct AsyncTableMetadata {
-        owner: novarocks_spi::connector::ConnectorInstanceId,
+        owner: novarocks_connector_types::ConnectorInstanceId,
         release: tokio::sync::Notify,
         prepared: std::sync::atomic::AtomicUsize,
         created: std::sync::atomic::AtomicUsize,
     }
     impl ConnectorMetadata for AsyncTableMetadata {
-        fn instance_id(&self) -> &novarocks_spi::connector::ConnectorInstanceId {
+        fn instance_id(&self) -> &novarocks_connector_types::ConnectorInstanceId {
             &self.owner
         }
         fn namespace_exists(
             &self,
-            _: novarocks_spi::connector::ConnectorNamespaceRequest,
+            _: novarocks_connector_api::connector::ConnectorNamespaceRequest,
         ) -> Result<bool, ConnectorError> {
             unreachable!("not used by table load")
         }
@@ -288,8 +285,8 @@ mod tests {
         }
         fn list_tables(
             &self,
-            _: novarocks_spi::connector::ConnectorListTablesRequest,
-        ) -> Result<Vec<novarocks_spi::connector::ConnectorTableIdentity>, ConnectorError> {
+            _: novarocks_connector_api::connector::ConnectorListTablesRequest,
+        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError> {
             unreachable!("not used by table load")
         }
         fn load_table(
@@ -302,12 +299,12 @@ mod tests {
         fn prepare_table(
             &self,
             request: ConnectorTableRequest,
-        ) -> novarocks_spi::connector::ConnectorTablePreparationFuture<'_> {
+        ) -> novarocks_connector_api::connector::ConnectorTablePreparationFuture<'_> {
             Box::pin(async move {
                 self.prepared
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 self.release.notified().await;
-                Ok(novarocks_spi::connector::ConnectorTablePreparation::new(
+                Ok(novarocks_connector_api::connector::ConnectorTablePreparation::new(
                     self.owner.clone(),
                     request.table,
                 ))
@@ -315,22 +312,22 @@ mod tests {
         }
         fn create_prepared_table(
             &self,
-            preparation: novarocks_spi::connector::ConnectorTablePreparation,
+            preparation: novarocks_connector_api::connector::ConnectorTablePreparation,
             creation: &mut ConnectorReadSchemaCreation<'_>,
         ) -> Result<ConnectorTableMetadata, PureProviderCompileError<ConnectorError>> {
             let identity = preparation
-                .into_facts::<novarocks_spi::connector::ConnectorTableIdentity>(&self.owner)?;
+                .into_facts::<novarocks_connector_types::ConnectorTableIdentity>(&self.owner)?;
             self.created
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             declared_test_metadata_with_creation(
-                novarocks_spi::connector::ConnectorTableMetadataHeader {
+                novarocks_connector_api::connector::ConnectorTableMetadataHeader {
                     identity,
-                    planning_facts: novarocks_spi::connector::ConnectorTablePlanningFacts::empty(),
+                    planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
                     definition_facts:
-                        novarocks_spi::connector::ConnectorTableDefinitionFacts::empty(),
+                        novarocks_connector_types::ConnectorTableDefinitionFacts::empty(),
                     version: None,
                     statistics_data_version: None,
-                    table: novarocks_spi::connector::ConnectorTableHandle::try_new(
+                    table: novarocks_connector_types::ConnectorTableHandle::try_new(
                         self.owner.clone(),
                         bytes::Bytes::from_static(b"same observed table"),
                     )?,
@@ -346,21 +343,21 @@ mod tests {
     async fn async_load_waits_for_observation_before_installing_sync_creation() {
         use futures::FutureExt;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let owner = novarocks_spi::connector::ConnectorInstanceId::parse("two-phase").unwrap();
+        let owner = novarocks_connector_types::ConnectorInstanceId::parse("two-phase").unwrap();
         let provider = AsyncTableMetadata {
             owner: owner.clone(),
             release: tokio::sync::Notify::new(),
             prepared: AtomicUsize::new(0),
             created: AtomicUsize::new(0),
         };
-        let identity = novarocks_spi::connector::ConnectorTableIdentity {
+        let identity = novarocks_connector_types::ConnectorTableIdentity {
             instance_id: owner,
             namespace: "db".into(),
             table: "t".into(),
         };
         let request = ConnectorTableRequest {
             table: identity.clone(),
-            resolution: novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
+            resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
             context: crate::connector::connector_request_context(ConnectorStopOwner::new().view())
                 .unwrap(),
         };

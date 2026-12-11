@@ -23,9 +23,7 @@
 
 use std::fmt;
 
-use novarocks_spi::connector::{
-    ConnectorTableObjectId, ConnectorWriteOperationId, LakePublicationId,
-};
+use novarocks_connector_types::{ConnectorTableObjectId, ConnectorWriteOperationId, LakePublicationId};
 use uuid::Uuid;
 
 use crate::persistence::definition::CreateMvDefinitionRequest;

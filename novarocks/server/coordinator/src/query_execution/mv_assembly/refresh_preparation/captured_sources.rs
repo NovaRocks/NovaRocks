@@ -19,13 +19,11 @@
 
 use super::async_facts::PreparationError;
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorPreparedSourceRead, ConnectorReadSourceSelection,
 };
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorExactSemanticRevision, ConnectorProviderBindingKey,
-    ConnectorTableMetadata, ConnectorTableObjectId,
-};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorTableMetadata};
+use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorProviderBindingKey, ConnectorTableObjectId};
 use std::sync::{Arc, Mutex};
 
 pub(crate) struct CapturedRefreshSource {
@@ -316,7 +314,7 @@ impl CapturedRefreshSources {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use novarocks_spi::connector::*;
+    use novarocks_connector_api::connector::*;
 
     fn observed(planning_pin: ConnectorControlPlanningPin, snapshot: i64) -> CapturedRefreshSource {
         let context = crate::connector::test_request_context();

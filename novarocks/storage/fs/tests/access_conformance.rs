@@ -20,7 +20,7 @@ use novarocks_fs::{
     FsScheme, ObjectStoreAccessContext, ObjectStoreConfig, ObjectStoreProviderPool,
     ObjectStoreProviderPoolOptions, SecretValue,
 };
-use novarocks_spi::connector::{StaticCredentialReference, StorageAccessDomainId};
+use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
 
 fn domain(value: u8) -> StorageAccessDomainId {
     StorageAccessDomainId::from_bytes([value; 32])

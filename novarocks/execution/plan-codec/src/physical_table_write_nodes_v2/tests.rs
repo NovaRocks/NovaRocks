@@ -42,7 +42,7 @@ use arrow::{
     buffer::OffsetBuffer,
     datatypes::{DataType, Field},
 };
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken,
 };

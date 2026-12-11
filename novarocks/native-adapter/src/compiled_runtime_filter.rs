@@ -34,7 +34,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use novarocks_connector_contract::StaticScanDynamicFilter;
+use novarocks_connector_types::StaticScanDynamicFilter;
 use novarocks_local_program::{BindingRequirement, BindingRequirements, FilterConsumerAtExpr};
 use novarocks_physical_plan::{FragmentPackage, RuntimeFilterBindingRole, RuntimeFilterEndpoint};
 

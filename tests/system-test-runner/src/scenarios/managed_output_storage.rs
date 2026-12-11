@@ -35,7 +35,7 @@ use novarocks_fs::{
     FsAccessHandle, FsAccessResolver, ObjectStoreAccessContext, ObjectStoreConfig,
     ObjectStoreProviderPool, ObjectStoreProviderPoolOptions, SecretValue,
 };
-use novarocks_spi::connector::{StaticCredentialReference, StorageAccessDomainId};
+use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256, Sha512};

@@ -22,11 +22,8 @@ use crate::document_storage::keyed::{envelope, keys, record, retention, view, wr
 use crate::iceberg::TableUpdate;
 use crate::iceberg::spec::{PartitionSpec, Schema, SortOrder, Summary, TableMetadataBuilder};
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCommittedVersion, ConnectorDocumentVersion,
-    ConnectorProviderBinding, ConnectorRequestContext, ConnectorStopOwner, ConnectorTableIdentity,
-    KeyedDocumentObservationRequest, KeyedPublication, aggregate_state_create_documents,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorProviderBinding, ConnectorTableIdentity};
+use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorDocumentVersion, ConnectorRequestContext, ConnectorStopOwner, KeyedDocumentObservationRequest, KeyedPublication, aggregate_state_create_documents};
 
 fn storage() -> ConnectorTableObjectId {
     ConnectorTableObjectId::try_new(Bytes::from_static(b"00000000-0000-0000-0000-000000000003"))
@@ -147,7 +144,7 @@ fn advance(
 }
 
 fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
-    let binding = ConnectorProviderBinding::iceberg("test", [1; 16], "test").unwrap();
+    let binding = ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), "test", [1; 16], "test").unwrap();
     KeyedDocumentObservationRequest {
         owner: binding.binding_key().clone(),
         catalog_handle: CatalogHandle::new(

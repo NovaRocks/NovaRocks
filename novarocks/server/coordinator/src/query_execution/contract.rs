@@ -401,7 +401,7 @@ mod typed_compile_source_tests {
     #[test]
     fn source_safe_detail_keeps_distinct_dependency_reasons_without_rendering_private_source() {
         use novarocks_query::execution_error::ExecutionFailureSite;
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
         // Identical private text (including a misleading reason) cannot decide
         // which source-authored fact reaches the public boundary.
@@ -478,8 +478,8 @@ mod selected_execution_carrier_tests {
 
     #[test]
     fn selected_execution_carrier_preserves_its_original_input() {
-        let source = novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Internal,
+        let source = novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Internal,
             "private provider diagnostic",
         );
         let original = ExecutionFailureInput::new(

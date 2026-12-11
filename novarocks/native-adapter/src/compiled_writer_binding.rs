@@ -37,7 +37,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_contract::ConnectorWriteRecipe;
+use novarocks_connector_api::ConnectorWriteRecipe;
 use novarocks_execution::exec::node::table_finish::TableFinishRuntimeBinding;
 use novarocks_execution::exec::node::table_writer::{
     TableWriterPhysicalContextTemplate, TableWriterRuntimeBinding,
@@ -45,8 +45,8 @@ use novarocks_execution::exec::node::table_writer::{
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution::runtime::task::CompiledWriterBindings;
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
-use novarocks_spi::connector::ConnectorStopView;
-use novarocks_spi::connector::write_stack::validate_writer_handle_bytes;
+use novarocks_connector_api::connector::ConnectorStopView;
+use novarocks_connector_api::connector::write_stack::validate_writer_handle_bytes;
 use novarocks_worker::TypedScanRuntime;
 use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
 
@@ -69,7 +69,7 @@ pub(crate) struct CompiledWriteTaskFacts<'a> {
     pub(crate) task_key: UniqueId,
     pub(crate) query_options: &'a QueryOptions,
     pub(crate) stop: ConnectorStopView,
-    pub(crate) physical_written_bytes: novarocks_spi::connector::ConnectorIoBytes,
+    pub(crate) physical_written_bytes: novarocks_connector_api::connector::ConnectorIoBytes,
 }
 
 /// Why a compiled writer or finish could not be bound to its Task.
@@ -465,7 +465,7 @@ pub(crate) fn bind_compiled_writer(
     );
     #[cfg(novarocks_dev_controls)]
     let execution = {
-        use novarocks_connector_contract::ConnectorWriteInputShape;
+        use novarocks_connector_types::ConnectorWriteInputShape;
         let role = match draft.input() {
             ConnectorWriteInputShape::PositionDelete { .. } => "v2_position_delete",
             ConnectorWriteInputShape::DeletionVector { .. } if draft.input().field_count() == 9 => {

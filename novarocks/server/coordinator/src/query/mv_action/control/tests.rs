@@ -22,7 +22,7 @@ use novarocks_mv::{
     process_runtime::ProcessRuntime,
     readiness::{MvDropReadiness, MvKeyedProjectionInstallOutcome, MvKeyedReadinessService},
 };
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorRequestContext, ConnectorStopOwner,
 };
 use novarocks_state_store::{

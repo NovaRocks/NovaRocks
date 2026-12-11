@@ -1458,11 +1458,7 @@ mod add_files_projection_tests {
                 "Failed to add files: catalog rejected the current base",
             ),
         ];
-        use novarocks_spi::connector::{
-            LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
-            LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationStatementTag,
-            LakePublicationTarget, LakePublicationTerminal,
-        };
+        use novarocks_connector_types::{LakePublicationDisposition, LakePublicationFamily, LakePublicationId, LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationStatementTag, LakePublicationTarget, LakePublicationTerminal};
         for (reason, code, name, ty, expected_message) in cases {
             let publication = match reason {
                 ICEBERG_COMMIT_STATE_UNKNOWN => Some((

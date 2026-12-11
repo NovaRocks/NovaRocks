@@ -26,8 +26,8 @@ use novarocks_catalog_types::naming;
 #[cfg(test)]
 use novarocks_cluster_types::ClusterRole;
 #[cfg(test)]
-use novarocks_connector_contract::CatalogManagementMode;
-use novarocks_connector_contract::ConnectorInstanceId;
+use novarocks_connector_types::CatalogManagementMode;
+use novarocks_connector_types::ConnectorInstanceId;
 #[cfg(test)]
 use serde::Deserialize;
 

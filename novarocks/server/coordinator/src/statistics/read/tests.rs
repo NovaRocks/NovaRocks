@@ -93,16 +93,16 @@ fn connector_projection_keeps_the_original_typed_cause() {
     );
 }
 
-fn io_profile() -> novarocks_spi::connector::ConnectorMetadataMaintenanceIoProfile {
+fn io_profile() -> novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile {
     use std::num::{NonZeroU64, NonZeroUsize};
-    novarocks_spi::connector::ConnectorMetadataMaintenanceIoProfile::try_new(
+    novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile::try_new(
         NonZeroUsize::new(2).unwrap(),
         NonZeroU64::new(
             crate::query_execution::maintenance::io_admission::fixtures::body_metadata_bytes(),
         )
         .unwrap(),
         NonZeroU64::new(128).unwrap(),
-        vec![novarocks_resource_contract::SharedDependency::LocalHost],
+        vec![novarocks_resource_api::SharedDependency::LocalHost],
     )
     .unwrap()
 }
@@ -151,8 +151,8 @@ fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
     use crate::query_execution::maintenance::io_admission::fixtures::{
         drive_original, original_governor,
     };
-    use novarocks_resource_contract::SharedDependency;
-    use novarocks_spi::connector::ConnectorIoAdmissionPort;
+    use novarocks_resource_api::SharedDependency;
+    use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
     let (control, mut driver, root) = original_governor();
     let io = MetadataIoAdmission::new(
         root.owner.scope(),

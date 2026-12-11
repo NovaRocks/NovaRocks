@@ -82,12 +82,11 @@ use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
 use novarocks_mv::persistence::schema as mv_schema;
 #[cfg(test)]
 use novarocks_mv::product::{MvIncrementalJoinMode, MvIncrementalWriteMode};
-use novarocks_spi::connector::MvStorageObservationPort;
-use novarocks_spi::connector::{
-    ConnectorControlRegistry, ConnectorProviderBindingKey, ConnectorTableObjectId, DdlPropertyValue,
-};
+use novarocks_connector_api::connector::MvStorageObservationPort;
+use novarocks_connector_api::connector::ConnectorControlRegistry;
+use novarocks_connector_types::{ConnectorProviderBindingKey, ConnectorTableObjectId, DdlPropertyValue};
 #[cfg(test)]
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 #[cfg(test)]
 use novarocks_sql::planning::mv::MV_GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME as GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME;
@@ -263,7 +262,7 @@ impl IcebergMvCreatePlan {
 
     pub(crate) fn validate_staged_columns(
         &self,
-        target: &novarocks_spi::connector::ConnectorPreparedCreateDocumentTarget,
+        target: &novarocks_connector_api::connector::ConnectorPreparedCreateDocumentTarget,
     ) -> Result<(), MvApplicationError> {
         let invalid = |message: &'static str| {
             MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, message)
@@ -481,7 +480,7 @@ pub(crate) fn stateless_mv_runtime_layout()
 pub(crate) fn build_create_documents_for_prepared_target(
     prepared: &IcebergMvCreatePlan,
     seed: &crate::mv::domain::application::MvCreateProjectionSeed,
-    prepared_target: &novarocks_spi::connector::ConnectorPreparedCreateDocumentTarget,
+    prepared_target: &novarocks_connector_api::connector::ConnectorPreparedCreateDocumentTarget,
 ) -> Result<novarocks_mv::persistence::create_documents::MvCreateDocuments, String> {
     let created_at_ms = u64::try_from(prepared.created_at_ms).map_err(|_| {
         format!(
@@ -525,9 +524,9 @@ fn base_table_descriptor_from_observation(
 ) -> BaseTableDescriptor {
     BaseTableDescriptor {
         format_version: match observation.format_version() {
-            novarocks_spi::connector::MvSourceFormatVersion::V1 => 1,
-            novarocks_spi::connector::MvSourceFormatVersion::V2 => 2,
-            novarocks_spi::connector::MvSourceFormatVersion::V3 => 3,
+            novarocks_connector_api::connector::MvSourceFormatVersion::V1 => 1,
+            novarocks_connector_api::connector::MvSourceFormatVersion::V2 => 2,
+            novarocks_connector_api::connector::MvSourceFormatVersion::V3 => 3,
         },
         columns: observation
             .fields()
@@ -828,11 +827,11 @@ mod tests {
     #[test]
     fn imv_change_stream_effect_set_can_include_zero_row_route() {
         let effects = [
-            novarocks_spi::connector::ConnectorRowMutationEffect::Delete,
-            novarocks_spi::connector::ConnectorRowMutationEffect::Replace,
+            novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete,
+            novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace,
         ];
-        assert!(effects.contains(&novarocks_spi::connector::ConnectorRowMutationEffect::Delete));
-        assert!(effects.contains(&novarocks_spi::connector::ConnectorRowMutationEffect::Replace));
+        assert!(effects.contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete));
+        assert!(effects.contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace));
     }
 
     /// D's own effective SQL, not the order the caller happens to pass base

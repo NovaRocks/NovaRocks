@@ -287,8 +287,8 @@ pub struct ConnectorReadTableFacts {
     pub iceberg_row_lineage_metadata_columns: Vec<ColumnDef>,
     pub schema: arrow::datatypes::SchemaRef,
     pub binding: crate::binding::SqlTableBindingId,
-    pub selector: novarocks_spi::connector::ConnectorReadSelector,
-    pub planning_facts: novarocks_spi::connector::ConnectorTablePlanningFacts,
+    pub selector: novarocks_connector_types::ConnectorReadSelector,
+    pub planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts,
 }
 
 /// Opaque SQL materialization for one admitted connector read.  The embedded
@@ -373,19 +373,19 @@ pub fn materialize_connector_read_table(
     };
 
     let (scan_kind, frozen_snapshot_id) = match facts.selector {
-        novarocks_spi::connector::ConnectorReadSelector::Current => (
+        novarocks_connector_types::ConnectorReadSelector::Current => (
             SqlScanKind::Data {
                 version: SqlTableVersionSelector::Current,
             },
             None,
         ),
-        novarocks_spi::connector::ConnectorReadSelector::SnapshotId(snapshot_id) => (
+        novarocks_connector_types::ConnectorReadSelector::SnapshotId(snapshot_id) => (
             SqlScanKind::FrozenInputSet {
                 version: SqlTableVersionSelector::Snapshot(snapshot_id),
             },
             Some(snapshot_id),
         ),
-        novarocks_spi::connector::ConnectorReadSelector::TimestampMicros(timestamp_micros) => {
+        novarocks_connector_types::ConnectorReadSelector::TimestampMicros(timestamp_micros) => {
             return Err(format!(
                 "connector read selector timestamp {timestamp_micros} must resolve to a snapshot before SQL materialization"
             ));
@@ -937,8 +937,8 @@ mod tests {
                 arrow::datatypes::Field::new("order_id", arrow::datatypes::DataType::Int64, false),
             ])),
             binding,
-            selector: novarocks_spi::connector::ConnectorReadSelector::Current,
-            planning_facts: novarocks_spi::connector::ConnectorTablePlanningFacts::empty(),
+            selector: novarocks_connector_types::ConnectorReadSelector::Current,
+            planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
         })
         .expect("materialize connector test facts")
         .into_resolved_table()

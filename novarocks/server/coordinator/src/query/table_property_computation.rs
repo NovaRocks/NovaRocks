@@ -28,11 +28,8 @@ use novarocks_query::{
     },
 };
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest,
-    ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorTableMetadata,
-    CreatePolicy,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorTableMetadata, CreatePolicy};
+use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorProviderBindingKey};
 use novarocks_sql::{
     compiler::SqlCompileControl,
     semantic::{TableColumnDef, command::CreateTableSqlCommand},

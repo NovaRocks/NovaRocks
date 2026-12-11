@@ -28,23 +28,15 @@ use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Schema};
 use bytes::Bytes;
-use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderId, ConnectorReadArtifactCoverage, ConnectorReadBinding,
-    ConnectorReadInputVersion, ConnectorReadProgramCompiler, ConnectorReadProperties,
-    ConnectorReadPublicFacts, ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft,
-    ConnectorReadStaticFacts, ConnectorValueType, Domain, PureProviderCompileError,
-    PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
-    StaticScanAssignment, StaticScanDynamicFilter, TupleDomain,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadArtifactCoverage, ConnectorReadBinding, ConnectorReadInputVersion, ConnectorReadProperties, ConnectorReadPublicFacts, ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft, ConnectorReadStaticFacts, ConnectorValueType, Domain, PureProviderCompileError, StaticScanAssignment, StaticScanDynamicFilter, TupleDomain};
+use novarocks_connector_api::{ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
 use novarocks_execution::exec::node::scan::BoundScanRanges;
 use novarocks_execution::runtime::mem_tracker::MemTracker;
 use novarocks_local_program::SlotId;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
-use novarocks_spi::connector::ConnectorStopOwner;
+use novarocks_connector_api::connector::ConnectorStopOwner;
 
 use super::*;
 use crate::typed_connector_test_support::test_support;
@@ -251,7 +243,7 @@ fn frozen_read_kind(
             .collect::<Vec<_>>(),
     ));
     let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
-    let execution = novarocks_connector_contract::ConnectorReadExecutionSchema::try_new(
+    let execution = novarocks_connector_types::ConnectorReadExecutionSchema::try_new(
         shape_schema.clone(),
         ["v0", "v1"]
             .into_iter()
@@ -260,7 +252,7 @@ fn frozen_read_kind(
         storage.clone(),
     )
     .unwrap();
-    let shape = novarocks_connector_contract::ConnectorSourceSchemaShape::try_new(
+    let shape = novarocks_connector_types::ConnectorSourceSchemaShape::try_new(
         shape_schema,
         storage.clone(),
     )
@@ -280,7 +272,7 @@ fn frozen_read_kind(
             );
             let mut work =
                 CompileCheckpoints::try_new(&Unbounded, CompilePhase::ProviderValidation).unwrap();
-            let facts = novarocks_connector_contract::ConnectorSourceFieldFacts::try_new_observed(
+            let facts = novarocks_connector_types::ConnectorSourceFieldFacts::try_new_observed(
                 Box::from([ordinal as u32]),
                 None,
                 None,
@@ -308,7 +300,7 @@ fn frozen_read_kind(
     );
     let mut work =
         CompileCheckpoints::try_new(&Unbounded, CompilePhase::ProviderValidation).unwrap();
-    let source_facts = novarocks_connector_contract::ConnectorSourceSchemaFacts::try_new_observed_with_source_invoice(
+    let source_facts = novarocks_connector_types::ConnectorSourceSchemaFacts::try_new_observed_with_source_invoice(
         shape,
         schema_attributes,
         fields,
@@ -322,7 +314,7 @@ fn frozen_read_kind(
     let public = ConnectorReadPublicFacts::try_new_typed_with_control(
         source,
         (kind == ConnectorReadRelationKind::SystemTable).then(|| {
-            novarocks_connector_contract::ConnectorReadMetadataKind::try_new("fixture.metadata")
+            novarocks_connector_types::ConnectorReadMetadataKind::try_new("fixture.metadata")
                 .unwrap()
         }),
         &execution,

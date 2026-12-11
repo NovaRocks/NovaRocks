@@ -20,11 +20,8 @@ use novarocks_sql_parser::{ast, build};
 use std::collections::HashMap;
 
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_spi::connector::{
-    CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorControlPlanningPin, ConnectorError,
-    ConnectorReadSelector, ConnectorRowMutationPreparation, ConnectorTableColumnRole,
-    ConnectorTableMetadata, ConnectorTablePlanningFacts,
-};
+use novarocks_connector_types::{CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorError, ConnectorReadSelector, ConnectorTableColumnRole, ConnectorTablePlanningFacts};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRowMutationPreparation, ConnectorTableMetadata};
 use novarocks_sql::planning::catalog::{ConnectorReadTableFacts, materialize_connector_read_table};
 
 use crate::catalog_application::query_bindings::{
@@ -37,7 +34,7 @@ use crate::catalog_application::resolver::TargetBackend;
 pub(super) async fn load_row_mutation_target(
     target: &TargetBackend,
     planning_pin: ConnectorControlPlanningPin,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<
     crate::connector::write_target::ConnectorWriteTargetBinding,
     crate::dml::error::DmlExecutionError,
@@ -50,16 +47,16 @@ pub(super) async fn load_row_mutation_target(
     let context =
         crate::connector::context_for_planning_pin_typed(&planning_pin, connector_context.clone())
             .map_err(project)?;
-    let identity = novarocks_spi::connector::ConnectorTableIdentity {
+    let identity = novarocks_connector_types::ConnectorTableIdentity {
         instance_id: planning_pin.binding().descriptor().instance_id.clone(),
         namespace: target.namespace.as_str().into(),
         table: target.table.as_str().into(),
     };
     let metadata = crate::connector::schema_creation::load_coordinator_source_table_async(
         planning_pin.binding().metadata().as_ref(),
-        novarocks_spi::connector::ConnectorTableRequest {
+        novarocks_connector_api::connector::ConnectorTableRequest {
             table: identity.clone(),
-            resolution: novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
+            resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
             context,
         },
     )
@@ -67,7 +64,7 @@ pub(super) async fn load_row_mutation_target(
     .map_err(project)?;
     if metadata.identity != identity || metadata.table.owner() != &identity.instance_id {
         return Err(project(ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
             "row mutation target differs from its original table observation",
         ))
         .into());

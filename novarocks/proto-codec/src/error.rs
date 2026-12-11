@@ -323,8 +323,8 @@ mod failure_projection_tests {
     #[test]
     fn protocol_domain_preserves_the_original_fact_and_source_without_control_intent() {
         use novarocks_execution_types::failure::SharedFailureCause;
-        let original = novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+        let original = novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::CorruptData,
             "private source detail",
         );
         let fact = original.failure_fact();
@@ -339,7 +339,7 @@ mod failure_projection_tests {
             .downcast_ref::<SharedFailureCause>()
             .unwrap();
         assert_eq!(
-            source.downcast_ref::<novarocks_spi::connector::ConnectorError>(),
+            source.downcast_ref::<novarocks_connector_types::ConnectorError>(),
             Some(&original)
         );
     }

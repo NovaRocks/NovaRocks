@@ -37,8 +37,8 @@
 
 use std::sync::Arc;
 
-use novarocks_spi::connector::ConnectorError;
-use novarocks_spi::connector::read_stack::SourcePage;
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_api::connector::read_stack::SourcePage;
 
 use crate::exec::chunk::{ArrayNormalizationStep, Chunk, ChunkSchemaRef};
 use crate::exec::pipeline::operator::{
@@ -330,7 +330,7 @@ fn convert_page(
     if has_source {
         if let Some(owner) = owner {
             let layout = novarocks_scalar_types::owned_resources::layout::arc_layout(
-                std::alloc::Layout::new::<Vec<novarocks_spi::connector::SharedSourceHold>>(),
+                std::alloc::Layout::new::<Vec<novarocks_connector_api::connector::SharedSourceHold>>(),
             )
             .map_err(ConstructionFailure::from)?;
             owner.request(layout)?;
@@ -373,7 +373,7 @@ mod failure_projection_tests {
     use novarocks_failure_types::{FailureClass, FailureProjection};
     #[test]
     fn page_conversion_preserves_connector_cause_and_does_not_classify_diagnostics() {
-        use novarocks_spi::connector::ConnectorErrorKind;
+        use novarocks_connector_types::ConnectorErrorKind;
         for kind in [
             ConnectorErrorKind::Unavailable,
             ConnectorErrorKind::Cancelled,

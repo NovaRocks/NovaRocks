@@ -162,7 +162,7 @@ impl IdentityTestOwner {
             .begin_first_bind(owner.control_claim_view().unwrap())
             .unwrap();
         proposal
-            .push_dependency(&novarocks_resource_contract::SharedDependency::LocalHost)
+            .push_dependency(&novarocks_resource_api::SharedDependency::LocalHost)
             .unwrap();
         proposal.end_change().unwrap();
         let mut request = proposal.submit().unwrap();

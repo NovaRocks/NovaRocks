@@ -19,7 +19,7 @@
 
 use super::*;
 use crate::joint_admission::{JointAdmission, JointProgress, JointProgressDriver, JointResources};
-use novarocks_resource_contract::{SelectedNetworkOrigin, SharedDependency};
+use novarocks_resource_api::{SelectedNetworkOrigin, SharedDependency};
 use std::{
     future::Future,
     pin::Pin,

@@ -28,9 +28,8 @@ use novarocks_query::{
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_spi::connector::{
-    ConnectorRequestContext, ExternalMutationEffect, LakePublicationDisposition,
-};
+use novarocks_connector_api::connector::{ConnectorRequestContext, ExternalMutationEffect};
+use novarocks_connector_types::LakePublicationDisposition;
 use std::task::{Context, Poll};
 
 pub(super) struct AggregatePhasePlan {

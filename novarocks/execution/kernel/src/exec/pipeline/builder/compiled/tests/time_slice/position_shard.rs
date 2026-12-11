@@ -22,7 +22,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
 };
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_contract::{ConnectorMutationContributionGroupId, WriteTargetOrdinal};
+use novarocks_connector_types::{ConnectorMutationContributionGroupId, WriteTargetOrdinal};
 use novarocks_execution_types::{
     DataStreamPartitionType, ExchangeDeliveryRequirement, ExchangeInputOrder,
 };

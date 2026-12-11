@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::{KeyedMvStorageReset, KeyedPublication};
+use novarocks_connector_api::connector::{KeyedMvStorageReset, KeyedPublication};
 
 use crate::document_storage::keyed::{envelope, keys, write};
 use crate::iceberg::{Error, ErrorKind, Result, TableUpdate, spec::Operation};
@@ -91,7 +91,7 @@ impl Preparer for StorageResetPreparer {
                         envelope::encode_slot(name, value, Some(snapshot_id))?,
                     ))
                 })
-                .collect::<std::result::Result<_, novarocks_spi::connector::ConnectorError>>()
+                .collect::<std::result::Result<_, novarocks_connector_types::ConnectorError>>()
                 .map_err(document_error)?;
             change.updates.push(TableUpdate::SetProperties { updates });
         }

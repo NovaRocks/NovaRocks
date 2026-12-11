@@ -27,16 +27,11 @@ use std::sync::Arc;
 use arrow::datatypes::{DataType, Field};
 use bytes::Bytes;
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldBinding,
-    ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRecipeCompiler,
-    ConnectorWriteRecipeDraft, PureProviderCompileError,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRecipeDraft, PureProviderCompileError};
+use novarocks_connector_api::ConnectorWriteRecipeCompiler;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_spi::connector::ConnectorStopOwner;
+use novarocks_connector_api::connector::ConnectorStopOwner;
 
 use super::*;
 use crate::connector_write_test_support::{
@@ -194,9 +189,7 @@ fn a_handle_the_installed_decoder_refuses_is_refused() {
         Ok(_) => panic!("an undecodable handle must be refused"),
         Err(error) => error,
     };
-    use novarocks_spi::connector::{
-        ConnectorCodecError, ConnectorCodecErrorKind, ConnectorFieldPath,
-    };
+    use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind, ConnectorFieldPath};
     let actual = crate::worker_test_support::find_source::<ConnectorCodecError>(&error)
         .expect("the installed decoder's actual source");
     assert_eq!(actual.kind(), &ConnectorCodecErrorKind::InvalidValue);
@@ -240,7 +233,7 @@ fn a_compiled_finish_binds_the_canonical_carrier_validator() {
     assert!(
         validator
             .validate(
-                novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(0).unwrap(),
+                novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap(),
                 b"not a canonical carrier",
             )
             .is_err()
@@ -249,10 +242,8 @@ fn a_compiled_finish_binds_the_canonical_carrier_validator() {
 
 /// The pure provider catalog that seals the test provider's writer recipes.
 pub(crate) fn writer_providers()
--> novarocks_connector_contract::PureProviderProgramCatalog<ConnectorError> {
-    use novarocks_connector_contract::{
-        PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
-    };
+-> novarocks_connector_api::PureProviderProgramCatalog<ConnectorError> {
+    use novarocks_connector_api::{PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
     let provider = ConnectorProviderId::parse("test").unwrap();
     PureProviderProgramCatalog::try_new(
         &[PureProviderManifestEntry::new(
@@ -283,7 +274,7 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
     use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
 
     use novarocks_scalar_types::{CompileCheckpoints, EvaluationDemand};
-    use novarocks_spi::connector::write_stack::{root_write_result_schema, writer_output_schema};
+    use novarocks_connector_api::connector::write_stack::{root_write_result_schema, writer_output_schema};
     use prost::Message;
     use std::collections::BTreeMap;
 

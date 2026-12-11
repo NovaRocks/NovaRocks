@@ -143,7 +143,7 @@ pub(crate) fn find_source<'a, T: std::error::Error + 'static>(
 /// do not manufacture a Task just to satisfy an unrelated runtime API.
 #[cfg(test)]
 pub(crate) struct PureConnectorCompileControl(
-    pub(crate) novarocks_spi::connector::ConnectorStopView,
+    pub(crate) novarocks_connector_api::connector::ConnectorStopView,
 );
 #[cfg(test)]
 impl novarocks_scalar_types::PureCompileControl for PureConnectorCompileControl {

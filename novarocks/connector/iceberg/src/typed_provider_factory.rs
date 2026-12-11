@@ -24,19 +24,16 @@
 
 use std::sync::Arc;
 
-use novarocks_spi::connector::read_stack::adapter::{
+use novarocks_connector_api::connector::read_stack::adapter::{
     ProviderAdmittedReadFactory, ProviderReadFactoryAdapter, ProviderReadPageSourceProvider,
     ProviderReadRuntime, ReadRuntimeAdapter,
 };
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorAdmittedReadProviderFactory, ConnectorDataCacheOptions,
     ConnectorPageSourceProviderOptions,
 };
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogProperties, ConnectorError, ConnectorExecutionResources,
-    ConnectorInstanceDescriptor, ConnectorProviderId, ConnectorReadWireDecoder,
-    ConnectorRequestContext,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogProperties, ConnectorError, ConnectorInstanceDescriptor, ConnectorProviderId};
+use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorReadWireDecoder, ConnectorRequestContext};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::provider_types::IcebergReadCodecs;
@@ -262,19 +259,15 @@ mod tests {
         FsAccessResolver, FsAccessResources, ObjectStoreProviderPool,
         ObjectStoreProviderPoolOptions, TokioFileIoRuntime, TokioFileIoSpawner,
     };
-    use novarocks_spi::connector::{
-        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-        CatalogProperties, CatalogProperty, CatalogVersion, ConnectorErrorKind,
-        ConnectorInstanceId, ConnectorProviderId, ConnectorStorageResolver, CredentialConsumerRole,
-        ResolvedVendedS3Access, StorageAccessRequest,
-    };
+    use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole};
+    use novarocks_connector_api::connector::{ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest};
 
     struct RejectingStaticResolver;
 
     impl crate::access_binding::IcebergCredentialResolver for RejectingStaticResolver {
         fn resolve_object_store_static(
             &self,
-            _reference: &novarocks_spi::connector::StaticCredentialReference,
+            _reference: &novarocks_connector_types::StaticCredentialReference,
         ) -> Result<novarocks_fs::ObjectStoreSecretMaterial, ConnectorError> {
             Err(ConnectorError::new(
                 ConnectorErrorKind::Internal,
@@ -351,7 +344,7 @@ mod tests {
     fn request_context(resolver: Arc<RecordingVendedResolver>) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             2048,
         )

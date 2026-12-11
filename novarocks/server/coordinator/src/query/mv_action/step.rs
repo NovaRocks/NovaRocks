@@ -41,10 +41,8 @@ use novarocks_query::{
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
 };
-use novarocks_spi::connector::{
-    ConnectorRequestContext, LakePublicationDisposition, LakePublicationFamily,
-    LakePublicationTarget,
-};
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{LakePublicationDisposition, LakePublicationFamily, LakePublicationTarget};
 use novarocks_state_store::StateStoreExecutionRequests;
 use source::{PhaseFuture, StepPreparedKind, StepSource};
 use std::{
@@ -371,10 +369,10 @@ impl MvRefreshStepOriginal {
                 .publication
                 .as_ref()
                 .and_then(|p| match p.received_committed_effect() {
-                    Some(novarocks_spi::connector::ExternalMutationEffect::Applied) => {
+                    Some(novarocks_connector_api::connector::ExternalMutationEffect::Applied) => {
                         Some(StatementExternalEffectDisposition::KnownCommitted)
                     }
-                    Some(novarocks_spi::connector::ExternalMutationEffect::NoOp) => None,
+                    Some(novarocks_connector_api::connector::ExternalMutationEffect::NoOp) => None,
                     None => match p.disposition() {
                         Some(LakePublicationDisposition::KnownUncommitted) => {
                             Some(StatementExternalEffectDisposition::KnownUncommitted)
@@ -412,7 +410,7 @@ impl MvRefreshStepOriginal {
             // published. Keep its canonical raw fact, without rendering a
             // false MV KnownCommitted/do-not-retry marker to the client.
             if publication.received_committed_effect()
-                != Some(novarocks_spi::connector::ExternalMutationEffect::NoOp)
+                != Some(novarocks_connector_api::connector::ExternalMutationEffect::NoOp)
                 && let Some(terminal) = publication.attempt.terminal()
             {
                 result = result.map_err(|mut failure| {
@@ -749,7 +747,7 @@ impl StepExecution {
         if !pending && !self.terminal_recorded {
             let terminal = self.publication.as_ref().and_then(|publication| {
                 if publication.received_committed_effect()
-                    == Some(novarocks_spi::connector::ExternalMutationEffect::NoOp)
+                    == Some(novarocks_connector_api::connector::ExternalMutationEffect::NoOp)
                 {
                     // No new MV publication was applied. This does not rewrite
                     // the Provider's canonical NoOp disposition.
@@ -1246,7 +1244,7 @@ fn provider_error(
     publication: Option<&StatementPublication>,
 ) -> MvProviderFailure {
     let no_effect = publication.and_then(StatementPublication::received_committed_effect)
-        == Some(novarocks_spi::connector::ExternalMutationEffect::NoOp);
+        == Some(novarocks_connector_api::connector::ExternalMutationEffect::NoOp);
     let kind = match publication.and_then(StatementPublication::disposition) {
         Some(LakePublicationDisposition::KnownCommitted) if !no_effect => {
             MvProviderFailureKind::KnownCommittedFinalizeFailed
@@ -1565,11 +1563,8 @@ mod publication_migration_tests {
     use novarocks_mv::publication::{
         MvRefreshPublicationBase, MvRefreshPublicationIntent, MvRefreshPublicationTechnique,
     };
-    use novarocks_spi::connector::{
-        ConnectorCommittedVersion, ConnectorTableObjectId, ConnectorWriteReceipt,
-        ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
-        LakePublicationId,
-    };
+    use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorWriteReceipt, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
+    use novarocks_connector_types::{ConnectorTableObjectId, LakePublicationId};
     pub(super) fn committed_version(snapshot_id: i64) -> ConnectorCommittedVersion {
         ConnectorCommittedVersion::try_new(
             bytes::Bytes::from_static(b"mv-publication-receipt"),
@@ -1583,7 +1578,7 @@ mod publication_migration_tests {
         row_count: u64,
     ) -> ExternalMutationOutcome<ConnectorWriteReceipt> {
         ExternalMutationOutcome::KnownCommitted {
-            cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+            cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
             effect: ExternalMutationEffect::Applied,
             receipt: ConnectorWriteReceipt::try_new_with_committed_facts(
                 bytes::Bytes::from_static(b"mv-publication-receipt"),
@@ -1601,7 +1596,7 @@ mod publication_migration_tests {
     /// `settle_empty_write_without_commit`.
     pub(super) fn skipped_publication_outcome() -> ExternalMutationOutcome<ConnectorWriteReceipt> {
         ExternalMutationOutcome::KnownCommitted {
-            cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+            cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
             effect: ExternalMutationEffect::NoOp,
             receipt: ConnectorWriteReceipt::try_new_with_committed_facts(
                 bytes::Bytes::from_static(b"mv-publication-receipt"),
@@ -1649,22 +1644,22 @@ mod publication_migration_tests {
         .expect("publication intent")
     }
 
-    pub(super) fn ordinal(value: u32) -> novarocks_spi::connector::write_stack::WriteTargetOrdinal {
-        novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(value).expect("ordinal")
+    pub(super) fn ordinal(value: u32) -> novarocks_connector_types::WriteTargetOrdinal {
+        novarocks_connector_types::WriteTargetOrdinal::try_new(value).expect("ordinal")
     }
 
-    pub(super) fn sole_target() -> novarocks_spi::connector::write_stack::WriteTargetOrdinal {
+    pub(super) fn sole_target() -> novarocks_connector_types::WriteTargetOrdinal {
         ordinal(0)
     }
 
     pub(super) fn provider_resource_failure(
         message: &'static str,
     ) -> (
-        novarocks_spi::connector::ConnectorMutationFailure,
+        novarocks_connector_api::connector::ConnectorMutationFailure,
         novarocks_failure_types::SharedFailureCause,
     ) {
-        let error = novarocks_spi::connector::ConnectorError::from_domain(
-            novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+        let error = novarocks_connector_types::ConnectorError::from_domain(
+            novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
             novarocks_workload_control::WorkError::Capacity(message),
         );
         let original = std::error::Error::source(&error)
@@ -1672,7 +1667,7 @@ mod publication_migration_tests {
             .expect("actual Connector domain source")
             .clone();
         (
-            novarocks_spi::connector::ConnectorMutationFailure::from_connector(error),
+            novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(error),
             original,
         )
     }
@@ -1681,7 +1676,7 @@ mod publication_migration_tests {
         targets: usize,
         rows: u64,
         fragments: Vec<(
-            novarocks_spi::connector::write_stack::WriteTargetOrdinal,
+            novarocks_connector_types::WriteTargetOrdinal,
             Vec<u8>,
         )>,
     ) -> (write_session_tests::Fixture, StatementPublication) {
@@ -1701,7 +1696,7 @@ mod publication_migration_tests {
             publication_id: LakePublicationId::new_v7(),
         };
         let mut publication = new_publication(&target, &attempt).unwrap();
-        let initial_unknown = matches!(call.outcome(), Some(Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. })));
+        let initial_unknown = matches!(call.outcome(), Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. })));
         publication.call = Some(call);
         if !initial_unknown {
             // Known results traverse the real StatementPublication receiver.
@@ -1765,7 +1760,7 @@ mod publication_migration_tests {
             0,
             Vec::new(),
         );
-        let Some(Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownUncommitted { cleanup: ExternalMutationFinalization::Failed(cleanup), .. })) = &publication.outcome else { panic!("actual original cleanup failure remains in the Call handoff") };
+        let Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownUncommitted { cleanup: ExternalMutationFinalization::Failed(cleanup), .. })) = &publication.outcome else { panic!("actual original cleanup failure remains in the Call handoff") };
         use novarocks_failure_types::FailureProjection;
         assert_eq!(cleanup.failure_fact(), cleanup_source.failure_fact());
         assert!(cleanup.to_string().contains("artifact cleanup refused"));
@@ -1796,8 +1791,8 @@ mod publication_migration_tests {
     #[test]
     fn terminal_connector_refusal_preserves_source_and_plain_mutation_keeps_author_fact() {
         use novarocks_failure_types::FailureProjection;
-        let connector = novarocks_spi::connector::ConnectorError::from_domain(
-            novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+        let connector = novarocks_connector_types::ConnectorError::from_domain(
+            novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
             novarocks_workload_control::WorkError::Capacity("original terminal refusal"),
         );
         let original = std::error::Error::source(&connector)
@@ -1817,8 +1812,8 @@ mod publication_migration_tests {
             MvApplicationErrorKind::Engine
         );
         assert_original_source_through_command(provider, &original);
-        let failure = novarocks_spi::connector::ConnectorMutationFailure::new(
-            novarocks_spi::connector::ConnectorMutationFailureKind::Unavailable,
+        let failure = novarocks_connector_api::connector::ConnectorMutationFailure::new(
+            novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
             "ordinary provider failure without a domain wrapper",
         );
         let fact = failure.failure_fact();
@@ -1841,7 +1836,7 @@ mod publication_migration_tests {
         assert_eq!(original.failure_fact(), fact);
         assert!(
             original
-                .downcast_ref::<novarocks_spi::connector::ConnectorMutationFailure>()
+                .downcast_ref::<novarocks_connector_api::connector::ConnectorMutationFailure>()
                 .is_some()
         );
         assert_eq!(application.clone().original_failure(), Some(original));
@@ -1920,7 +1915,7 @@ mod publication_migration_tests {
         assert!(publication.committed_needed().is_none());
         let call = publication.call.as_ref().unwrap();
         let outcome = call.outcome().expect("same retained initial Unknown");
-        assert!(matches!(outcome, Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. })));
+        assert!(matches!(outcome, Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. })));
         let selected =
             crate::query::write_action::select_publication(outcome, None, None).unwrap_err();
         let provider = provider_error(selected, Some(&publication));

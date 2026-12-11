@@ -57,7 +57,7 @@ pub use frozen_calls::*;
 pub use frozen_pruning::*;
 pub use identity::*;
 pub use join_condition::*;
-pub use novarocks_connector_contract::{ConnectorWriteRouteId, WriteTargetOrdinal};
+pub use novarocks_connector_types::{ConnectorWriteRouteId, WriteTargetOrdinal};
 pub use novarocks_constant_types::{
     ConstantError, ConstantPolicy, ConstantPool, ConstantPools, ConstantReference,
     ConstantResourceFacts, ConstantTableError, ConstantValue,

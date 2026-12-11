@@ -716,7 +716,7 @@ fn cuts() -> FragmentCuts {
         destination: ValueId::new(0),
     };
     let writer = WriterResultCut {
-        write_target_ordinal: novarocks_connector_contract::WriteTargetOrdinal::try_new(0).unwrap(),
+        write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap(),
         schema_revision: 1,
         fields: Box::from([WriterResultCutField {
             source: ValueId::new(0),
@@ -884,7 +884,7 @@ fn fragment_cuts_and_filter_type_visits_preserve_pending_late_controls() {
 
 #[test]
 fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_author() {
-    use novarocks_connector_contract::{
+    use novarocks_connector_types::{
         CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEnvelopeHeader,
         ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
         ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,

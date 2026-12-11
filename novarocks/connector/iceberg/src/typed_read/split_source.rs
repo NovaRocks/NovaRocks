@@ -26,11 +26,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use novarocks_proto_codec::connector_read::MAX_SPLITS_PER_ASSIGNMENT;
-use novarocks_spi::connector::ConnectorError;
-use novarocks_spi::connector::read_stack::{
-    ConnectorSplitBatch, ConnectorSplitSource, DynamicFilterSnapshot, SplitSourceProfile,
-    TupleDomain,
-};
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_api::connector::read_stack::{ConnectorSplitBatch, ConnectorSplitSource, DynamicFilterSnapshot, SplitSourceProfile};
+use novarocks_connector_types::TupleDomain;
 
 use sha2::{Digest, Sha256};
 
@@ -51,7 +49,7 @@ use super::split::{
 };
 use super::table_handle::{IcebergTableHandle, identity_partition_source_field_ids};
 
-use novarocks_spi::connector::read_stack::{SplitPruningBasis, SplitPruningLedger};
+use novarocks_connector_api::connector::read_stack::{SplitPruningBasis, SplitPruningLedger};
 
 /// Iceberg addresses a data file by its immutable path inside this pinned
 /// snapshot. The receipt binds the resulting digest to that exact scan.
@@ -1085,10 +1083,9 @@ impl ConnectorSplitSource for IcebergChangeWindowSplitSource {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_spi::connector::ConnectorErrorKind;
-    use novarocks_spi::connector::read_stack::{
-        ConnectorValue, ConnectorValueType, Domain, SchemaTableName, ValueSet,
-    };
+    use novarocks_connector_types::ConnectorErrorKind;
+    use novarocks_connector_types::{ConnectorValue, ConnectorValueType, Domain, ValueSet};
+    use novarocks_connector_api::connector::read_stack::SchemaTableName;
 
     use crate::iceberg::spec::{Literal as IcebergLiteral, PartitionSpec, Struct};
     use crate::typed_read::change_window::{IcebergChangeSide, IcebergChangeWindowHandleParams};
@@ -1588,7 +1585,7 @@ mod tests {
             .next_batch(8, &DynamicFilterSnapshot::all_complete())
             .unwrap();
         let (splits, enumeration) = batch.into_parts();
-        let novarocks_spi::connector::read_stack::SplitEnumeration::NaturalEnd(pruning) =
+        let novarocks_connector_api::connector::read_stack::SplitEnumeration::NaturalEnd(pruning) =
             enumeration
         else {
             panic!("expected natural end");
@@ -1647,7 +1644,7 @@ mod tests {
         let batch = source.next_batch(8, &filter).expect("batch");
         assert!(batch.is_empty());
         let (_, enumeration) = batch.into_parts();
-        let novarocks_spi::connector::read_stack::SplitEnumeration::NaturalEnd(pruning) =
+        let novarocks_connector_api::connector::read_stack::SplitEnumeration::NaturalEnd(pruning) =
             enumeration
         else {
             panic!("expected natural end");
@@ -1668,7 +1665,7 @@ mod tests {
 
     #[test]
     fn strict_empty_filters_keep_prepared_splits_and_only_attribute_unexpanded_files() {
-        use novarocks_spi::connector::read_stack::SplitEnumeration;
+        use novarocks_connector_api::connector::read_stack::SplitEnumeration;
 
         let handle = handle_with(Some(10), BTreeSet::from([amount_column()]));
         for (filter, expected_basis) in [
@@ -1741,7 +1738,7 @@ mod tests {
 
     #[test]
     fn an_unsatisfiable_dynamic_filter_finishes_without_fabricating_a_wait() {
-        use novarocks_spi::connector::read_stack::SplitEnumeration;
+        use novarocks_connector_api::connector::read_stack::SplitEnumeration;
 
         let handle = handle_with(Some(10), BTreeSet::from([amount_column()]));
         let mut source = split_source_for(
@@ -2009,7 +2006,7 @@ mod tests {
         let mut source = split_source_for(&handle, vec![planned(read_file("a.parquet", 50, 10))]);
         let splits = all_splits(&mut source, 8);
         assert_eq!(
-            novarocks_spi::connector::read_stack::ConnectorSplit::split_weight(&splits[0])
+            novarocks_connector_api::connector::read_stack::ConnectorSplit::split_weight(&splits[0])
                 .raw_value(),
             50
         );
@@ -2191,7 +2188,7 @@ mod tests {
     #[test]
     fn long_file_paths_keep_the_same_affinity_in_both_scan_families() {
         use novarocks_proto_codec::connector_read::{MAX_AFFINITY_KEY_BYTES, MAX_PATH_BYTES};
-        use novarocks_spi::connector::read_stack::ConnectorSplit;
+        use novarocks_connector_api::connector::read_stack::ConnectorSplit;
 
         let path = format!(
             "s3://warehouse/{}.parquet",

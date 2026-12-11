@@ -11,11 +11,12 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-connector-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-execution-types.workspace = true
 novarocks-proto-codec.workspace = true
 novarocks-proto.workspace = true
-novarocks-spi.workspace = true
+novarocks-connector-api.workspace = true
 novarocks-result-types.workspace = true
 bytes.workspace = true
 prost.workspace = true

@@ -1032,7 +1032,7 @@ impl SqlStatementInput {
         &self,
         session: &SqlSessionContext,
         control: &SqlCompileControl,
-    ) -> Result<Vec<novarocks_spi::connector::ConnectorInstanceId>, SqlCompileError> {
+    ) -> Result<Vec<novarocks_connector_types::ConnectorInstanceId>, SqlCompileError> {
         match &self.kind {
             SqlStatementInputKind::ParsedQuery(query)
             | SqlStatementInputKind::AdmittedSessionQuery(query)

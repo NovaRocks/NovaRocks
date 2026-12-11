@@ -26,12 +26,9 @@ use novarocks_functions::{
 use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration};
 use novarocks_physical_plan::{EdgeKind, NodeKind, PipelineDopDomain, PlanVersionId};
 use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
-use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken,
-    StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
-};
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken};
+use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn};
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
     RootDistributionRequirement, SessionOptimizerSettings, SqlAnalyzeRequest, SqlCompileControl,
@@ -366,10 +363,10 @@ mod sql_call_dependency_writer_loan_tests;
 // a catalog observation. This fixture does not execute rows or assert NDV.
 fn wide_collect_true_source() -> (
     novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
-    novarocks_connector_contract::ConnectorWriteRecipeDraft,
+    novarocks_connector_types::ConnectorWriteRecipeDraft,
 ) {
     use arrow::datatypes::Field;
-    use novarocks_connector_contract::{
+    use novarocks_connector_types::{
         ConnectorInstanceDescriptor, ConnectorWriteBinding, ConnectorWriteFieldBinding,
         ConnectorWriteInputShape, ConnectorWriteRecipeDraft,
     };

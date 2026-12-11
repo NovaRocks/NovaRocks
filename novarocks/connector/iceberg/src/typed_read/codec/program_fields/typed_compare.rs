@@ -352,16 +352,16 @@ fn creation_error(error: PureProviderCompileError<ConnectorError>) -> Failure {
     }
 }
 fn fact_at<'a>(
-    source: &'a novarocks_connector_contract::ConnectorSourceSchemaFacts,
+    source: &'a novarocks_connector_types::ConnectorSourceSchemaFacts,
     path: &[u32],
     work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<&'a novarocks_connector_contract::ConnectorSourceFieldFacts>, Failure> {
+) -> Result<Option<&'a novarocks_connector_types::ConnectorSourceFieldFacts>, Failure> {
     source
         .field_fact_observed(path, |count| units(work, count))
         .map_err(Failure::Control)
 }
 fn attribute(
-    fact: &novarocks_connector_contract::ConnectorSourceFieldFacts,
+    fact: &novarocks_connector_types::ConnectorSourceFieldFacts,
     key: &str,
     expected: Option<&str>,
     work: &mut CompileCheckpoints<'_>,
@@ -391,11 +391,11 @@ pub(super) fn source_facts(
     column: &IcebergColumnHandle,
     declaration: Option<&NestedField>,
     input_work: usize,
-    source: &novarocks_connector_contract::ConnectorSourceSchemaFacts,
+    source: &novarocks_connector_types::ConnectorSourceSchemaFacts,
     root_path: &[u32],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), Failure> {
-    let mut path = [0u32; novarocks_connector_contract::MAX_CONNECTOR_SOURCE_FIELD_PATH_DEPTH];
+    let mut path = [0u32; novarocks_connector_types::MAX_CONNECTOR_SOURCE_FIELD_PATH_DEPTH];
     path[..root_path.len()].copy_from_slice(root_path);
     if let Some(declaration) = declaration {
         return formal_field(
@@ -424,8 +424,8 @@ pub(super) fn source_facts(
 
 fn formal_field(
     field: &NestedField,
-    source: &novarocks_connector_contract::ConnectorSourceSchemaFacts,
-    path: &mut [u32; novarocks_connector_contract::MAX_CONNECTOR_SOURCE_FIELD_PATH_DEPTH],
+    source: &novarocks_connector_types::ConnectorSourceSchemaFacts,
+    path: &mut [u32; novarocks_connector_types::MAX_CONNECTOR_SOURCE_FIELD_PATH_DEPTH],
     depth: usize,
     input_work: usize,
     work: &mut CompileCheckpoints<'_>,

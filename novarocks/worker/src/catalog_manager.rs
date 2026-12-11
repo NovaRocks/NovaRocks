@@ -30,10 +30,8 @@ use std::time::{Duration, Instant};
 
 use crate::CatalogManagerConfig;
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-};
-use novarocks_spi::connector::{
+use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
+use novarocks_connector_api::connector::{
     ConnectorExecutionRoleBinding, ConnectorExecutionRoleBindingFactory,
     ConnectorMaterializationError, ConnectorMaterializationErrorClass,
     ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
@@ -1016,10 +1014,8 @@ mod tests {
     use std::time::Duration;
 
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-    };
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_api::connector::{
         ConnectorExecutionRoleBinding, ConnectorExecutionRoleBindingFactory,
         ConnectorMaterializationError, ConnectorMaterializationErrorClass,
         ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
@@ -1159,7 +1155,7 @@ mod tests {
         use novarocks_execution_types::failure::{
             FailureClass, FailureEvidence, FailureProjection,
         };
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use std::error::Error;
         let connector = ConnectorError::new(
             ConnectorErrorKind::ResourceExhausted,

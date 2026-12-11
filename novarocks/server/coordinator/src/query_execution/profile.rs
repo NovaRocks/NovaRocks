@@ -29,7 +29,7 @@ use novarocks_execution_types::QueryExecutionId;
 use novarocks_physical_plan::FragmentId;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionRef;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
-use novarocks_spi::connector::read_stack::SplitSourceProfile;
+use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 
 /// The counters a task's operator statistics are rendered as.
 ///
@@ -1106,7 +1106,7 @@ mod tests {
     use novarocks_proto_codec::lifecycle::{
         AttemptId, QueryExecutionId, QueryTerminalProfileContributionTelemetry,
     };
-    use novarocks_spi::connector::read_stack::SplitSourceProfile;
+    use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 
     fn test_worker_process_id(participant_seed: u64) -> novarocks::WorkerProcessId {
         let mut value = vec![

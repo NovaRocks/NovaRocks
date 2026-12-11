@@ -1,6 +1,6 @@
 # Connector SPI dependency boundary
 
-`novarocks-spi` owns Connector contracts. Providers and application hosts consume
+`novarocks-connector-api` owns Connector contracts. Providers and application hosts consume
 those contracts; the contracts must not acquire their runtime, storage, or
 execution capabilities.
 
@@ -9,7 +9,7 @@ The finite neutral internal allow-list contains:
 | Package | Shared responsibility |
 |---|---|
 | `novarocks-config-value` | Configuration value syntax with caller-owned control and validation. |
-| `novarocks-connector-contract` | Read/write vocabulary and pure provider preparation contracts. |
+| `novarocks-connector-types` | Read/write vocabulary and pure provider preparation contracts. |
 | `novarocks-secret` | Secret value handling without provider or application ownership. |
 | `novarocks-scalar-types` | Semantic types, deterministic type rules, source geometry and borrowed control. |
 | `novarocks-result-types` | Result vocabulary, pure record validation/encoding and caller-buffer operations. |

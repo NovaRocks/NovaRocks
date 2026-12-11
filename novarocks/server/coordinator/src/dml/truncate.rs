@@ -22,10 +22,7 @@
 //! allowed follow-up is one read-only adjudication on the retained session.
 
 use novarocks_proto_codec::lifecycle::QueryOptions;
-use novarocks_spi::connector::{
-    LakePublicationFamily, LakePublicationId, LakePublicationStatementTag, LakePublicationTarget,
-    LakePublicationTerminal,
-};
+use novarocks_connector_types::{LakePublicationFamily, LakePublicationId, LakePublicationStatementTag, LakePublicationTarget, LakePublicationTerminal};
 
 use crate::dml::attempt::{
     DmlPublicationAdjudication, DmlPublicationAdjudicationOutcome, DmlPublicationAttempt,

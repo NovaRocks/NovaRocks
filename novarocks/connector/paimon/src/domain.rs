@@ -19,11 +19,11 @@ use std::collections::BTreeSet;
 use std::mem::size_of;
 use std::sync::Arc;
 
-use novarocks_spi::connector::provider::ProviderReadTypes;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::provider::ProviderReadTypes;
+use novarocks_connector_api::connector::read_stack::{
     ColumnHandle, ConnectorSplit, ConnectorTableHandle, SchemaTableName, SplitWeight,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::schema::PaimonDataType;
 

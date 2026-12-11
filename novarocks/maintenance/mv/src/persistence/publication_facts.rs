@@ -26,10 +26,8 @@ use crate::persistence::exact_revision::{
 };
 use crate::persistence::identity::PublicationIdentity;
 use novarocks_scalar_types::CanonicalFactWriter;
-use novarocks_spi::connector::{
-    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorMvRefreshState,
-    ConnectorMvSourceName, ConnectorMvSourceState, ConnectorProviderId, LakePublicationId,
-};
+use novarocks_connector_types::{ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorProviderId, LakePublicationId};
+use novarocks_connector_api::connector::{ConnectorMvRefreshState, ConnectorMvSourceName, ConnectorMvSourceState};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -384,7 +382,7 @@ pub fn freeze_keyed_publication_document(
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use novarocks_spi::connector::{ConnectorProviderId, ConnectorTableObjectId};
+    use novarocks_connector_types::{ConnectorProviderId, ConnectorTableObjectId};
     fn revision(object_value: u8, snapshot_id: i64) -> ConnectorExactSemanticRevision {
         let object = ConnectorTableObjectId::try_new(Bytes::from(
             Uuid::from_bytes([object_value; 16]).to_string(),

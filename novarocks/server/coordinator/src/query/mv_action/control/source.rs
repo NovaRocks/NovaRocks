@@ -49,12 +49,8 @@ use novarocks_query::{
     cancellation::QueryCancellationView,
     session_error::QueryServiceError,
 };
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
-    ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorError,
-    ConnectorMutationFailure, ConnectorMutationOperationId, ConnectorRequestContext,
-    ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorMutationFailure, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
+use novarocks_connector_types::{ConnectorError, ConnectorMutationOperationId};
 use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 pub(crate) use public_drop::{
     observed_drop_storage, public_drop_aggregate, public_name_no_longer_owns_storage,
@@ -113,7 +109,7 @@ struct Body {
     public_noop: bool,
     public_drop: Option<public_drop::PublicDrop>,
     comment_storage: Option<public_ddl::CommentStorageObservation>,
-    public_view: Option<novarocks_spi::connector::ConnectorCurrentView>,
+    public_view: Option<novarocks_connector_api::connector::ConnectorCurrentView>,
     exact_management_target: Option<novarocks_mv::management::ManagedMvTarget>,
     management_marked: bool,
     management_terminal: Option<Result<(), MvProviderFailure>>,
@@ -450,7 +446,7 @@ impl ControlSource {
             let mut body = self.loan();
             #[cfg(novarocks_dev_controls)]
             if let Some(claim) = &body.document_expiry_claim {
-                use novarocks_spi::connector::ConnectorOperationControl;
+                use novarocks_connector_api::connector::ConnectorOperationControl;
                 body.context
                     .original_operation_control()
                     .check_active()
@@ -715,7 +711,7 @@ fn effect(
     observation_effect(&o)
 }
 fn observation_effect(
-    o: &novarocks_spi::connector::ConnectorCatalogMutationObservation<'_>,
+    o: &novarocks_connector_api::connector::ConnectorCatalogMutationObservation<'_>,
 ) -> Option<StatementExternalEffectDisposition> {
     use StatementExternalEffectDisposition as E;
     if o.applied_receipt().is_some() {
@@ -762,7 +758,7 @@ fn ddl_failure(
 ) -> MvProviderFailure {
     connector(
         ConnectorError::from_domain(
-            novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
             failure,
         )
         .with_public_failure_detail(),

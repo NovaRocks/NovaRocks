@@ -479,10 +479,8 @@ mod typed_tests {
 
     #[test]
     fn typed_hydration_retains_original_connector_funding_through_clone_and_slice() {
-        use novarocks_spi::connector::{
-            ConnectorError, ConnectorExecutionResources, ConnectorReservationBackend,
-            ConnectorResourceCheckpoint, ConnectorResourceClass, ConnectorResourceLedger,
-        };
+        use novarocks_connector_types::ConnectorError;
+        use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceClass, ConnectorResourceLedger};
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Ledger(Arc<AtomicUsize>);
         struct CountingReservation {

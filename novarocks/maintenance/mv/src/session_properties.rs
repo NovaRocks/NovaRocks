@@ -21,9 +21,8 @@ use novarocks_query::sql::session::registry::{
     PropertyDeclaration, SessionPropertyError, SessionPropertyInputs, SessionPropertyType,
     SessionPropertyValue,
 };
-use novarocks_spi::connector::{
-    ConnectorProviderBindingKey, ConnectorSessionDefault, ConnectorSessionDefaultValue,
-};
+use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_api::connector::{ConnectorSessionDefault, ConnectorSessionDefaultValue};
 
 pub const INCREMENTAL_REFRESH_ENABLED: &str = "incremental_refresh_enabled";
 const DEFAULT_INCREMENTAL_REFRESH_ENABLED: bool = true;
@@ -45,7 +44,7 @@ pub fn incremental_refresh_enabled_declaration() -> Result<PropertyDeclaration, 
 /// Choose the preference for new work after any original recovery decision.
 pub fn new_refresh_prefers_full(
     inputs: Option<&SessionPropertyInputs>,
-    target: &novarocks_spi::connector::ConnectorControlBinding,
+    target: &novarocks_connector_api::connector::ConnectorControlBinding,
     requested_full: bool,
 ) -> Result<bool, &'static str> {
     if requested_full {

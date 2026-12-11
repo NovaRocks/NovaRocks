@@ -26,7 +26,7 @@ use crate::{
     },
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, OperatorFunction};
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
     read_stack::ConnectorExactSourcePartitionSlice,
 };

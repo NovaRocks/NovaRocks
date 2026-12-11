@@ -16,7 +16,7 @@
 // under the License.
 
 use novarocks_fs::{FsAccessHandle, FsAccessResolver, ObjectStoreAccessContext};
-use novarocks_spi::connector::StorageAccessDomainId;
+use novarocks_connector_types::StorageAccessDomainId;
 
 pub fn resolve_tool_location(
     location: &str,

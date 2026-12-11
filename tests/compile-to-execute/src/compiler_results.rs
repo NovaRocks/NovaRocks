@@ -16,7 +16,7 @@
 // under the License.
 //! Real SQL package extraction and LocalCompiler results for seam consumers.
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_connector_contract::*;
+use novarocks_connector_types::*;
 use novarocks_functions::*;
 use novarocks_local_compiler::{
     LocalCompileOptions, compile_fragment, validate_fragment_providers,
@@ -75,7 +75,7 @@ impl ConnectorReadProgramCompiler for Port {
         )
         .map_err(|error| {
             PureProviderCompileError::Provider(ConnectorError::new(
-                novarocks_connector_contract::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 error.to_string(),
             ))
         });

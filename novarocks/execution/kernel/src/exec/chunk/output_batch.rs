@@ -39,7 +39,7 @@ use novarocks_scalar_types::{
         vec::original_resize_growth,
     },
 };
-use novarocks_spi::connector::ScanOutputPolicy;
+use novarocks_connector_api::connector::ScanOutputPolicy;
 
 use super::{
     Chunk, ChunkConstructionFailure,

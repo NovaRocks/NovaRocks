@@ -22,7 +22,7 @@ use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::SnapshotIoGate;
 use crate::commit::model::{EntryIdentity, FrozenEntry};
@@ -135,7 +135,7 @@ impl RewriteEntries {
             add(
                 bytes,
                 size_of::<[usize; 4]>()
-                    + size_of::<novarocks_spi::connector::ConnectorPayloadRetentionGuard>(),
+                    + size_of::<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>(),
             )
             .map_err(scoped_provider)?
         } else {

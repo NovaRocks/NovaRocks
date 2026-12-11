@@ -51,7 +51,7 @@ use crate::{
     },
 };
 use novarocks_query::admitted_query_context::QueryExecutionContext;
-use novarocks_spi::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 use std::sync::Arc;
 
 /// The prepared refresh is move-only and belongs to this original reader.
@@ -195,7 +195,7 @@ pub(crate) async fn prepare_analysis(
             let routes = incremental_change_stream_routes(
                 &input.session,
                 &crate::catalog_application::resolver::TargetBackend {
-                    provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+                    provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                         .expect("static provider"),
                     catalog: request.target_catalog.clone(),
                     namespace: request.target_namespace.clone(),
@@ -464,7 +464,7 @@ pub(crate) async fn prepare_analysis(
                 .map_err(contract_error)?;
             seal_analysis_write_targets(&input.session)?;
             let target = crate::catalog_application::resolver::TargetBackend {
-                provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                     .unwrap(),
                 catalog: request.target_catalog,
                 namespace: request.target_namespace,
@@ -600,7 +600,7 @@ fn seal_analysis_write_targets(session: &ConnectorWriteSession) -> Result<(), Mv
 mod original_failure_tests {
     use super::*;
     use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
     #[test]
     fn actual_session_seal_refusal_keeps_its_connector_fact_and_one_received_cause() {
@@ -609,7 +609,7 @@ mod original_failure_tests {
         // no simulated SQL/control error stands in for the Connector request.
         let fixture = fixture_with_outcome(
             1,
-            novarocks_spi::connector::write_stack::MAX_CONNECTOR_WRITER_HANDLE_BYTES + 1,
+            novarocks_connector_api::connector::write_stack::MAX_CONNECTOR_WRITER_HANDLE_BYTES + 1,
             known_committed(),
         );
         let error = seal_analysis_write_targets(&fixture.session)

@@ -24,7 +24,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use novarocks_spi::connector::LakePublicationId;
+use novarocks_connector_types::LakePublicationId;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExternalDispatchKind {
@@ -165,7 +165,7 @@ mod tests {
         ExternalDispatchKind, StatementEffectTracker, TopologyRetryClosure, TopologyRetryPermit,
         TopologyRetryPermitError,
     };
-    use novarocks_spi::connector::LakePublicationId;
+    use novarocks_connector_types::LakePublicationId;
 
     #[test]
     fn mutating_permit_carries_the_first_publication_identity() {

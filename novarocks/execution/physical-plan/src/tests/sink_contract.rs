@@ -17,7 +17,7 @@
 
 #[cfg(test)]
 use crate::tests::unit_fixture::DefinitionFixture;
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorCodecCategory, ConnectorRowMutationEffect, ConnectorWriteFieldToken,
 };
 
@@ -1099,8 +1099,8 @@ fn finish_router_writer_fixture(
 
     let mut plan = PlanBuilder::new(version());
     if let Some((node, _)) = layout {
-        let draft = novarocks_connector_contract::ConnectorWriteLayoutRecipeDraft::try_new(
-            novarocks_connector_contract::ConnectorWriteBinding::new(
+        let draft = novarocks_connector_types::ConnectorWriteLayoutRecipeDraft::try_new(
+            novarocks_connector_types::ConnectorWriteBinding::new(
                 binding.descriptor().clone(),
                 binding.catalog_handle().clone(),
             ),
@@ -1495,7 +1495,7 @@ fn position_contribution_cannot_replace_a_direct_router_writer_proof() {
         panic!("expected provider route");
     };
     cuts.inbound[0].payload = crate::ExchangePayloadContract::PositionContribution {
-        group: novarocks_connector_contract::ConnectorMutationContributionGroupId::from_bytes(
+        group: novarocks_connector_types::ConnectorMutationContributionGroupId::from_bytes(
             [7; 32],
         ),
         route: route.clone(),
@@ -1516,7 +1516,7 @@ fn position_shard_cut_requires_a_stream_and_exact_writer_input() {
     let writer = plan.fragments().get(&FragmentId::new(722)).unwrap();
     let mut cuts = fragment_cuts(&plan, writer.id()).unwrap();
     cuts.inbound[0].payload = crate::ExchangePayloadContract::PositionShards {
-        group: novarocks_connector_contract::ConnectorMutationContributionGroupId::from_bytes(
+        group: novarocks_connector_types::ConnectorMutationContributionGroupId::from_bytes(
             [7; 32],
         ),
         target: write_target_ordinal(0),

@@ -82,11 +82,8 @@ fn contribution(value: u32) -> novarocks::RuntimeFilterContribution {
     }
 }
 fn descriptor(epoch: u64, width: usize) -> novarocks::CredentialLeaseDescriptor {
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, CredentialLeaseDescriptor,
-        CredentialLeaseId, CredentialLeaseProvider, StorageAccessDomainId,
-        StorageCredentialScopePrefix,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageAccessDomainId, StorageCredentialScopePrefix};
+    use novarocks_connector_api::connector::{CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider};
     // Same original typed descriptor factory as domain.rs::descriptor_for.
     novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor(
         &CredentialLeaseDescriptor::try_new(
@@ -101,7 +98,7 @@ fn descriptor(epoch: u64, width: usize) -> novarocks::CredentialLeaseDescriptor 
                 StorageCredentialScopePrefix::try_from_normalized(&format!(
                     "s3://bucket/{}",
                     "x".repeat(width.min(
-                        novarocks_spi::connector::MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES
+                        novarocks_connector_types::MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES
                             - "s3://bucket/".len(),
                     ))
                 ))

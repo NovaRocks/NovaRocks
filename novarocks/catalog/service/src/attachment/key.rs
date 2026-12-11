@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::ConnectorInstanceId;
+use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_state_store::Key;
 
 use super::CATALOG_DESIRED_STATE_FAMILY;

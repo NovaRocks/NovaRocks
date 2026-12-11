@@ -369,7 +369,7 @@ fn void_of_a_nested_source_does_not_add_a_partition_distinction() {
         key.data().is_null_at_index(1) && batch.schema() == views.schema()
     }));
 
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorExecutionResources, ConnectorReservationBackend, ConnectorResourceCheckpoint,
         ConnectorResourceClass, ConnectorResourceLedger,
     };

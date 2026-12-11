@@ -328,7 +328,7 @@ impl SqlMvFirstRefreshArtifact {
         current_catalog: Option<&str>,
         current_database: &str,
         control: &crate::compiler::SqlCompileControl,
-    ) -> Result<Vec<novarocks_spi::connector::ConnectorInstanceId>, crate::compiler::SqlCompileError>
+    ) -> Result<Vec<novarocks_connector_types::ConnectorInstanceId>, crate::compiler::SqlCompileError>
     {
         crate::compiler::quoted_metadata_catalogs(
             self.query(),
@@ -464,7 +464,7 @@ pub fn analyze_private_aggregate_state_incremental(
 pub fn analyze_private_aggregate_state_append_only_extrema(
     artifact: SqlMvFirstRefreshArtifact,
     source: &SqlMvPrivateAggregateSourceWindow,
-    facts: &novarocks_spi::connector::ConnectorChangeWindowFacts,
+    facts: &novarocks_connector_api::connector::ConnectorChangeWindowFacts,
     state_target: &crate::compiler::SqlMvContentApplyTarget,
     routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
     context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
@@ -485,7 +485,7 @@ pub fn analyze_private_aggregate_state_append_only_extrema(
 pub fn analyze_private_aggregate_state_append_only_sketch(
     artifact: SqlMvFirstRefreshArtifact,
     source: &SqlMvPrivateAggregateSourceWindow,
-    facts: &novarocks_spi::connector::ConnectorChangeWindowFacts,
+    facts: &novarocks_connector_api::connector::ConnectorChangeWindowFacts,
     state_target: &crate::compiler::SqlMvContentApplyTarget,
     routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
     context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
@@ -519,13 +519,13 @@ impl AppendOnlyFamily {
 fn analyze_private_aggregate_state_append_only(
     artifact: SqlMvFirstRefreshArtifact,
     source: &SqlMvPrivateAggregateSourceWindow,
-    facts: &novarocks_spi::connector::ConnectorChangeWindowFacts,
+    facts: &novarocks_connector_api::connector::ConnectorChangeWindowFacts,
     state_target: &crate::compiler::SqlMvContentApplyTarget,
     routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
     context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
     family: AppendOnlyFamily,
 ) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
     };
     let SqlMvFirstRefreshArtifact {
@@ -748,13 +748,13 @@ pub fn analyze_private_aggregate_scoped_bigint_average(
 pub fn analyze_private_aggregate_scoped_extrema(
     artifact: SqlMvFirstRefreshArtifact,
     source: &SqlMvPrivateAggregateSourceWindow,
-    facts: &novarocks_spi::connector::ConnectorChangeWindowFacts,
+    facts: &novarocks_connector_api::connector::ConnectorChangeWindowFacts,
     sliced_to: Option<&SqlMvPartitionSourceBinding>,
     state_target: &crate::compiler::SqlMvContentApplyTarget,
     routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
     context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
 ) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
     };
     let SqlMvFirstRefreshArtifact {
@@ -813,13 +813,13 @@ pub fn analyze_private_aggregate_scoped_extrema(
 pub fn analyze_private_aggregate_scoped_sketch(
     artifact: SqlMvFirstRefreshArtifact,
     source: &SqlMvPrivateAggregateSourceWindow,
-    facts: &novarocks_spi::connector::ConnectorChangeWindowFacts,
+    facts: &novarocks_connector_api::connector::ConnectorChangeWindowFacts,
     sliced_to: Option<&SqlMvPartitionSourceBinding>,
     state_target: &crate::compiler::SqlMvContentApplyTarget,
     routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
     context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
 ) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
     };
     let SqlMvFirstRefreshArtifact {
@@ -992,7 +992,7 @@ pub struct SqlMvPrivateAggregatePartitionReplaceInput<'a> {
     pub source_slices: &'a [SqlMvPartitionSourceBinding],
     pub state_target: &'a crate::compiler::SqlMvContentApplyTarget,
     pub group_key_ordinals: &'a [usize],
-    pub affected: &'a novarocks_spi::connector::read_stack::ConnectorExactSourcePartitionSlice,
+    pub affected: &'a novarocks_connector_api::connector::read_stack::ConnectorExactSourcePartitionSlice,
     pub routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
 }
 
@@ -1154,8 +1154,8 @@ pub fn compile_final_mv_first_refresh_connector_write_plan(
     analyzed: SqlMvFirstRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
     control: crate::compiler::SqlCompileControl,
-    required_aggregations: &[novarocks_spi::connector::StatisticsRequiredAggregation],
-    write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
+    required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
+    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
     final_write: crate::planning::dml::DmlFinalWritePlanContext,
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
@@ -1174,8 +1174,8 @@ pub fn begin_final_mv_first_refresh_connector_write_plan(
     analyzed: SqlMvFirstRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
     control: crate::compiler::SqlCompileControl,
-    required_aggregations: &[novarocks_spi::connector::StatisticsRequiredAggregation],
-    write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
+    required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
+    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
 ) -> Result<
     (
         crate::planning::dml::DmlWriteCompletion,
@@ -1301,8 +1301,8 @@ pub fn compile_final_join_first_refresh_connector_write_plan(
     analyzed: SqlMvJoinFirstRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
     control: crate::compiler::SqlCompileControl,
-    required_aggregations: &[novarocks_spi::connector::StatisticsRequiredAggregation],
-    write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
+    required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
+    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
     final_write: crate::planning::dml::DmlFinalWritePlanContext,
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
@@ -1321,8 +1321,8 @@ pub fn begin_final_join_first_refresh_connector_write_plan(
     analyzed: SqlMvJoinFirstRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
     control: crate::compiler::SqlCompileControl,
-    required_aggregations: &[novarocks_spi::connector::StatisticsRequiredAggregation],
-    write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
+    required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
+    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
 ) -> Result<
     (
         crate::planning::dml::DmlWriteCompletion,
@@ -1871,7 +1871,7 @@ fn add_join_incremental_change_stream_effect(
     use crate::common::{CHANGE_OP_DELETE, LiteralValue};
     use crate::optimizer::operator::{ChangeEventOutputExpr, ChangeEventSpec};
     use crate::optimizer::scalar::{HashableLiteral, ScalarNode};
-    use novarocks_spi::connector::ConnectorRowMutationEffect;
+    use novarocks_connector_api::connector::ConnectorRowMutationEffect;
 
     let content_apply = matches!(
         &optimized_tree.op,
@@ -3181,8 +3181,8 @@ mod tests {
             SqlMvJoinFirstRefreshAnalyzed,
             &crate::planning::dml::DmlStatisticsSnapshot,
             crate::compiler::SqlCompileControl,
-            &[novarocks_spi::connector::StatisticsRequiredAggregation],
-            novarocks_spi::connector::write_stack::WriteTargetOrdinal,
+            &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
+            novarocks_connector_types::WriteTargetOrdinal,
             crate::planning::dml::DmlFinalWritePlanContext,
         )
             -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError>;
@@ -3394,14 +3394,10 @@ mod tests {
         use crate::planning::dml::{
             DmlChangeStreamRoute, DmlWritePlanInput, DmlWriteTarget, DmlWriteTargetField,
         };
-        use novarocks_spi::connector::write_stack::{
-            ConnectorWriteColocation, ConnectorWriteLayoutPreference,
-            ConnectorWriteRouteRequirements, WriteTargetOrdinal,
-        };
-        use novarocks_spi::connector::{
-            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteFieldToken,
-            ConnectorWriteRouteId,
-        };
+        use novarocks_connector_api::connector::write_stack::{ConnectorWriteColocation, ConnectorWriteLayoutPreference, ConnectorWriteRouteRequirements};
+        use novarocks_connector_types::WriteTargetOrdinal;
+        use novarocks_connector_api::connector::{ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId};
+        use novarocks_connector_types::ConnectorWriteFieldToken;
         let column = novarocks_catalog_types::schema::ColumnDef {
             name: "k".into(),
             data_type: DataType::Int64,
@@ -3617,7 +3613,7 @@ mod tests {
 
     fn incremental_events(
         producer: &crate::optimizer::OptimizedOperatorNode,
-    ) -> Vec<novarocks_spi::connector::ConnectorRowMutationEffect> {
+    ) -> Vec<novarocks_connector_api::connector::ConnectorRowMutationEffect> {
         let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &producer.op
         else {
             panic!("the change-stream producer root must be the ChangeEventExpand");
@@ -3639,7 +3635,7 @@ mod tests {
 
         assert_eq!(
             incremental_events(&producer),
-            vec![novarocks_spi::connector::ConnectorRowMutationEffect::Insert]
+            vec![novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert]
         );
         let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &producer.op
         else {
@@ -3682,9 +3678,9 @@ mod tests {
         assert_eq!(
             incremental_events(&producer),
             vec![
-                novarocks_spi::connector::ConnectorRowMutationEffect::Delete,
-                novarocks_spi::connector::ConnectorRowMutationEffect::Insert,
-                novarocks_spi::connector::ConnectorRowMutationEffect::Replace,
+                novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete,
+                novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert,
+                novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace,
             ],
             "a deleted row, a row landing where none stands, and a row replacing one"
         );
@@ -3708,7 +3704,7 @@ mod tests {
         use crate::optimizer::operator::{ContentApplyOp, Operator};
         use arrow::datatypes::{DataType, Fields};
         use novarocks_scalar_types::FunctionValueType;
-        use novarocks_spi::connector::ConnectorRowMutationEffect;
+        use novarocks_connector_api::connector::ConnectorRowMutationEffect;
 
         let mut file = incremental_column(2, ICEBERG_FILE_PATH_COL);
         file.value_type = FunctionValueType::new(DataType::Utf8, true);

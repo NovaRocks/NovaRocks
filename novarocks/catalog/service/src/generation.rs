@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
 use std::sync::{Arc, Mutex, Weak};
 
-use novarocks_spi::connector::{CatalogHandle, ConnectorControlRuntimeId, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogHandle, ConnectorControlRuntimeId, ConnectorInstanceId};
 
 /// A fully constructed provider runtime that has not entered Catalog routing.
 /// Dropping it releases every provider resource without changing current state.
@@ -497,7 +497,7 @@ impl std::error::Error for CatalogGenerationError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::CatalogVersion;
+    use novarocks_connector_types::CatalogVersion;
 
     fn name(value: &str) -> ConnectorInstanceId {
         ConnectorInstanceId::try_from_canonical(value).expect("catalog name")

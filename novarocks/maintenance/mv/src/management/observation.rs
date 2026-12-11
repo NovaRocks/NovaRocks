@@ -20,7 +20,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use novarocks_spi::connector::ConnectorCommittedVersion;
+use novarocks_connector_api::connector::ConnectorCommittedVersion;
 
 use super::{
     CreateIntent, DeploymentOwner, EffectIdentity, ManagedMvTarget, ManagementOwnershipError,
@@ -158,12 +158,12 @@ pub struct PendingCreateIntentObservation {
 impl PendingCreateIntentObservation {
     pub fn complete_keyed(
         self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        lease: &novarocks_connector_api::connector::ConnectorDocumentStorage,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> Result<
         (
             FreshCreateIntentObservation,
-            novarocks_spi::connector::KeyedDocumentView,
+            novarocks_connector_api::connector::KeyedDocumentView,
         ),
         ManagementObservationError,
     > {
@@ -176,10 +176,10 @@ impl PendingCreateIntentObservation {
         let view = lease
             .observe_keyed_documents(request)
             .map_err(|error| match error {
-                novarocks_spi::connector::KeyedDocumentReadError::Invalid(error)
+                novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error)
                     if error.table_object_binding_failure()
                         == Some(
-                            novarocks_spi::connector::ConnectorTableObjectBindingFailure::Replaced,
+                            novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced,
                         ) =>
                 {
                     ManagementObservationError::Ownership(ManagementOwnershipError::TargetReplaced)
@@ -234,12 +234,12 @@ impl PendingManagementObservation {
     /// decoded keyed views cannot mint a management admission capability.
     pub fn complete_keyed(
         self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        lease: &novarocks_connector_api::connector::ConnectorDocumentStorage,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> Result<
         (
             FreshManagementObservation,
-            novarocks_spi::connector::KeyedDocumentView,
+            novarocks_connector_api::connector::KeyedDocumentView,
         ),
         ManagementObservationError,
     > {
@@ -254,12 +254,12 @@ impl PendingManagementObservation {
     /// the pending capability, but does not own or retire the Provider source.
     pub async fn complete_keyed_async(
         self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        lease: &novarocks_connector_api::connector::ConnectorDocumentStorage,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> Result<
         (
             FreshManagementObservation,
-            novarocks_spi::connector::KeyedDocumentView,
+            novarocks_connector_api::connector::KeyedDocumentView,
         ),
         ManagementObservationFailure,
     > {
@@ -273,7 +273,7 @@ impl PendingManagementObservation {
 
     fn validate_request(
         &self,
-        request: &novarocks_spi::connector::KeyedDocumentObservationRequest,
+        request: &novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> Result<(), ManagementObservationError> {
         if request.catalog_handle != *self.target.catalog()
             || request.target != *self.target.table()
@@ -286,11 +286,11 @@ impl PendingManagementObservation {
 
     fn finish_keyed_view(
         self,
-        view: novarocks_spi::connector::KeyedDocumentView,
+        view: novarocks_connector_api::connector::KeyedDocumentView,
     ) -> Result<
         (
             FreshManagementObservation,
-            novarocks_spi::connector::KeyedDocumentView,
+            novarocks_connector_api::connector::KeyedDocumentView,
         ),
         ManagementObservationError,
     > {
@@ -509,12 +509,12 @@ impl ManagementObservationState {
     pub fn complete_keyed_current_observation(
         &mut self,
         pending: PendingManagementObservation,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        lease: &novarocks_connector_api::connector::ConnectorDocumentStorage,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> Result<
         (
             ManagementObservationPhase,
-            novarocks_spi::connector::KeyedDocumentView,
+            novarocks_connector_api::connector::KeyedDocumentView,
         ),
         ManagementObservationError,
     > {
@@ -541,12 +541,12 @@ impl ManagementObservationState {
     pub async fn complete_keyed_current_observation_async(
         &mut self,
         pending: PendingManagementObservation,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        lease: &novarocks_connector_api::connector::ConnectorDocumentStorage,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> Result<
         (
             ManagementObservationPhase,
-            novarocks_spi::connector::KeyedDocumentView,
+            novarocks_connector_api::connector::KeyedDocumentView,
         ),
         ManagementObservationFailure,
     > {
@@ -726,10 +726,10 @@ impl ManagementObservationFailure {
         self.original_failure.as_ref()
     }
 
-    fn from_document(error: novarocks_spi::connector::KeyedDocumentReadError) -> Self {
+    fn from_document(error: novarocks_connector_api::connector::KeyedDocumentReadError) -> Self {
         let kind = document_observation_kind(&error);
         let original_failure = match error {
-            novarocks_spi::connector::KeyedDocumentReadError::Invalid(error) => {
+            novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error) => {
                 std::error::Error::source(&error)
                     .and_then(|source| {
                         source.downcast_ref::<novarocks_failure_types::SharedFailureCause>()
@@ -739,7 +739,7 @@ impl ManagementObservationFailure {
             }
             // The codec now authors the legacy format's own fact; capture the
             // actual typed error instead of maintaining another raw sidecar.
-            legacy @ novarocks_spi::connector::KeyedDocumentReadError::LegacyFormat { .. } => {
+            legacy @ novarocks_connector_api::connector::KeyedDocumentReadError::LegacyFormat { .. } => {
                 novarocks_failure_types::SharedFailureCause::new(legacy)
             }
         };
@@ -778,12 +778,12 @@ impl std::error::Error for ManagementObservationFailure {
 }
 
 fn document_observation_kind(
-    error: &novarocks_spi::connector::KeyedDocumentReadError,
+    error: &novarocks_connector_api::connector::KeyedDocumentReadError,
 ) -> ManagementObservationError {
     match error {
-        novarocks_spi::connector::KeyedDocumentReadError::Invalid(error)
+        novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error)
             if error.table_object_binding_failure()
-                == Some(novarocks_spi::connector::ConnectorTableObjectBindingFailure::Replaced) =>
+                == Some(novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced) =>
         {
             ManagementObservationError::Ownership(ManagementOwnershipError::TargetReplaced)
         }

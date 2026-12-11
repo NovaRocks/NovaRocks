@@ -18,7 +18,7 @@
 use std::{fmt, mem};
 
 use novarocks_cluster_types::WorkerProcessId;
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     CATALOG_VERSION_BYTES, CatalogHandle, CatalogVersion, ConnectorInstanceId,
 };
 use sha2::{Digest, Sha256};

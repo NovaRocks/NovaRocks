@@ -29,7 +29,7 @@ use novarocks_fs::{
     PhysicalPruning, ReaderSizing, ScanPredicate, ScanPredicateDomain, ScanPredicateSource,
     open_file_reader, open_file_reader_async,
 };
-use novarocks_spi::connector::ConnectorError;
+use novarocks_connector_types::ConnectorError;
 
 use crate::scan_model::{
     IcebergPhysicalPredicate, IcebergPhysicalPredicateDomain, IcebergPhysicalPredicateOp,
@@ -227,7 +227,7 @@ pub fn map_file_error(error: novarocks_fs::FileError) -> ConnectorError {
 
 pub(crate) fn corrupt_delete_content(message: impl Into<String>) -> ConnectorError {
     ConnectorError::new(
-        novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+        novarocks_connector_types::ConnectorErrorKind::CorruptData,
         message,
     )
 }

@@ -17,7 +17,7 @@
 
 //! Closed Rewrite admission continuation in the original WriteControl.
 use super::*;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorOriginalResultScope, ConnectorRewriteWriteBeginSource, ProviderMetadataCpuPort,
     RewriteCpuInput, RewriteCpuPort, RewritePlanCpuSource,
 };

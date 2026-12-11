@@ -21,10 +21,10 @@ use crate::iceberg::spec::{Schema, TableMetadata, Type};
 use crate::typed_read::IcebergMetadataColumn;
 use crate::typed_read::runtime::IcebergReadProjection;
 use arrow::datatypes::{Field, Schema as ArrowSchema};
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorReadExecutionSchema, PureProviderCompileError,
 };
-use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 type Failure = PureProviderCompileError<ConnectorError>;
 fn bad() -> Failure {
     ConnectorError::new(

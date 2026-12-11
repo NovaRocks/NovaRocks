@@ -43,7 +43,7 @@ use crate::{
     },
 };
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_execution::runtime::task::scan::CompiledScanSources;
 use novarocks_execution::{
     exec::fragment::program::FragmentContractVersion,

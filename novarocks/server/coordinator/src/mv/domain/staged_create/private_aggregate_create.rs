@@ -29,10 +29,10 @@ use novarocks_mv::persistence::aggregate_state::{
     AggregateStateLayoutReference, AggregateStateRelation, build_aggregate_state_layout_version,
 };
 use novarocks_query::api::{StatementBackendHealthFailure, StatementExternalEffectDisposition};
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteBeginRequest, ConnectorWriteSessionFlavor,
 };
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
 use novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout;
 use std::{
     collections::BTreeSet,

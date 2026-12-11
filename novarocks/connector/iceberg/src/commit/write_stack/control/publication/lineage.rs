@@ -25,15 +25,10 @@ use std::time::{Duration, Instant};
 use arrow::array::Int64Array;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use novarocks_spi::connector::write_stack::{
-    ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriteQueryIdentity,
-    ConnectorWriterPhysicalContext, WriteTargetOrdinal,
-};
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorRequestContext, ConnectorStopOwner,
-    ConnectorWriteAdmissionPurpose,
-};
+use novarocks_connector_api::connector::write_stack::{ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriteQueryIdentity, ConnectorWriterPhysicalContext};
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner, ConnectorWriteAdmissionPurpose};
 
 use crate::commit::dependency::ValidationInputs;
 use crate::commit::model::{
@@ -169,7 +164,7 @@ async fn real_writer_fragment(
         Field::new(ICEBERG_ROW_ID_COL, DataType::Int64, true),
         Field::new(ICEBERG_LAST_UPDATED_SEQ_COL, DataType::Int64, true),
     ]));
-    let public_input = novarocks_spi::connector::ConnectorWriteInputShape::Data {
+    let public_input = novarocks_connector_types::ConnectorWriteInputShape::Data {
         fields: schema
             .fields()
             .iter()
@@ -177,8 +172,8 @@ async fn real_writer_fragment(
             .map(|(ordinal, field)| {
                 let mut token = [0; 32];
                 token[..8].copy_from_slice(&(ordinal as u64).to_be_bytes());
-                novarocks_spi::connector::ConnectorWriteFieldBinding::new(
-                    novarocks_spi::connector::ConnectorWriteFieldToken::from_bytes(token),
+                novarocks_connector_types::ConnectorWriteFieldBinding::new(
+                    novarocks_connector_types::ConnectorWriteFieldToken::from_bytes(token),
                     field.as_ref().clone(),
                 )
             })

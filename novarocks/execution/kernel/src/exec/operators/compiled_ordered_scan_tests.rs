@@ -28,7 +28,7 @@ use crate::runtime_filter::evaluator::{
     RuntimeFilterControlledScalarQuery, RuntimeFilterScalarRef,
 };
 use novarocks_functions::KernelEvaluationControl;
-use novarocks_spi::connector::ConnectorScalarValue;
+use novarocks_connector_types::ConnectorScalarValue;
 use std::{
     collections::VecDeque,
     sync::atomic::{AtomicUsize, Ordering},

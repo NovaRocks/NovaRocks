@@ -31,7 +31,7 @@ use crate::mv::domain::refresh::strategy::{
 use crate::mv::domain::refresh::target_binding::MvTargetBinding;
 use crate::mv::domain::rewrite::context::IcebergMvRewriteContext;
 use novarocks_mv::persistence::codec::BindingDependency;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
     ConnectorChangeWindowPartitionImpact, ConnectorRequestContext,
 };
@@ -46,7 +46,7 @@ pub(crate) struct MvRefreshPreparationInput {
     pub(crate) current_catalog: Option<String>,
     pub(crate) current_database: String,
     pub(crate) statement: MvRefreshRequest,
-    pub(crate) connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    pub(crate) connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
     pub(crate) repartition_fields: Option<MvRepartitionFields>,
     pub(crate) replay: Option<Arc<PendingFence>>,
 
@@ -397,7 +397,7 @@ async fn prepare_refresh_inner(
                 rebuild_mv_marker_policy(),
                 Some(RecoveryRecord {
                     recovered_from,
-                    operation: novarocks_spi::connector::ConnectorMutationOperationId::from_bytes(
+                    operation: novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
                         request.attempt.publication_id.to_bytes(),
                     ),
                     recovered_at_ms: crate::mv::domain::staged_create::now_unix_millis()?,
@@ -438,7 +438,7 @@ pub(crate) async fn frozen_refresh_aggregate_analysis(
     source: &IcebergMvCorePorts,
     projection: &StoredKeyedMvProjection,
     query: &novarocks_sql_parser::ast::Query,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<
     Option<(
         novarocks_sql::planning::mv::SqlMvAggregateCalls,
@@ -474,7 +474,7 @@ async fn build_aggregate_layout_for_refresh_query(
     current_catalog: Option<&str>,
     current_database: &str,
     visible_query: &novarocks_sql_parser::ast::Query,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<
     novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregatePhysicalLayout,
     PreparationError,
@@ -501,7 +501,7 @@ pub(crate) async fn analyze_visible_refresh_query(
     current_catalog: Option<&str>,
     current_database: &str,
     visible_query: &novarocks_sql_parser::ast::Query,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<crate::mv::domain::analysis::MvAnalysis, PreparationError> {
     let (analysis, _) = capture_visible_refresh_analysis(
         io,
@@ -523,7 +523,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
     current_database: &str,
     visible_query: &novarocks_sql_parser::ast::Query,
     saved_binding: Option<&novarocks_mv::persistence::codec::BindingDocument>,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<
     (
         crate::mv::domain::analysis::MvAnalysis,
@@ -575,7 +575,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
 fn retain_exact_repartition_target(
     source: &IcebergMvCorePorts,
     binding: MvTargetBinding,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<RetainedRepartitionTarget, PreparationError> {
     let schema_validation = crate::mv::domain::storage_observation::observe_schema_validation(
         source.storage_observation(),
@@ -609,9 +609,9 @@ async fn prepare_managed_repartition_transition(
     fields: &MvRepartitionFields,
     contract: &RefreshPlanContract,
     projection: &StoredKeyedMvProjection,
-    operation_id: novarocks_spi::connector::ConnectorWriteOperationId,
+    operation_id: novarocks_connector_types::ConnectorWriteOperationId,
     retained_target: &RetainedRepartitionTarget,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<PreparedManagedRepartitionTransition, PreparationError> {
     let target = IcebergMvTarget {
         catalog: contract
@@ -720,7 +720,7 @@ async fn prepare_managed_repartition_transition(
         .iter()
         .enumerate()
         .map(|(position, field)| {
-            novarocks_spi::connector::ConnectorManagedPartitionField::try_new(
+            novarocks_connector_api::connector::ConnectorManagedPartitionField::try_new(
                 field.source_target_field_id,
                 u32::try_from(position)
                     .map_err(|_| "MV repartition prior field count exceeds u32".to_string())?,
@@ -730,7 +730,7 @@ async fn prepare_managed_repartition_transition(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let expected_prior =
-        novarocks_spi::connector::ConnectorManagedPartitionSpecObservation::try_from_fields(
+        novarocks_connector_api::connector::ConnectorManagedPartitionSpecObservation::try_from_fields(
             prior_partition.target_spec_id,
             &prior_fields,
         )
@@ -741,7 +741,7 @@ async fn prepare_managed_repartition_transition(
         partitioning_index,
         ..
     } = fields;
-    use novarocks_spi::connector::{DdlPropertyChange, DdlPropertyValue};
+    use novarocks_connector_types::{DdlPropertyChange, DdlPropertyValue};
     let (_, change) = properties.get(*partitioning_index).ok_or_else(|| {
         PreparationError::user("MV repartition lost its evaluated partition property")
     })?;
@@ -755,7 +755,7 @@ async fn prepare_managed_repartition_transition(
     };
     let mut visible_sources = std::collections::HashSet::new();
     for column in &analysis.output_columns {
-        novarocks_spi::connector::ConnectorOperationControl::check_active(connector_context)?;
+        novarocks_connector_api::connector::ConnectorOperationControl::check_active(connector_context)?;
         visible_sources.insert(novarocks_catalog_types::naming::normalize_identifier(
             &column.name,
         )?);
@@ -779,7 +779,7 @@ async fn prepare_managed_repartition_transition(
             )
         },
     )?;
-    let replacement = novarocks_spi::connector::ConnectorManagedPartitionSpecReplacement::try_new(
+    let replacement = novarocks_connector_api::connector::ConnectorManagedPartitionSpecReplacement::try_new(
         operation_id,
         expected_prior,
         replacement_fields,
@@ -810,20 +810,17 @@ fn bind_property_repartition_fields(
     fields: &[Option<String>],
     visible_sources: &std::collections::HashSet<String>,
     physical_fields: &[(String, i32)],
-    control: &dyn novarocks_spi::connector::ConnectorOperationControl,
+    control: &dyn novarocks_connector_api::connector::ConnectorOperationControl,
     mut parse: impl FnMut(
         Option<&str>,
         usize,
     ) -> Result<
-        novarocks_spi::connector::ConnectorPartitionTransform,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorPartitionTransform,
+        novarocks_connector_types::ConnectorError,
     >,
-) -> Result<Vec<novarocks_spi::connector::ConnectorManagedPartitionField>, PreparationError> {
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorErrorKind, ConnectorManagedPartitionField,
-        ConnectorManagedPartitionTransform as Managed, ConnectorPartitionTransform as Input,
-        InvalidTableProperty,
-    };
+) -> Result<Vec<novarocks_connector_api::connector::ConnectorManagedPartitionField>, PreparationError> {
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, InvalidTableProperty};
+    use novarocks_connector_api::connector::{ConnectorManagedPartitionField, ConnectorManagedPartitionTransform as Managed, ConnectorPartitionTransform as Input};
 
     let property_error = |message: String| {
         InvalidTableProperty::from_property_error(ConnectorError::new(
@@ -899,7 +896,7 @@ async fn prepare_coordinator_first_refresh_write(
     target_facts: FirstRefreshTargetFacts<'_, '_, '_, '_, '_>,
     attempt: &MvRefreshAttemptIdentity,
     observed_binding: ConnectorProviderBindingKey,
-    connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<(PreparedMvFirstRefreshWrite, AdmittedMvDataPublication), PreparationError> {
     let FirstRefreshTargetFacts {
         contract,
@@ -1261,8 +1258,8 @@ async fn prepare_coordinator_first_refresh_write(
 
 async fn coordinator_refresh_publication_intent(
     io: &MvRefreshPreparationIo,
-    connector_control: &dyn novarocks_spi::connector::ConnectorControlRegistry,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_control: &dyn novarocks_connector_api::connector::ConnectorControlRegistry,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     contract: &RefreshPlanContract,
     attempt: &MvRefreshAttemptIdentity,
     projection: &StoredKeyedMvProjection,
@@ -1299,7 +1296,7 @@ async fn pin_contract_bases(
     contract: &RefreshPlanContract,
     binding: &novarocks_mv::persistence::codec::BindingDocument,
     base_table_object_ids: &BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     what: &str,
 ) -> Result<RefreshSnapshotPin, PreparationError> {
     let definition_occurrences = &binding.occurrences;
@@ -1625,8 +1622,8 @@ async fn prepare_metadata_only_publication(
     contract: &RefreshPlanContract,
     projection: &StoredKeyedMvProjection,
     attempt: &MvRefreshAttemptIdentity,
-    observed_binding: &novarocks_spi::connector::ConnectorProviderBindingKey,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    observed_binding: &novarocks_connector_types::ConnectorProviderBindingKey,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     base_table_object_ids: &BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
 ) -> Result<(PreparedMvMetadataOnlyWrite, AdmittedMvDataPublication), PreparationError> {
     let snapshots = pinned_snapshots_by_occurrence(contract, "MV metadata-only provenance")?;
@@ -1710,9 +1707,9 @@ async fn prepare_metadata_only_publication(
 )]
 async fn mv_refresh_publication_intent(
     io: &MvRefreshPreparationIo,
-    connector_control: &dyn novarocks_spi::connector::ConnectorControlRegistry,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
-    publication_id: novarocks_spi::connector::LakePublicationId,
+    connector_control: &dyn novarocks_connector_api::connector::ConnectorControlRegistry,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    publication_id: novarocks_connector_types::LakePublicationId,
     target_object_id: ConnectorTableObjectId,
     expected_target_snapshot_id: Option<i64>,
     admitted: &crate::mv::domain::staged_create::AdmittedMvPublication,
@@ -1965,7 +1962,7 @@ async fn estimate_content_admission(
         estimate_content_apply, has_average_size, needs_average_size,
     };
     use novarocks_mv::persistence::codec::{MappingPushdownClass, PendingVerificationRequirement};
-    use novarocks_spi::connector::{StatisticsMetric, StatisticsMetricRequest};
+    use novarocks_connector_api::connector::{StatisticsMetric, StatisticsMetricRequest};
 
     let fields = rewrite.content_target_fields(target.metadata())?;
     let declarations = fields
@@ -2366,7 +2363,7 @@ async fn prepare_coordinator_incremental_write(
                     Ok(removal) => Some((removal, proof.reads.clone())),
                     Err(error)
                         if error.kind()
-                            == novarocks_spi::connector::ConnectorErrorKind::Unsupported =>
+                            == novarocks_connector_types::ConnectorErrorKind::Unsupported =>
                     {
                         captured
                             .strategy
@@ -2979,9 +2976,8 @@ async fn prepare_canonical_incremental_write(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorManagedPartitionTransform, ConnectorOperationControl,
-    };
+    use novarocks_connector_types::ConnectorError;
+    use novarocks_connector_api::connector::{ConnectorManagedPartitionTransform, ConnectorOperationControl};
 
     struct Active;
     impl ConnectorOperationControl for Active {

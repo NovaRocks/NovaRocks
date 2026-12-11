@@ -26,10 +26,8 @@ use novarocks_fs::{
     FileCancellation, FileIoRuntime, FileIoSpawner, FileRangeScope, FileRangeService,
     FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
 };
-use novarocks_spi::connector::read_stack::{
-    CompleteAllDynamicFilter, ConnectorSplit, ConnectorTableHandle as _, SchemaTableName,
-    SourcePage, SplitWeight, TupleDomain,
-};
+use novarocks_connector_api::connector::read_stack::{CompleteAllDynamicFilter, ConnectorSplit, ConnectorTableHandle as _, SchemaTableName, SourcePage, SplitWeight};
+use novarocks_connector_types::TupleDomain;
 use parquet::arrow::{ArrowWriter, PARQUET_FIELD_ID_META_KEY};
 
 use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
@@ -471,7 +469,7 @@ fn table_changes_decodes_two_ranges_and_keeps_their_actual_row_counts() {
     }
 
     let missing = make_split(&directory.path().join("missing.parquet"), 0, file_size);
-    use novarocks_spi::connector::ConnectorErrorKind;
+    use novarocks_connector_types::ConnectorErrorKind;
     for other in [
         TableChangesReadIdentity::try_new(uuid::Uuid::from_u128(2), [41; 32], 11, 9).unwrap(),
         TableChangesReadIdentity::try_new(uuid::Uuid::from_u128(1), [41; 32], 10, 9).unwrap(),
@@ -547,8 +545,9 @@ fn a_stream_promoted_from_a_prepared_split_counts_its_input_from_creation() {
 
 #[test]
 fn a_frozen_byte_target_sizes_cold_and_prepared_reads_identically() {
-    use novarocks_spi::connector::read_stack::adapter::ProviderReadPageSourceProvider;
-    use novarocks_spi::connector::read_stack::{Assignment, ConnectorValueType};
+    use novarocks_connector_api::connector::read_stack::adapter::ProviderReadPageSourceProvider;
+    use novarocks_connector_api::connector::read_stack::Assignment;
+    use novarocks_connector_types::ConnectorValueType;
 
     let (runtime, _directory, fixture, file_size) = staged_small_file();
     let provider = IcebergPageSourceProvider::new(
@@ -644,16 +643,12 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
     use crate::typed_boundary::IcebergTypedBoundary;
     use crate::wire::read::IcebergReadWireCodec;
     use futures::StreamExt;
-    use novarocks_spi::connector::read_stack::adapter::ProviderReadPageSourceProvider;
-    use novarocks_spi::connector::read_stack::{
-        Assignment, ConnectorReadRelationKind, ConnectorValueType, SessionPropertyValue,
-    };
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeContext,
-        ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader,
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        ProviderBindingEpoch,
-    };
+    use novarocks_connector_api::connector::read_stack::adapter::ProviderReadPageSourceProvider;
+    use novarocks_connector_api::connector::read_stack::{Assignment, SessionPropertyValue};
+    use novarocks_connector_types::ConnectorReadRelationKind;
+    use novarocks_connector_types::ConnectorValueType;
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
+    use novarocks_connector_api::connector::ConnectorDecodeContext;
 
     let (runtime, _directory, fixture, file_size) = staged_parquet_file(1024);
     let access = fixture.access_binding.clone();
@@ -728,7 +723,7 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
         (17, &output, None, None, (512, 32 << 20), Some(512)),
         (18, &session_catalog, None, None, (128, 0), Some(1)),
     ] {
-        let mut properties = novarocks_spi::connector::read_stack::ConnectorCatalogSession::new();
+        let mut properties = novarocks_connector_api::connector::read_stack::ConnectorCatalogSession::new();
         if let Some(rows) = rows {
             properties.insert(
                 PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY.into(),
@@ -784,7 +779,7 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
         let provider: &dyn ProviderReadPageSourceProvider<IcebergExecutionReadRuntime> = &provider;
         let assert_first =
             |mut stream: OwnedConnectorPageStream,
-             mut host: novarocks_spi::connector::read_stack::testkit::ConnectorTurnTestControl| {
+             mut host: novarocks_connector_api::connector::read_stack::testkit::ConnectorTurnTestControl| {
                 begin_test_turn(&mut host);
                 let page = runtime
                     .block_on(stream.next())
@@ -858,8 +853,9 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
 #[test]
 fn the_provider_streams_a_data_split_and_refuses_a_pair_it_cannot_read() {
     use futures::StreamExt;
-    use novarocks_spi::connector::read_stack::adapter::ProviderReadPageSourceProvider;
-    use novarocks_spi::connector::read_stack::{Assignment, ConnectorValueType};
+    use novarocks_connector_api::connector::read_stack::adapter::ProviderReadPageSourceProvider;
+    use novarocks_connector_api::connector::read_stack::Assignment;
+    use novarocks_connector_types::ConnectorValueType;
 
     let (runtime, _directory, prepared, _) = staged_small_file();
     let provider = IcebergPageSourceProvider::new(
@@ -944,6 +940,6 @@ fn the_provider_streams_a_data_split_and_refuses_a_pair_it_cannot_read() {
     };
     assert_eq!(
         mismatched.kind(),
-        novarocks_spi::connector::ConnectorErrorKind::InvalidRequest
+        novarocks_connector_types::ConnectorErrorKind::InvalidRequest
     );
 }

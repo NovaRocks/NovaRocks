@@ -1894,7 +1894,7 @@ mod tests {
         let mut node = base_node(Operator::PhysicalChangeEventExpand(ChangeEventExpandOp {
             events: vec![ChangeEventSpec {
                 predicate: Some(predicate),
-                effect: novarocks_spi::connector::ConnectorRowMutationEffect::Insert,
+                effect: novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert,
                 assignments: vec![ChangeEventOutputExpr {
                     write_input: None,
                     output_column_id: ColumnId::new_for_test(2),
@@ -1919,7 +1919,7 @@ mod tests {
         assert_eq!(expand.events.len(), 1);
         assert_eq!(
             expand.events[0].effect,
-            novarocks_spi::connector::ConnectorRowMutationEffect::Insert
+            novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert
         );
         assert_eq!(expand.events[0].assignments.len(), 1);
         assert_eq!(

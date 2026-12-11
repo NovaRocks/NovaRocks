@@ -29,7 +29,7 @@ use crate::exec::{
 use crate::runtime::{runtime_state::RuntimeState, task::ExecutionFailure};
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_functions::KernelFailure;
-use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use novarocks_value_arrays::decode::ValueConversionContext;
 use std::num::{NonZeroU32, NonZeroU64};
 

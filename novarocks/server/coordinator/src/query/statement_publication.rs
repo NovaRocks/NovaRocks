@@ -27,18 +27,16 @@ use crate::dml::attempt::{
 };
 use crate::query_execution::write_session::{ConnectorWriteSession, WritePublicationCall};
 use novarocks_query::api::StatementBackendHealthFailure;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteNeededReady, ConnectorWritePublicationCompletion,
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorRequestContext, ConnectorWriteAbortOutcome, ExternalMutationEvidence,
-    ExternalMutationFinalization, LakePublicationDisposition,
-};
+use novarocks_connector_types::{ConnectorError, LakePublicationDisposition};
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorWriteAbortOutcome, ExternalMutationEvidence, ExternalMutationFinalization};
 use std::task::{Context, Poll};
 
 /// Borrowed exact effect of the original committed business fact.
 pub(crate) enum CommittedWriteEffect<'a> {
-    Applied(&'a novarocks_spi::connector::ConnectorWriteReceipt),
+    Applied(&'a novarocks_connector_api::connector::ConnectorWriteReceipt),
     NoOp,
 }
 
@@ -290,24 +288,24 @@ impl StatementPublication {
     /// None means no committed fact; only actual NoOp proves no external effect.
     pub(crate) fn committed_effect(&self) -> Option<CommittedWriteEffect<'_>> {
         self.committed_needed().map(|needed| match needed.effect() {
-            novarocks_spi::connector::ExternalMutationEffect::Applied => {
+            novarocks_connector_api::connector::ExternalMutationEffect::Applied => {
                 CommittedWriteEffect::Applied(needed.receipt())
             }
-            novarocks_spi::connector::ExternalMutationEffect::NoOp => CommittedWriteEffect::NoOp,
+            novarocks_connector_api::connector::ExternalMutationEffect::NoOp => CommittedWriteEffect::NoOp,
         })
     }
     /// Same canonical effect before a borrowed child/notice has actually exited.
     /// This observation is independent of custody transfer and cleanup permission.
     pub(crate) fn received_committed_effect(
         &self,
-    ) -> Option<novarocks_spi::connector::ExternalMutationEffect> {
+    ) -> Option<novarocks_connector_api::connector::ExternalMutationEffect> {
         self.committed_effect()
             .map(|effect| match effect {
                 CommittedWriteEffect::Applied(_) => {
-                    novarocks_spi::connector::ExternalMutationEffect::Applied
+                    novarocks_connector_api::connector::ExternalMutationEffect::Applied
                 }
                 CommittedWriteEffect::NoOp => {
-                    novarocks_spi::connector::ExternalMutationEffect::NoOp
+                    novarocks_connector_api::connector::ExternalMutationEffect::NoOp
                 }
             })
             .or_else(|| {
@@ -320,7 +318,7 @@ impl StatementPublication {
         &self,
     ) -> Option<(
         &ExternalMutationEvidence,
-        Option<Arc<novarocks_spi::connector::KeyedWriteObservation>>,
+        Option<Arc<novarocks_connector_api::connector::KeyedWriteObservation>>,
     )> {
         match (&self.outcome, &self.abort_outcome) {
             (
@@ -486,8 +484,8 @@ mod tests {
     use crate::query_execution::write_session::tests::{
         commit_fragment_bytes, fixture_with_outcome, known_committed, request_context,
     };
-    use novarocks_spi::connector::ExternalMutationOutcome;
-    use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
+    use novarocks_connector_api::connector::ExternalMutationOutcome;
+    use novarocks_connector_types::WriteTargetOrdinal;
 
     #[test]
     fn complete_receiving_segments_feed_one_original_session_and_one_actual_call() {
@@ -607,7 +605,7 @@ mod tests {
             1
         );
         fixture.recorded.lock().unwrap().finalization_context = Some(Err(ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Internal,
+            novarocks_connector_types::ConnectorErrorKind::Internal,
             "a second finalization-context lookup must not occur",
         )));
         assert_eq!(fixture.recorded.lock().unwrap().cleanup_started, 0);
@@ -653,7 +651,7 @@ mod tests {
         assert!(Arc::ptr_eq(&ready, needed));
         assert!(matches!(
             cleanup,
-            novarocks_spi::connector::write_stack::ConnectorWriteCleanupState::Observed(
+            novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(
                 ExternalMutationFinalization::Failed(_)
             )
         ));
@@ -693,7 +691,7 @@ mod tests {
     }
     #[test]
     fn original_abort_call_preserves_exact_applied_or_noop_fact() {
-        use novarocks_spi::connector::ExternalMutationEffect;
+        use novarocks_connector_api::connector::ExternalMutationEffect;
         for effect in [
             ExternalMutationEffect::Applied,
             ExternalMutationEffect::NoOp,
@@ -716,7 +714,7 @@ mod tests {
                 Some(ConnectorWriteAbortOutcome::KnownCommitted {
                     needed: Arc::clone(&needed),
                     cleanup:
-                        novarocks_spi::connector::write_stack::ConnectorWriteCleanupState::Observed(
+                        novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(
                             ExternalMutationFinalization::Complete,
                         ),
                 });
@@ -768,8 +766,8 @@ mod tests {
     #[test]
     fn direct_provider_release_keeps_pending_until_same_original_gc_exits() {
         use crate::query_execution::write_result::DecodedPreparedWriteSet;
-        use novarocks_spi::connector::write_stack::ConnectorWriteCleanupState;
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState;
+        use novarocks_connector_api::connector::{
             ConnectorMetadataCleanupResponsibility, ExternalMutationEffect,
         };
         use std::future::Future;
@@ -868,9 +866,9 @@ mod tests {
 #[cfg(test)]
 pub(super) fn original_attempt() -> DmlPublicationAttempt {
     DmlPublicationAttempt::new(
-        novarocks_spi::connector::LakePublicationId::new_v7(),
-        novarocks_spi::connector::LakePublicationFamily::DataMutation,
-        novarocks_spi::connector::LakePublicationTarget::try_new(
+        novarocks_connector_types::LakePublicationId::new_v7(),
+        novarocks_connector_types::LakePublicationFamily::DataMutation,
+        novarocks_connector_types::LakePublicationTarget::try_new(
             "catalog".to_owned(),
             "namespace".to_owned(),
             Some("table".to_owned()),
@@ -888,8 +886,8 @@ mod selection_migration_tests {
         fixture_with_outcome, known_committed, request_context,
     };
     fn assert_original_rows_reach_actual_selection(
-        outcome: novarocks_spi::connector::ExternalMutationOutcome<
-            novarocks_spi::connector::ConnectorWriteReceipt,
+        outcome: novarocks_connector_api::connector::ExternalMutationOutcome<
+            novarocks_connector_api::connector::ConnectorWriteReceipt,
         >,
         expected: LakePublicationDisposition,
         selected_rows: Option<u64>,
@@ -965,9 +963,9 @@ mod selection_migration_tests {
     #[test]
     fn a_known_uncommitted_commit_reports_no_affected_rows() {
         assert_original_rows_reach_actual_selection(
-            novarocks_spi::connector::ExternalMutationOutcome::KnownUncommitted {
-                failure: novarocks_spi::connector::ConnectorMutationFailure::new(
-                    novarocks_spi::connector::ConnectorMutationFailureKind::Unavailable,
+            novarocks_connector_api::connector::ExternalMutationOutcome::KnownUncommitted {
+                failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                    novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
                     "scripted rejection",
                 ),
                 cleanup: ExternalMutationFinalization::Complete,
@@ -989,15 +987,15 @@ mod selection_migration_tests {
     #[test]
     fn committed_necessary_finalization_failure_exposes_no_successful_count() {
         let mut outcome = known_committed();
-        let novarocks_spi::connector::ExternalMutationOutcome::KnownCommitted {
+        let novarocks_connector_api::connector::ExternalMutationOutcome::KnownCommitted {
             finalization, ..
         } = &mut outcome
         else {
             unreachable!()
         };
         *finalization = ExternalMutationFinalization::Failed(
-            novarocks_spi::connector::ConnectorMutationFailure::new(
-                novarocks_spi::connector::ConnectorMutationFailureKind::Unavailable,
+            novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
                 "original necessary finalization failed",
             ),
         );

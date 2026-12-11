@@ -45,10 +45,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_connector_contract::{
-    ConnectorReadDistribution, ConnectorReadProgramRecipe, ConnectorReadRelationKind,
-    FrozenConnectorRead, FrozenConnectorScan, ScanColumnId,
-};
+use novarocks_connector_types::{ConnectorReadDistribution, ConnectorReadRelationKind, FrozenConnectorRead, FrozenConnectorScan, ScanColumnId};
+use novarocks_connector_api::ConnectorReadProgramRecipe;
 use novarocks_execution::exec::chunk::ChunkSchema;
 use novarocks_execution::exec::node::scan::ScanSource;
 use novarocks_execution::runtime::query_options::QueryOptions;
@@ -58,9 +56,9 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterContractViolationKind, RuntimeFilterSessionRef,
 };
 use novarocks_local_program::{FilterConsumerAtExpr, LocalProgram, ProgramNodeKind, StaticLayout};
-use novarocks_spi::connector::ConnectorStopView;
-use novarocks_spi::connector::read_stack::runtime::ConnectorReadAssignment;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::ConnectorStopView;
+use novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment;
+use novarocks_connector_api::connector::read_stack::{
     Assignment, CompleteAllDynamicFilter, ConnectorDataCacheOptions,
     ConnectorPageSourceProviderOptions, ConnectorReadColumnHandle, ConnectorReadDynamicFilter,
 };
@@ -86,7 +84,7 @@ pub(crate) struct CompiledScanTaskFacts<'a> {
     pub(crate) scan_sources: novarocks_worker::TaskScanSourceIssuer,
     pub(crate) query_options: &'a QueryOptions,
     pub(crate) stop: ConnectorStopView,
-    pub(crate) physical_input_bytes: novarocks_spi::connector::ConnectorIoBytes,
+    pub(crate) physical_input_bytes: novarocks_connector_api::connector::ConnectorIoBytes,
     /// The runtime-filter bindings the task's package numbers.
     pub(crate) runtime_filters: &'a CompiledRuntimeFilterEndpoints,
 }

@@ -110,7 +110,7 @@ pub struct MutationStatementInput {
 pub struct MutationDescriptionInput {
     pub(crate) statement: OwnedMutationStatement,
     pub(crate) request: novarocks_query::admitted_query_context::RequestContext,
-    pub(crate) connector: novarocks_spi::connector::ConnectorRequestContext,
+    pub(crate) connector: novarocks_connector_api::connector::ConnectorRequestContext,
     pub(crate) control: novarocks_sql::compiler::SqlCompileControl,
     pub(crate) target_span: novarocks_sql_parser::Span,
     pub(crate) source: Arc<str>,

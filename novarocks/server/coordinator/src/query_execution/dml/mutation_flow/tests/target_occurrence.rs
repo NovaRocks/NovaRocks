@@ -35,14 +35,9 @@ fn ordinary_read_offers_folded_bigint_predicate() {
 
 fn check_mutation_provider_reads(folded_delete: bool, row_mutation_match: bool) {
     use novarocks_catalog_types::naming::DEFAULT_DATABASE;
-    use novarocks_spi::connector::{
-        ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteFieldToken,
-        ConnectorWriteRouteId,
-        write_stack::{
-            ConnectorWriteColocation, ConnectorWriteLayoutPreference,
-            ConnectorWriteRouteRequirements, WriteTargetOrdinal,
-        },
-    };
+    use novarocks_connector_api::connector::{ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId};
+    use novarocks_connector_types::{ConnectorWriteFieldToken, WriteTargetOrdinal};
+    use novarocks_connector_api::connector::write_stack::{ConnectorWriteColocation, ConnectorWriteLayoutPreference, ConnectorWriteRouteRequirements};
     use novarocks_sql::compiler::{
         SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlOptimizeRequest,
         SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
@@ -125,8 +120,8 @@ fn check_mutation_provider_reads(folded_delete: bool, row_mutation_match: bool) 
             iceberg_row_lineage_metadata_columns: Vec::new(),
             schema,
             binding: id,
-            selector: novarocks_spi::connector::ConnectorReadSelector::Current,
-            planning_facts: novarocks_spi::connector::ConnectorTablePlanningFacts::empty(),
+            selector: novarocks_connector_types::ConnectorReadSelector::Current,
+            planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
         })
         .unwrap()
         .into_resolved_table(),
@@ -310,7 +305,7 @@ fn check_mutation_provider_reads(folded_delete: bool, row_mutation_match: bool) 
             "{label} must freeze the original target"
         );
         if folded_delete {
-            use novarocks_spi::connector::read_stack::{ConnectorValue, Domain};
+            use novarocks_connector_types::{ConnectorValue, Domain};
 
             let need = &needs[0];
             let id_column = need

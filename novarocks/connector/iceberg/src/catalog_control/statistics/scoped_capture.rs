@@ -18,11 +18,8 @@
 //! Stable custody for one original metadata observation and binding CPU phase.
 use super::IcebergMetadataCpuOriginal;
 use crate::metadata::{IcebergMetadata, IcebergPreparedTableFacts};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMetadata, ConnectorTableObjectBinding,
-    ConnectorTableObjectCaptureRequest, ConnectorTablePreparation, ConnectorTableRequest,
-    ProviderMetadataCpuInput, ProviderMetadataCpuPort,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorMetadata, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest, ConnectorTablePreparation, ConnectorTableRequest, ProviderMetadataCpuInput, ProviderMetadataCpuPort};
 use std::{
     future::Future,
     pin::Pin,

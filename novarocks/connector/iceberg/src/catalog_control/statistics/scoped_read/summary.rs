@@ -18,7 +18,7 @@
 //! Raw metadata facts for SHOW STATS; optimizer statistics remain independent.
 use super::*;
 use crate::iceberg::spec::{Literal, PrimitiveLiteral, PrimitiveType, TableMetadata, Transform};
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     StatisticsSummaryColumn, StatisticsSummaryColumnType as Kind, TableStatisticsSummary,
 };
 
@@ -55,7 +55,7 @@ pub(super) fn project<F: StatisticsFileFacts>(
             .ok_or_else(|| corrupt("statistics summary schema arity differs"))?;
         if declared
             .metadata()
-            .get(novarocks_spi::connector::CONNECTOR_FIELD_HIDDEN_FROM_SQL)
+            .get(novarocks_connector_types::CONNECTOR_FIELD_HIDDEN_FROM_SQL)
             .is_some_and(|value| value.eq_ignore_ascii_case("true"))
         {
             continue;

@@ -22,9 +22,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorListingCollector, ConnectorListingPageSize,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorListingCollector, ConnectorListingPageSize};
 
 use super::admission::{CatalogAdmissionTarget, CatalogOperation};
 use super::error::CatalogOutcome;
@@ -111,7 +110,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         &self,
         table: &CatalogTableName,
         explicit: Option<String>,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Option<String>, ConnectorError> {
         if explicit.is_some() {
             return Ok(explicit);
@@ -271,8 +270,8 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         )
         .map_err(|reason| {
             super::publication_dispatch::PreparationFailure(
-                novarocks_spi::connector::ConnectorMutationFailure::new(
-                    novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported,
+                novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                    novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                     reason.message(),
                 ),
             )
@@ -291,14 +290,14 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         &self,
         request: super::catalog_request::FrozenCatalogPublication,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_spi::connector::ProviderBindingEpoch,
-        preparation: novarocks_spi::connector::ConnectorRequestContext,
+        generation: novarocks_connector_types::ProviderBindingEpoch,
+        preparation: novarocks_connector_api::connector::ConnectorRequestContext,
         document: super::catalog_request::CatalogResponseDocument,
         _read_binding: crate::access_binding::IcebergReadBinding,
     ) -> super::publication_dispatch::PreparationResult<
         super::publication_dispatch::PreparedPublication,
     > {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         preparation.check_active()?;
         self.endpoints.publication_generation.require(generation)?;
         request.validate_descriptor(&descriptor)?;
@@ -306,8 +305,8 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         self.admit_operation(&request.operation, &request.target)
             .map_err(|reason| {
                 super::publication_dispatch::PreparationFailure(
-                    novarocks_spi::connector::ConnectorMutationFailure::new(
-                        novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported,
+                    novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                        novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                         reason.message(),
                     ),
                 )
@@ -356,8 +355,8 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             && self.access_delegation == RestAccessDelegationMode::Vended
         {
             return Err(super::publication_dispatch::PreparationFailure(
-                novarocks_spi::connector::ConnectorMutationFailure::new(
-                    novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported,
+                novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                    novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                     "REST ordinary create cannot hand off vended storage credentials; use staged create",
                 ),
             ));
@@ -388,8 +387,8 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             )
             .map_err(|error| {
                 super::publication_dispatch::PreparationFailure(
-                    novarocks_spi::connector::ConnectorMutationFailure::new(
-                        novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported,
+                    novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                        novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                         error.message(),
                     ),
                 )
@@ -404,7 +403,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
 
     fn bind_publication_generation(
         &self,
-        generation: novarocks_spi::connector::ProviderBindingEpoch,
+        generation: novarocks_connector_types::ProviderBindingEpoch,
     ) -> Result<(), ConnectorError> {
         self.endpoints.publication_generation.bind(generation)
     }
@@ -415,12 +414,12 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         operation: super::admission::CatalogOperation,
         staged_expectation: Option<super::StagedPublicationExpectation>,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_spi::connector::ProviderBindingEpoch,
-        preparation: novarocks_spi::connector::ConnectorRequestContext,
+        generation: novarocks_connector_types::ProviderBindingEpoch,
+        preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> super::publication_dispatch::PreparationResult<
         super::publication_dispatch::PreparedPublication,
     > {
-        novarocks_spi::connector::ConnectorOperationControl::check_active(&preparation)?;
+        novarocks_connector_api::connector::ConnectorOperationControl::check_active(&preparation)?;
         self.endpoints.publication_generation.require(generation)?;
         descriptor.validate_frozen(&request)?;
         self.admit_operation(
@@ -429,8 +428,8 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         )
         .map_err(|error| {
             super::publication_dispatch::PreparationFailure(
-                novarocks_spi::connector::ConnectorMutationFailure::new(
-                    novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported,
+                novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                    novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                     error.message(),
                 ),
             )
@@ -569,8 +568,8 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
 
     fn positive_attribution_finalization(
         &self,
-    ) -> novarocks_spi::connector::ExternalMutationFinalization {
-        novarocks_spi::connector::ExternalMutationFinalization::Complete
+    ) -> novarocks_connector_api::connector::ExternalMutationFinalization {
+        novarocks_connector_api::connector::ExternalMutationFinalization::Complete
     }
 
     fn evidence_policy(&self) -> super::publication::CatalogEvidencePolicy {
@@ -642,7 +641,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
     ) -> Result<Vec<String>, ConnectorError> {
         let context = binding.request_context().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "external catalog listing requires an admitted request context",
             )
         })?;
@@ -657,7 +656,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
     ) -> Result<Vec<String>, ConnectorError> {
         let context = binding.request_context().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "external catalog listing requires an admitted request context",
             )
         })?;
@@ -669,7 +668,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
     async fn list_views_for_request(
         &self,
         namespace: CatalogNamespaceName,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
         bound: ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
         self.listing
@@ -680,8 +679,8 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
     async fn list_views_with_metadata_cpu(
         &self,
         source: Arc<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>,
-        cpu: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
-    ) -> Result<Vec<novarocks_spi::connector::ConnectorViewIdentity>, ConnectorError> {
+        cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+    ) -> Result<Vec<novarocks_connector_api::connector::ConnectorViewIdentity>, ConnectorError> {
         let context = source.view_listing_context();
         // This is the SAME original eight-position whole-listing owner. The
         // SDK/CPU future exits before run returns its original position.
@@ -836,7 +835,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         namespace: CatalogNamespaceName,
         page_token: Option<Arc<str>>,
         page_size: usize,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<CatalogTablePage, ConnectorError> {
         self.listing
             .run(
@@ -858,7 +857,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         table: CatalogTableName,
         binding: crate::access_binding::IcebergReadBinding,
     ) -> Result<bool, ConnectorError> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         let context = binding.request_context().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -953,7 +952,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         binding: crate::access_binding::IcebergReadBinding,
         validator: Option<&super::CatalogMetadataValidator>,
     ) -> Result<super::CatalogMetadataLoad, ConnectorError> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         let context = binding.request_context().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -1016,9 +1015,9 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
     async fn view_exists_for_request(
         &self,
         view: CatalogTableName,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<bool, ConnectorError> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         context.check_active()?;
         let result = self.listing.run(&context, self.view_exists(view)).await?;
         context.check_active()?;
@@ -1028,9 +1027,9 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
     async fn load_view_document_for_request(
         &self,
         view: CatalogTableName,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<crate::rest_protocol::endpoints::LoadedViewDocument, ConnectorError> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         context.check_active()?;
         let result = self
             .listing
@@ -1107,7 +1106,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         table: CatalogTableName,
         binding: crate::access_binding::IcebergReadBinding,
     ) -> Result<IcebergLoadedTable, ConnectorError> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         let context = binding.request_context().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -1134,7 +1133,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         // already reachable through it.
         CatalogOutcome::committed(
             table,
-            novarocks_spi::connector::ExternalMutationEffect::NoOp,
+            novarocks_connector_api::connector::ExternalMutationEffect::NoOp,
         )
     }
 }
@@ -1159,7 +1158,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorListingPageSize};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_api::connector::ConnectorListingPageSize;
 
     use super::NovaRocksRestCatalog;
     use crate::catalog::{CatalogNamespaceName, NovaRocksCatalog};
@@ -1485,7 +1485,7 @@ mod tests {
 
     #[tokio::test]
     async fn request_deadline_and_stop_refuse_real_rest_calls_without_empty_success() {
-        use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
         use std::time::Instant;
         for cancelled in [false, true] {
             let server = PagedTablesServer::start_response(|_| {
@@ -1542,7 +1542,7 @@ mod tests {
 
     #[tokio::test]
     async fn advancing_empty_pages_end_on_the_original_stop() {
-        use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
         use std::sync::atomic::{AtomicUsize, Ordering};
         let stop = Arc::new(ConnectorStopOwner::new());
         let requests = Arc::new(AtomicUsize::new(0));
@@ -1629,22 +1629,18 @@ mod tests {
     /// backend, not a preparation-only guard or a mocked admission verdict.
     fn begin_insert_admission(
         metadata: crate::iceberg::spec::TableMetadata,
-        intent: novarocks_spi::connector::ConnectorWriteIntent,
+        intent: novarocks_connector_api::connector::ConnectorWriteIntent,
         target_ref: &str,
-        purpose: novarocks_spi::connector::ConnectorWriteAdmissionPurpose,
+        purpose: novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose,
     ) -> Result<
-        novarocks_spi::connector::write_stack::session::ConnectorWriteSessionPlan,
+        novarocks_connector_api::connector::write_stack::session::ConnectorWriteSessionPlan,
         ConnectorError,
     > {
-        use novarocks_spi::connector::write_stack::session::{
+        use novarocks_connector_api::connector::write_stack::session::{
             ConnectorWriteBeginRequest, ConnectorWriteControl, ConnectorWriteSessionFlavor,
         };
-        use novarocks_spi::connector::{
-            CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-            ConnectorProviderId, ConnectorRequestContext, ConnectorStopOwner,
-            ConnectorWriteFieldRequest, ConnectorWriteInputRequest, ConnectorWriteTargetRef,
-            ProviderBindingEpoch,
-        };
+        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldRequest, ProviderBindingEpoch};
+        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner, ConnectorWriteInputRequest, ConnectorWriteTargetRef};
         let response = serde_json::json!({
             "metadata-location": "file:///tmp/novarocks-insert-admission/metadata.json",
             "metadata": metadata,
@@ -1733,7 +1729,7 @@ mod tests {
     #[test]
     fn ordinary_insert_session_keeps_supported_v2_append_admissible() {
         use crate::iceberg::spec::FormatVersion;
-        use novarocks_spi::connector::{ConnectorWriteAdmissionPurpose, ConnectorWriteIntent};
+        use novarocks_connector_api::connector::{ConnectorWriteAdmissionPurpose, ConnectorWriteIntent};
 
         let plan = begin_insert_admission(
             insert_admission_metadata(FormatVersion::V2, false),
@@ -1748,7 +1744,7 @@ mod tests {
     #[test]
     fn ordinary_insert_session_keeps_generic_support_error_kind_and_precedence() {
         use crate::iceberg::spec::FormatVersion;
-        use novarocks_spi::connector::{ConnectorWriteAdmissionPurpose, ConnectorWriteIntent};
+        use novarocks_connector_api::connector::{ConnectorWriteAdmissionPurpose, ConnectorWriteIntent};
         // The v2 target also requests a branch write. The generic support
         // error for the unresolved sort source must retain its precedence.
         let mut json = serde_json::to_value(insert_admission_metadata(FormatVersion::V2, false))
@@ -1813,10 +1809,7 @@ mod tests {
         use crate::access_binding::IcebergReadBinding;
         use crate::catalog_control::IcebergCatalogControlState;
         use crate::resources::IcebergMetadataResources;
-        use novarocks_spi::connector::{
-            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-            ProviderBindingEpoch,
-        };
+        use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
         let executor = tokio::runtime::Runtime::new().unwrap();
         // This real REST owner deliberately has no StorageFactory. A SDK
         // materialization during an existence probe would therefore fail.
@@ -1858,14 +1851,8 @@ mod tests {
 
     #[test]
     fn vended_create_and_drop_prechecks_without_head_declaration_do_not_materialize_file_io() {
-        use novarocks_spi::connector::{
-            ConnectorCatalogMutation, ConnectorCatalogMutationOperation,
-            ConnectorCatalogMutationRequest, ConnectorColumnDefinition, ConnectorDataType,
-            ConnectorDropTableDataDisposition, ConnectorMutationOperationId,
-            ConnectorProviderBindingKey, ConnectorRequestContext, ConnectorStopOwner,
-            ConnectorTableIdentity, CreatePolicy, DropPolicy, ExternalMutationEffect,
-            ExternalMutationOutcome,
-        };
+        use novarocks_connector_api::connector::{ConnectorCatalogMutation, ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorColumnDefinition, ConnectorDataType, ConnectorDropTableDataDisposition, ConnectorRequestContext, ConnectorStopOwner, CreatePolicy, DropPolicy, ExternalMutationEffect, ExternalMutationOutcome};
+        use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorTableIdentity};
         let response = existence_response();
         let server = PagedTablesServer::start_http_response(move |request| {
             assert!(
@@ -1904,15 +1891,15 @@ mod tests {
                 properties: vec![
                     (
                         "format".into(),
-                        novarocks_spi::connector::DdlPropertyValue::Varchar("PARQUET".into()),
+                        novarocks_connector_types::DdlPropertyValue::Varchar("PARQUET".into()),
                     ),
                     (
                         "format_version".into(),
-                        novarocks_spi::connector::DdlPropertyValue::Integer(2),
+                        novarocks_connector_types::DdlPropertyValue::Integer(2),
                     ),
                     (
                         "partitioning".into(),
-                        novarocks_spi::connector::DdlPropertyValue::ArrayVarchar(vec![]),
+                        novarocks_connector_types::DdlPropertyValue::ArrayVarchar(vec![]),
                     ),
                 ],
                 policy: CreatePolicy::NoOpIfExists,
@@ -1996,7 +1983,7 @@ mod evidence_tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use novarocks_spi::connector::ConnectorMutationFailureKind as Kind;
+    use novarocks_connector_api::connector::ConnectorMutationFailureKind as Kind;
     use uuid::Uuid;
 
     use super::NovaRocksRestCatalog;
@@ -2033,7 +2020,7 @@ mod evidence_tests {
         CatalogOutcome<crate::catalog::transaction::CommitProof>,
         Option<Vec<u8>>,
     ) {
-        use novarocks_spi::connector::*;
+        use novarocks_connector_api::connector::*;
         let operation = ConnectorMutationOperationId::new();
         let request = request.freeze(operation.to_bytes()).unwrap();
         let context = ConnectorRequestContext::try_new(
@@ -2074,7 +2061,7 @@ mod evidence_tests {
     fn frozen_append(snapshot: i64) -> FrozenRequest {
         let uuid = Uuid::from_u128(TABLE_UUID);
         let token = OperationToken::from_write(
-            novarocks_spi::connector::ConnectorWriteOperationId::from_bytes([1; 16]),
+            novarocks_connector_types::ConnectorWriteOperationId::from_bytes([1; 16]),
         );
         FrozenRequest::new(FrozenRequestParts {
             shape: RequestShape::SnapshotProducing,
@@ -2134,24 +2121,24 @@ mod evidence_tests {
         for (reply, expected) in cases {
             let server = scripted("POST", "/v1/namespaces/db/tables/t", reply);
             let owner: Arc<dyn NovaRocksCatalog> = Arc::new(owner(&server).await);
-            let context = novarocks_spi::connector::ConnectorRequestContext::try_new(
+            let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
-                novarocks_spi::connector::ConnectorStopOwner::new().view(),
+                novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                 64 * 1024,
                 1024 * 1024,
             )
             .unwrap();
             let result = crate::catalog::admission_test_support::publish_frozen(
                 owner,
-                novarocks_spi::connector::ConnectorInstanceDescriptor {
-                    provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+                novarocks_connector_types::ConnectorInstanceDescriptor {
+                    provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                         .unwrap(),
-                    instance_id: novarocks_spi::connector::ConnectorInstanceId::parse(
+                    instance_id: novarocks_connector_types::ConnectorInstanceId::parse(
                         "rest-owner-fixture",
                     )
                     .unwrap(),
                 },
-                novarocks_spi::connector::ProviderBindingEpoch::from_bytes([66; 16]),
+                novarocks_connector_types::ProviderBindingEpoch::from_bytes([66; 16]),
                 frozen_append(20),
                 super::super::admission::CatalogOperation::Append,
                 context,
@@ -2481,7 +2468,7 @@ mod evidence_tests {
             .expect("missing required next-row-id");
         assert_eq!(
             error.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData
+            novarocks_connector_types::ConnectorErrorKind::CorruptData
         );
         assert!(error.message().contains("next-row-id"));
     }
@@ -2594,7 +2581,7 @@ mod evidence_tests {
             let initial: crate::iceberg::spec::TableMetadata =
                 serde_json::from_value(initial_json).unwrap();
             let token = OperationToken::from_write(
-                novarocks_spi::connector::ConnectorWriteOperationId::from_bytes([2; 16]),
+                novarocks_connector_types::ConnectorWriteOperationId::from_bytes([2; 16]),
             );
             let snapshot = crate::iceberg::spec::Snapshot::builder()
                 .with_snapshot_id(30)
@@ -2635,24 +2622,24 @@ mod evidence_tests {
                 artifacts: AttemptArtifacts::empty(AttemptToken::new(token, 0)),
             })
             .unwrap();
-            let context = novarocks_spi::connector::ConnectorRequestContext::try_new(
+            let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
-                novarocks_spi::connector::ConnectorStopOwner::new().view(),
+                novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                 64 * 1024,
                 1024 * 1024,
             )
             .unwrap();
             let result = crate::catalog::admission_test_support::publish_frozen(
                 Arc::new(owner(&server).await),
-                novarocks_spi::connector::ConnectorInstanceDescriptor {
-                    provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+                novarocks_connector_types::ConnectorInstanceDescriptor {
+                    provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                         .unwrap(),
-                    instance_id: novarocks_spi::connector::ConnectorInstanceId::parse(
+                    instance_id: novarocks_connector_types::ConnectorInstanceId::parse(
                         "ctas-owner-fixture",
                     )
                     .unwrap(),
                 },
-                novarocks_spi::connector::ProviderBindingEpoch::from_bytes([66; 16]),
+                novarocks_connector_types::ProviderBindingEpoch::from_bytes([66; 16]),
                 frozen,
                 super::super::admission::CatalogOperation::CreateTable(
                     super::super::CatalogCreateIntent::CreateTableAsSelect,
@@ -2700,7 +2687,7 @@ impl super::publication_dispatch::PreparedCatalogDispatch for PreparedRestCatalo
             Err(original) => {
                 return super::publication_dispatch::DispatchCompletion::evidence(
                     crate::commit::attempt::observation::DispatchEvidence::NotDispatched {
-                        failure: novarocks_spi::connector::ConnectorMutationFailure::from_connector(
+                        failure: novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(
                             original,
                         ),
                     },
@@ -2723,7 +2710,7 @@ impl super::publication_dispatch::PreparedCatalogDispatch for PreparedRestTableP
         let result = match self.0.dispatch(evidence).await {
             Ok(result) => result.dispatch_evidence(),
             Err(original) => crate::commit::attempt::observation::DispatchEvidence::NotDispatched {
-                failure: novarocks_spi::connector::ConnectorMutationFailure::from_connector(
+                failure: novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(
                     original,
                 ),
             },

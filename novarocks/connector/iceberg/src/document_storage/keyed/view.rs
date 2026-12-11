@@ -23,17 +23,12 @@ use super::{
 use crate::document_storage::refresh_state;
 use crate::iceberg::spec::{Operation, TableMetadata};
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    ConnectorCommittedVersion, ConnectorDocumentVersion, ConnectorError, ConnectorErrorKind,
-    ConnectorMarkerKey, ConnectorMarkerValue, ConnectorObservedSlot, ConnectorSlotName,
-    ConnectorSnapshotOperation, ConnectorSnapshotRecord, DocumentIdentity, FullKeyedDocumentView,
-    FullObservationToken, KeyedDocumentObservationRequest, KeyedDocumentReadError,
-    KeyedDocumentRoot, KeyedDocumentView, KeyedSnapshotObservation, SnapshotFileTotals,
-};
+use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorDocumentVersion, ConnectorMarkerKey, ConnectorMarkerValue, ConnectorObservedSlot, ConnectorSlotName, ConnectorSnapshotOperation, ConnectorSnapshotRecord, DocumentIdentity, FullKeyedDocumentView, FullObservationToken, KeyedDocumentObservationRequest, KeyedDocumentReadError, KeyedDocumentRoot, KeyedDocumentView, KeyedSnapshotObservation, SnapshotFileTotals};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-pub(crate) use novarocks_spi::connector::MV_RESULT_DOCUMENT_OWNER as MV_DOCUMENT_OWNER;
+pub(crate) use novarocks_connector_api::connector::MV_RESULT_DOCUMENT_OWNER as MV_DOCUMENT_OWNER;
 
 /// Resolve semantic links without observing any historical snapshot. All IDs in
 /// the returned set have an available version; missing links and cycles fail.

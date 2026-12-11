@@ -40,10 +40,10 @@ pub(super) struct StatisticsDraftPreparer {
     pub(super) snapshot_id: i64,
     pub(super) sequence_number: i64,
     pub(super) drafts: Arc<[StatisticsArtifactDraft]>,
-    pub(super) cpu: Option<std::sync::Weak<dyn novarocks_spi::connector::StatisticsCpuPort>>,
+    pub(super) cpu: Option<std::sync::Weak<dyn novarocks_connector_api::connector::StatisticsCpuPort>>,
     pub(super) cpu_owner: Option<(
-        novarocks_spi::connector::ConnectorInstanceDescriptor,
-        novarocks_spi::connector::ProviderBindingEpoch,
+        novarocks_connector_types::ConnectorInstanceDescriptor,
+        novarocks_connector_types::ProviderBindingEpoch,
     )>,
 }
 
@@ -153,9 +153,9 @@ struct StatisticsRecovery {
 
 #[derive(Clone)]
 pub(super) struct Projection {
-    pub(super) descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-    pub(super) incarnation: novarocks_spi::connector::ProviderBindingEpoch,
-    pub(super) operation_id: novarocks_spi::connector::ConnectorMutationOperationId,
+    pub(super) descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+    pub(super) incarnation: novarocks_connector_types::ProviderBindingEpoch,
+    pub(super) operation_id: novarocks_connector_types::ConnectorMutationOperationId,
     pub(super) target: crate::iceberg::TableIdent,
     pub(super) uuid: uuid::Uuid,
     pub(super) snapshot_id: i64,
@@ -230,7 +230,7 @@ impl Projection {
         };
         let mut encoded = StatisticsEvidenceWriter {
             bytes: Vec::with_capacity(
-                novarocks_spi::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
+                novarocks_connector_api::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
             ),
             limit_exceeded: false,
         };
@@ -288,7 +288,7 @@ impl std::io::Write for StatisticsEvidenceWriter {
             .bytes
             .len()
             .checked_add(bytes.len())
-            .is_none_or(|n| n > novarocks_spi::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES)
+            .is_none_or(|n| n > novarocks_connector_api::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES)
         {
             self.limit_exceeded = true;
             return Err(std::io::Error::other(
@@ -457,11 +457,9 @@ mod tests {
     };
     use crate::resources::IcebergCatalogRuntime;
     use async_trait::async_trait;
-    use novarocks_spi::connector::ConnectorMutationFailureKind;
-    use novarocks_spi::connector::{
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId,
-        ConnectorProviderId, ConnectorRequestContext, ConnectorStopOwner, ProviderBindingEpoch,
-    };
+    use novarocks_connector_api::connector::ConnectorMutationFailureKind;
+    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ProviderBindingEpoch};
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -1052,10 +1050,10 @@ mod tests {
         stop: ConnectorStopOwner,
         submitted: AtomicUsize,
     }
-    impl novarocks_spi::connector::StatisticsCpuPort for RefuseCpuThenStop {
+    impl novarocks_connector_api::connector::StatisticsCpuPort for RefuseCpuThenStop {
         fn submit_in(
             &self,
-            source: &mut Option<novarocks_spi::connector::StatisticsCpuInput>,
+            source: &mut Option<novarocks_connector_api::connector::StatisticsCpuInput>,
         ) -> Result<(), ConnectorError> {
             assert!(
                 source.is_some(),
@@ -1063,7 +1061,7 @@ mod tests {
             );
             self.submitted.fetch_add(1, Ordering::SeqCst);
             let refusal = ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+                novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
                 "original CPU capacity refusal before later stop",
             );
             self.stop.request_stop();
@@ -1097,7 +1095,7 @@ mod tests {
             stop: rig.stop.clone(),
             submitted: AtomicUsize::new(0),
         });
-        let cpu: Arc<dyn novarocks_spi::connector::StatisticsCpuPort> = refusal.clone();
+        let cpu: Arc<dyn novarocks_connector_api::connector::StatisticsCpuPort> = refusal.clone();
         let path = Arc::new(Mutex::new(None));
         let atomic = Arc::new(
             crate::fs_io::manifest_stream_tests::AtomicManifestWriterBoundary::new(

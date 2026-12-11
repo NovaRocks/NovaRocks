@@ -19,7 +19,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Instant;
 
-use novarocks_spi::connector::StorageAccessDomainId;
+use novarocks_connector_types::StorageAccessDomainId;
 
 use super::block_cache::{BlockCache, CacheKey};
 use crate::FileIdentity;

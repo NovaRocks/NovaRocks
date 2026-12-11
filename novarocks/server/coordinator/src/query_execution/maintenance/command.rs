@@ -48,8 +48,8 @@ impl MaintenanceCommandExecutor {
         lowered: crate::table_maintenance::ParsedMaintenanceStatement,
         context: MaintenanceRequestContext<'_>,
         execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
-        connector_context: &novarocks_spi::connector::ConnectorRequestContext,
-        lease: novarocks_spi::connector::ConnectorMetadataMaintenanceSession,
+        connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
+        lease: novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession,
         retained: table_execute::MetadataPreparation,
     ) -> Result<MaintenanceCommandCall, CommandError> {
         let profile = lease.io_profile().map_err(|e| e.to_string())?;
@@ -68,12 +68,12 @@ impl MaintenanceCommandExecutor {
         )
         .map_err(|e| format!("metadata source construction refused: {e:?}"))?;
         let connector = connector_context.clone().with_io_admission(
-            io.clone() as Arc<dyn novarocks_spi::connector::ConnectorIoAdmissionPort>
+            io.clone() as Arc<dyn novarocks_connector_api::connector::ConnectorIoAdmissionPort>
         );
         let needs_metadata_cpu = matches!(
             &retained.intent,
             crate::connector::metadata_maintenance::MetadataMaintenanceIntent::TrinoExpireSnapshots {
-                inputs: novarocks_spi::connector::ConnectorExpireSnapshotsExecute {
+                inputs: novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
                     clean_expired_metadata: true,
                     ..
                 },
@@ -150,7 +150,7 @@ impl crate::wake::StatusIntakeWake for MetadataCpuWake {
 }
 
 struct MetadataCpu {
-    port: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+    port: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
     wake: Arc<MetadataCpuWake>,
     close_failure: Option<novarocks_query::api::StatementBackendHealthFailure>,
 }
@@ -171,8 +171,8 @@ impl MetadataCpu {
 struct MetadataProductPreparation {
     kernel: crate::query_execution::kernels::MaintenanceExecutionKernel,
     execution: novarocks_query::admitted_query_context::QueryExecutionContext,
-    connector: novarocks_spi::connector::ConnectorRequestContext,
-    lease: novarocks_spi::connector::ConnectorMetadataMaintenanceSession,
+    connector: novarocks_connector_api::connector::ConnectorRequestContext,
+    lease: novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession,
     retained: table_execute::MetadataPreparation,
     lowered: crate::table_maintenance::ParsedMaintenanceStatement,
     catalog: Option<String>,
@@ -227,7 +227,7 @@ impl MetadataProductPreparation {
         let call =
             crate::connector::metadata_maintenance::MetadataMaintenanceCall::try_new_on_session(
                 self.lease,
-                novarocks_spi::connector::ConnectorMutationOperationId::new(),
+                novarocks_connector_types::ConnectorMutationOperationId::new(),
                 table,
                 retained.intent,
                 connector,
@@ -272,7 +272,7 @@ impl novarocks_query::session_control::GovernedStatementResidual for MetadataCle
         &mut self,
         _cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Result<(), novarocks_query::api::StatementBackendHealthFailure>> {
-        use novarocks_spi::connector::ConnectorMetadataCleanupResponsibility as R;
+        use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as R;
         if self
             .call
             .as_ref()
@@ -301,8 +301,8 @@ impl MaintenanceCommandCall {
         let failure = |message: String| {
             novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
                 "metadata residual transfer is unproven",
-                Arc::new(novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                Arc::new(novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     message,
                 )),
             )
@@ -334,7 +334,7 @@ impl MaintenanceCommandCall {
 
     pub fn publication_disposition(
         &self,
-    ) -> Option<novarocks_spi::connector::LakePublicationDisposition> {
+    ) -> Option<novarocks_connector_types::LakePublicationDisposition> {
         self.original.publication_disposition()
     }
 
@@ -461,7 +461,7 @@ impl MaintenanceCommandCall {
 
     /// Both primary Product result and exact publication snapshot stay in the
     /// original Call while the one received cleanup failure is projected.
-    fn project_saved_cleanup(&mut self, cleanup: Option<novarocks_spi::connector::ConnectorError>) {
+    fn project_saved_cleanup(&mut self, cleanup: Option<novarocks_connector_types::ConnectorError>) {
         let Some(cleanup) = cleanup else {
             return;
         };

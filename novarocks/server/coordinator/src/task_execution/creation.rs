@@ -50,7 +50,7 @@ use novarocks_execution::task_execution::{
 use novarocks_execution_types::task_execution::descriptor::InboundExchangeIndex;
 use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::lifecycle::ScanRangeParams;
-use novarocks_spi::connector::CatalogHandle;
+use novarocks_connector_types::CatalogHandle;
 use novarocks_task_codec::creation::{create_task_operation_encoded_len, encode_creation_metadata};
 use prost::Message;
 
@@ -868,7 +868,7 @@ struct CreateTaskBody {
 #[derive(Debug)]
 pub struct CreateTaskIntent {
     original: Arc<CreateTaskBody>,
-    retention: Option<novarocks_resource_contract::ExistingOwnerRetentionPin>,
+    retention: Option<novarocks_resource_api::ExistingOwnerRetentionPin>,
 }
 impl Clone for CreateTaskIntent {
     fn clone(&self) -> Self {
@@ -889,7 +889,7 @@ impl CreateTaskIntent {
         envelope: OperationEnvelope,
         identity: TaskIdentity,
         parts: Arc<FrozenCreationParts>,
-        retention: Option<novarocks_resource_contract::ExistingOwnerRetentionPin>,
+        retention: Option<novarocks_resource_api::ExistingOwnerRetentionPin>,
     ) -> Self {
         Self {
             original: Arc::new(CreateTaskBody {

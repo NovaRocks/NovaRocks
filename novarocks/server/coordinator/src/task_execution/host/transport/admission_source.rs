@@ -62,7 +62,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_types::TaskIdentity;
-use novarocks_resource_contract::{ExistingOwnerRetentionPin, RetentionPinError};
+use novarocks_resource_api::{ExistingOwnerRetentionPin, RetentionPinError};
 use novarocks_workload_control::joint_admission::RpcAsyncActionAuthority;
 use std::{
     collections::{BTreeMap, VecDeque},

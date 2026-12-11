@@ -27,10 +27,8 @@ use novarocks_functions::selected_copy::{
     CopyConstructionError, CopyIndexView, preflight_take_construction_observed,
 };
 use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorExecutionResources, ConnectorResourceClass,
-    ConnectorResourceReservation,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorResourceClass, ConnectorResourceReservation};
 
 use crate::iceberg::spec::{PrimitiveType, Schema, Type};
 

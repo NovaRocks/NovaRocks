@@ -1648,8 +1648,8 @@ pub(crate) fn connector_reader_close_hold(
             hold_connector_reader_close(&controls, identity, plan_node, split_sequence)
                 .await
                 .map_err(|detail| {
-                    novarocks_spi::connector::ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::Internal,
+                    novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::Internal,
                         detail,
                     )
                 })

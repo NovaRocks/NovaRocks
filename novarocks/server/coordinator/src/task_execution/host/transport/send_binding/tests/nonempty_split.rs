@@ -48,7 +48,7 @@ use novarocks_execution_types::{
     TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
 };
 use novarocks_execution_types::{StageId, TaskId};
-use novarocks_spi::connector::{self as spi, read_stack as read};
+use novarocks_connector_api::connector::{self as spi, read_stack as read};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct Column;

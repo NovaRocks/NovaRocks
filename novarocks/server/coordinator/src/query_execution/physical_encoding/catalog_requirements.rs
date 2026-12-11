@@ -17,7 +17,7 @@
 
 use std::collections::BTreeSet;
 
-use novarocks_connector_contract::CatalogHandle;
+use novarocks_connector_types::CatalogHandle;
 use novarocks_physical_plan::FragmentPackage;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 

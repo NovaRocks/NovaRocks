@@ -38,7 +38,7 @@ pub(crate) fn bind_publication_documents(
     let (documents, refresh_state) = admitted
         .publication_document_set(intent.publication_id(), logical_result_rows)
         .map_err(invalid)?;
-    let publication = novarocks_spi::connector::KeyedPublicationIntent {
+    let publication = novarocks_connector_api::connector::KeyedPublicationIntent {
         declaration,
         documents,
         refresh_state: Some(refresh_state),

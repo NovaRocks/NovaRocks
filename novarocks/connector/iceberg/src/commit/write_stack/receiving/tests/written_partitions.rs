@@ -34,7 +34,7 @@ use crate::delete_file::IcebergFileFormat;
 use crate::iceberg::spec::{
     DataContentType, DataFileBuilder, DataFileFormat, Datum, PrimitiveType, Struct, Transform, Type,
 };
-use novarocks_spi::connector::ConnectorWriteAdmissionPurpose;
+use novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose;
 
 fn register(metadata: &TableMetadata, original: &RewrittenTargetBinding) -> IcebergReceiving {
     let mut receiving = IcebergReceiving::new(None);

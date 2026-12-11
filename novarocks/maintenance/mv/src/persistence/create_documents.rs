@@ -36,7 +36,7 @@ use crate::persistence::validation::runtime::{
     RuntimeTargetFacts,
 };
 use bytes::Bytes;
-use novarocks_spi::connector::ConnectorPreparedCreateDocumentTarget;
+use novarocks_connector_api::connector::ConnectorPreparedCreateDocumentTarget;
 use novarocks_sql::mv_aggregate_layout::MvAggregateRuntimeLayout;
 use novarocks_sql::planning::mv::{SqlMvCreatePersistenceFacts, TargetIdentity};
 use sha2::{Digest, Sha256};
@@ -188,7 +188,7 @@ pub fn build_mv_refresh_private_aggregate_interpretation(
 
 pub fn build_mv_reset_interpretation(
     input: MvInterpretationFacts<'_>,
-    preview: &novarocks_spi::connector::ConnectorPreparedMvStorageReset,
+    preview: &novarocks_connector_api::connector::ConnectorPreparedMvStorageReset,
     aggregate: bool,
 ) -> Result<InterpretationDocument, String> {
     let fields = preview

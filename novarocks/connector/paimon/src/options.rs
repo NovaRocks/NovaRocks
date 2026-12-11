@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::domain::{PaimonBucketMode, PaimonColumn, PaimonDataCompression, PaimonMergeEngine};
 

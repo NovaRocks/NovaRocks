@@ -25,7 +25,7 @@ use super::{
 use crate::document_storage::keyed::{envelope, keys, record};
 use crate::iceberg::{Error, ErrorKind, Result, TableUpdate, spec::Operation};
 use async_trait::async_trait;
-use novarocks_spi::connector::KeyedRetirement;
+use novarocks_connector_api::connector::KeyedRetirement;
 
 fn conflict(detail: &'static str) -> Error {
     super::new_manifests::commit_validation_error_for(
@@ -165,11 +165,8 @@ mod tests {
     };
     use crate::iceberg::{TableIdent, TableRequirement, spec::TableMetadata};
     use bytes::Bytes;
-    use novarocks_spi::connector::{
-        ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorMarkerKey,
-        ConnectorMarkerValue, ConnectorMutationOperationId, ConnectorSnapshotRecord,
-        LakePublicationId,
-    };
+    use novarocks_connector_api::connector::{ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorMarkerKey, ConnectorMarkerValue, ConnectorSnapshotRecord};
+    use novarocks_connector_types::{ConnectorMutationOperationId, LakePublicationId};
     use std::collections::BTreeMap;
 
     fn retired_parent(

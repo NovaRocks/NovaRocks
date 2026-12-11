@@ -31,7 +31,7 @@ use novarocks_mv::readiness::{
     MvCurrentProjectionRequest, MvKeyedCurrentProjectionSource, MvProjectionError,
     MvProjectionErrorKind,
 };
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
 use std::sync::{Arc, Mutex};
 
 type CurrentResult = Result<
@@ -245,7 +245,7 @@ impl ConnectorMetadata for TargetCaps {
         _: &mut read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         Err(unused().into())
     }
@@ -420,7 +420,7 @@ struct Fixture {
     catalog: CatalogHandle,
     target: MvTarget,
     managed: ManagedMvTarget,
-    public: novarocks_spi::connector::ConnectorCurrentView,
+    public: novarocks_connector_api::connector::ConnectorCurrentView,
 }
 
 impl Fixture {

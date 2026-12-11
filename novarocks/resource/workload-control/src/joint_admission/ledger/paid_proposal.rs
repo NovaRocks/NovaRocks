@@ -21,7 +21,7 @@
 use super::*;
 use crate::scope::ReclaimWakeOnExit;
 
-use novarocks_resource_contract::SelectedNetworkOrigin;
+use novarocks_resource_api::SelectedNetworkOrigin;
 mod async_action;
 mod control_action;
 pub use async_action::{
@@ -106,7 +106,7 @@ pub(super) struct PendingChange {
 ///
 /// ```compile_fail
 /// use novarocks_workload_control::joint_admission::JointAdmissionHandle;
-/// use novarocks_resource_contract::SharedDependency;
+/// use novarocks_resource_api::SharedDependency;
 /// fn bypass(handle: &JointAdmissionHandle) {
 ///     let _ = handle.register_dependency(SharedDependency::LocalHost);
 /// }

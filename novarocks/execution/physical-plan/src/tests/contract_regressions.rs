@@ -3046,7 +3046,7 @@ pub(super) fn invalid_table_writer_fragment(
     fixture: TableWriterFixture,
     fixture_constants: &mut crate::tests::constant_fixture::ConstantFixture,
 ) -> Result<Fragment, ValidationErrors> {
-    use novarocks_connector_contract::{ConnectorCodecCategory, ConnectorWriteFieldToken};
+    use novarocks_connector_types::{ConnectorCodecCategory, ConnectorWriteFieldToken};
 
     let mut builder = FragmentBuilder::new(FragmentId::new(105));
     let (input, input_value) = append_literal(&mut builder, false, fixture_constants);

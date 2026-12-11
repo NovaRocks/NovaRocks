@@ -36,7 +36,7 @@ use crate::exec::{
     },
 };
 use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
-use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use std::num::{NonZeroU32, NonZeroU64};
 
 fn input(

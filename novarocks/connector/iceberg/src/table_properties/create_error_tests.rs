@@ -18,9 +18,8 @@
 use super::*;
 use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
 use novarocks_failure_types::FailureProjection;
-use novarocks_spi::connector::{
-    ConnectorErrorKind, ConnectorOperationControl, DdlPropertyChange, InvalidTableProperty,
-};
+use novarocks_connector_types::{ConnectorErrorKind, DdlPropertyChange, InvalidTableProperty};
+use novarocks_connector_api::connector::ConnectorOperationControl;
 use std::{error::Error, sync::Arc};
 struct Active;
 impl ConnectorOperationControl for Active {

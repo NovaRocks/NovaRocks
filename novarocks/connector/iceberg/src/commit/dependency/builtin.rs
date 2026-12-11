@@ -200,7 +200,7 @@ pub(super) mod tests {
         fn attempt_token(&self) -> AttemptToken {
             AttemptToken::new(
                 OperationToken::from_write(
-                    novarocks_spi::connector::ConnectorWriteOperationId::from_bytes([1; 16]),
+                    novarocks_connector_types::ConnectorWriteOperationId::from_bytes([1; 16]),
                 ),
                 0,
             )

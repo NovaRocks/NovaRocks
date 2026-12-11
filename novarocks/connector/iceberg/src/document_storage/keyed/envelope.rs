@@ -18,11 +18,8 @@
 use super::keys::{corrupt, marker_key, slot_key, version_key};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorError, ConnectorMarkerKey,
-    ConnectorMarkerValue, ConnectorObservedSlot, ConnectorSlotName, ConnectorSlotValue,
-    DocumentIdentity,
-};
+use novarocks_connector_api::connector::{ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorMarkerKey, ConnectorMarkerValue, ConnectorObservedSlot, ConnectorSlotName, ConnectorSlotValue, DocumentIdentity};
+use novarocks_connector_types::ConnectorError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -89,7 +86,7 @@ struct Marker {
 fn json<T: Serialize>(value: &T) -> Result<String, ConnectorError> {
     serde_json::to_string(value).map_err(|e| {
         ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Internal,
+            novarocks_connector_types::ConnectorErrorKind::Internal,
             format!("encode document envelope: {e}"),
         )
     })

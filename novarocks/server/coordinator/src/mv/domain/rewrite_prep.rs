@@ -60,7 +60,7 @@ pub(crate) async fn freeze_materialized_view_fact_with_ports_async(
     _connector_control: &novarocks_catalog::ConnectorControlHost,
     bindings: &QueryTableBindingStore,
     catalog_facts: Option<&CoordinatorCatalogFacts>,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<MaterializedViewFact, SqlCompileError> {
     check_rewrite_request(context)?;
     let definitions = candidate_reader.list_candidate_definitions_async().await;
@@ -124,9 +124,9 @@ pub(crate) async fn freeze_materialized_view_fact_with_ports_async(
 }
 
 fn check_rewrite_request(
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<(), SqlCompileError> {
-    use novarocks_spi::connector::ConnectorOperationControl;
+    use novarocks_connector_api::connector::ConnectorOperationControl;
 
     context
         .original_operation_control()
@@ -169,8 +169,8 @@ pub(crate) fn is_statement_control_failure(error: &SqlCompileError) -> bool {
     )
 }
 
-impl From<novarocks_spi::connector::ConnectorError> for MvRewriteDefinitionError {
-    fn from(error: novarocks_spi::connector::ConnectorError) -> Self {
+impl From<novarocks_connector_types::ConnectorError> for MvRewriteDefinitionError {
+    fn from(error: novarocks_connector_types::ConnectorError) -> Self {
         CatalogResolutionError::from_connector(error).into()
     }
 }
@@ -186,7 +186,7 @@ impl From<MvDocumentError> for MvRewriteDefinitionError {
         match error {
             MvDocumentError::Connector(error)
             | MvDocumentError::KeyedStorage(
-                novarocks_spi::connector::KeyedDocumentReadError::Invalid(error),
+                novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error),
             ) => error.into(),
             other => Self::PublicationRecord(other),
         }
@@ -380,19 +380,19 @@ async fn freeze_mv_rewrite_definition_async(
 
 pub(crate) fn bind_publication_snapshot(
     bindings: &QueryTableBindingStore,
-    planning: &novarocks_spi::connector::ConnectorControlPlanningPin,
-    original: &novarocks_spi::connector::ConnectorTableMetadata,
-    view: &novarocks_spi::connector::KeyedDocumentView,
+    planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    original: &novarocks_connector_api::connector::ConnectorTableMetadata,
+    view: &novarocks_connector_api::connector::KeyedDocumentView,
     snapshot: i64,
-    revision: &novarocks_spi::connector::ConnectorExactSemanticRevision,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    revision: &novarocks_connector_types::ConnectorExactSemanticRevision,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<novarocks_sql::planning::catalog::ResolvedAnalyzerTable, SqlCompileError> {
     use crate::catalog_application::query_bindings::QueryTableBindingAdmission;
     use crate::catalog_application::query_catalog::connector_table_materialization_from_metadata;
     use crate::catalog_application::query_materializer::connector_query_binding_from_materialization;
     use crate::connector::schema_creation;
     use crate::mv::domain::view_read::provider_error;
-    use novarocks_spi::connector::ConnectorReadSelector;
+    use novarocks_connector_types::ConnectorReadSelector;
 
     let provider = planning.binding().metadata();
     let projected = schema_creation::with_schema_creation(context, |creation| {
@@ -453,7 +453,7 @@ pub(crate) fn bind_publication_snapshot(
 
 fn freeze_mv_rewrite_selection(
     frozen: &MvKeyedObservedCurrentDocuments,
-    target_revision: novarocks_spi::connector::ConnectorExactSemanticRevision,
+    target_revision: novarocks_connector_types::ConnectorExactSemanticRevision,
     sources: Option<&BTreeMap<u32, super::view_read::MvReadSource>>,
 ) -> Result<SqlMvRewriteSelectionFacts, String> {
     let publication = frozen
@@ -551,10 +551,7 @@ mod tests {
             },
             product::MvTarget,
         };
-        use novarocks_spi::connector::{
-            CatalogHandle, CatalogVersion, ConnectorExactSemanticRevision, ConnectorInstanceId,
-            ConnectorProviderId,
-        };
+        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorExactSemanticRevision, ConnectorInstanceId, ConnectorProviderId};
         use novarocks_sql::planning::catalog::{
             SqlMvViewDependency, SqlViewColumn, SqlViewDefinition, SqlViewDialect, SqlViewOrigin,
         };
@@ -797,9 +794,8 @@ mod tests {
     #[test]
     fn rewrite_observation_preserves_statement_failures() {
         use novarocks_mv::persistence::documents::MvDocumentError;
-        use novarocks_spi::connector::{
-            ConnectorError, ConnectorErrorKind, KeyedDocumentReadError,
-        };
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+        use novarocks_connector_api::connector::KeyedDocumentReadError;
         use novarocks_sql::compiler::SqlCompileError;
 
         for (kind, expected) in [

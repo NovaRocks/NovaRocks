@@ -24,12 +24,8 @@ use crate::catalog_application::query_materializer::{
 };
 use arrow::datatypes::{DataType, Field};
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    ConnectorMutationEffectField, ConnectorMutationMatchContract, ConnectorMutationSourceField,
-    ConnectorRowMutationIntent, ConnectorRowMutationPreparation, ConnectorRowMutationStrategy,
-    ConnectorWriteBaseVersion, ConnectorWriteFieldToken, ConnectorWriteOperationId,
-    ConnectorWriteTargetRef,
-};
+use novarocks_connector_api::connector::{ConnectorMutationEffectField, ConnectorMutationMatchContract, ConnectorMutationSourceField, ConnectorRowMutationIntent, ConnectorRowMutationPreparation, ConnectorRowMutationStrategy, ConnectorWriteBaseVersion, ConnectorWriteTargetRef};
+use novarocks_connector_types::{ConnectorWriteFieldToken, ConnectorWriteOperationId};
 use novarocks_sql::compiler::{
     CatalogRelationOutcome, SqlCapturedCatalogPreparation, SqlCompileControl,
 };

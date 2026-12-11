@@ -17,9 +17,8 @@
 
 //! Catalog declarations describe the original admitted instance, not a provider-wide default.
 use super::*;
-use novarocks_spi::connector::{
-    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorSessionDefaults,
-};
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey};
+use novarocks_connector_api::connector::ConnectorSessionDefaults;
 use uuid::Uuid;
 
 /// A neutral projection of CatalogConfigurationObservation. This is metadata, not a
@@ -27,7 +26,7 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogPropertyIdentity {
     pub attachment_id: Uuid,
-    pub control_runtime_id: novarocks_spi::connector::ConnectorControlRuntimeId,
+    pub control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId,
     pub instance_id: ConnectorInstanceId,
     pub provider_id: ConnectorProviderId,
     pub generation: u64,

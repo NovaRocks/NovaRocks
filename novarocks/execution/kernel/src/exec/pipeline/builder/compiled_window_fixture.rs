@@ -1076,7 +1076,7 @@ pub(super) fn try_compile(
     dop: usize,
 ) -> Result<Arc<LocalProgram>, String> {
     let providers =
-        novarocks_connector_contract::PureProviderProgramCatalog::<std::io::Error>::try_new(
+        novarocks_connector_api::PureProviderProgramCatalog::<std::io::Error>::try_new(
             &[],
             vec![],
             &FixtureControl,

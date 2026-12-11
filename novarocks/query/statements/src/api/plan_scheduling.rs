@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 
 use novarocks_execution_types::{CatalogManagementMode, ExchangeEdgeId};
 use novarocks_physical_plan::PlanVersionId;
-use novarocks_spi::connector::CatalogHandle;
+use novarocks_connector_types::CatalogHandle;
 
 use super::{BackendScanWork, LiveWorkerTarget};
 

@@ -214,7 +214,7 @@ impl Publisher for ControlledPublisher<'_> {
         }
         CatalogOutcome::committed(
             CommitProof::applied(id),
-            novarocks_spi::connector::ExternalMutationEffect::Applied,
+            novarocks_connector_api::connector::ExternalMutationEffect::Applied,
         )
     }
 }
@@ -1361,7 +1361,7 @@ impl Preparer for CancelAfterPreparation<'_> {
         intent: &OperationIntent,
     ) -> Result<PreparedChange> {
         let change = FastAppendPreparer.prepare(view, intent).await?;
-        use novarocks_spi::connector::{CatalogActivityPhase as P, CatalogActivityReader};
+        use novarocks_connector_api::connector::{CatalogActivityPhase as P, CatalogActivityReader};
         let snapshot = self.1.snapshot();
         assert_eq!(snapshot.phases[P::PreDispatch as usize].inflight, 1);
         assert_eq!(snapshot.phases[P::Evidence as usize].started, 0);
@@ -1372,10 +1372,8 @@ impl Preparer for CancelAfterPreparation<'_> {
 
 #[tokio::test]
 async fn cancellation_after_artifact_exit_prevents_dispatch_and_cleans_preparation() {
-    use novarocks_spi::connector::{
-        CatalogActivityPhase as P, CatalogActivityReader, CatalogScopeIdentity,
-        ConnectorInstanceId, ConnectorProviderId,
-    };
+    use novarocks_connector_api::connector::{CatalogActivityPhase as P, CatalogActivityReader, CatalogScopeIdentity};
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
     let root = crate::activity::CatalogActivity::new(CatalogScopeIdentity::new(
         ConnectorProviderId::parse("iceberg").unwrap(),
         ConnectorInstanceId::parse("preparer.actual").unwrap(),
@@ -1859,7 +1857,7 @@ async fn slot_conflict_reprepares_without_deleting_source() {
     use crate::commit::model::StartSnapshot;
     use crate::commit::slot_change::SlotChangePreparer;
     use bytes::Bytes;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorDocumentFormat, ConnectorSlotName, ConnectorSlotValue, KeyedSlotChange,
     };
 
@@ -3036,7 +3034,7 @@ async fn mv_full_refresh_rejects_same_value_configuration_from_another_writer() 
     use novarocks_failure_types::{
         FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
     };
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorDocumentFormat, ConnectorSlotName, ConnectorSlotValue,
     };
 

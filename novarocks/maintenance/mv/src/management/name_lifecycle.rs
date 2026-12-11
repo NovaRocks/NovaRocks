@@ -18,10 +18,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use novarocks_spi::connector::{
-    CatalogHandle, ConnectorDocumentManagementOperation, ConnectorTableIdentity,
-    ConnectorTableObjectId,
-};
+use novarocks_connector_types::{CatalogHandle, ConnectorTableIdentity, ConnectorTableObjectId};
+use novarocks_connector_api::connector::ConnectorDocumentManagementOperation;
 
 use super::{
     DeploymentOwner, EffectDisposition, EffectIdentity, EffectScope, ManagementClock,
@@ -297,7 +295,7 @@ impl NameLifecycle {
 /// modifying operation owns them. No record survives the original operation.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum PublicMvMutationKey {
-    Name(novarocks_spi::connector::ConnectorViewIdentity),
+    Name(novarocks_connector_api::connector::ConnectorViewIdentity),
     View {
         catalog: CatalogHandle,
         uuid: [u8; 16],
@@ -366,7 +364,8 @@ impl Drop for PublicMvMutationObligation {
 #[cfg(test)]
 #[tokio::test]
 async fn overlapping_public_name_turns_wait_and_a_cancelled_wait_does_not_own_the_name() {
-    use novarocks_spi::connector::{ConnectorInstanceId, ConnectorViewIdentity};
+    use novarocks_connector_types::ConnectorInstanceId;
+    use novarocks_connector_api::connector::ConnectorViewIdentity;
     use std::future::pending;
 
     let owner = Arc::new(PublicMvMutations::default());

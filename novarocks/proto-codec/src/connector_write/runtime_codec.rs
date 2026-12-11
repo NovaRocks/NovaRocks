@@ -37,12 +37,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use novarocks_proto::connector_write as dto;
-use novarocks_spi::connector::write_stack::{ConnectorCommitFragment, ConnectorWriterHandle};
-use novarocks_spi::connector::{
-    ConnectorCodecError, ConnectorCodecErrorKind, ConnectorWriteFragmentWireDecoder,
-    ConnectorWriteFragmentWireEncoder, ConnectorWriteHandleWireDecoder,
-    ConnectorWriteHandleWireEncoder,
-};
+use novarocks_connector_api::connector::write_stack::{ConnectorCommitFragment, ConnectorWriterHandle};
+use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind};
+use novarocks_connector_api::connector::{ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder, ConnectorWriteHandleWireDecoder, ConnectorWriteHandleWireEncoder};
 
 use super::{ValidatedCommitFragment, ValidatedWriterHandle};
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
@@ -228,7 +225,7 @@ pub trait ConnectorWriteFragmentDecoder: Send + Sync {
     fn decode_commit_fragment(
         &self,
         fragment: &ValidatedCommitFragment,
-        author: &novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+        author: &novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
     ) -> Result<ConnectorCommitFragment, ConnectorWriteCodecError>;
 }
 
@@ -243,7 +240,7 @@ where
     fn decode_commit_fragment(
         &self,
         fragment: &ValidatedCommitFragment,
-        author: &novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+        author: &novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
     ) -> Result<ConnectorCommitFragment, ConnectorWriteCodecError> {
         self.decode_commit_fragment_payload(fragment.provider_payload(), author)
             .map_err(|error| wire_error(self.owner(), error))
@@ -290,9 +287,7 @@ mod compile_control_tests {
     #[test]
     fn provider_domain_adapter_keeps_exact_resource_and_original_codec_path() {
         use novarocks_execution_types::failure::{FailureProjection, SharedFailureCause};
-        use novarocks_spi::connector::{
-            ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath,
-        };
+        use novarocks_connector_types::{ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath};
         let mut ledger =
             ConnectorDecodeLedger::new(ConnectorDecodeLimits::try_new(8, 8, 8, 8, 8).unwrap());
         ledger.charge_raw(7).unwrap();
@@ -329,9 +324,7 @@ mod compile_control_tests {
         use novarocks_execution_types::failure::{
             FailureClass, FailureProjection, SharedFailureCause,
         };
-        use novarocks_spi::connector::{
-            ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath,
-        };
+        use novarocks_connector_types::{ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath};
         let mut ledger =
             ConnectorDecodeLedger::new(ConnectorDecodeLimits::try_new(8, 8, 8, 8, 8).unwrap());
         ledger.charge_raw(7).unwrap();
@@ -413,7 +406,7 @@ mod compile_control_tests {
         }
         use novarocks_execution_types::failure::{FailureProjection, SharedFailureCause};
         let original = ConnectorCodecError::new(
-            novarocks_spi::connector::ConnectorFieldPath::root("payload"),
+            novarocks_connector_types::ConnectorFieldPath::root("payload"),
             ConnectorCodecErrorKind::Capacity,
             "pure compilation was cancelled",
         );

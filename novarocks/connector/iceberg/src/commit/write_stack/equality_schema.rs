@@ -21,7 +21,7 @@ use arrow::datatypes::SchemaRef;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use super::domain::IcebergEqualityDeleteRecipe;
 use crate::iceberg::arrow::schema_to_arrow_schema;

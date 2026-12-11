@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::Instant;
 
 use novarocks_memory::LaneShards;
-use novarocks_spi::connector::read_stack::{ConnectorPreparationControl, ConnectorPreparationExit};
+use novarocks_connector_api::connector::read_stack::{ConnectorPreparationControl, ConnectorPreparationExit};
 
 use crate::ScanPreparationConfig;
 
@@ -751,7 +751,7 @@ mod tests {
             *self.outcome.lock().unwrap() = Some(ConnectorPreparationExit::Exited);
             self.changed.notify_waiters();
         }
-        fn unknown(&self, cause: novarocks_spi::connector::ConnectorError) {
+        fn unknown(&self, cause: novarocks_connector_types::ConnectorError) {
             *self.outcome.lock().unwrap() = Some(ConnectorPreparationExit::Unresolved(cause));
             self.changed.notify_waiters();
         }
@@ -823,8 +823,8 @@ mod tests {
         let (healthy, healthy_backing) = GatedExitControl::new();
         flow.register(unknown.clone());
         flow.register(healthy.clone());
-        let cause = novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Internal,
+        let cause = novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Internal,
             "original gated preparation cleanup remains unresolved",
         );
         unknown.unknown(cause.clone());

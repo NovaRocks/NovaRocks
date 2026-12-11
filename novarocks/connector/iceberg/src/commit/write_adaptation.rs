@@ -27,7 +27,8 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, FieldRef, Int32Type, Schema, SchemaRef};
 use arrow::record_batch::{RecordBatch, RecordBatchOptions};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorExecutionResources};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::ConnectorExecutionResources;
 use novarocks_value_arrays::{reachability::SelectionSet, visit_reachable_child_rows_observed};
 
 /// Value failures remain distinct from broken writer contracts until the

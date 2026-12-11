@@ -20,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use novarocks_connector_contract::{CatalogHandle, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogHandle, ConnectorInstanceId};
 use novarocks_iceberg::catalog_config::declarations::{
     self as iceberg, CATALOG_TYPE, CATALOG_TYPE_GUIDANCE, CONNECTOR_NAME, CatalogPropertySource,
     REST_SECURITY, S3_ENABLED, STORAGE_PROTOCOL,
@@ -280,7 +280,7 @@ fn freeze_version(
     properties: &BTreeMap<String, DeclaredProperty>,
     scopes: Option<&IcebergEcsStorageScopes>,
     origins: &IcebergRestCredentialOrigins,
-) -> Result<novarocks_connector_contract::CatalogVersion> {
+) -> Result<novarocks_connector_types::CatalogVersion> {
     let mut definition = BTreeMap::new();
     for (key, property) in properties {
         if matches!(

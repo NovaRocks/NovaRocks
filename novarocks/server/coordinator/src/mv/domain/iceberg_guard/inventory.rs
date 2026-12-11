@@ -21,15 +21,8 @@ use novarocks_mv::persistence::{
     aggregate_state::AggregateStateBinding,
     keyed_documents::{MV_DOCUMENT_OWNER, decode_view_keyed_versions},
 };
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorDocumentStorage, ConnectorError, ConnectorErrorKind,
-    ConnectorListTablesRequest, ConnectorListViewsRequest, ConnectorListingPageSize,
-    ConnectorMvInventoryTablePageRequest, ConnectorNamespaceIdentity, ConnectorOperationControl,
-    ConnectorRequestContext, ConnectorTableIdentity, ConnectorTableObjectBindingFailure,
-    ConnectorTableObjectId, ConnectorTableRequest, ConnectorViewIdentity, ConnectorViewPageRequest,
-    KeyedDocumentReadError, KeyedDocumentView, aggregate_state_storage_owner,
-    is_aggregate_state_table_name, is_mv_storage_table_name,
-};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorDocumentStorage, ConnectorListTablesRequest, ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorMvInventoryTablePageRequest, ConnectorOperationControl, ConnectorRequestContext, ConnectorTableRequest, ConnectorViewIdentity, ConnectorViewPageRequest, KeyedDocumentReadError, KeyedDocumentView, aggregate_state_storage_owner, is_aggregate_state_table_name, is_mv_storage_table_name};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorNamespaceIdentity, ConnectorTableIdentity, ConnectorTableObjectBindingFailure, ConnectorTableObjectId};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum StorageRole {
@@ -185,7 +178,7 @@ pub(crate) struct PublicMvViewCursor {
 impl PublicMvViewCursor {
     pub(crate) fn new(
         namespace: &str,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Self {
         Self {
             namespace: namespace.into(),
@@ -201,7 +194,7 @@ impl PublicMvViewCursor {
     pub(crate) async fn next(
         &mut self,
         pin: &ConnectorControlPlanningPin,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Option<ConnectorViewIdentity>, ConnectorError> {
         let views = pin.binding().view_metadata().ok_or_else(|| {
             ConnectorError::new(
@@ -384,7 +377,7 @@ async fn find_same_namespace_owner(
         let observed = inventory
             .observe_mv_inventory_table_id(ConnectorTableRequest {
                 table: table.clone(),
-                resolution: novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
+                resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
                 context: context.clone(),
             })
             .await?;
@@ -422,7 +415,7 @@ pub(crate) async fn confirm_private_mv_drop(
     expected: &ConnectorTableObjectId,
     context: ConnectorRequestContext,
 ) -> Result<ConfirmedPrivateMvDrop, ConnectorError> {
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorMvStorageReferenceRequest, ConnectorMvStorageReferenceSearch,
     };
     let context = crate::connector::context_for_planning_pin_typed(pin, context)?;
@@ -540,10 +533,10 @@ pub(crate) async fn recheck_ordinary_cascade_table(
 }
 
 pub(crate) enum IcebergCascadeChild {
-    MaterializedView(Box<novarocks_spi::connector::ConnectorCurrentView>),
+    MaterializedView(Box<novarocks_connector_api::connector::ConnectorCurrentView>),
     View {
         identity: ConnectorViewIdentity,
-        version: novarocks_spi::connector::ConnectorIcebergViewVersion,
+        version: novarocks_connector_api::connector::ConnectorIcebergViewVersion,
     },
     Table {
         table: ConnectorTableIdentity,
@@ -552,7 +545,7 @@ pub(crate) enum IcebergCascadeChild {
 }
 
 pub(crate) struct PreparedNamespaceCascade {
-    pub(crate) operation_id: novarocks_spi::connector::ConnectorMutationOperationId,
+    pub(crate) operation_id: novarocks_connector_types::ConnectorMutationOperationId,
     pub(crate) children: Vec<IcebergCascadeChild>,
 }
 
@@ -568,10 +561,8 @@ pub(crate) async fn prepare_namespace_cascade(
     context: ConnectorRequestContext,
 ) -> Result<Option<PreparedNamespaceCascade>, ConnectorError> {
     use crate::catalog_application::query_catalog::relation::observe_public_view;
-    use novarocks_spi::connector::{
-        ConnectorCatalogMutationOperation, ConnectorMutationOperationId, ConnectorNamespaceRequest,
-        ConnectorObjectKind, DropPolicy,
-    };
+    use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorNamespaceRequest, ConnectorObjectKind, DropPolicy};
+    use novarocks_connector_types::ConnectorMutationOperationId;
     let context = crate::connector::context_for_planning_pin_typed(pin, context)?;
     if namespace.instance_id != pin.binding().descriptor().instance_id {
         return Err(orphan_refused(
@@ -664,7 +655,7 @@ pub(crate) async fn prepare_namespace_cascade(
         let object_id = inventory
             .observe_mv_inventory_table_id(ConnectorTableRequest {
                 table: table.clone(),
-                resolution: novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
+                resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
                 context: context.clone(),
             })
             .await?;

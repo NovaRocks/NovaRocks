@@ -28,11 +28,8 @@ use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_query::system_tables::SystemTableError;
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias};
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorObjectKind, ConnectorOperationControl,
-    ConnectorRequestContext, ConnectorTableIdentity, ConnectorTableObjectId,
-    KeyedDocumentReadError, is_aggregate_state_table_name, is_mv_storage_table_name,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableIdentity, ConnectorTableObjectId};
+use novarocks_connector_api::connector::{ConnectorObjectKind, ConnectorOperationControl, ConnectorRequestContext, KeyedDocumentReadError, is_aggregate_state_table_name, is_mv_storage_table_name};
 
 struct Obs {
     identity: ConnectorTableIdentity,
@@ -263,7 +260,8 @@ mod tests {
         aggregate_state::{AggregateStateBinding, AggregateStateLayoutReference},
         identity::DocumentRevision,
     };
-    use novarocks_spi::connector::{ConnectorInstanceId, ConnectorStopOwner, DocumentIdentity};
+    use novarocks_connector_types::ConnectorInstanceId;
+    use novarocks_connector_api::connector::{ConnectorStopOwner, DocumentIdentity};
     use std::time::{Duration, Instant};
     use uuid::Uuid;
 

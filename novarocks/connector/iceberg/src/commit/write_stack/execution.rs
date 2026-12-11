@@ -32,16 +32,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use arrow::record_batch::RecordBatch;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
     ConnectorPreparedWriterFinish, ConnectorWriteExecution, ConnectorWriteExecutionFactory,
     ConnectorWriterPhysicalContext,
 };
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind,
-    ConnectorExecutionResources, ConnectorInstanceDescriptor, ConnectorRequestContext,
-    ConnectorResourceClass, ConnectorResourceReservation,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor};
+use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorRequestContext, ConnectorResourceClass, ConnectorResourceReservation};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::commit::data_writer::{
@@ -262,7 +259,7 @@ fn managed_writer_io(
     binding: &IcebergReadBinding,
     handle: &IcebergWriterHandle,
     physical: ConnectorWriterPhysicalContext,
-    written_bytes: Option<novarocks_spi::connector::ConnectorIoBytesRecorder>,
+    written_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytesRecorder>,
 ) -> Result<(crate::iceberg::io::FileIO, StagedPathJournal), ConnectorError> {
     let location = handle.table().data_location();
     if let Some(scope) = handle.creation_scope() {

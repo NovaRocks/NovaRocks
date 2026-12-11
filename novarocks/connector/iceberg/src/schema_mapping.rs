@@ -28,7 +28,7 @@ pub(crate) mod typed_value;
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use novarocks_scalar_types::CanonicalFactWriter;
 pub use novarocks_scalar_types::variant::is_variant_struct_data_type;
-use novarocks_spi::connector::ConnectorError;
+use novarocks_connector_types::ConnectorError;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 
 use crate::default_value::ICEBERG_INITIAL_DEFAULT_META_KEY;

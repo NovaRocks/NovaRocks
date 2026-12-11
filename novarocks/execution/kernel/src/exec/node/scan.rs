@@ -22,7 +22,7 @@ use futures::future::BoxFuture;
 
 use crate::exec::chunk::Chunk;
 use crate::runtime::profile::RuntimeProfile;
-use novarocks_spi::connector::read_stack::ConnectorTurn;
+use novarocks_connector_api::connector::read_stack::ConnectorTurn;
 
 /// Which work the independently held exit observation actually covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,14 +187,14 @@ impl ScanStreamSource for UnusedScanStream {
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestScanExit {
-    requested: novarocks_spi::connector::ConnectorStopOwner,
-    release: std::sync::Mutex<Option<novarocks_spi::connector::ConnectorStopOwner>>,
+    requested: novarocks_connector_api::connector::ConnectorStopOwner,
+    release: std::sync::Mutex<Option<novarocks_connector_api::connector::ConnectorStopOwner>>,
 }
 
 #[cfg(test)]
 impl TestScanExit {
-    pub(crate) fn hold(&self) -> novarocks_spi::connector::ConnectorStopOwner {
-        let release = novarocks_spi::connector::ConnectorStopOwner::new();
+    pub(crate) fn hold(&self) -> novarocks_connector_api::connector::ConnectorStopOwner {
+        let release = novarocks_connector_api::connector::ConnectorStopOwner::new();
         assert!(
             self.release
                 .lock()
@@ -220,7 +220,7 @@ impl TestScanExit {
                 .lock()
                 .unwrap()
                 .as_ref()
-                .is_none_or(novarocks_spi::connector::ConnectorStopOwner::is_stopped)
+                .is_none_or(novarocks_connector_api::connector::ConnectorStopOwner::is_stopped)
     }
 
     pub(crate) fn observe(&self) -> BoxFuture<'static, ScanExitProof> {
@@ -230,7 +230,7 @@ impl TestScanExit {
             .lock()
             .unwrap()
             .as_ref()
-            .map(novarocks_spi::connector::ConnectorStopOwner::view);
+            .map(novarocks_connector_api::connector::ConnectorStopOwner::view);
         Box::pin(async move {
             requested.stopped().await;
             if let Some(release) = release {

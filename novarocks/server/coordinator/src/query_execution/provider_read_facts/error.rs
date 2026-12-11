@@ -20,7 +20,7 @@
 
 use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
 use novarocks_query::execution_error::ExecutionFailureInput;
-use novarocks_spi::connector::{ConnectorCodecError, ConnectorError};
+use novarocks_connector_types::{ConnectorCodecError, ConnectorError};
 use novarocks_workload_control::WorkError;
 use std::{error::Error, fmt};
 
@@ -218,7 +218,7 @@ mod tests {
 
     #[test]
     fn original_codec_domain_and_control_source_are_not_rewrapped() {
-        use novarocks_spi::connector::{ConnectorCodecErrorKind, ConnectorFieldPath};
+        use novarocks_connector_types::{ConnectorCodecErrorKind, ConnectorFieldPath};
         let codec = ConnectorCodecError::from_domain(
             ConnectorFieldPath::root("relation"),
             WorkError::CapacityWaitTimeout,

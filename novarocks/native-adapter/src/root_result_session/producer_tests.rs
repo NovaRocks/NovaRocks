@@ -1908,7 +1908,7 @@ async fn statistics_record_can_cross_segments_and_cancel_releases_its_original_b
 fn write_chunk(fragments: &[(i32, &[u8])], summary: Option<i64>) -> Chunk {
     use arrow::array::{Int8Array, ListArray, MapArray, StructArray};
     use arrow::buffer::OffsetBuffer;
-    use novarocks_spi::connector::write_stack::root_write_result_schema;
+    use novarocks_connector_api::connector::write_stack::root_write_result_schema;
     let schema = root_write_result_schema();
     let slots = (1..=schema.fields().len())
         .map(|value| u32::try_from(value).unwrap())
@@ -1976,7 +1976,7 @@ fn write_chunk(fragments: &[(i32, &[u8])], summary: Option<i64>) -> Chunk {
 async fn write_commit_records_cross_inputs_and_end_after_their_summary() {
     use novarocks_native_adapter::root_write_commit_codec::WriteCommitRecordHeader;
     use novarocks_result_types::InternalResultDomain;
-    use novarocks_spi::connector::write_stack::RootRowKind;
+    use novarocks_connector_api::connector::write_stack::RootRowKind;
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::PreparedWriteCommitV1,
     ));

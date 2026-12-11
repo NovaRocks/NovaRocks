@@ -17,13 +17,13 @@
 
 //! Rewrite's typed facade over the SAME original serial creator slot.
 use super::*;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     RewriteCpuInput, RewriteCpuPort, SharedConnectorDistributedRewrite,
 };
 
 type RewriteCpuPorts = (
     Arc<dyn RewriteCpuPort>,
-    Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+    Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
 );
 
 fn trace_rewrite_cpu_work_refusal(site: &'static str, error: &WorkError) {
@@ -110,11 +110,11 @@ impl InternalResultCpu {
         &self,
         scope: &WorkScope,
         window: ResultWindowAlias,
-        planning: &novarocks_spi::connector::ConnectorControlPlanningPin,
+        planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>, WorkError> {
+    ) -> Result<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>, WorkError> {
         let authorized_window = match window.class() {
             ResultWindowClass::Client | ResultWindowClass::Local => true,
             ResultWindowClass::Internal => window.is_root_backed_internal(),
@@ -162,12 +162,12 @@ impl InternalResultCpu {
         &self,
         scope: &WorkScope,
         window: ResultWindowAlias,
-        planning: &novarocks_spi::connector::ConnectorControlPlanningPin,
+        planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
         io: Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
-        obligation: novarocks_spi::connector::ConnectorRequestContext,
+        obligation: novarocks_connector_api::connector::ConnectorRequestContext,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>, WorkError> {
+    ) -> Result<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>, WorkError> {
         if !window.is_for_scope(scope) || !window.is_root_backed_internal() {
             return Err(WorkError::Conflict);
         }
@@ -209,11 +209,11 @@ impl InternalResultCpu {
         &self,
         scope: &WorkScope,
         window: ResultWindowAlias,
-        lease: &novarocks_spi::connector::ConnectorCleanupMaintenanceSession,
+        lease: &novarocks_connector_api::connector::ConnectorCleanupMaintenanceSession,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>, WorkError> {
+    ) -> Result<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>, WorkError> {
         if !window.is_for_scope(scope) || !window.is_root_backed_internal() {
             return Err(WorkError::Conflict);
         }

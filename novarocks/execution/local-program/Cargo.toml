@@ -11,6 +11,7 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-connector-api.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-expression.workspace = true
 novarocks-failure-types.workspace = true
@@ -18,7 +19,7 @@ novarocks-result-types.workspace = true
 novarocks-scalar-types.workspace = true
 arrow-array.workspace = true
 arrow-schema = { workspace = true, features = ["serde"] }
-novarocks-connector-contract.workspace = true
+novarocks-connector-types.workspace = true
 novarocks-execution-types.workspace = true
 novarocks-functions.workspace = true
 serde_json.workspace = true

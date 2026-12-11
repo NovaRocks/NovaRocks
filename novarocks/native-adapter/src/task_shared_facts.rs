@@ -33,7 +33,7 @@ use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::catalog::CatalogSet;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 #[cfg(test)]
-use novarocks_spi::connector::CatalogProperties;
+use novarocks_connector_types::CatalogProperties;
 use novarocks_task_codec::domain::{WireCredential, stored_credential, stored_message};
 use novarocks_worker::{
     FrozenCodecContent, HostRejection, ReleasedParticipationEvidence,

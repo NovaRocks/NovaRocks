@@ -39,17 +39,10 @@ use novarocks_proto::connector_write as write_dto;
 use novarocks_proto_codec::connector_write::{
     ConnectorWriteFragmentDecoder, ConnectorWriteHandleEncoder,
 };
-use novarocks_spi::connector::write_stack::{
-    ConnectorWriteBeginRequest, ConnectorWriteFinishPublication, ConnectorWriteQueryIdentity,
-    ConnectorWriteRowChange, ConnectorWriteSessionAbortRequest, ConnectorWriteSessionFlavor,
-    ConnectorWriteSessionPlan, ConnectorWriteSessionReconcileRequest, ConnectorWriteTargetPlan,
-    UniqueWriterHandleLedger, WriteRowCountAccumulator, WriteTargetOrdinal,
-};
-use novarocks_spi::connector::{
-    ConnectorDocumentPublicationDeclaration, ConnectorError, ConnectorErrorKind,
-    ConnectorRequestContext, ConnectorStorageResolver, ConnectorWriteAbortOutcome,
-    ExternalMutationEvidence, KeyedPublicationIntent,
-};
+use novarocks_connector_api::connector::write_stack::{ConnectorWriteBeginRequest, ConnectorWriteFinishPublication, ConnectorWriteQueryIdentity, ConnectorWriteRowChange, ConnectorWriteSessionAbortRequest, ConnectorWriteSessionFlavor, ConnectorWriteSessionPlan, ConnectorWriteSessionReconcileRequest, ConnectorWriteTargetPlan, UniqueWriterHandleLedger, WriteRowCountAccumulator};
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_api::connector::{ConnectorDocumentPublicationDeclaration, ConnectorRequestContext, ConnectorStorageResolver, ConnectorWriteAbortOutcome, ExternalMutationEvidence, KeyedPublicationIntent};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 #[cfg(test)]
 use crate::query_execution::write_result::DecodedPreparedWriteSet;
@@ -106,7 +99,7 @@ pub(crate) struct ConnectorWriteSession {
     statistics_expected: Arc<
         std::collections::BTreeSet<(
             WriteTargetOrdinal,
-            novarocks_spi::connector::StatisticsArtifactIdentity,
+            novarocks_connector_api::connector::StatisticsArtifactIdentity,
         )>,
     >,
     write_stack_pin: ConnectorWriteStackPin,
@@ -121,7 +114,7 @@ pub(crate) struct ConnectorWriteSession {
     /// rather than reduced to its handle: the backend leases a catalog from its
     /// properties, and a writer node that named a handle the query never leased
     /// cannot resolve a write runtime on the backend at all.
-    catalog_properties: novarocks_spi::connector::CatalogProperties,
+    catalog_properties: novarocks_connector_types::CatalogProperties,
     accumulated: Mutex<AccumulatedWriteSet>,
     // One stable packet; borrowed Provider futures never uniquely own its input.
     publication_input: Mutex<Option<Arc<publication_call::PublicationInput>>>,
@@ -160,7 +153,7 @@ pub(crate) struct ConnectorWriteSession {
 /// Actual buffers and their receipts stay together until the last borrower exits.
 struct ReceivedWriteInput {
     row_count: u64,
-    statistics: Vec<novarocks_spi::connector::write_stack::WriteStatisticsArtifact>,
+    statistics: Vec<novarocks_connector_api::connector::write_stack::WriteStatisticsArtifact>,
     _retention: Option<crate::query_execution::internal_result_cpu::InternalResultRetention>,
 }
 
@@ -169,10 +162,10 @@ struct AccumulatedWriteSet {
     received: Option<Arc<ReceivedWriteInput>>,
     rows: WriteRowCountAccumulator,
     has_fragments: bool,
-    statistics: Vec<novarocks_spi::connector::write_stack::WriteStatisticsArtifact>,
+    statistics: Vec<novarocks_connector_api::connector::write_stack::WriteStatisticsArtifact>,
     statistics_identities: std::collections::BTreeSet<(
         WriteTargetOrdinal,
-        novarocks_spi::connector::StatisticsArtifactIdentity,
+        novarocks_connector_api::connector::StatisticsArtifactIdentity,
     )>,
     statistics_property_bytes: usize,
     retention: Option<crate::query_execution::internal_result_cpu::InternalResultRetention>,
@@ -183,7 +176,7 @@ impl ConnectorWriteSession {
     /// Adopt the actual Provider result before dropping its original child F.
     pub(crate) async fn begin_async_in(
         write_stack_pin: ConnectorWriteStackPin,
-        catalog_properties: novarocks_spi::connector::CatalogProperties,
+        catalog_properties: novarocks_connector_types::CatalogProperties,
         request: ConnectorWriteBeginRequest,
         receiving: &WriteBeginReceiving,
     ) -> Result<Arc<Self>, ConnectorError> {
@@ -211,7 +204,7 @@ impl ConnectorWriteSession {
     /// before constructing the Provider's borrowed application-document begin.
     pub(crate) async fn begin_pending_application_document_publication_async_in(
         write_stack_pin: ConnectorWriteStackPin,
-        catalog_properties: novarocks_spi::connector::CatalogProperties,
+        catalog_properties: novarocks_connector_types::CatalogProperties,
         request: ConnectorWriteBeginRequest,
         receiving: &WriteBeginReceiving,
     ) -> Result<Arc<Self>, ConnectorError> {
@@ -243,7 +236,7 @@ impl ConnectorWriteSession {
     // this one original Provider poll/result-before-child-Drop/adoption path.
     async fn begin_validated_async_in(
         write_stack_pin: ConnectorWriteStackPin,
-        catalog_properties: novarocks_spi::connector::CatalogProperties,
+        catalog_properties: novarocks_connector_types::CatalogProperties,
         mut request: ConnectorWriteBeginRequest,
         finish_publication: WritePublicationState,
         receiving: &WriteBeginReceiving,
@@ -282,15 +275,15 @@ impl ConnectorWriteSession {
     /// Borrow the selected stable original Rewrite source; no synchronous begin fallback.
     pub(crate) async fn begin_rewrite_scoped_in(
         write_stack_pin: ConnectorWriteStackPin,
-        catalog_properties: novarocks_spi::connector::CatalogProperties,
+        catalog_properties: novarocks_connector_types::CatalogProperties,
         mut request: ConnectorWriteBeginRequest,
         receiving: &WriteBeginReceiving,
         original_source: &mut Option<
-            Arc<dyn novarocks_spi::connector::ConnectorRewriteWriteBeginSource>,
+            Arc<dyn novarocks_connector_api::connector::ConnectorRewriteWriteBeginSource>,
         >,
-        cpu: &dyn novarocks_spi::connector::RewriteCpuPort,
-        metadata_cpu: &Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
-        original: novarocks_spi::connector::ConnectorOriginalResultScope,
+        cpu: &dyn novarocks_connector_api::connector::RewriteCpuPort,
+        metadata_cpu: &Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        original: novarocks_connector_api::connector::ConnectorOriginalResultScope,
     ) -> Result<Arc<Self>, ConnectorError> {
         if original_source.is_some()
             || !matches!(
@@ -329,14 +322,14 @@ impl ConnectorWriteSession {
 
     pub(crate) fn cleanup_responsibility(
         &self,
-    ) -> Result<novarocks_spi::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
+    ) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, ConnectorError>
     {
         let provider = self
             .write_stack_pin
             .session()
             .cleanup_responsibility(self.plan.commit_session())?;
         if self.has_unreceived_productions()? {
-            return Ok(novarocks_spi::connector::ConnectorMetadataCleanupResponsibility::Retained);
+            return Ok(novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained);
         }
         Ok(provider)
     }
@@ -368,9 +361,9 @@ impl ConnectorWriteSession {
 
     fn abort_production(
         &self,
-    ) -> Result<novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction, ConnectorError>
+    ) -> Result<novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction, ConnectorError>
     {
-        use novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction as P;
+        use novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction as P;
         if self.production_fully_received()? {
             return Ok(P::CompleteReceived);
         }
@@ -477,7 +470,7 @@ impl ConnectorWriteSession {
         &self,
         context: ConnectorRequestContext,
         publication: ConnectorWriteFinishPublication,
-        production: novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction,
+        production: novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction,
     ) -> Result<Arc<publication_call::PublicationInput>, ConnectorError> {
         let received = self.freeze_received_input()?;
         let input = Arc::new(publication_call::PublicationInput {
@@ -506,7 +499,7 @@ impl ConnectorWriteSession {
 
     fn from_begin_plan(
         write_stack_pin: ConnectorWriteStackPin,
-        catalog_properties: novarocks_spi::connector::CatalogProperties,
+        catalog_properties: novarocks_connector_types::CatalogProperties,
         plan: ConnectorWriteSessionPlan,
         finish_publication: WritePublicationState,
         metadata_only_publication: bool,
@@ -622,7 +615,7 @@ impl ConnectorWriteSession {
     /// extra to plan.
     /// The catalog this write executes against, as the backend must materialize
     /// it. It belongs in the query's Init catalog set beside every typed read's.
-    pub(crate) const fn catalog_properties(&self) -> &novarocks_spi::connector::CatalogProperties {
+    pub(crate) const fn catalog_properties(&self) -> &novarocks_connector_types::CatalogProperties {
         &self.catalog_properties
     }
 
@@ -632,7 +625,7 @@ impl ConnectorWriteSession {
     pub(crate) fn statistics_requirements(
         &self,
         target: WriteTargetOrdinal,
-    ) -> Result<&[novarocks_spi::connector::StatisticsRequiredAggregation], ConnectorError> {
+    ) -> Result<&[novarocks_connector_api::connector::StatisticsRequiredAggregation], ConnectorError> {
         self.plan
             .targets()
             .iter()
@@ -656,8 +649,8 @@ impl ConnectorWriteSession {
     /// handle encoder, so the plan cannot name a target the commit does not.
     pub(crate) fn encode_writer_handle_payload(
         &self,
-        handle: &novarocks_spi::connector::write_stack::ConnectorWriterHandle,
-    ) -> Result<novarocks_spi::connector::ConnectorEncodedPayload, ConnectorError> {
+        handle: &novarocks_connector_api::connector::write_stack::ConnectorWriterHandle,
+    ) -> Result<novarocks_connector_types::ConnectorEncodedPayload, ConnectorError> {
         self.write_stack_pin
             .handle_encoder()
             .encode_writer_handle_payload(handle)
@@ -972,7 +965,7 @@ fn ensure_finish_context_active(context: &ConnectorRequestContext) -> Result<(),
 /// The owned context preserves its deadline, stop and request/storage capabilities.
 pub(super) fn context_for_write_begin(
     context: ConnectorRequestContext,
-    catalog_properties: &novarocks_spi::connector::CatalogProperties,
+    catalog_properties: &novarocks_connector_types::CatalogProperties,
 ) -> Result<ConnectorRequestContext, ConnectorError> {
     if context.vended_credential_lease_sink().is_some() {
         context.with_vended_credential_lease_collection(catalog_properties.clone())
@@ -985,7 +978,7 @@ pub(super) fn context_for_write_begin(
 /// Preparation and Provider refusals keep the original ConnectorError.
 pub(crate) async fn begin_connector_application_document_write_session_pending_async_in(
     write_stack_pin: ConnectorWriteStackPin,
-    write_lease: &novarocks_spi::connector::ConnectorWrite,
+    write_lease: &novarocks_connector_api::connector::ConnectorWrite,
     request: ConnectorWriteBeginRequest,
     receiving: &WriteBeginReceiving,
 ) -> Result<Arc<ConnectorWriteSession>, ConnectorError> {

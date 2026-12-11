@@ -31,10 +31,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use novarocks_spi::connector::{
-    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorVendedS3CredentialLeaseRefresher,
-    CredentialRoutingContext, VendedS3CredentialLeaseRefresh, VendedS3CredentialRefreshCallPolicy,
-};
+use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorVendedS3CredentialLeaseRefresher, CredentialRoutingContext, VendedS3CredentialLeaseRefresh, VendedS3CredentialRefreshCallPolicy};
 
 use crate::access_binding::IcebergRestAuthMaterial;
 use crate::catalog_config::{
@@ -131,7 +129,7 @@ pub(crate) enum ExecutionNodeAcquisitionPath {
     /// The scope's credentials are served from this address.
     CredentialsEndpoint {
         routing: CredentialRoutingContext,
-        table: novarocks_spi::connector::CredentialTableIdentity,
+        table: novarocks_connector_api::connector::CredentialTableIdentity,
     },
     /// The catalog vends only inside a load-table response for this table.
     LoadTableDelegation {
@@ -149,7 +147,7 @@ impl ExecutionNodeAcquisitionPath {
     /// and an acquisition that proceeded with a degraded identity would have
     /// nothing meaningful left to compare a response against.
     pub(crate) fn project(
-        announced: &novarocks_spi::connector::CredentialRenewalPath,
+        announced: &novarocks_connector_api::connector::CredentialRenewalPath,
     ) -> Result<Self, ConnectorError> {
         let routing = announced.routing().clone();
         // The coordinator validated the address; an address this node would
@@ -172,13 +170,13 @@ impl ExecutionNodeAcquisitionPath {
             )
         })?;
         match announced {
-            novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint {
+            novarocks_connector_api::connector::CredentialRenewalPath::CredentialsEndpoint {
                 table, ..
             } => Ok(Self::CredentialsEndpoint {
                 routing,
                 table: table.clone(),
             }),
-            novarocks_spi::connector::CredentialRenewalPath::LoadTableDelegation {
+            novarocks_connector_api::connector::CredentialRenewalPath::LoadTableDelegation {
                 table: delegation,
                 ..
             } => {
@@ -430,7 +428,7 @@ impl ConnectorVendedS3CredentialLeaseRefresher for ExecutionNodeCredentialsEndpo
     fn refresh_vended_s3_credentials_async<'a>(
         &'a self,
         policy: VendedS3CredentialRefreshCallPolicy,
-        request: novarocks_spi::connector::ConnectorRequestContext,
+        request: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> futures::future::BoxFuture<'a, Result<VendedS3CredentialLeaseRefresh, ConnectorError>>
     {
         Box::pin(async move {
@@ -505,7 +503,7 @@ mod tests {
     //! loopback scripted server; Drop joins it.
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         CredentialRenewalPath, CredentialRoutingContext, CredentialTableIdentity,
         VendedS3CredentialRefreshDispatch, VendedS3CredentialRefreshDispatchGuard,
     };
@@ -562,8 +560,8 @@ mod tests {
         )
     }
 
-    fn credential_table() -> novarocks_spi::connector::CredentialTableIdentity {
-        novarocks_spi::connector::CredentialTableIdentity::try_new(
+    fn credential_table() -> novarocks_connector_api::connector::CredentialTableIdentity {
+        novarocks_connector_api::connector::CredentialTableIdentity::try_new(
             vec![std::sync::Arc::from("sales")],
             std::sync::Arc::from("orders"),
             std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
@@ -670,7 +668,7 @@ mod tests {
     }
 
     fn exact_handle() -> CatalogHandle {
-        use novarocks_spi::connector::{CatalogVersion, ConnectorInstanceId};
+        use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId};
         CatalogHandle::new(
             ConnectorInstanceId::parse("warehouse").unwrap(),
             CatalogVersion::from_bytes([7; 32]),

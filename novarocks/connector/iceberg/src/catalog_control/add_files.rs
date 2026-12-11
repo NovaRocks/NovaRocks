@@ -21,7 +21,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use novarocks_fs::{FileCancellation, FileIdentity, ParquetInterpretationPolicy};
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorAddFilesRecursion, ConnectorOperationControl, ConnectorPayloadRetentionGuard,
     ConnectorRequestContext,
 };
@@ -46,7 +46,7 @@ mod registered_file;
 use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, connector_reason,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 #[derive(Debug)]
 struct ProcedureFailure {

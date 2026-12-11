@@ -32,11 +32,10 @@ use novarocks_physical_plan::{
     ProviderReadOccurrenceId, ProviderReadReference, SortDirection, ValueType,
 };
 use novarocks_scalar_types::{BucketLayoutAlgorithm, PartitionHashAlgorithm};
-use novarocks_spi::connector::read_stack::{
-    ConnectorExpression, ConnectorFunctionName, ConnectorReadBinding, ConnectorReadRelationKind,
-    ConnectorValueType, Constraint, TupleDomain,
-};
-use novarocks_spi::connector::{ConnectorCodecCategory, ConnectorEncodedPayload, StatisticsMetric};
+use novarocks_connector_types::{ConnectorExpression, ConnectorFunctionName, ConnectorValueType, Constraint, TupleDomain};
+use novarocks_connector_types::{ConnectorReadBinding, ConnectorReadRelationKind};
+use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload};
+use novarocks_connector_api::connector::StatisticsMetric;
 
 #[cfg(test)]
 use novarocks_physical_plan::PlanBuilder;
@@ -144,7 +143,7 @@ pub struct CatalogRelationNeed {
     definition_context: bool,
     allow_fresh_mv_storage: bool,
     selection: Option<Box<CatalogTableSelection>>,
-    quoted_metadata_binding: Option<Box<novarocks_spi::connector::ConnectorProviderBindingKey>>,
+    quoted_metadata_binding: Option<Box<novarocks_connector_types::ConnectorProviderBindingKey>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -215,7 +214,7 @@ impl CatalogRelationNeed {
 
     pub(super) fn with_quoted_metadata_binding(
         mut self,
-        binding: Option<novarocks_spi::connector::ConnectorProviderBindingKey>,
+        binding: Option<novarocks_connector_types::ConnectorProviderBindingKey>,
     ) -> Self {
         if let Some(binding) = binding {
             assert!(matches!(
@@ -230,7 +229,7 @@ impl CatalogRelationNeed {
 
     pub fn quoted_metadata_binding(
         &self,
-    ) -> Option<&novarocks_spi::connector::ConnectorProviderBindingKey> {
+    ) -> Option<&novarocks_connector_types::ConnectorProviderBindingKey> {
         self.quoted_metadata_binding.as_deref()
     }
 
@@ -436,7 +435,7 @@ impl ProviderReadColumnNeed {
         if name.trim().is_empty() {
             return Err(CompletionProtocolError::InvalidProviderReadColumn { ordinal });
         }
-        if !novarocks_connector_contract::connector_type_accepts_value_type(
+        if !novarocks_connector_types::connector_type_accepts_value_type(
             connector_type,
             &engine_type,
         ) {
@@ -489,7 +488,7 @@ impl ProviderReadColumnNeed {
     }
 }
 
-pub(super) use novarocks_connector_contract::connector_type_for_arrow as provider_connector_type_for_engine;
+pub(super) use novarocks_connector_types::connector_type_for_arrow as provider_connector_type_for_engine;
 
 impl fmt::Debug for ProviderReadColumnNeed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -834,7 +833,7 @@ impl ProviderReadNeed {
                         reason: "program provider read projects more columns than it can address",
                     })?;
                 let connector_type =
-                    novarocks_connector_contract::connector_type_for_value_type(&engine_type)
+                    novarocks_connector_types::connector_type_for_value_type(&engine_type)
                         .ok_or(CompletionProtocolError::InvalidProviderReadColumn { ordinal })?;
                 ProviderReadColumnNeed::try_new(ordinal, name, engine_type, connector_type)
             })
@@ -1374,7 +1373,7 @@ pub struct CatalogRelationFact {
     local_view_shadow: bool,
     definition_context: bool,
     selection: Option<Box<CatalogTableSelection>>,
-    quoted_metadata_binding: Option<Box<novarocks_spi::connector::ConnectorProviderBindingKey>>,
+    quoted_metadata_binding: Option<Box<novarocks_connector_types::ConnectorProviderBindingKey>>,
     view_qualifications: Option<Box<super::CatalogQualifications>>,
     selected_snapshot: Option<i64>,
     outcome: CatalogRelationOutcome,
@@ -1671,7 +1670,7 @@ impl CatalogRelationFact {
 
     pub(super) fn quoted_metadata_binding(
         &self,
-    ) -> Option<&novarocks_spi::connector::ConnectorProviderBindingKey> {
+    ) -> Option<&novarocks_connector_types::ConnectorProviderBindingKey> {
         self.quoted_metadata_binding.as_deref()
     }
 
@@ -2090,7 +2089,7 @@ pub struct ProviderReadStaticContract {
     pub request: ProviderReadRequestBinding,
     pub read: ProviderReadReference,
     /// Exact provider metadata kind accepted while opening this frozen read.
-    pub metadata_kind: Option<novarocks_spi::connector::read_stack::ConnectorReadMetadataKind>,
+    pub metadata_kind: Option<novarocks_connector_types::ConnectorReadMetadataKind>,
     pub selection_digest: [u8; 32],
     pub schema: Box<[ProviderReadColumnFact]>,
     pub predicates: Box<[ProviderReadPredicateFact]>,
@@ -3888,7 +3887,7 @@ fn provider_constraint_dynamic_bytes(
         Some(domains) => checked_sum([
             checked_mul(
                 domains.len(),
-                std::mem::size_of::<(u32, novarocks_spi::connector::read_stack::Domain)>(),
+                std::mem::size_of::<(u32, novarocks_connector_types::Domain)>(),
             ),
             checked_sum(domains.values().map(provider_domain_dynamic_bytes)),
         ])?,
@@ -3913,13 +3912,13 @@ fn provider_constraint_dynamic_bytes(
 }
 
 fn provider_domain_dynamic_bytes(
-    domain: &novarocks_spi::connector::read_stack::Domain,
+    domain: &novarocks_connector_types::Domain,
 ) -> Result<u64, CompletionProtocolError> {
-    use novarocks_spi::connector::read_stack::Bound;
+    use novarocks_connector_types::Bound;
     checked_sum([
         checked_mul(
             domain.values().ranges().len(),
-            std::mem::size_of::<novarocks_spi::connector::read_stack::Range>(),
+            std::mem::size_of::<novarocks_connector_types::Range>(),
         ),
         checked_sum(domain.values().ranges().iter().flat_map(|range| {
             [range.low(), range.high()]
@@ -4074,7 +4073,7 @@ fn catalog_fact_bytes(fact: &CatalogRelationFact) -> Result<u64, CompletionProto
 }
 
 fn quoted_metadata_binding_bytes(
-    binding: Option<&novarocks_spi::connector::ConnectorProviderBindingKey>,
+    binding: Option<&novarocks_connector_types::ConnectorProviderBindingKey>,
 ) -> Result<u64, CompletionProtocolError> {
     if let Some(binding) = binding {
         checked_sum([
@@ -4201,7 +4200,7 @@ fn representation_bytes(bytes: Option<usize>) -> Result<u64, CompletionProtocolE
 }
 
 fn statistics_fact_bytes(fact: &StatisticsFact) -> Result<u64, CompletionProtocolError> {
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
     };
 
@@ -4660,7 +4659,7 @@ pub mod fixtures {
         ordinal: u32,
         name: &str,
         engine_type: novarocks_physical_plan::ValueType,
-        connector_type: novarocks_spi::connector::read_stack::ConnectorValueType,
+        connector_type: novarocks_connector_types::ConnectorValueType,
     ) -> Result<ProviderReadColumnNeed, CompletionProtocolError> {
         ProviderReadColumnNeed::try_new(ordinal, name, engine_type, connector_type)
     }
@@ -4678,16 +4677,10 @@ mod tests {
         OutputPort, PhysicalNode, PhysicalProperties, PipelineDopDomain, ResultField, ResultPort,
         RowMultiplicity, ValueOrigin,
     };
-    use novarocks_spi::connector::read_stack::{
-        ConnectorReadBinding, ConnectorValue, Domain, TupleDomain,
-    };
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorReadRelationPayload, StatisticsDataVersion,
-        StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetricState, StatisticsMissing,
-        StatisticsMissingKind, StatisticsRowCoverage,
-    };
+    use novarocks_connector_types::ConnectorReadBinding;
+    use novarocks_connector_types::{ConnectorValue, Domain, TupleDomain};
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload};
+    use novarocks_connector_api::connector::{StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetricState, StatisticsMissing, StatisticsMissingKind, StatisticsRowCoverage};
 
     use super::*;
     use crate::planner::table::{
@@ -5014,7 +5007,7 @@ mod tests {
             },
             metadata_kind: matches!(need.relation(), ProviderReadRelationNeed::Metadata { .. })
                 .then(|| {
-                    novarocks_spi::connector::read_stack::ConnectorReadMetadataKind::try_new(
+                    novarocks_connector_types::ConnectorReadMetadataKind::try_new(
                         "$fixture-metadata",
                     )
                     .expect("fixture metadata kind")
@@ -5579,7 +5572,7 @@ mod tests {
 
     #[test]
     fn metadata_kind_is_an_exact_provider_fact_and_only_metadata_reads_carry_it() {
-        use novarocks_spi::connector::read_stack::ConnectorReadMetadataKind;
+        use novarocks_connector_types::ConnectorReadMetadataKind;
         let data = provider_need(1, DataType::Int64, &[], None);
         let mut wrong_data = provider_contract(&data, b"private");
         wrong_data.metadata_kind = Some(ConnectorReadMetadataKind::try_new("$snapshots").unwrap());

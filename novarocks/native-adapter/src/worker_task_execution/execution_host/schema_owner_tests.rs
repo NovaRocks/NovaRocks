@@ -123,7 +123,7 @@ fn selected_schema_after_exit(
     scratch: usize,
     unrelated: bool,
 ) -> (
-    novarocks_connector_contract::ConnectorSourceSchemaFacts,
+    novarocks_connector_types::ConnectorSourceSchemaFacts,
     Arc<MemTracker>,
 ) {
     let (bytes, selected_id) = authored_schema_package(unrelated);

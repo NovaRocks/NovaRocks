@@ -75,10 +75,8 @@ use novarocks_mv::product::{
 use novarocks_mv::publication::{
     MvRefreshPublicationBase, MvRefreshPublicationIntent, MvRefreshPublicationTechnique,
 };
-use novarocks_spi::connector::{
-    ConnectorInstanceId, ConnectorManagedPartitionSpecPreviewRequest, ConnectorProviderBindingKey,
-    ConnectorTableObjectId,
-};
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorTableObjectId};
+use novarocks_connector_api::connector::ConnectorManagedPartitionSpecPreviewRequest;
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 use novarocks_sql::planning::mv::MvRefreshFinalizeFacts;
 use novarocks_sql::planning::mv::{SqlMvAggregateLayoutScope, extract_aggregate_sql_calls};
@@ -91,8 +89,8 @@ struct RetainedRepartitionTarget {
 }
 
 pub(super) struct PreparedManagedRepartitionTransition {
-    replacement: novarocks_spi::connector::ConnectorManagedPartitionSpecReplacement,
-    preview: novarocks_spi::connector::ConnectorManagedPartitionSpecPreview,
+    replacement: novarocks_connector_api::connector::ConnectorManagedPartitionSpecReplacement,
+    preview: novarocks_connector_api::connector::ConnectorManagedPartitionSpecPreview,
 }
 
 pub(crate) fn validate_retained_target_identity(
@@ -118,7 +116,7 @@ pub(crate) fn validate_retained_target_identity(
 }
 
 fn execution_binding_key_for_target(
-    lease: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    lease: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
 ) -> ConnectorProviderBindingKey {
     ConnectorProviderBindingKey {
         instance_id: lease.binding().descriptor().instance_id.clone(),
@@ -128,9 +126,9 @@ fn execution_binding_key_for_target(
 
 fn managed_partition_transform(
     transform: &novarocks_mv::persistence::schema::MvPartitionTransformContract,
-) -> novarocks_spi::connector::ConnectorManagedPartitionTransform {
+) -> novarocks_connector_api::connector::ConnectorManagedPartitionTransform {
     use novarocks_mv::persistence::schema::MvPartitionTransformContract as Observed;
-    use novarocks_spi::connector::ConnectorManagedPartitionTransform as Managed;
+    use novarocks_connector_api::connector::ConnectorManagedPartitionTransform as Managed;
     match transform {
         Observed::Identity => Managed::Identity,
         Observed::Year => Managed::Year,

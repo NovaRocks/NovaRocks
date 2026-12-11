@@ -47,11 +47,12 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_types::{AttemptId, QueryId};
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorReadSplitSource,
     ConnectorSplitBatch,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorReadWireEncoder};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 use std::{
     num::NonZeroU64,
     sync::{
@@ -87,28 +88,28 @@ impl ConnectorReadWireEncoder for NeverEncode {
     }
     fn encode_relation_payload(
         &self,
-        _: &novarocks_spi::connector::read_stack::ConnectorReadRelation,
+        _: &novarocks_connector_api::connector::read_stack::ConnectorReadRelation,
     ) -> Result<
-        novarocks_spi::connector::ConnectorReadRelationPayload,
-        novarocks_spi::connector::ConnectorCodecError,
+        novarocks_connector_types::ConnectorReadRelationPayload,
+        novarocks_connector_types::ConnectorCodecError,
     > {
         unreachable!()
     }
     fn encode_column_payload(
         &self,
-        _: &novarocks_spi::connector::read_stack::ConnectorReadColumnHandle,
+        _: &novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle,
     ) -> Result<
-        novarocks_spi::connector::ConnectorEncodedPayload,
-        novarocks_spi::connector::ConnectorCodecError,
+        novarocks_connector_types::ConnectorEncodedPayload,
+        novarocks_connector_types::ConnectorCodecError,
     > {
         unreachable!()
     }
     fn encode_transaction_payload(
         &self,
-        _: &novarocks_spi::connector::read_stack::ConnectorReadTransactionHandle,
+        _: &novarocks_connector_api::connector::read_stack::ConnectorReadTransactionHandle,
     ) -> Result<
-        novarocks_spi::connector::ConnectorEncodedPayload,
-        novarocks_spi::connector::ConnectorCodecError,
+        novarocks_connector_types::ConnectorEncodedPayload,
+        novarocks_connector_types::ConnectorCodecError,
     > {
         unreachable!()
     }
@@ -116,8 +117,8 @@ impl ConnectorReadWireEncoder for NeverEncode {
         &self,
         _: &ConnectorReadSplit,
     ) -> Result<
-        novarocks_spi::connector::ConnectorReadSplitPayload,
-        novarocks_spi::connector::ConnectorCodecError,
+        novarocks_connector_types::ConnectorReadSplitPayload,
+        novarocks_connector_types::ConnectorCodecError,
     > {
         unreachable!()
     }

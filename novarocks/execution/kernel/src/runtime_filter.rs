@@ -1269,7 +1269,7 @@ mod tests {
 
     use super::*;
     use arrow::array::{ArrayRef, Int64Array};
-    use novarocks_spi::connector::ConnectorScalarValue;
+    use novarocks_connector_types::ConnectorScalarValue;
 
     struct Query;
     impl RuntimeFilterArtifactQuery for Query {

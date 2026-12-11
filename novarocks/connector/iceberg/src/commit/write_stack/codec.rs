@@ -47,17 +47,11 @@ use std::sync::Arc;
 use bytes::Bytes;
 use novarocks_proto_codec::connector_write::ConnectorWriteCodecError;
 use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorCommitFragment, ConnectorWriterHandle, MAX_CONNECTOR_WRITER_HANDLE_BYTES,
 };
-use novarocks_spi::connector::{
-    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext,
-    ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
-    ConnectorError, ConnectorErrorKind, ConnectorFieldPath, ConnectorPayloadRetentionGuard,
-    ConnectorPrivateDecoder, ConnectorPrivateEncoder, ConnectorWriteFragmentWireDecoder,
-    ConnectorWriteFragmentWireEncoder, ConnectorWriteHandleWireDecoder,
-    ConnectorWriteHandleWireEncoder,
-};
+use novarocks_connector_types::{ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorFieldPath};
+use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorPayloadRetentionGuard, ConnectorPrivateDecoder, ConnectorPrivateEncoder, ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder, ConnectorWriteHandleWireDecoder, ConnectorWriteHandleWireEncoder};
 use parquet::basic::{Compression, GzipLevel, ZstdLevel};
 use prost::Message;
 
@@ -212,7 +206,7 @@ impl IcebergWriteValueCodec {
             max_bytes,
             max_bytes,
             1_000_000,
-            novarocks_spi::connector::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
+            novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
         )
         .expect("Iceberg write decode limits are finite and non-zero")
     }
@@ -922,7 +916,7 @@ impl IcebergWriteValueCodec {
                     let group = iceberg.position_group_id.as_ref().map(|bytes| {
                         let field = ConnectorFieldPath::root("writer_handle").field("iceberg").field("position_group_id");
                         crate::wire::write::require_exact_bytes(bytes, field)
-                            .map(novarocks_connector_contract::ConnectorMutationContributionGroupId::from_bytes)
+                            .map(novarocks_connector_types::ConnectorMutationContributionGroupId::from_bytes)
                     }).transpose()?;
                     observe_value_opaque(context, || {
                         let handle = IcebergWriterHandle::try_new_delete(branch, table, output)?;
@@ -1313,7 +1307,7 @@ impl IcebergWriteValueCodec {
                 ))
             })?;
             let physical =
-                novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext::new(
+                novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext::new(
                     crate::wire::write::require_exact_bytes(
                         &writer.execution_query_id,
                         wire_path.field("physical").field("execution_query_id"),
@@ -1963,7 +1957,7 @@ pub(crate) fn spi_codec_error(error: ConnectorWriteCodecError) -> ConnectorCodec
 
 #[cfg(test)]
 pub(crate) fn test_fragment_decode_author() -> ConnectorPayloadRetentionGuard {
-    use novarocks_spi::connector::ConnectorPayloadByteBudget;
+    use novarocks_connector_api::connector::ConnectorPayloadByteBudget;
 
     struct LocalAuthor;
     impl ConnectorPayloadByteBudget for LocalAuthor {
@@ -1983,10 +1977,7 @@ mod tests {
     #[test]
     fn write_codec_bridge_keeps_real_decode_capacity_quantities_and_unsupported_reason() {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        use novarocks_spi::connector::{
-            ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
-            ConnectorDecodeLimits, ConnectorFieldPath,
-        };
+        use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath};
         let mut ledger =
             ConnectorDecodeLedger::new(ConnectorDecodeLimits::try_new(8, 8, 8, 8, 8).unwrap());
         ledger.charge_raw(7).unwrap();
@@ -2043,8 +2034,8 @@ mod tests {
     #[test]
     fn write_codec_bridge_keeps_domain_fact_and_original_source() {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        let original = novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+        let original = novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::CorruptData,
             "provider data refused",
         );
         let fact = original.failure_fact();
@@ -2059,7 +2050,7 @@ mod tests {
         );
         assert!(matches!(
             error.kind(),
-            novarocks_spi::connector::ConnectorCodecErrorKind::Domain(_)
+            novarocks_connector_types::ConnectorCodecErrorKind::Domain(_)
         ));
         assert!(error.compile_control_error().is_none());
         assert_eq!(error.path().to_string(), "provider_payload[7]");
@@ -2069,7 +2060,7 @@ mod tests {
             .downcast_ref::<SharedFailureCause>()
             .unwrap();
         assert_eq!(
-            shared.downcast_ref::<novarocks_spi::connector::ConnectorError>(),
+            shared.downcast_ref::<novarocks_connector_types::ConnectorError>(),
             Some(&original)
         );
     }
@@ -2110,11 +2101,8 @@ mod tests {
         ConnectorWriteFragmentDecoder, ConnectorWriteFragmentEncoder, ConnectorWriteHandleDecoder,
         ConnectorWriteHandleEncoder, ValidatedCommitFragment, ValidatedWriterHandle,
     };
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorDecodeContext, ConnectorDecodeLedger,
-        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-        ConnectorInstanceId, ConnectorProviderId,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_api::connector::ConnectorDecodeContext;
 
     use crate::commit::write_stack::runtime::build_write_adapter;
     use crate::commit::write_stack::test_support::{
@@ -2172,7 +2160,7 @@ mod tests {
             MAX_CONNECTOR_WRITER_HANDLE_BYTES,
             MAX_CONNECTOR_WRITER_HANDLE_BYTES,
             1_000_000,
-            novarocks_spi::connector::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
+            novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
         )
         .expect("private codec limits")
     }
@@ -2300,7 +2288,7 @@ mod tests {
         )
         .unwrap();
         let group = (branch == IcebergWriteBranch::DeletionVector).then(|| {
-            novarocks_connector_contract::ConnectorMutationContributionGroupId::from_bytes([1; 32])
+            novarocks_connector_types::ConnectorMutationContributionGroupId::from_bytes([1; 32])
         });
         handle.try_with_mutation_read(recipe, group).unwrap()
     }
@@ -2476,7 +2464,7 @@ mod tests {
 
     #[test]
     fn position_materialization_writer_preserves_fixed_metadata_and_group() {
-        use novarocks_connector_contract::ConnectorMutationContributionGroupId;
+        use novarocks_connector_types::ConnectorMutationContributionGroupId;
         let original = delete_handle(IcebergWriteBranch::DeletionVector);
         let table = original.table().clone();
         let handle = IcebergWriterHandle::try_new_delete(
@@ -3639,7 +3627,7 @@ mod tests {
 
     #[test]
     fn a_large_commit_fragment_round_trips_with_its_retention_receipt() {
-        use novarocks_spi::connector::ConnectorPayloadByteBudget;
+        use novarocks_connector_api::connector::ConnectorPayloadByteBudget;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         struct Receipt(Arc<AtomicUsize>, usize);
@@ -3698,7 +3686,7 @@ mod tests {
 
     #[test]
     fn private_and_compact_decode_ask_before_prost_allocation() {
-        use novarocks_spi::connector::ConnectorPayloadByteBudget;
+        use novarocks_connector_api::connector::ConnectorPayloadByteBudget;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         struct Refuse {
@@ -3888,7 +3876,7 @@ mod tests {
     #[test]
     fn shared_data_recipe_uses_the_original_writer_handle_wire_and_decodes_owned() {
         use crate::commit::write_stack::domain::IcebergSharedTargetSchemaBacking;
-        use novarocks_spi::connector::ConnectorPayloadRetentionGuard;
+        use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
         use std::sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},

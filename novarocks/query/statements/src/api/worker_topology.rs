@@ -508,7 +508,7 @@ mod tests {
 
     use super::{LiveWorkerTarget, WorkerTopologyError, WorkerTopologySnapshot};
     use novarocks_cluster_types::WorkerProcessId;
-    use novarocks_connector_contract::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
     use novarocks_execution_types::{
         AdmissionEpochCapability, CatalogManagementMode, CatalogManifest,
         CatalogManifestCommitment, CatalogManifestProgress, CatalogManifestReader,

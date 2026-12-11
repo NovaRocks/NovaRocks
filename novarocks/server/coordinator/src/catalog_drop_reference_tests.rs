@@ -31,14 +31,8 @@ use novarocks_mv::dependency::{
     MvDependencyObjectRef, MvDependencyObjectType, MvDependencyStorageEngine,
 };
 use novarocks_mv::state_store_repository::key::{dependency_by_upstream_key, target_lookup_key};
-use novarocks_spi::connector::{
-    ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorControlResolver, ConnectorError,
-    ConnectorErrorKind, ConnectorExecutionDistribution, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest,
-    ConnectorProviderBinding, ConnectorProviderId, ConnectorScan, ConnectorScanHandle,
-    ConnectorScanPlanning, ConnectorSplitPlanningRequest, ConnectorTableHandle,
-    ConnectorTableMetadata, ConnectorTableRequest, ProviderBindingEpoch,
-};
+use novarocks_connector_api::connector::{ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorControlResolver, ConnectorExecutionDistribution, ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningRequest, ConnectorTableMetadata, ConnectorTableRequest};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch};
 use novarocks_state_store::{CommitOutcome, Key, Precondition, StateStore};
 use novarocks_state_store_testkit::testing::InMemoryStateStore;
 
@@ -77,17 +71,17 @@ impl ConnectorMetadata for TestControl {
     fn list_tables(
         &self,
         _request: ConnectorListTablesRequest,
-    ) -> Result<Vec<novarocks_spi::connector::ConnectorTableIdentity>, ConnectorError> {
+    ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError> {
         Err(unsupported())
     }
 
     fn load_table(
         &self,
         _request: ConnectorTableRequest,
-        _creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         Err(unsupported().into())
     }
@@ -110,7 +104,7 @@ impl ConnectorScanPlanning for TestControl {
         &self,
         _scan: &ConnectorScanHandle,
         _request: ConnectorSplitPlanningRequest,
-    ) -> Result<novarocks_spi::connector::ConnectorSplitPlanningResult, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::ConnectorSplitPlanningResult, ConnectorError> {
         Err(unsupported())
     }
 }
@@ -118,9 +112,9 @@ impl ConnectorScanPlanning for TestControl {
 impl ConnectorExecutionDistribution for TestControl {
     fn declaration(
         &self,
-        _context: &novarocks_spi::connector::ConnectorRequestContext,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<ConnectorProviderBinding, ConnectorError> {
-        ConnectorProviderBinding::iceberg(
+        ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), 
             self.instance_id.as_str(),
             self.incarnation.to_bytes(),
             "default",
@@ -144,29 +138,29 @@ impl ReadyFactory {
     }
 }
 
-impl novarocks_spi::connector::ConnectorControlRoleBindingFactory for ReadyFactory {
+impl novarocks_connector_api::connector::ConnectorControlRoleBindingFactory for ReadyFactory {
     fn provider_id(&self) -> ConnectorProviderId {
         ConnectorProviderId::parse("iceberg").expect("static provider ID")
     }
 
     fn normalize_and_validate(
         &self,
-        properties: novarocks_spi::connector::CatalogProperties,
+        properties: novarocks_connector_types::CatalogProperties,
     ) -> Result<
-        novarocks_spi::connector::NormalizedCatalogProperties,
-        novarocks_spi::connector::ConnectorMaterializationError,
+        novarocks_connector_api::connector::NormalizedCatalogProperties,
+        novarocks_connector_api::connector::ConnectorMaterializationError,
     > {
-        novarocks_spi::connector::NormalizedCatalogProperties::try_new(properties).map_err(|detail| novarocks_spi::connector::ConnectorMaterializationError::new(
-            novarocks_spi::connector::ConnectorMaterializationErrorClass::InvalidDefinition,
-            novarocks_spi::connector::ConnectorMaterializationRetryDisposition::UntilDefinitionChanges,
+        novarocks_connector_api::connector::NormalizedCatalogProperties::try_new(properties).map_err(|detail| novarocks_connector_api::connector::ConnectorMaterializationError::new(
+            novarocks_connector_api::connector::ConnectorMaterializationErrorClass::InvalidDefinition,
+            novarocks_connector_api::connector::ConnectorMaterializationRetryDisposition::UntilDefinitionChanges,
             detail,
         ))
     }
 
     fn open_catalog(
         &self,
-        identity: novarocks_spi::connector::CatalogScopeIdentity,
-    ) -> Arc<dyn novarocks_spi::connector::ProviderCatalogControlFactory> {
+        identity: novarocks_connector_api::connector::CatalogScopeIdentity,
+    ) -> Arc<dyn novarocks_connector_api::connector::ProviderCatalogControlFactory> {
         Arc::new(ReadyCatalogFactory {
             factory: self.clone(),
             identity,
@@ -176,19 +170,19 @@ impl novarocks_spi::connector::ConnectorControlRoleBindingFactory for ReadyFacto
 
 struct ReadyCatalogFactory {
     factory: ReadyFactory,
-    identity: novarocks_spi::connector::CatalogScopeIdentity,
+    identity: novarocks_connector_api::connector::CatalogScopeIdentity,
 }
 
-impl novarocks_spi::connector::ProviderCatalogControlFactory for ReadyCatalogFactory {
+impl novarocks_connector_api::connector::ProviderCatalogControlFactory for ReadyCatalogFactory {
     fn materialize(
         &self,
-        properties: novarocks_spi::connector::NormalizedCatalogProperties,
-        _context: novarocks_spi::connector::MaterializationContext,
+        properties: novarocks_connector_api::connector::NormalizedCatalogProperties,
+        _context: novarocks_connector_api::connector::MaterializationContext,
     ) -> futures::future::BoxFuture<
         'static,
         Result<
-            novarocks_spi::connector::ConnectorControlRoleBinding,
-            novarocks_spi::connector::ConnectorMaterializationError,
+            novarocks_connector_api::connector::ConnectorControlRoleBinding,
+            novarocks_connector_api::connector::ConnectorMaterializationError,
         >,
     > {
         use futures::FutureExt;
@@ -221,14 +215,14 @@ impl novarocks_spi::connector::ProviderCatalogControlFactory for ReadyCatalogFac
             )
             .expect("control binding")
             .with_catalog_properties(properties.as_catalog_properties().clone())
-            .map_err(novarocks_spi::connector::ConnectorMaterializationError::from)?;
-            novarocks_spi::connector::ConnectorControlRoleBinding::try_new(
+            .map_err(novarocks_connector_api::connector::ConnectorMaterializationError::from)?;
+            novarocks_connector_api::connector::ConnectorControlRoleBinding::try_new(
                 properties,
                 Arc::new(binding),
                 None,
                 None,
             )
-            .map_err(novarocks_spi::connector::ConnectorMaterializationError::from)
+            .map_err(novarocks_connector_api::connector::ConnectorMaterializationError::from)
         }
         .boxed()
     }

@@ -59,10 +59,10 @@ use novarocks_execution::exec::node::scan::{
 };
 use novarocks_execution::runtime_filter::RuntimeFilterConsumerContract;
 use novarocks_local_program::SlotId;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadDynamicFilter, ConnectorReadPageSourceProvider, ConnectorSession,
 };
-use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
 
 mod stream;
 
@@ -141,7 +141,7 @@ pub type ReaderCloseHold = Arc<
             u64,
         ) -> futures::future::BoxFuture<
             'static,
-            Result<(), novarocks_spi::connector::ConnectorError>,
+            Result<(), novarocks_connector_types::ConnectorError>,
         > + Send
         + Sync,
 >;
@@ -165,7 +165,7 @@ impl TypedConnectorScanShared {
 
     /// Fail fast on a cancelled or expired attempt, before any provider call.
     fn check_liveness(&self, operation: ConnectorOperation) -> ExecutionResult<()> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         self.request
             .check_active()
             .map_err(|cause| ConnectorCallFailure::new(operation, cause).into())

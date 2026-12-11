@@ -64,7 +64,7 @@ use novarocks_query::{
     api::{ComputationReadyToken, QueryExecutionError},
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };
-use novarocks_spi::connector::read_stack::SplitSourceProfile;
+use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// A read-only projection of the original Source's frozen graph binding.

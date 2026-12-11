@@ -1002,7 +1002,7 @@ mod tests {
     use novarocks_execution_types::failure::FailureProjection;
     use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_proto_codec::lifecycle::QueryExecutionId;
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use std::{
         collections::BTreeMap,
         sync::{atomic::Ordering, mpsc},

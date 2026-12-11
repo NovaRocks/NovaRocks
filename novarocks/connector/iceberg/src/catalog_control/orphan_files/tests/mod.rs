@@ -25,10 +25,8 @@ use std::{
 use novarocks_failure_types::connector_reason::{
     ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
 };
-use novarocks_spi::connector::{
-    ConnectorInstanceId, ConnectorMaintenanceDuration, ConnectorOriginalResultScopeCheck,
-    ConnectorProviderId, ConnectorStopOwner, OriginalResultCheckError, ProviderMetadataCpuInput,
-};
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorMaintenanceDuration, ConnectorProviderId};
+use novarocks_connector_api::connector::{ConnectorOriginalResultScopeCheck, ConnectorStopOwner, OriginalResultCheckError, ProviderMetadataCpuInput};
 
 use super::*;
 use crate::catalog_config::parse_catalog_configuration;
@@ -606,7 +604,7 @@ async fn replaced_guarded_object_is_refused_before_listing_or_deleting() {
         .unwrap_err();
     assert_eq!(
         error.table_object_binding_failure(),
-        Some(novarocks_spi::connector::ConnectorTableObjectBindingFailure::Replaced),
+        Some(novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced),
     );
     assert!(fixture.exists("candidate"));
     assert_eq!(fixture.deletions.publication_fact(), (None, false));

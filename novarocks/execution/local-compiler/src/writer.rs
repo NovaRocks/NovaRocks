@@ -40,7 +40,7 @@
 //! retains its exact edge keys for the original per-driver local shuffle.
 
 use crate::{assert_rows::reserve_vec, lowering::FragmentCompileError};
-use novarocks_connector_contract::ConnectorWriteRecipe;
+use novarocks_connector_api::ConnectorWriteRecipe;
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     BindingRequirement, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId,

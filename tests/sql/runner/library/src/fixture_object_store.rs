@@ -23,7 +23,7 @@ use novarocks_fs::{
     ObjectStoreAccessContext, ObjectStoreConfig, ObjectStoreProviderPool,
     ObjectStoreProviderPoolOptions, SecretValue,
 };
-use novarocks_spi::connector::{StaticCredentialReference, StorageAccessDomainId};
+use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
 use sha2::{Digest, Sha256};
 
 /// One immutable fixture binding; it is never installed in a process global.

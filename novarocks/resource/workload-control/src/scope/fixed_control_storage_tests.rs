@@ -131,7 +131,7 @@ fn selected_dependency(
     handle: &crate::joint_admission::JointAdmissionHandle,
     name: &str,
 ) -> crate::joint_admission::JointDependency {
-    use novarocks_resource_contract::{NetworkServiceOrigin, SharedDependency};
+    use novarocks_resource_api::{NetworkServiceOrigin, SharedDependency};
     handle
         .register_dependency(SharedDependency::Network(
             NetworkServiceOrigin::from_selected_url(

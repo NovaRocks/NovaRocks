@@ -22,7 +22,7 @@ use crate::catalog_control::data_mutation::tests::{
     exact_provider_with_empty_table, table_context, write_external_parquet,
 };
 use crate::commit::model::ArtifactKind;
-use novarocks_spi::connector::ConnectorMetadata;
+use novarocks_connector_api::connector::ConnectorMetadata;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, Copy)]
@@ -99,16 +99,16 @@ fn exercise_truncate(behavior: Behavior) {
     let adapter = IcebergDataMutationAdapter::try_new(provider.clone()).unwrap();
     let metadata = provider
         .load_table(
-            novarocks_spi::connector::ConnectorTableRequest {
-                table: novarocks_spi::connector::ConnectorTableIdentity {
+            novarocks_connector_api::connector::ConnectorTableRequest {
+                table: novarocks_connector_types::ConnectorTableIdentity {
                     instance_id: provider.descriptor().instance_id.clone(),
                     namespace: "db".into(),
                     table: "t".into(),
                 },
-                resolution: novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
+                resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
                 context: table_context(),
             },
-            &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+            &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
                 novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 &mut |_| Ok(()),
                 &mut |_| Ok(()),
@@ -311,7 +311,7 @@ fn exercise_truncate(behavior: Behavior) {
             let evidence = checked.lock().unwrap().clone().unwrap();
             assert!(
                 evidence.provider_payload().len()
-                    <= novarocks_spi::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
+                    <= novarocks_connector_api::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
             );
             assert!(operation.artifacts().unwrap().is_empty());
         }

@@ -17,11 +17,11 @@
 
 //! Exercise exact query provenance in receiving and its handoff to publication.
 
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteControl, ConnectorWriteFinishPublication, ConnectorWriteFinishRequest,
     ConnectorWriteSessionAbortRequest, ConnectorWriterPhysicalContext,
 };
-use novarocks_spi::connector::{ConnectorPayloadRetentionGuard, ExternalMutationOutcome};
+use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, ExternalMutationOutcome};
 
 use super::*;
 use crate::commit::write_stack::domain::{IcebergWriteBranch, IcebergWriteFlavor};
@@ -180,14 +180,14 @@ fn finish_and_exact_abort_refuse_unconfirmed_queries_without_consuming_receiving
     let error = lake.control.abort_write(ConnectorWriteSessionAbortRequest {
         commit,
         context: request_context(),
-        production: novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction::CompleteReceived,
+        production: novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::CompleteReceived,
     }).unwrap_err();
     assert_eq!(error.kind(), ConnectorErrorKind::Internal);
     lake.control.confirm_write_received(commit, &query).unwrap();
     lake.control.abort_write(ConnectorWriteSessionAbortRequest {
         commit,
         context: request_context(),
-        production: novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction::CompleteReceived,
+        production: novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::CompleteReceived,
     }).unwrap();
     assert!(
         lake.control
@@ -245,8 +245,8 @@ fn recipe_refusal_cleans_original_adopted_data_and_repeat_release_observes_it() 
     };
     use crate::commit::write_stack::planning::{IcebergWriteSessionPlanInput, plan_write_session};
     use crate::commit::write_stack::test_support::data_branch_plan;
-    use novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction;
+    use novarocks_connector_api::connector::{
         ConnectorWriteAbortOutcome, ConnectorWriteAdmissionPurpose, ExternalMutationFinalization,
     };
 

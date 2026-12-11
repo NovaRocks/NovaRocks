@@ -234,7 +234,7 @@ fn a_partly_identified_file_schema_is_corrupt_rather_than_name_mapped() {
     let error = file_field_id_coverage(&file_schema).expect_err("partial coverage is corrupt");
     assert_eq!(
         error.kind(),
-        novarocks_spi::connector::ConnectorErrorKind::CorruptData
+        novarocks_connector_types::ConnectorErrorKind::CorruptData
     );
 }
 
@@ -412,7 +412,7 @@ fn a_missing_required_column_without_a_default_fails_closed() {
         .expect_err("a required field cannot be invented");
     assert_eq!(
         error.kind(),
-        novarocks_spi::connector::ConnectorErrorKind::CorruptData
+        novarocks_connector_types::ConnectorErrorKind::CorruptData
     );
 }
 
@@ -469,7 +469,7 @@ fn every_legal_promotion_is_accepted_and_nothing_else_is() {
             .expect_err("an illegal same-field-id mismatch must fail closed");
         assert_eq!(
             error.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData
+            novarocks_connector_types::ConnectorErrorKind::CorruptData
         );
     }
 }
@@ -486,7 +486,7 @@ fn an_illegal_same_field_id_mismatch_fails_before_the_reader_opens() {
 
     assert_eq!(
         error.kind(),
-        novarocks_spi::connector::ConnectorErrorKind::CorruptData
+        novarocks_connector_types::ConnectorErrorKind::CorruptData
     );
 }
 
@@ -604,7 +604,7 @@ fn row_id_overflow_fails_closed_instead_of_wrapping() {
     .expect_err("row id overflow is never wrapped");
     assert_eq!(
         error.kind(),
-        novarocks_spi::connector::ConnectorErrorKind::CorruptData
+        novarocks_connector_types::ConnectorErrorKind::CorruptData
     );
 }
 
@@ -778,7 +778,7 @@ fn a_metadata_column_a_scan_may_not_name_refuses_to_bind() {
     .expect_err("_deleted never binds");
     assert_eq!(
         error.kind(),
-        novarocks_spi::connector::ConnectorErrorKind::Unsupported
+        novarocks_connector_types::ConnectorErrorKind::Unsupported
     );
 }
 
@@ -807,7 +807,7 @@ fn a_metadata_column_named_against_its_reserved_id_is_rejected() {
     .expect_err("a reserved id must carry its reserved name");
     assert_eq!(
         error.kind(),
-        novarocks_spi::connector::ConnectorErrorKind::CorruptData
+        novarocks_connector_types::ConnectorErrorKind::CorruptData
     );
 }
 #[test]
@@ -882,7 +882,7 @@ fn scalar_integer_binding_reads_one_physical_id_into_exact_logical_and_delete_oc
             .materialize(&corrupt_batch, None, &facts)
             .unwrap_err()
             .kind(),
-        novarocks_spi::connector::ConnectorErrorKind::CorruptData
+        novarocks_connector_types::ConnectorErrorKind::CorruptData
     );
 }
 
@@ -1014,7 +1014,7 @@ fn nominal_targets_preserve_physical_buffers_nulls_and_repeated_occurrences() {
         // physical column handles remain domain-free.
         let mut request = |_: std::alloc::Layout| Ok(());
         let mut work = |_: usize| Ok(());
-        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
             novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,
@@ -1084,7 +1084,7 @@ fn nominal_largeint_defaults_keep_original_refusal_and_missing_nulls() {
         let columns = [handle(&schema, 23)];
         let mut request = |_: std::alloc::Layout| Ok(());
         let mut work = |_: usize| Ok(());
-        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
             novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,

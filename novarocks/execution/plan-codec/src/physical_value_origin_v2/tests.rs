@@ -19,7 +19,7 @@ use super::*;
 use crate::physical_connector_payload_v2::{
     ConnectorPayloadProjectionLimits, decode_connector_payloads, encode_connector_payloads,
 };
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
 };

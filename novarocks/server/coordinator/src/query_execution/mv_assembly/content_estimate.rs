@@ -25,7 +25,7 @@ use std::{fmt, sync::Arc};
 use arrow::datatypes::DataType;
 use novarocks_execution::exec::hash_table::{ContentKeyIndexSizing, estimate_content_key_index};
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, StatisticsDataVersion, StatisticsEvidence,
     StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricSource, StatisticsMetricState,
     StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
@@ -339,7 +339,7 @@ fn average_size(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowNetZeroBasis,
         ConnectorChangeWindowNotIncrementalReason, ConnectorChangeWindowPartitionImpact,
         ConnectorChangeWindowVolume, StatisticsBasisRelation, StatisticsMetricObservation,

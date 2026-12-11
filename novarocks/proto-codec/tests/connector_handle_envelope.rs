@@ -22,12 +22,8 @@ use novarocks_proto::{catalog as catalog_dto, connector_common as dto};
 use novarocks_proto_codec::connector_common::{
     decode_connector_payload, decode_connector_payload_message, encode_connector_payload,
 };
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecErrorKind,
-    ConnectorDecodeContext, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorFieldPath, ConnectorInstanceId, ConnectorPrivateDecoder,
-    ConnectorProviderId,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath, ConnectorInstanceId, ConnectorProviderId};
+use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorPrivateDecoder};
 use prost::Message;
 
 fn limits(raw: usize, retained: usize) -> ConnectorDecodeLimits {
@@ -325,10 +321,10 @@ impl ConnectorPrivateDecoder<u8> for StrictSplitDecoder {
         &self,
         payload: &[u8],
         context: &mut ConnectorDecodeContext<'_>,
-    ) -> Result<u8, novarocks_spi::connector::ConnectorCodecError> {
+    ) -> Result<u8, novarocks_connector_types::ConnectorCodecError> {
         context
             .expected_header()
-            .validate_expected::<novarocks_spi::connector::ConnectorCodecError>(
+            .validate_expected::<novarocks_connector_types::ConnectorCodecError>(
                 self.expected.provider_id(),
                 self.expected.catalog(),
                 self.expected.category(),
@@ -336,7 +332,7 @@ impl ConnectorPrivateDecoder<u8> for StrictSplitDecoder {
         self.payload_parses.fetch_add(1, Ordering::SeqCst);
         context.ledger().charge_raw(payload.len())?;
         if payload != [42] {
-            return Err(novarocks_spi::connector::ConnectorCodecError::new(
+            return Err(novarocks_connector_types::ConnectorCodecError::new(
                 ConnectorFieldPath::root("read_split").field("private_kind"),
                 ConnectorCodecErrorKind::InconsistentFields,
                 "public read-split category carries another private value kind",

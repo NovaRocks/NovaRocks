@@ -18,11 +18,8 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-use novarocks_spi::connector::{
-    ConnectorInstanceId, ConnectorMetadataMaintenanceExecuteRequest,
-    ConnectorMetadataMaintenanceOperation, ConnectorMetadataMaintenancePlanningRequest,
-    ConnectorProviderId, ConnectorTableHandle, ProviderBindingEpoch,
-};
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId, ConnectorTableHandle, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceOperation, ConnectorMetadataMaintenancePlanningRequest};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog_control::IcebergCatalogControlState;
@@ -35,7 +32,7 @@ trait MaintenanceExecuteForTest {
         request: ConnectorMetadataMaintenanceExecuteRequest,
     ) -> Result<ConnectorMetadataMaintenanceOutcome, ConnectorError>;
 }
-impl MaintenanceExecuteForTest for novarocks_spi::connector::ConnectorMetadataMaintenanceSession {
+impl MaintenanceExecuteForTest for novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession {
     async fn execute(
         &self,
         request: ConnectorMetadataMaintenanceExecuteRequest,
@@ -44,10 +41,10 @@ impl MaintenanceExecuteForTest for novarocks_spi::connector::ConnectorMetadataMa
         execution.wait().await
     }
 }
-fn context() -> novarocks_spi::connector::ConnectorRequestContext {
-    novarocks_spi::connector::ConnectorRequestContext::try_new(
+fn context() -> novarocks_connector_api::connector::ConnectorRequestContext {
+    novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         1024,
         4096,
     )
@@ -557,7 +554,7 @@ fn recorded_adapter(
 }
 fn real_maintenance_lease(
     adapter: IcebergMetadataMaintenanceAdapter,
-) -> novarocks_spi::connector::ConnectorMetadataMaintenanceSession {
+) -> novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession {
     let descriptor = adapter.descriptor.clone();
     let epoch = adapter.key.incarnation;
     let metadata = Arc::new(crate::metadata::IcebergMetadata::new(
@@ -565,9 +562,9 @@ fn real_maintenance_lease(
         epoch,
         Arc::clone(&adapter.runtime),
     ));
-    novarocks_spi::connector::ConnectorMetadataMaintenanceSession::new(
+    novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession::new(
         descriptor,
-        novarocks_spi::connector::ConnectorControlRuntimeId::new(),
+        novarocks_connector_types::ConnectorControlRuntimeId::new(),
         epoch,
         metadata,
         Arc::new(adapter),
@@ -578,7 +575,7 @@ fn real_maintenance_lease(
 
 struct ObservationCpu {
     descriptor: ConnectorInstanceDescriptor,
-    epoch: novarocks_spi::connector::ProviderBindingEpoch,
+    epoch: novarocks_connector_types::ProviderBindingEpoch,
     calls: std::sync::atomic::AtomicUsize,
     first_receipt: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     footer: Mutex<tokio::sync::oneshot::Receiver<()>>,
@@ -586,10 +583,10 @@ struct ObservationCpu {
 }
 // Component-only CPU executor: runs the real private phase. The independent
 // footer verifies Source custody, not the FA Work/physical CPU admission.
-impl novarocks_spi::connector::ProviderMetadataCpuPort for ObservationCpu {
+impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ObservationCpu {
     fn submit_metadata_in(
         &self,
-        input: &mut Option<novarocks_spi::connector::ProviderMetadataCpuInput>,
+        input: &mut Option<novarocks_connector_api::connector::ProviderMetadataCpuInput>,
     ) -> Result<(), ConnectorError> {
         use std::sync::atomic::Ordering;
         let source = input.as_ref().expect("original phase");
@@ -764,7 +761,7 @@ fn terminal_replay_preserves_failed_finalization() {
         TerminalRecord {
             plan_digest: plan.plan_digest(),
             outcome: ExternalMutationOutcome::KnownCommitted {
-                cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
                 effect: ExternalMutationEffect::Applied,
                 receipt: expected_receipt.clone(),
                 finalization: ExternalMutationFinalization::Failed(expected_failure.clone()),
@@ -1001,23 +998,23 @@ fn admission_runtime(
     (executor, warehouse, runtime, listener)
 }
 
-fn admission_context(catalog_type: &str) -> novarocks_spi::connector::ConnectorRequestContext {
-    novarocks_spi::connector::ConnectorRequestContext::try_new(
+fn admission_context(catalog_type: &str) -> novarocks_connector_api::connector::ConnectorRequestContext {
+    novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         1024,
         4096,
     )
     .expect("context")
     .with_initiation(if catalog_type == "hive" {
-        novarocks_spi::connector::ConnectorRequestInitiation::Statement
+        novarocks_connector_api::connector::ConnectorRequestInitiation::Statement
     } else {
-        novarocks_spi::connector::ConnectorRequestInitiation::Background
+        novarocks_connector_api::connector::ConnectorRequestInitiation::Background
     })
 }
 
 fn admission_table(
-    instance: novarocks_spi::connector::ConnectorInstanceId,
+    instance: novarocks_connector_types::ConnectorInstanceId,
 ) -> ConnectorTableHandle {
     ConnectorTableHandle::try_new(instance, Bytes::from_static(br#"{"namespace":"db","table":"absent","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).expect("table handle")
 }

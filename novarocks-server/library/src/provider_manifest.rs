@@ -23,9 +23,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use novarocks_cluster_types::ClusterRole;
-use novarocks_connector_contract::{
-    PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
-};
+use novarocks_connector_api::{PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
 use novarocks_iceberg::commit::write_stack::{
     IcebergWriteLayoutRecipeCompiler, IcebergWriteRecipeCompiler,
 };
@@ -43,10 +41,8 @@ use novarocks_query::sql::session::registry::{
     CatalogPropertyDeclarationFactory, EmptyCatalogPropertyDeclarationFactory,
     SessionPropertyBaseline, SessionPropertyRegistry,
 };
-use novarocks_spi::connector::{
-    ConnectorCodecError, ConnectorControlRoleBindingFactory, ConnectorExecutionRoleBindingFactory,
-    ConnectorProviderId,
-};
+use novarocks_connector_types::{ConnectorCodecError, ConnectorProviderId};
+use novarocks_connector_api::connector::{ConnectorControlRoleBindingFactory, ConnectorExecutionRoleBindingFactory};
 
 use crate::app_config::NovaRocksConfig;
 use crate::deployment_config::{
@@ -76,8 +72,8 @@ type PureProgramBuilder =
     fn(ConnectorProviderId) -> PureProviderProgramDefinition<ConnectorCodecError>;
 
 type MetadataIoGeometryBuilder = fn() -> Result<
-    novarocks_spi::connector::ConnectorMetadataMaintenanceIoGeometry,
-    novarocks_spi::connector::ConnectorError,
+    novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry,
+    novarocks_connector_types::ConnectorError,
 >;
 
 #[derive(Clone, Copy)]
@@ -99,7 +95,7 @@ struct ProviderBuilderDefinition {
     write_io_geometry: Option<MetadataIoGeometryBuilder>,
     read_io_geometry: Option<MetadataIoGeometryBuilder>,
     staged_create_source_bytes:
-        Option<fn() -> Result<u64, novarocks_spi::connector::ConnectorError>>,
+        Option<fn() -> Result<u64, novarocks_connector_types::ConnectorError>>,
 }
 
 struct SealedProviderBuilder {
@@ -112,7 +108,7 @@ struct SealedProviderBuilder {
     write_io_geometry: Option<MetadataIoGeometryBuilder>,
     read_io_geometry: Option<MetadataIoGeometryBuilder>,
     staged_create_source_bytes:
-        Option<fn() -> Result<u64, novarocks_spi::connector::ConnectorError>>,
+        Option<fn() -> Result<u64, novarocks_connector_types::ConnectorError>>,
 }
 
 // Design: ADR-0139 (docs/adr/ADR-0139-sealed-active-provider-manifest.md)
@@ -208,7 +204,7 @@ impl ServerProviderManifest {
     /// This does not bind a catalog generation, route, or runtime capability.
     pub fn metadata_maintenance_io_geometry(
         &self,
-    ) -> anyhow::Result<novarocks_spi::connector::ConnectorMetadataMaintenanceIoGeometry> {
+    ) -> anyhow::Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry> {
         let mut authors = self.builders.iter().filter_map(|builder| {
             builder
                 .metadata_io_geometry
@@ -228,8 +224,8 @@ impl ServerProviderManifest {
     /// root owns one statement action; no Provider is inferred from a catalog.
     pub fn statement_io_geometry(
         &self,
-    ) -> anyhow::Result<novarocks_spi::connector::ConnectorMetadataMaintenanceIoGeometry> {
-        let mut maximum: Option<novarocks_spi::connector::ConnectorMetadataMaintenanceIoGeometry> =
+    ) -> anyhow::Result<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry> {
+        let mut maximum: Option<novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry> =
             None;
         for builder in self.builders.iter() {
             for quote in [
@@ -249,7 +245,7 @@ impl ServerProviderManifest {
                 maximum = Some(match maximum {
                     None => actual,
                     Some(old) => {
-                        novarocks_spi::connector::ConnectorMetadataMaintenanceIoGeometry::new(
+                        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry::new(
                             old.max_concurrent_io().max(actual.max_concurrent_io()),
                             old.metadata_bytes().max(actual.metadata_bytes()),
                             old.initial_owned_bytes().max(actual.initial_owned_bytes()),
@@ -562,7 +558,7 @@ fn paused_paimon_catalogs(
     config: &NovaRocksConfig,
 ) -> Option<
     BTreeMap<
-        novarocks_connector_contract::CatalogHandle,
+        novarocks_connector_types::CatalogHandle,
         novarocks_paimon::role_binding::PausedPaimonDeployment,
     >,
 > {
@@ -589,10 +585,8 @@ mod tests {
     use std::pin::Pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use novarocks_spi::connector::{
-        CatalogProperties, ConnectorControlRoleBinding, ConnectorExecutionRoleBinding,
-        ConnectorMaterializationError, MaterializationContext, NormalizedCatalogProperties,
-    };
+    use novarocks_connector_types::CatalogProperties;
+    use novarocks_connector_api::connector::{ConnectorControlRoleBinding, ConnectorExecutionRoleBinding, ConnectorMaterializationError, MaterializationContext, NormalizedCatalogProperties};
 
     use super::*;
 
@@ -603,10 +597,7 @@ mod tests {
             CatalogPropertyIdentity, SessionPropertyError, SessionPropertyType,
             SessionPropertyValue,
         };
-        use novarocks_spi::connector::{
-            ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorProviderBindingKey,
-            ProviderBindingEpoch,
-        };
+        use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorProviderBindingKey, ProviderBindingEpoch};
 
         let registry = ServerProviderManifest::seal()
             .unwrap()
@@ -709,13 +700,13 @@ mod tests {
 
         fn open_catalog(
             &self,
-            _identity: novarocks_spi::connector::CatalogScopeIdentity,
-        ) -> Arc<dyn novarocks_spi::connector::ProviderCatalogControlFactory> {
+            _identity: novarocks_connector_api::connector::CatalogScopeIdentity,
+        ) -> Arc<dyn novarocks_connector_api::connector::ProviderCatalogControlFactory> {
             unreachable!("manifest projection never invokes provider behavior")
         }
     }
 
-    impl novarocks_spi::connector::ProviderCatalogControlFactory for FixtureFactory {
+    impl novarocks_connector_api::connector::ProviderCatalogControlFactory for FixtureFactory {
         fn materialize(
             &self,
             _properties: NormalizedCatalogProperties,
@@ -1110,19 +1101,19 @@ mod tests {
 
 // The declaration port belongs to Query Application. The sealed provider
 // supplies the property name and parses its catalog default.
-struct IcebergSessionProperties(novarocks_spi::connector::ConnectorProviderId);
+struct IcebergSessionProperties(novarocks_connector_types::ConnectorProviderId);
 
 impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
     for IcebergSessionProperties
 {
-    fn provider_id(&self) -> &novarocks_spi::connector::ConnectorProviderId {
+    fn provider_id(&self) -> &novarocks_connector_types::ConnectorProviderId {
         &self.0
     }
 
     fn declarations_from_defaults(
         &self,
         _identity: &novarocks_query::sql::session::registry::CatalogPropertyIdentity,
-        defaults: &novarocks_spi::connector::ConnectorSessionDefaults,
+        defaults: &novarocks_connector_api::connector::ConnectorSessionDefaults,
     ) -> Result<
         Vec<novarocks_query::sql::session::registry::PropertyDeclaration>,
         novarocks_query::sql::session::registry::SessionPropertyError,
@@ -1143,10 +1134,8 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             SessionPropertyDefaultVisibility as Visibility, SessionPropertyError,
             SessionPropertyType as T, SessionPropertyValue as V,
         };
-        use novarocks_spi::connector::{
-            ConnectorMaintenanceDuration, ConnectorSessionDefault as D,
-            ConnectorSessionDefaultValue as Value,
-        };
+        use novarocks_connector_types::ConnectorMaintenanceDuration;
+        use novarocks_connector_api::connector::{ConnectorSessionDefault as D, ConnectorSessionDefaultValue as Value};
 
         let invalid = || SessionPropertyError::InvalidDeclaration {
             detail: "Admitted Iceberg catalog has missing or mistyped session defaults",
@@ -1303,11 +1292,8 @@ mod iceberg_session_properties_tests {
     use novarocks_query::sql::session::registry::{
         CatalogPropertyIdentity, SessionPropertyRegistry, SessionPropertyValue,
     };
-    use novarocks_spi::connector::{
-        ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorMaintenanceDuration,
-        ConnectorProviderBindingKey, ConnectorProviderId, ConnectorSessionDefault as D,
-        ConnectorSessionDefaultValue as V, ConnectorSessionDefaults, ProviderBindingEpoch,
-    };
+    use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorMaintenanceDuration, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch};
+    use novarocks_connector_api::connector::{ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V, ConnectorSessionDefaults};
 
     pub(super) fn catalog_defaults(incremental_refresh: bool) -> ConnectorSessionDefaults {
         [

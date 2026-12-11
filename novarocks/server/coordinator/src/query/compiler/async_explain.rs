@@ -28,12 +28,12 @@ use novarocks_query::api::StatementBackendHealthFailure;
 pub(crate) struct ExplainPreparationPorts<'a> {
     pub(crate) provider: &'a crate::query_execution::completion_facts::CoordinatorCompletionCustody,
     pub(crate) cpu: &'a Arc<CoordinatorPlanningCpuSource>,
-    pub(crate) io: Arc<dyn novarocks_spi::connector::ConnectorIoAdmissionPort>,
+    pub(crate) io: Arc<dyn novarocks_connector_api::connector::ConnectorIoAdmissionPort>,
     pub(crate) state_store: Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>,
     pub(crate) timing: Option<novarocks_query::session_control::ClientQueryTiming>,
     pub(crate) query_local_overlays:
         Vec<crate::catalog_application::query_materializer::QueryLocalTableOverlay>,
-    pub(crate) original_context: Option<novarocks_spi::connector::ConnectorPlanningContext>,
+    pub(crate) original_context: Option<novarocks_connector_api::connector::ConnectorPlanningContext>,
 }
 
 pub(crate) enum PreparedAsyncExplain {
@@ -254,7 +254,7 @@ impl CoordinatorQueryCompiler {
         current_catalog: Option<&str>,
         current_database: &str,
         query_options: Option<QueryOptions>,
-        connector_planning_context: novarocks_spi::connector::ConnectorPlanningContext,
+        connector_planning_context: novarocks_connector_api::connector::ConnectorPlanningContext,
         execution: &QueryExecutionContext,
         scope: &novarocks_workload_control::WorkScope,
         level: ExplainLevel,
@@ -366,7 +366,7 @@ impl CoordinatorQueryCompiler {
         query: &Query,
         context: &RequestContext,
         query_options: Option<QueryOptions>,
-        connector_planning_context: &novarocks_spi::connector::ConnectorPlanningContext,
+        connector_planning_context: &novarocks_connector_api::connector::ConnectorPlanningContext,
         scope: &novarocks_workload_control::WorkScope,
         planning_started_at: std::time::Instant,
         ports: ExplainPreparationPorts<'_>,

@@ -32,7 +32,7 @@ use crate::{
         DecodedProviderBindings, EncodedProviderBindings, ProviderBindingCodecError,
     },
 };
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorError, ConnectorReadInputVersion, ConnectorReadRelationKind,
     ConnectorReadRelationPayload,
 };
@@ -769,7 +769,7 @@ fn encode_core<'source, 'control>(
     })
 }
 type PayloadCapture<'a> = dyn FnMut(
-        &novarocks_connector_contract::ConnectorEncodedPayload,
+        &novarocks_connector_types::ConnectorEncodedPayload,
         &mut CompileCheckpoints<'_>,
     ) -> Result<(), Error>
     + 'a;
@@ -781,9 +781,9 @@ fn decode_refs<'a>(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<
     (
-        &'a novarocks_connector_contract::ConnectorReadBinding,
-        &'a novarocks_connector_contract::ConnectorEncodedPayload,
-        &'a novarocks_connector_contract::ConnectorEncodedPayload,
+        &'a novarocks_connector_types::ConnectorReadBinding,
+        &'a novarocks_connector_types::ConnectorEncodedPayload,
+        &'a novarocks_connector_types::ConnectorEncodedPayload,
     ),
     Error,
 > {
@@ -908,7 +908,7 @@ fn decode_core<'wire, 'control>(
         work.step()?;
         kind?;
         if observed {
-            let mut capture = |payload: &novarocks_connector_contract::ConnectorEncodedPayload,
+            let mut capture = |payload: &novarocks_connector_types::ConnectorEncodedPayload,
                                _: &mut CompileCheckpoints<'_>| {
                 if !payload.payload().is_empty() {
                     req.record(bytes_shared_upper_for_mode(observed)?)?;

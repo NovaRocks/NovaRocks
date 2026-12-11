@@ -18,7 +18,7 @@
 //! Validation of the provider-neutral writer-handle carrier.
 
 use novarocks_proto::connector_write as dto;
-use novarocks_spi::connector::{ConnectorCodecCategory, ConnectorEncodedPayload};
+use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload};
 use prost::Message;
 
 use super::MAX_WRITER_HANDLE_ENCODED_BYTES;
@@ -84,10 +84,7 @@ impl ValidatedWriterHandle {
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId,
-        ConnectorProviderId,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId};
 
     use super::*;
 

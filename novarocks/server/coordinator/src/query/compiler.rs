@@ -32,7 +32,7 @@ use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
 use novarocks_query::cpu::DispatchExecutor;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorPlanningContext, MvStorageObservationPort,
 };
 use novarocks_sql::analyze_error::AnalyzeError;
@@ -330,7 +330,7 @@ impl CoordinatorQueryCompiler {
     pub(super) fn describe_catalog_qualifications(
         &self,
         bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
-        candidates: &[novarocks_spi::connector::ConnectorInstanceId],
+        candidates: &[novarocks_connector_types::ConnectorInstanceId],
     ) -> Result<
         novarocks_sql::compiler::CatalogQualifications,
         novarocks_sql::compiler::SqlCompileError,

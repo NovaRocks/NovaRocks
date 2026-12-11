@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_connector_contract::ConnectorWriteBinding;
+use novarocks_connector_types::ConnectorWriteBinding;
 use std::sync::{Mutex, atomic::AtomicUsize};
 
 const SOURCE: usize = 1024 * 1024;

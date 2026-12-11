@@ -18,21 +18,22 @@
 //! MV document errors and exact prepared-target validation.
 use crate::persistence::codec::{InterpretationDocument, PersistenceCodecError};
 use crate::persistence::validation::ValidationError;
-use novarocks_spi::connector::ConnectorPreparedCreateDocumentTarget;
+use novarocks_connector_api::connector::ConnectorPreparedCreateDocumentTarget;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
 pub enum MvDocumentError {
-    KeyedStorage(novarocks_spi::connector::KeyedDocumentReadError),
+    KeyedStorage(novarocks_connector_api::connector::KeyedDocumentReadError),
     Codec(PersistenceCodecError),
     Contract(String),
-    Connector(novarocks_spi::connector::ConnectorError),
+    Connector(novarocks_connector_types::ConnectorError),
     Validation(ValidationError),
 }
 
 impl MvDocumentError {
     pub fn is_publication_damage(&self) -> bool {
-        use novarocks_spi::connector::{ConnectorErrorKind, KeyedDocumentReadError};
+        use novarocks_connector_types::ConnectorErrorKind;
+        use novarocks_connector_api::connector::KeyedDocumentReadError;
         match self {
             Self::KeyedStorage(KeyedDocumentReadError::Invalid(error)) | Self::Connector(error) => {
                 error.kind() == ConnectorErrorKind::CorruptData
@@ -61,8 +62,8 @@ impl std::fmt::Display for MvDocumentError {
 
 impl std::error::Error for MvDocumentError {}
 
-impl From<novarocks_spi::connector::KeyedDocumentReadError> for MvDocumentError {
-    fn from(error: novarocks_spi::connector::KeyedDocumentReadError) -> Self {
+impl From<novarocks_connector_api::connector::KeyedDocumentReadError> for MvDocumentError {
+    fn from(error: novarocks_connector_api::connector::KeyedDocumentReadError) -> Self {
         Self::KeyedStorage(error)
     }
 }
@@ -73,8 +74,8 @@ impl From<PersistenceCodecError> for MvDocumentError {
     }
 }
 
-impl From<novarocks_spi::connector::ConnectorError> for MvDocumentError {
-    fn from(value: novarocks_spi::connector::ConnectorError) -> Self {
+impl From<novarocks_connector_types::ConnectorError> for MvDocumentError {
+    fn from(value: novarocks_connector_types::ConnectorError) -> Self {
         Self::Connector(value)
     }
 }

@@ -26,7 +26,7 @@ use arrow::buffer::{Buffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::{DataType, FieldRef, Fields, TimeUnit};
 use arrow::row::{RowConverter, SortField};
 use novarocks_scalar_types::{TemporalCarrier, TemporalType};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_value_arrays::{
     ValueFailure, control::Allocation, decode::PreparedTemporalArray, reachability::SelectionSet,
     visit_reachable_child_rows_observed,

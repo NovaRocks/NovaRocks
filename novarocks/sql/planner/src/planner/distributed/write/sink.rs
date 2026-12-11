@@ -88,8 +88,8 @@ mod tests {
     use novarocks_functions::EngineFunctionCatalogBuilder;
     use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration};
     use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, ValueLogicalType};
-    use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::WriteTargetOrdinal;
+    use novarocks_connector_api::connector::{
         StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
     };
 

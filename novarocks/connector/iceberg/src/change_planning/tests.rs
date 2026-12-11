@@ -262,7 +262,7 @@ fn rename_only_identifier_sets_ignore_independent_hash_iteration_order() {
 fn request_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         256 * 1024,
         1024 * 1024,
     )
@@ -1023,7 +1023,7 @@ fn partition_deduplication_and_budget_do_not_change_difference_volume_or_validat
     assert_eq!(impact.added(), impact.removed());
     let budget = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         16,
         24,
     )

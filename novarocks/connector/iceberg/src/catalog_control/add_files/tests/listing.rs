@@ -28,10 +28,8 @@ use novarocks_fs::{
     TokioRefreshExecutor,
 };
 use novarocks_scalar_types::owned_resources::layout::arc_layout;
-use novarocks_spi::connector::{
-    ConnectorAddFilesRecursion, ConnectorError, ConnectorErrorKind, ConnectorPayloadByteBudget,
-    ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorStopOwner,
-};
+use novarocks_connector_api::connector::{ConnectorAddFilesRecursion, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog::listing_admission::ListingAdmission;

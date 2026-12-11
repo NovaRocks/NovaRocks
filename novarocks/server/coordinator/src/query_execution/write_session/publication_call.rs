@@ -23,11 +23,11 @@ use std::{
     task::{Context, Poll},
 };
 
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteNeededReady, ConnectorWriteNeededReadyReceiving,
 };
 type Outcome = Result<
-    novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion,
+    novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion,
     ConnectorError,
 >;
 type AbortOutcome = Result<ConnectorWriteAbortOutcome, ConnectorError>;
@@ -49,7 +49,7 @@ impl CallReceiving {
     fn receive_finalization_context(
         &self,
         session: &ConnectorWriteSession,
-        effect: novarocks_spi::connector::ExternalMutationEffect,
+        effect: novarocks_connector_api::connector::ExternalMutationEffect,
     ) {
         if self.finalization_context.get().is_some() {
             return;
@@ -58,10 +58,10 @@ impl CallReceiving {
         // Invoke the foreign getter outside the outcome mutex, and retain None
         // or an ordinary error just as permanently as a successful observation.
         let received = match effect {
-            novarocks_spi::connector::ExternalMutationEffect::Applied => {
+            novarocks_connector_api::connector::ExternalMutationEffect::Applied => {
                 session.existing_finalization_context()
             }
-            novarocks_spi::connector::ExternalMutationEffect::NoOp => Ok(None),
+            novarocks_connector_api::connector::ExternalMutationEffect::NoOp => Ok(None),
         };
         let _ = self.finalization_context.set(received);
     }
@@ -77,7 +77,7 @@ impl CallReceiving {
             .map(|needed| needed.effect())
             .or_else(|| match &outcome {
             CallCompletion::Publication(Ok(
-                novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, .. },
+                novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, .. },
             )) => Some(needed.effect()),
             CallCompletion::Abort(Ok(ConnectorWriteAbortOutcome::KnownCommitted { needed, .. })) => {
                 Some(needed.effect())
@@ -101,11 +101,11 @@ pub(super) struct PublicationInput {
     pub(super) received: Arc<ReceivedWriteInput>,
     pub(super) publication: ConnectorWriteFinishPublication,
     pub(super) context: ConnectorRequestContext,
-    pub(super) production: novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction,
+    pub(super) production: novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction,
 }
 struct AbortInput {
     context: ConnectorRequestContext,
-    production: novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction,
+    production: novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction,
 }
 struct ReconciliationInput {
     evidence: ExternalMutationEvidence,
@@ -159,7 +159,7 @@ impl WritePublicationCall {
     pub(super) fn new_abort(
         session: Arc<ConnectorWriteSession>,
         context: ConnectorRequestContext,
-        production: novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction,
+        production: novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction,
     ) -> Self {
         let input = Arc::new(AbortInput {
             context,
@@ -252,12 +252,12 @@ impl WritePublicationCall {
                         && pending
                         && matches!(
                             cleanup,
-                            novarocks_spi::connector::ExternalMutationFinalization::Complete
+                            novarocks_connector_api::connector::ExternalMutationFinalization::Complete
                         )
                     {
-                        *cleanup = novarocks_spi::connector::ExternalMutationFinalization::Failed(
-                            novarocks_spi::connector::ConnectorMutationFailure::new(
-                                novarocks_spi::connector::ConnectorMutationFailureKind::Unavailable,
+                        *cleanup = novarocks_connector_api::connector::ExternalMutationFinalization::Failed(
+                            novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                                novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
                                 "unreceived writer outputs retain an unknown object inventory",
                             ),
                         );
@@ -279,7 +279,7 @@ impl WritePublicationCall {
                         .as_ref()
                         .or(self.outcome.as_ref())
                         .unwrap();
-                    if matches!(settled, Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. })) {
+                    if matches!(settled, Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. })) {
                         self.session
                             .record_terminal(TerminalDecision::CommitUnknown);
                     } else if settled.is_ok() || !self.reconciling {
@@ -301,8 +301,8 @@ impl WritePublicationCall {
             && matches!(
                 self.publication_disposition(),
                 Some(
-                    novarocks_spi::connector::LakePublicationDisposition::KnownCommitted
-                        | novarocks_spi::connector::LakePublicationDisposition::KnownUncommitted
+                    novarocks_connector_types::LakePublicationDisposition::KnownCommitted
+                        | novarocks_connector_types::LakePublicationDisposition::KnownUncommitted
                 )
             )
         {
@@ -347,7 +347,7 @@ impl WritePublicationCall {
         }
         let needed = self.needed_receiving.observed().or_else(|| {
             match (self.secondary_outcome.as_ref().or(self.outcome.as_ref()), self.abort_outcome.as_ref()) {
-                (Some(Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, .. })), _) => Some(Arc::clone(needed)),
+                (Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, .. })), _) => Some(Arc::clone(needed)),
                 (_, Some(Ok(ConnectorWriteAbortOutcome::KnownCommitted { needed, .. }))) => Some(Arc::clone(needed)),
                 _ => None,
             }
@@ -463,7 +463,7 @@ impl WritePublicationCall {
     pub(super) fn retains_original_unknown(&self) -> bool {
         matches!(
             self.outcome,
-            Some(Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. }))
+            Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. }))
         )
     }
     #[cfg(test)]
@@ -480,13 +480,13 @@ impl WritePublicationCall {
     /// panicked; observing that verdict does not authorize repoll or release.
     pub(crate) fn publication_disposition(
         &self,
-    ) -> Option<novarocks_spi::connector::LakePublicationDisposition> {
-        use novarocks_spi::connector::LakePublicationDisposition as D;
+    ) -> Option<novarocks_connector_types::LakePublicationDisposition> {
+        use novarocks_connector_types::LakePublicationDisposition as D;
         fn publication(outcome: &Outcome) -> D {
             match outcome {
-                Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }) => D::KnownCommitted,
-                Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownUncommitted { .. }) => D::KnownUncommitted,
-                Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. }) | Err(_) => D::CommitUnknown,
+                Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }) => D::KnownCommitted,
+                Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownUncommitted { .. }) => D::KnownUncommitted,
+                Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. }) | Err(_) => D::CommitUnknown,
             }
         }
         fn abort(outcome: &AbortOutcome) -> D {
@@ -521,18 +521,18 @@ impl WritePublicationCall {
     /// handoff notification panicked. This grants no cleanup or replay right.
     pub(crate) fn received_committed_effect(
         &self,
-    ) -> Option<novarocks_spi::connector::ExternalMutationEffect> {
+    ) -> Option<novarocks_connector_api::connector::ExternalMutationEffect> {
         fn publication(
             outcome: &Outcome,
-        ) -> Option<novarocks_spi::connector::ExternalMutationEffect> {
+        ) -> Option<novarocks_connector_api::connector::ExternalMutationEffect> {
             match outcome {
-                Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, .. }) => Some(needed.effect()),
+                Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, .. }) => Some(needed.effect()),
                 _ => None,
             }
         }
         fn abort(
             outcome: &AbortOutcome,
-        ) -> Option<novarocks_spi::connector::ExternalMutationEffect> {
+        ) -> Option<novarocks_connector_api::connector::ExternalMutationEffect> {
             match outcome {
                 Ok(ConnectorWriteAbortOutcome::KnownCommitted { needed, .. }) => {
                     Some(needed.effect())
@@ -615,7 +615,7 @@ impl WritePublicationCall {
             || self.taken
             || !(matches!(
                 self.outcome(),
-                Some(Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. }))
+                Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. }))
             ) || matches!(
                 self.abort_outcome(),
                 Some(Ok(ConnectorWriteAbortOutcome::CommitUnknown { .. }))
@@ -655,7 +655,7 @@ async fn finish_future(
     session.finish_invocations.fetch_add(1, Ordering::SeqCst);
     let control = session.write_stack_pin.session();
     let mut original = control.finish_write_with_needed_ready_async(
-        novarocks_spi::connector::write_stack::ConnectorWriteFinishRequestRef {
+        novarocks_connector_api::connector::write_stack::ConnectorWriteFinishRequestRef {
             commit: session.plan.commit_session(),
             row_count: input.received.row_count,
             statistics: &input.received.statistics,

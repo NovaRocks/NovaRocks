@@ -49,7 +49,7 @@ pub struct InsertDescriptionInput {
     pub command: crate::dml::insert::command::InsertCommand,
     pub reference: crate::dml::insert::InsertTargetRef,
     pub request: novarocks_query::admitted_query_context::RequestContext,
-    pub connector: novarocks_spi::connector::ConnectorRequestContext,
+    pub connector: novarocks_connector_api::connector::ConnectorRequestContext,
     pub control: novarocks_sql::compiler::SqlCompileControl,
     pub source: Arc<str>,
     pub target_span: novarocks_sql_parser::Span,
@@ -110,7 +110,7 @@ impl InsertEngine for DmlExecutionKernel {
 /// - `write_default()` is the value a write omitting the column receives; it
 ///   projects onto the neutral catalog vocabulary variant-for-variant.
 pub(crate) fn insert_columns_from_connector_metadata(
-    metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
 ) -> Result<Vec<ColumnDef>, String> {
     crate::connector::require_current_write_authority(&metadata.planning_facts)?;
     let column_facts = metadata.planning_facts.column_facts();
@@ -127,7 +127,7 @@ pub(crate) fn insert_columns_from_connector_metadata(
         // key, aggregate-state columns) are `Ordinary` and stay.
         .filter(|(ordinal, _)| {
             column_facts.get(*ordinal).is_none_or(|fact| {
-                fact.role() != novarocks_spi::connector::ConnectorTableColumnRole::RowLineageSystem
+                fact.role() != novarocks_connector_types::ConnectorTableColumnRole::RowLineageSystem
             })
         })
         .map(|(ordinal, _)| {

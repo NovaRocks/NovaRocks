@@ -65,13 +65,13 @@ pub(crate) fn source_column_to_table_column_def(
 pub(crate) fn source_columns_to_write_fields(
     columns: &[DmlSourceColumn],
 ) -> Result<
-    Vec<novarocks_spi::connector::ConnectorWriteFieldRequest>,
-    novarocks_spi::connector::ConnectorError,
+    Vec<novarocks_connector_types::ConnectorWriteFieldRequest>,
+    novarocks_connector_types::ConnectorError,
 > {
     columns
         .iter()
         .map(|column| {
-            novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
+            novarocks_connector_types::ConnectorWriteFieldRequest::try_new_typed(
                 arrow::datatypes::Field::new(
                     &column.name,
                     column.value_type.data_type().clone(),
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn iceberg_ctas_hands_root_and_nested_json_to_provider_schema_admission() {
-        use novarocks_spi::connector::ConnectorDataType;
+        use novarocks_connector_api::connector::ConnectorDataType;
 
         let sources = [
             typed(

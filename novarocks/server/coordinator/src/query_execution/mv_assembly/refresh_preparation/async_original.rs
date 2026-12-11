@@ -34,7 +34,7 @@ use crate::catalog_application::query_materializer::{
 };
 use crate::mv::domain::application::MvApplicationError;
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
-use novarocks_spi::connector::ConnectorRequestContext;
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_sql::compiler::{
     SqlCapturedCatalog, SqlCapturedCatalogPreparation, SqlCompileControl, quoted_metadata_catalogs,
 };

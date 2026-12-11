@@ -29,7 +29,7 @@ use arrow::record_batch::RecordBatch;
 use futures::Stream;
 use futures::future::BoxFuture;
 use novarocks_local_program::SlotId;
-use novarocks_spi::connector::read_stack::{ConnectorTurn, Cooperate};
+use novarocks_connector_api::connector::read_stack::{ConnectorTurn, Cooperate};
 
 use super::*;
 use crate::exec::chunk::ChunkSchema;
@@ -868,7 +868,7 @@ fn emit_then_stop_preserves_the_real_last_chunk_when_close_construction_unwinds(
 fn originating_read_error_is_returned_unchanged_when_close_construction_unwinds() {
     use crate::exec::pipeline::operator::ExitProgress;
     use crate::runtime::task::connector_failure::{ConnectorCallFailure, ConnectorOperation};
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     let state = RuntimeState::default();
     let control = Arc::new(StreamControl::default());
     control.requires_close_body.store(true, Ordering::Release);
@@ -1125,7 +1125,7 @@ fn close_construction_panic_cannot_publish_driver_stopped_before_the_source_oper
 fn originating_read_failure_is_visible_before_close_and_keeps_its_step_location() {
     use crate::runtime::task::connector_failure::{ConnectorCallFailure, ConnectorOperation};
     use crate::runtime::task::{ExecutionFailure, PipelineOperation};
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     let mut pipeline = pipeline();
     let original: ExecutionFailure = ConnectorCallFailure::new(
         ConnectorOperation::ReadPage,

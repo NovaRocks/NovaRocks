@@ -88,10 +88,9 @@ use novarocks_proto_codec::FieldPath;
 use novarocks_proto_codec::connector_read::{
     ConnectorReadDecoder, MAX_ASSIGNMENT_RETAINED_BYTES, SplitAssignment,
 };
-use novarocks_spi::connector::{
-    CatalogHandle, ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding,
-    ConnectorStopOwner, ConnectorStorageResolver, read_stack::ConnectorSession,
-};
+use novarocks_connector_types::CatalogHandle;
+use novarocks_connector_api::connector::{ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding, ConnectorStopOwner, ConnectorStorageResolver};
+use novarocks_connector_api::connector::read_stack::ConnectorSession;
 use novarocks_task_codec::creation::{decode_static_package, take_task_assignment};
 use novarocks_task_codec::domain::stored_message;
 use novarocks_worker::{TaskCompletionSupervisor, TaskInboundCapabilities};
@@ -3447,12 +3446,9 @@ pub(crate) mod tests {
     use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
     use novarocks_proto::{connector_read as connector_dto, novarocks as proto};
     use novarocks_proto_codec::FieldPath;
-    use novarocks_spi::connector::ConnectorStopOwner;
-    use novarocks_spi::connector::{
-        CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorExecutionReadBinding,
-        ConnectorExecutionWriteBinding, ConnectorStorageResolver, ResolvedVendedS3Access,
-        StorageAccessRequest,
-    };
+    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_api::connector::{ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding, ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest};
     use novarocks_worker::{InboundFrameClaim, IngressRejection, TaskInboundCapabilities};
     use prost::Message;
 
@@ -9229,7 +9225,7 @@ pub(crate) mod tests {
             CompiledPackageCompiler, CompiledPackageError, CompiledPackageInterpreter,
             CompiledTaskOptions, CompiledTaskProgram,
         };
-        use novarocks_connector_contract::PureProviderProgramCatalog;
+        use novarocks_connector_api::PureProviderProgramCatalog;
         use novarocks_functions::{
             ConstantValidation, EngineFunctionCatalogBuilder, FunctionId, FunctionKind,
             FunctionOverloadId, InstalledPureKernel, PureEngineFunctionCatalog,
@@ -11063,7 +11059,7 @@ pub(crate) mod tests {
             let mut provider = None;
             while let Some(current) = cursor {
                 if let Some(source) =
-                    current.downcast_ref::<novarocks_spi::connector::ConnectorError>()
+                    current.downcast_ref::<novarocks_connector_types::ConnectorError>()
                 {
                     provider = Some(source);
                     break;
@@ -11074,7 +11070,7 @@ pub(crate) mod tests {
                 provider.expect("the actual ConnectorError survives its original source chain");
             assert_eq!(
                 provider.kind(),
-                novarocks_spi::connector::ConnectorErrorKind::Internal
+                novarocks_connector_types::ConnectorErrorKind::Internal
             );
             assert_eq!(provider.message(), "fixture page provider is never read");
             assert!(!provider.retryable_before_progress());

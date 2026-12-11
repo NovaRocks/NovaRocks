@@ -18,7 +18,7 @@ use novarocks_query::{
     system_tables::SystemTableLookup,
 };
 use novarocks_scalar_types::{CharacterKind, CharacterType, FunctionKind, FunctionValueType};
-use novarocks_spi::connector::{ConnectorOperationControl, DiscoveryColumnProjection};
+use novarocks_connector_api::connector::{ConnectorOperationControl, DiscoveryColumnProjection};
 use novarocks_sql::system_table::{
     StatementSystemRelation, SystemTableBinding, SystemTableColumn, SystemTableDeclaration,
 };

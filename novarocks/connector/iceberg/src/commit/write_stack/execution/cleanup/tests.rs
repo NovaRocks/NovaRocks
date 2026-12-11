@@ -18,14 +18,10 @@ use super::*;
 use novarocks_fs::{
     FsAccessResolver, ObjectStoreConfig, SecretValue, TokioFileIoRuntime, TokioFileIoSpawner,
 };
-use novarocks_spi::connector::ConnectorStopOwner;
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId,
-    ConnectorIoAdmissionPort, ConnectorIoRequest, ConnectorPayloadRetentionGuard,
-    ConnectorProviderId, ConnectorRangeScope, ConnectorRequestInitiation, ConnectorStorageResolver,
-    ConnectorVendedCredentialLeaseSink, ResolvedVendedS3Access, SharedDependency,
-    StorageAccessRequest, VendedS3CredentialLeaseContribution,
-};
+use novarocks_connector_api::connector::ConnectorStopOwner;
+use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId, ConnectorRangeScope};
+use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorIoRequest, ConnectorPayloadRetentionGuard, ConnectorRequestInitiation, ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink, ResolvedVendedS3Access, StorageAccessRequest, VendedS3CredentialLeaseContribution};
+use novarocks_resource_api::SharedDependency;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -274,7 +270,7 @@ async fn cleanup_projection_preserves_original_scope_capabilities_and_restrictio
         .with_vended_credential_lease_collection(properties)
         .unwrap()
         .with_io_admission(io.clone())
-        .with_execution_source(novarocks_spi::connector::ConnectorScanBinding::for_test(
+        .with_execution_source(novarocks_connector_api::connector::ConnectorScanBinding::for_test(
             range,
         ))
         .with_necessary_finalization_deadline_cap(cap)

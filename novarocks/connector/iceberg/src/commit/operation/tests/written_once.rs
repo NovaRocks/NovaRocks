@@ -100,7 +100,7 @@ async fn wrong_compact_coverage_refuses_before_building_the_publication_list() {
             .unwrap_err();
         assert_eq!(
             crate::commit::attempt::before_dispatch_failure(&error).kind(),
-            novarocks_spi::connector::ConnectorMutationFailureKind::Internal
+            novarocks_connector_api::connector::ConnectorMutationFailureKind::Internal
         );
         assert_eq!(live.load(Ordering::SeqCst), 0);
         assert!(

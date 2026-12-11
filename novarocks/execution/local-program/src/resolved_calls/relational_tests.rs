@@ -23,7 +23,7 @@ use super::*;
 use crate::*;
 use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
-use novarocks_connector_contract::WriteTargetOrdinal;
+use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_functions::*;
 use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, DecimalOverflowPolicy, ExpressionUseId,

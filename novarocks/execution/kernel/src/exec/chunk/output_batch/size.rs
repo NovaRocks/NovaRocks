@@ -27,7 +27,7 @@ use arrow::{
     datatypes::DataType,
 };
 use novarocks_functions::{EvaluationCheckpoints, KernelEvaluationControl};
-use novarocks_spi::connector::ScanOutputPolicy;
+use novarocks_connector_api::connector::ScanOutputPolicy;
 use novarocks_value_arrays::{ByteLayout, ValueError, access::ByteSource};
 
 use crate::{

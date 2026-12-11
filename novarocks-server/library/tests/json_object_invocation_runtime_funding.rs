@@ -819,7 +819,7 @@ fn observe_preparation(
         resource_preflight_v2::FragmentDecodeResourceModel,
     };
     let control = PlanControl;
-    let providers = novarocks_connector_contract::PureProviderProgramCatalog::<
+    let providers = novarocks_connector_api::PureProviderProgramCatalog::<
         std::convert::Infallible,
     >::try_new(&[], vec![], &control)
     .unwrap();

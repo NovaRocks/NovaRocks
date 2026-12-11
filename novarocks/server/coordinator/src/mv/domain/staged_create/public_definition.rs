@@ -9,21 +9,15 @@ use novarocks_mv::freshness::{MV_GRACE_PERIOD_PROPERTY, MV_WHEN_STALE_PROPERTY};
 use novarocks_query::sql::trino_admission::TrinoMvPolicy;
 use novarocks_sql_parser::ast::MaterializedViewWhenStale;
 
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
-    ConnectorCatalogMutationRequest, ConnectorControlPlanningPin, ConnectorCurrentView,
-    ConnectorError, ConnectorErrorKind, ConnectorMaterializedViewMutation,
-    ConnectorMutationOperationId, ConnectorObjectKind, ConnectorProviderBindingKey,
-    ConnectorRequestContext, ConnectorStorageTableIdentifier, ConnectorViewDefinition,
-    ConnectorViewIdentity, CreatePolicy,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt, ConnectorCatalogMutationRequest, ConnectorControlPlanningPin, ConnectorCurrentView, ConnectorMaterializedViewMutation, ConnectorObjectKind, ConnectorRequestContext, ConnectorStorageTableIdentifier, ConnectorViewDefinition, ConnectorViewIdentity, CreatePolicy};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorProviderBindingKey};
 
 /// One exact public definition and its Provider preview, retained on the
 /// original action before preparing or resetting the storage.
 pub(crate) struct PreparedMvPublicDefinition {
     operation: ConnectorMaterializedViewMutation,
     storage: ConnectorStorageTableIdentifier,
-    columns: Arc<[novarocks_spi::connector::ConnectorViewColumn]>,
+    columns: Arc<[novarocks_connector_api::connector::ConnectorViewColumn]>,
 }
 
 impl PreparedMvPublicDefinition {

@@ -21,7 +21,7 @@ use arrow::{
     array::{Array, Int64Array},
     datatypes::DataType,
 };
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_execution::{
     exec::pipeline::executor::run_compiled_component_for_test,
     runtime::{

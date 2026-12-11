@@ -157,8 +157,8 @@ impl MaintenanceExecution {
 impl ConnectorMetadataMaintenanceExecutionSource for MaintenanceExecution {
     fn cleanup_responsibility(
         &self,
-    ) -> novarocks_spi::connector::ConnectorMetadataCleanupResponsibility {
-        use novarocks_spi::connector::ConnectorMetadataCleanupResponsibility as R;
+    ) -> novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility {
+        use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as R;
         let state = self
             .state
             .lock()

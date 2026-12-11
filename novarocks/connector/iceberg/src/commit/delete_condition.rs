@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use novarocks_spi::connector::read_stack::{Domain, TupleDomain};
+use novarocks_connector_types::{Domain, TupleDomain};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -55,7 +55,7 @@ pub(crate) struct IcebergDeleteConditionFact {
     pub(crate) partition_proof_digest: [u8; 32],
     pub(crate) digest: [u8; 32],
     pub(crate) condition: DeleteCondition,
-    pub(crate) _retention: Option<novarocks_spi::connector::ConnectorPayloadRetentionGuard>,
+    pub(crate) _retention: Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
 }
 
 /// Backing formed by the existing author below and by its canonical digest.
@@ -65,10 +65,10 @@ pub(crate) fn delete_seal_backing(
     schema: &SchemaRef,
     enforced: &TupleDomain<IcebergColumnHandle>,
     metadata_identity: &str,
-    mut active: impl FnMut() -> std::result::Result<(), novarocks_spi::connector::ConnectorError>,
-) -> std::result::Result<u64, novarocks_spi::connector::ConnectorError> {
+    mut active: impl FnMut() -> std::result::Result<(), novarocks_connector_types::ConnectorError>,
+) -> std::result::Result<u64, novarocks_connector_types::ConnectorError> {
     use novarocks_scalar_types::owned_resources::{btree, hashmap, layout::arc_layout, vec};
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use std::alloc::Layout;
 
     let overflow = || {
@@ -353,7 +353,7 @@ fn field_alternatives(
 }
 
 fn exact_datum(
-    value: &novarocks_spi::connector::read_stack::ConnectorValue,
+    value: &novarocks_connector_types::ConnectorValue,
     primitive: &PrimitiveType,
 ) -> Result<Datum> {
     connector_native_datum(value, primitive)
@@ -407,7 +407,7 @@ mod tests {
 
     use super::*;
     use crate::iceberg::spec::{NestedField, Schema};
-    use novarocks_spi::connector::read_stack::{ConnectorValue, ConnectorValueType};
+    use novarocks_connector_types::{ConnectorValue, ConnectorValueType};
 
     fn schema(id: i32, name: &str, kind: PrimitiveType) -> SchemaRef {
         Arc::new(
@@ -479,7 +479,7 @@ mod tests {
             "id",
             PrimitiveType::Long,
             Domain::new(
-                novarocks_spi::connector::read_stack::ValueSet::none(ConnectorValueType::BigInt),
+                novarocks_connector_types::ValueSet::none(ConnectorValueType::BigInt),
                 true,
             ),
         )

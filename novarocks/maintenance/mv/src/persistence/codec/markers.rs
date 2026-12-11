@@ -10,7 +10,7 @@ use crate::persistence::identity::{DocumentRevision, NativeDataVersion, Publicat
 use crate::persistence::keyed_documents::MV_DOCUMENT_OWNER;
 use bytes::Bytes;
 use novarocks_scalar_types::CanonicalFactWriter;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorDocumentFormat, ConnectorMarkerKey, ConnectorMarkerValue, DocumentIdentity,
     MV_PENDING_MARKER_FORMAT_VERSION,
 };

@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use novarocks_scalar_types::SemanticParameters;
 
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorEncodedPayload, ConnectorMutationContributionGroupId, ConnectorRowMutationEffect,
     ConnectorWriteFieldToken, ConnectorWriteRouteId, WriteTargetOrdinal,
 };
@@ -2069,7 +2069,7 @@ pub struct PhysicalPlan {
     edges: BTreeMap<EdgeId, Edge>,
     write_layouts: BTreeMap<
         (FragmentId, NodeId),
-        novarocks_connector_contract::ConnectorWriteLayoutRecipeDraft,
+        novarocks_connector_types::ConnectorWriteLayoutRecipeDraft,
     >,
     runtime_filters: BTreeMap<RuntimeFilterId, RuntimeFilter>,
     result_port: Option<ResultPort>,
@@ -2129,7 +2129,7 @@ impl PhysicalPlan {
         &self,
     ) -> &BTreeMap<
         (FragmentId, NodeId),
-        novarocks_connector_contract::ConnectorWriteLayoutRecipeDraft,
+        novarocks_connector_types::ConnectorWriteLayoutRecipeDraft,
     > {
         &self.write_layouts
     }
@@ -2156,7 +2156,7 @@ pub(crate) struct PhysicalPlanParts {
     pub edges: BTreeMap<EdgeId, Edge>,
     pub write_layouts: BTreeMap<
         (FragmentId, NodeId),
-        novarocks_connector_contract::ConnectorWriteLayoutRecipeDraft,
+        novarocks_connector_types::ConnectorWriteLayoutRecipeDraft,
     >,
     pub runtime_filters: BTreeMap<RuntimeFilterId, RuntimeFilter>,
     pub result_port: Option<ResultPort>,

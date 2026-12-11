@@ -21,8 +21,9 @@ use crate::query_execution::backend_execution_adapter::source_cohort::tests::{
     drive, finish, fixture,
 };
 use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
-use novarocks_spi::connector::read_stack::ConnectorReadRequestControl;
-use novarocks_spi::connector::{ConnectorPlanningContext, SharedDependency};
+use novarocks_connector_api::connector::read_stack::ConnectorReadRequestControl;
+use novarocks_connector_api::connector::ConnectorPlanningContext;
+use novarocks_resource_api::SharedDependency;
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Waker;
@@ -52,7 +53,7 @@ fn selected_factory() -> OriginalReadFactory {
     let selected = url::Url::parse("http://actual-read-catalog.example:8181/v1").unwrap();
     OriginalReadFactory {
         selected: SharedDependency::Network(
-            novarocks_spi::connector::NetworkServiceOrigin::from_selected_url(&selected).unwrap(),
+            novarocks_resource_api::NetworkServiceOrigin::from_selected_url(&selected).unwrap(),
         ),
         visits: AtomicUsize::new(0),
     }

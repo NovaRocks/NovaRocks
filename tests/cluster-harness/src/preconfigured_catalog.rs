@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use crate::{CrossProcessConfigOverlay, RoleTarget};
 use anyhow::{Context, Result};
 use novarocks_cluster_types::ClusterRole;
-use novarocks_spi::connector::ConnectorInstanceId;
+use novarocks_connector_types::ConnectorInstanceId;
 
 use crate::effective_launch_config::sha256_bytes;
 

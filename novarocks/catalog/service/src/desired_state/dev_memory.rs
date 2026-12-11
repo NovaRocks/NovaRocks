@@ -20,11 +20,8 @@ use std::collections::btree_map::Entry;
 use std::sync::{Arc, Mutex};
 
 use novarocks_cluster_types::CoordinatorProcessId;
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
-    DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,
-    canonical_dev_memory_catalog_properties,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId};
+use novarocks_connector_api::connector::{DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError, canonical_dev_memory_catalog_properties};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -255,7 +252,7 @@ fn poisoned() -> CatalogApplicationError {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_spi::connector::{ConnectorControlRuntimeId, ConnectorProviderId};
+    use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorProviderId};
 
     use super::*;
     use crate::{CatalogGenerationError, CatalogGenerationOwner, PreparedCatalogGeneration};

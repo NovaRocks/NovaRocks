@@ -26,7 +26,7 @@ use crate::iceberg::spec::{
     TableMetadataBuilder, Type,
 };
 use bytes::Bytes;
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
 use std::collections::HashMap;
 
 pub(super) fn document(
@@ -129,7 +129,7 @@ pub(super) fn full(
         json["refs"][name] = serde_json::json!({"snapshot-id":id,"type":"tag"});
     }
     let metadata: TableMetadata = serde_json::from_value(json).unwrap();
-    let binding = ConnectorProviderBinding::iceberg("test", [1; 16], "test").unwrap();
+    let binding = ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), "test", [1; 16], "test").unwrap();
     let request = KeyedDocumentObservationRequest {
         owner: binding.binding_key().clone(),
         catalog_handle: CatalogHandle::new(

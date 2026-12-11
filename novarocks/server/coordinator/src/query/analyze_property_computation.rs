@@ -6,7 +6,7 @@ use crate::statistics::application::StatisticsColumnIntent;
 use novarocks_query::{
     session_error::QueryServiceError, sql::trino_table_command::prepare_trino_analyze,
 };
-use novarocks_spi::connector::ConnectorStatisticsSession;
+use novarocks_connector_api::connector::ConnectorStatisticsSession;
 use novarocks_sql::semantic::StatisticsSqlCommand;
 use novarocks_sql_parser::ast::TrinoAnalyze;
 use std::sync::Arc;

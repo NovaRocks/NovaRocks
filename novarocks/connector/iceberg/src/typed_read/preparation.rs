@@ -24,8 +24,8 @@ use novarocks_fs::{
     BoundFile, FileCancellation, FileIoJob, FileRangeBinding, FileRangeClass, FileRangeControl,
     FileRangeStart, FileReadContext, FileReadRange, PreparedFileInput,
 };
-use novarocks_spi::connector::ConnectorError;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_api::connector::read_stack::{
     ConnectorPreparationControl, ConnectorPreparationExit, ConnectorPreparationProgress,
 };
 use tokio::sync::Notify;
@@ -262,7 +262,7 @@ impl Shared {
                 return slot.outcome.clone();
             }
             let cause = ConnectorError::from_domain(
-                novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorErrorKind::Internal,
                 failure,
             );
             slot.phase = WatcherPhase::Unresolved;
@@ -692,7 +692,7 @@ impl Shared {
                 }
             } else if !matches!(state.phase, Phase::Stopped)
                 && failure.as_ref().is_some_and(|error| {
-                    error.kind() != novarocks_spi::connector::ConnectorErrorKind::Cancelled
+                    error.kind() != novarocks_connector_types::ConnectorErrorKind::Cancelled
                 })
             {
                 // Reclaim invalidates generation, not an already observed
@@ -969,7 +969,7 @@ impl PreparedRangeCandidate {
                     .map_or(0, |input| input.retained_backing_capacity() as u64);
                 let retained_after_start = length.checked_add(present_bytes).ok_or_else(|| {
                     ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::Internal,
+                        novarocks_connector_types::ConnectorErrorKind::Internal,
                         "prepared range capacity overflow",
                     )
                 })?;
@@ -1081,7 +1081,7 @@ mod tests {
         FileIdentity, FileIoRuntime, FileIoSpawner, FileRangeScope, FileRangeService,
         FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
     };
-    use novarocks_spi::connector::StorageAccessDomainId;
+    use novarocks_connector_types::StorageAccessDomainId;
 
     use super::*;
 
@@ -1187,7 +1187,7 @@ mod tests {
     async fn reclaim_preserves_a_real_error_and_wakes_actual_drain_waiter() {
         let shared = Shared::new();
         let original = ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+            novarocks_connector_types::ConnectorErrorKind::CorruptData,
             "saved candidate error",
         );
         shared.lock().failure = Some(original.clone());
@@ -1238,7 +1238,7 @@ mod tests {
         );
         shared.request_reclaim();
         let original = ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+            novarocks_connector_types::ConnectorErrorKind::CorruptData,
             "physical corruption before cancellation",
         );
         shared.publish_job(0, Err(original.clone()));
@@ -1543,7 +1543,7 @@ mod tests {
                     .expect("original request error");
                 assert_eq!(
                     cause.kind(),
-                    novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted
+                    novarocks_connector_types::ConnectorErrorKind::ResourceExhausted
                 );
                 assert_eq!(
                     cause.to_string(),

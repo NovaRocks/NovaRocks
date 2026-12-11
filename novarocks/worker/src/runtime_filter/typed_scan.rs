@@ -31,11 +31,9 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterConsumerContract, RuntimeFilterContractViolation, RuntimeFilterSessionRef,
     RuntimeFilterSnapshot, RuntimeFilterSubscriptionPin, RuntimeFilterSubscriptionRequest,
 };
-use novarocks_spi::connector::ConnectorScalarValue;
-use novarocks_spi::connector::read_stack::{
-    BoundsMatch, ColumnValueBounds, CompleteAllDynamicFilter, ConnectorReadColumnHandle,
-    ConnectorReadDynamicFilter, ConnectorValue, DynamicFilter, TupleDomain,
-};
+use novarocks_connector_types::ConnectorScalarValue;
+use novarocks_connector_api::connector::read_stack::{BoundsMatch, ColumnValueBounds, CompleteAllDynamicFilter, ConnectorReadColumnHandle, ConnectorReadDynamicFilter, DynamicFilter};
+use novarocks_connector_types::{ConnectorValue, TupleDomain};
 
 /// One-way result of runtime scan-carrier decoding.
 #[derive(Clone, Debug, Default)]

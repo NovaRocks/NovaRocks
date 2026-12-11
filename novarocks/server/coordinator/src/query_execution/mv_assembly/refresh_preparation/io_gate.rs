@@ -21,7 +21,7 @@
 //! services this slot only after that turn's physical worker and forwarder
 //! have both exited. Cancellation of a driver borrower does not own this slot.
 
-use novarocks_spi::connector::ConnectorOperationControl;
+use novarocks_connector_api::connector::ConnectorOperationControl;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
@@ -31,13 +31,8 @@ use std::sync::{
 use std::task::{Context, Poll};
 
 use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorError, ConnectorMvPartitionRemoval,
-    ConnectorOriginalResultScope, ConnectorRequestContext, ConnectorTableIdentity,
-    ConnectorTableMetadata, ConnectorTablePreparation, ConnectorTableRequest,
-    ConnectorTableResolution, ProviderMetadataCpuPort, StatisticsEvidence, StatisticsMetricRequest,
-    StatisticsReadRequest,
-};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorMvPartitionRemoval, ConnectorOriginalResultScope, ConnectorRequestContext, ConnectorTableMetadata, ConnectorTablePreparation, ConnectorTableRequest, ConnectorTableResolution, ProviderMetadataCpuPort, StatisticsEvidence, StatisticsMetricRequest, StatisticsReadRequest};
+use novarocks_connector_types::{ConnectorError, ConnectorTableIdentity};
 
 use super::captured_sources::CapturedRefreshSources;
 /// Concrete inputs only. There is no callback or caller-supplied future.
@@ -53,10 +48,10 @@ use novarocks_mv::management::{
 use novarocks_mv::persistence::keyed_documents::{
     MvKeyedDocumentProjection, MvKeyedObservedCurrentDocuments, StoredKeyedMvProjection,
 };
-use novarocks_spi::connector::document_storage::{
+use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentStorage, KeyedDocumentObservationRequest,
 };
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorMvTargetPartitionSelection, ConnectorPreparedSourceRead,
     ConnectorReadSourcePreparationRequest,
 };
@@ -79,7 +74,7 @@ enum Request {
     ObserveCurrent {
         documents: ConnectorDocumentStorage,
         request: KeyedDocumentObservationRequest,
-        public: Arc<novarocks_spi::connector::ConnectorCurrentView>,
+        public: Arc<novarocks_connector_api::connector::ConnectorCurrentView>,
     },
     ObserveFull {
         documents: ConnectorDocumentStorage,
@@ -94,7 +89,7 @@ enum Request {
     ObserveAggregateState {
         documents: ConnectorDocumentStorage,
         request: KeyedDocumentObservationRequest,
-        storage: novarocks_spi::connector::ConnectorTableObjectId,
+        storage: novarocks_connector_types::ConnectorTableObjectId,
         published: Option<i64>,
     },
     #[cfg(novarocks_dev_controls)]
@@ -102,7 +97,7 @@ enum Request {
     WriteBindingMarker {
         source: IcebergMvCorePorts,
         planning: ConnectorControlPlanningPin,
-        public: Arc<novarocks_spi::connector::ConnectorCurrentView>,
+        public: Arc<novarocks_connector_api::connector::ConnectorCurrentView>,
         observed: MvKeyedObservedCurrentDocuments,
         expected: Arc<MvKeyedDocumentProjection>,
         marker: novarocks_mv::persistence::codec::Marker,
@@ -112,18 +107,18 @@ enum Request {
         source: IcebergMvCorePorts,
         planning: ConnectorControlPlanningPin,
         observed: Box<MvKeyedObservedCurrentDocuments>,
-        operation_id: novarocks_spi::connector::ConnectorMutationOperationId,
-        operation: novarocks_spi::connector::ConnectorCatalogMutationOperation,
+        operation_id: novarocks_connector_types::ConnectorMutationOperationId,
+        operation: novarocks_connector_api::connector::ConnectorCatalogMutationOperation,
         cleanup: Box<super::reset_io::ResetAggregateCleanup>,
         context: ConnectorRequestContext,
     },
     CreateResetState {
         source: IcebergMvCorePorts,
         planning: ConnectorControlPlanningPin,
-        table: novarocks_spi::connector::ConnectorTableIdentity,
-        object: novarocks_spi::connector::ConnectorTableObjectId,
+        table: novarocks_connector_types::ConnectorTableIdentity,
+        object: novarocks_connector_types::ConnectorTableObjectId,
         layout: Box<novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout>,
-        origin: novarocks_spi::connector::LakePublicationId,
+        origin: novarocks_connector_types::LakePublicationId,
         properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
         context: ConnectorRequestContext,
     },
@@ -132,7 +127,7 @@ enum Request {
         planning_pin: ConnectorControlPlanningPin,
         projection: StoredKeyedMvProjection,
         management_dependencies: ManagementDependencySet,
-        id: novarocks_spi::connector::LakePublicationId,
+        id: novarocks_connector_types::LakePublicationId,
         context: ConnectorRequestContext,
     },
     ContentStatistics {
@@ -146,7 +141,7 @@ enum Request {
     },
     ViewMetadata {
         planning_pin: ConnectorControlPlanningPin,
-        request: novarocks_spi::connector::ConnectorViewRequest,
+        request: novarocks_connector_api::connector::ConnectorViewRequest,
     },
     ViewCapabilities {
         planning_pin: ConnectorControlPlanningPin,
@@ -154,12 +149,12 @@ enum Request {
     },
     ViewReplacePreflight {
         planning_pin: ConnectorControlPlanningPin,
-        operation: novarocks_spi::connector::ConnectorMaterializedViewMutation,
+        operation: novarocks_connector_api::connector::ConnectorMaterializedViewMutation,
         context: ConnectorRequestContext,
     },
     CurrentView {
         planning_pin: ConnectorControlPlanningPin,
-        request: novarocks_spi::connector::ConnectorViewRequest,
+        request: novarocks_connector_api::connector::ConnectorViewRequest,
     },
     Metadata {
         planning_pin: ConnectorControlPlanningPin,
@@ -184,16 +179,16 @@ enum Response {
     ObserveFull(
         Box<
             Result<
-                novarocks_spi::connector::FullKeyedDocumentView,
-                novarocks_spi::connector::KeyedDocumentReadError,
+                novarocks_connector_api::connector::FullKeyedDocumentView,
+                novarocks_connector_api::connector::KeyedDocumentReadError,
             >,
         >,
     ),
     ObserveAggregateState(
         Box<
             Result<
-                novarocks_spi::connector::ConnectorAggregateStateObservation,
-                novarocks_spi::connector::KeyedDocumentReadError,
+                novarocks_connector_api::connector::ConnectorAggregateStateObservation,
+                novarocks_connector_api::connector::KeyedDocumentReadError,
             >,
         >,
     ),
@@ -208,12 +203,12 @@ enum Response {
     ContentStatistics(Result<StatisticsEvidence, ConnectorError>),
     MetadataReady,
     ViewMetadataReady,
-    ViewCapabilities(Result<novarocks_spi::connector::ConnectorViewCapabilities, ConnectorError>),
+    ViewCapabilities(Result<novarocks_connector_api::connector::ConnectorViewCapabilities, ConnectorError>),
     ViewReplacePreflight(
-        Result<Arc<[novarocks_spi::connector::ConnectorViewColumn]>, ConnectorError>,
+        Result<Arc<[novarocks_connector_api::connector::ConnectorViewColumn]>, ConnectorError>,
     ),
     CurrentView(
-        Box<Result<Option<novarocks_spi::connector::ConnectorCurrentView>, ConnectorError>>,
+        Box<Result<Option<novarocks_connector_api::connector::ConnectorCurrentView>, ConnectorError>>,
     ),
     SourceRead(Result<(), ConnectorError>),
 }
@@ -241,14 +236,14 @@ pub(crate) struct MvRefreshPreparationServices {
 }
 struct SourceReceiving {
     result: Option<Result<ConnectorPreparedSourceRead, ConnectorError>>,
-    owner: Option<novarocks_spi::connector::ConnectorProcessLocalPayload>,
+    owner: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
     cpu: Arc<dyn ProviderMetadataCpuPort>,
 }
 // The actual Provider future only borrows the opaque-owner slot. Unwind
 // restores that same owner before the original driver may retire its future.
 struct SourceOwnerLoan {
     gate: std::sync::Weak<MvRefreshPreparationIo>,
-    owner: Option<novarocks_spi::connector::ConnectorProcessLocalPayload>,
+    owner: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
 }
 impl Drop for SourceOwnerLoan {
     fn drop(&mut self) {
@@ -268,7 +263,7 @@ impl Drop for SourceOwnerLoan {
     }
 }
 struct Retained {
-    _owner: Option<novarocks_spi::connector::ConnectorProcessLocalPayload>,
+    _owner: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
     cpu: Arc<dyn ProviderMetadataCpuPort>,
 }
 /// Select the stable business result and transfer its original custody only
@@ -336,11 +331,11 @@ pub(crate) struct MvRefreshPreparationIo {
     reset_state_receiving: Arc<crate::mv::domain::staged_create::create_original::private_aggregate_create::PrivateAggregateCreateReceiving>,
     reset_state: Arc<tokio::sync::Mutex<Option<(
         crate::mv::domain::staged_create::create_original::private_aggregate_create::PrivateAggregateCreate,
-        novarocks_spi::connector::ConnectorStagedCreateSession,
+        novarocks_connector_api::connector::ConnectorStagedCreateSession,
     )>>>,
     metadata_result: Mutex<Option<Result<ConnectorTablePreparation, ConnectorError>>>,
     view_result:
-        Mutex<Option<Result<novarocks_spi::connector::ConnectorViewPreparation, ConnectorError>>>,
+        Mutex<Option<Result<novarocks_connector_api::connector::ConnectorViewPreparation, ConnectorError>>>,
     source_result: Mutex<Option<SourceReceiving>>,
     current_metadata_cpu: Arc<crate::mv::domain::staged_create::CurrentProjectionMetadataCpu>,
     sources: Arc<CapturedRefreshSources>,
@@ -504,7 +499,7 @@ impl MvRefreshPreparationIo {
         &self,
         source: &IcebergMvCorePorts,
         planning: &ConnectorControlPlanningPin,
-        public: &Arc<novarocks_spi::connector::ConnectorCurrentView>,
+        public: &Arc<novarocks_connector_api::connector::ConnectorCurrentView>,
         observed: MvKeyedObservedCurrentDocuments,
         expected: &MvKeyedDocumentProjection,
         marker: novarocks_mv::persistence::codec::Marker,
@@ -532,8 +527,8 @@ impl MvRefreshPreparationIo {
         source: &IcebergMvCorePorts,
         planning: &ConnectorControlPlanningPin,
         observed: &MvKeyedObservedCurrentDocuments,
-        operation_id: novarocks_spi::connector::ConnectorMutationOperationId,
-        operation: novarocks_spi::connector::ConnectorCatalogMutationOperation,
+        operation_id: novarocks_connector_types::ConnectorMutationOperationId,
+        operation: novarocks_connector_api::connector::ConnectorCatalogMutationOperation,
         cleanup: super::reset_io::ResetAggregateCleanup,
         context: ConnectorRequestContext,
     ) -> Result<(), MvApplicationError> {
@@ -558,14 +553,14 @@ impl MvRefreshPreparationIo {
         &self,
         source: &IcebergMvCorePorts,
         planning: &ConnectorControlPlanningPin,
-        view: &novarocks_spi::connector::KeyedDocumentView,
+        view: &novarocks_connector_api::connector::KeyedDocumentView,
         layout: &novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
-        operation: novarocks_spi::connector::ConnectorMutationOperationId,
+        operation: novarocks_connector_types::ConnectorMutationOperationId,
         properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
         context: ConnectorRequestContext,
     ) -> Result<super::super::create_publication::CreatedAggregateState, MvApplicationError> {
         let origin =
-            novarocks_spi::connector::LakePublicationId::try_from_bytes(operation.to_bytes())
+            novarocks_connector_types::LakePublicationId::try_from_bytes(operation.to_bytes())
                 .map_err(provider_error)?;
         let Response::CreateResetState(result) = self
             .exchange(Request::CreateResetState {
@@ -671,7 +666,7 @@ impl MvRefreshPreparationIo {
                             result.and_then(|evidence| {
                                 if evidence.data_version() != &version {
                                     return Err(ConnectorError::new(
-                                        novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+                                        novarocks_connector_types::ConnectorErrorKind::CorruptData,
                                         "MV content statistics returned a different data version",
                                     ));
                                 }
@@ -679,7 +674,7 @@ impl MvRefreshPreparationIo {
                             })
                         } else {
                             Err(ConnectorError::new(
-                                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                                novarocks_connector_types::ConnectorErrorKind::Unsupported,
                                 "Original MV table pin has no statistics reader",
                             ))
                         };
@@ -1141,7 +1136,7 @@ impl MvRefreshPreparationIo {
                                 .await
                             {
                                 return Response::SourceRead(Err(ConnectorError::new(
-                                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                                    novarocks_connector_types::ConnectorErrorKind::Internal,
                                     error,
                                 )));
                             }
@@ -1190,12 +1185,12 @@ impl MvRefreshPreparationIo {
                             Some(factory) => factory,
                             None => {
                                 return Response::SourceRead(Err(ConnectorError::new(
-                                    novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                                    novarocks_connector_types::ConnectorErrorKind::Unsupported,
                                     "MV source preparation requires its exact request factory",
                                 )));
                             }
                         };
-                        let planning = match novarocks_spi::connector::ConnectorPlanningContext::try_from_request(
+                        let planning = match novarocks_connector_api::connector::ConnectorPlanningContext::try_from_request(
                             context.without_attempt_capabilities()) {
                             Ok(planning) => planning,
                             Err(error) => return Response::SourceRead(Err(error)),
@@ -1208,7 +1203,7 @@ impl MvRefreshPreparationIo {
                         let session = match crate::query_execution::compiler::typed_connector_session() {
                             Ok(session) => session,
                             Err(error) => return Response::SourceRead(Err(ConnectorError::new(
-                                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest, error))),
+                                novarocks_connector_types::ConnectorErrorKind::InvalidRequest, error))),
                         };
                         let mut child = metadata.prepare_source_read(
                             &session,
@@ -1294,7 +1289,7 @@ impl MvRefreshPreparationIo {
         &self,
         documents: &ConnectorDocumentStorage,
         request: KeyedDocumentObservationRequest,
-        public: &Arc<novarocks_spi::connector::ConnectorCurrentView>,
+        public: &Arc<novarocks_connector_api::connector::ConnectorCurrentView>,
     ) -> Result<MvKeyedObservedCurrentDocuments, MvApplicationError> {
         let Response::ObserveCurrent(result) = self
             .exchange(Request::ObserveCurrent {
@@ -1312,7 +1307,7 @@ impl MvRefreshPreparationIo {
         &self,
         documents: &ConnectorDocumentStorage,
         request: KeyedDocumentObservationRequest,
-    ) -> Result<novarocks_spi::connector::FullKeyedDocumentView, MvApplicationError> {
+    ) -> Result<novarocks_connector_api::connector::FullKeyedDocumentView, MvApplicationError> {
         let Response::ObserveFull(result) = self
             .exchange(Request::ObserveFull {
                 documents: documents.clone(),
@@ -1351,11 +1346,11 @@ impl MvRefreshPreparationIo {
         &self,
         documents: &ConnectorDocumentStorage,
         request: KeyedDocumentObservationRequest,
-        storage: novarocks_spi::connector::ConnectorTableObjectId,
+        storage: novarocks_connector_types::ConnectorTableObjectId,
         published: Option<i64>,
     ) -> Result<
-        novarocks_spi::connector::ConnectorAggregateStateObservation,
-        novarocks_spi::connector::KeyedDocumentReadError,
+        novarocks_connector_api::connector::ConnectorAggregateStateObservation,
+        novarocks_connector_api::connector::KeyedDocumentReadError,
     > {
         let Response::ObserveAggregateState(result) = self
             .exchange(Request::ObserveAggregateState {
@@ -1376,7 +1371,7 @@ impl MvRefreshPreparationIo {
         planning_pin: &ConnectorControlPlanningPin,
         projection: &StoredKeyedMvProjection,
         recovery_management_dependencies: Option<ManagementDependencySet>,
-        id: novarocks_spi::connector::LakePublicationId,
+        id: novarocks_connector_types::LakePublicationId,
         context: &ConnectorRequestContext,
     ) -> Result<AdmittedMvPublication, MvApplicationError> {
         let Response::Admit(result) = self
@@ -1467,7 +1462,7 @@ impl MvRefreshPreparationIo {
         };
         if planning_pin.binding().descriptor().instance_id != *metadata.table.owner() {
             return Err(ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+                novarocks_connector_types::ConnectorErrorKind::CorruptData,
                 "MV content statistics metadata belongs to another connector",
             ));
         }
@@ -1475,7 +1470,7 @@ impl MvRefreshPreparationIo {
             crate::connector::context_for_planning_pin_typed(planning_pin, context.clone())?;
         let source = metadata.source_read_facts().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+                novarocks_connector_types::ConnectorErrorKind::CorruptData,
                 "MV statistics have no original source observation",
             )
         })?;
@@ -1501,8 +1496,8 @@ impl MvRefreshPreparationIo {
             Err(error)
                 if matches!(
                     error.kind(),
-                    novarocks_spi::connector::ConnectorErrorKind::Unsupported
-                        | novarocks_spi::connector::ConnectorErrorKind::NotFound
+                    novarocks_connector_types::ConnectorErrorKind::Unsupported
+                        | novarocks_connector_types::ConnectorErrorKind::NotFound
                 ) =>
             {
                 Ok(None)
@@ -1539,12 +1534,12 @@ impl MvRefreshPreparationIo {
         &self,
         planning_pin: &ConnectorControlPlanningPin,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_spi::connector::ConnectorViewCapabilities, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::ConnectorViewCapabilities, ConnectorError> {
         let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)?;
         context.original_operation_control().check_active()?;
         planning_pin.binding().view_metadata().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "connector generation does not declare view metadata capability",
             )
         })?;
@@ -1563,14 +1558,14 @@ impl MvRefreshPreparationIo {
     pub(crate) async fn preflight_view_replacement(
         &self,
         planning_pin: &ConnectorControlPlanningPin,
-        operation: novarocks_spi::connector::ConnectorMaterializedViewMutation,
+        operation: novarocks_connector_api::connector::ConnectorMaterializedViewMutation,
         context: ConnectorRequestContext,
-    ) -> Result<Arc<[novarocks_spi::connector::ConnectorViewColumn]>, ConnectorError> {
+    ) -> Result<Arc<[novarocks_connector_api::connector::ConnectorViewColumn]>, ConnectorError> {
         let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)?;
         context.original_operation_control().check_active()?;
         planning_pin.binding().view_metadata().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "connector generation does not declare view metadata capability",
             )
         })?;
@@ -1590,21 +1585,21 @@ impl MvRefreshPreparationIo {
     pub(crate) async fn current_view(
         &self,
         planning_pin: &ConnectorControlPlanningPin,
-        request: novarocks_spi::connector::ConnectorViewRequest,
-    ) -> Result<Option<novarocks_spi::connector::ConnectorCurrentView>, ConnectorError> {
+        request: novarocks_connector_api::connector::ConnectorViewRequest,
+    ) -> Result<Option<novarocks_connector_api::connector::ConnectorCurrentView>, ConnectorError> {
         let context =
             crate::connector::context_for_planning_pin_typed(planning_pin, request.context)?;
         context.original_operation_control().check_active()?;
         planning_pin.binding().view_metadata().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "connector generation does not declare view metadata capability",
             )
         })?;
         let Response::CurrentView(result) = self
             .exchange(Request::CurrentView {
                 planning_pin: planning_pin.clone(),
-                request: novarocks_spi::connector::ConnectorViewRequest {
+                request: novarocks_connector_api::connector::ConnectorViewRequest {
                     view: request.view,
                     context,
                 },
@@ -1621,20 +1616,20 @@ impl MvRefreshPreparationIo {
         planning_pin: &ConnectorControlPlanningPin,
         identity: ConnectorTableIdentity,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_spi::connector::ConnectorViewMetadataValue, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::ConnectorViewMetadataValue, ConnectorError> {
         let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)?;
         context.original_operation_control().check_active()?;
         let capability = planning_pin.binding().view_metadata().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "connector generation does not declare view metadata capability",
             )
         })?;
         let Response::ViewMetadataReady = self
             .exchange(Request::ViewMetadata {
                 planning_pin: planning_pin.clone(),
-                request: novarocks_spi::connector::ConnectorViewRequest {
-                    view: novarocks_spi::connector::ConnectorViewIdentity {
+                request: novarocks_connector_api::connector::ConnectorViewRequest {
+                    view: novarocks_connector_api::connector::ConnectorViewIdentity {
                         instance_id: identity.instance_id,
                         namespace: identity.namespace,
                         view: identity.table,
@@ -1729,7 +1724,7 @@ impl MvRefreshPreparationIo {
 }
 
 pub(crate) fn provider_error_kind(error: &ConnectorError) -> MvApplicationErrorKind {
-    if error.kind() == novarocks_spi::connector::ConnectorErrorKind::Unavailable {
+    if error.kind() == novarocks_connector_types::ConnectorErrorKind::Unavailable {
         MvApplicationErrorKind::Unavailable
     } else {
         MvApplicationErrorKind::Engine
@@ -1744,9 +1739,9 @@ pub(crate) fn contract_error(message: impl Into<String>) -> MvApplicationError {
 
 fn work_error_kind(
     error: &novarocks_workload_control::WorkError,
-) -> novarocks_spi::connector::ConnectorErrorKind {
+) -> novarocks_connector_types::ConnectorErrorKind {
     use novarocks_failure_types::{FailureClass, FailureProjection};
-    use novarocks_spi::connector::ConnectorErrorKind as Kind;
+    use novarocks_connector_types::ConnectorErrorKind as Kind;
     match error.failure_fact().class() {
         FailureClass::Resource => Kind::ResourceExhausted,
         FailureClass::Control => Kind::Interrupted,
@@ -2070,10 +2065,8 @@ mod repository_original_cause_tests {
 mod source_receiving_transition_tests {
     use super::*;
     use novarocks_failure_types::FailureProjection;
-    use novarocks_spi::connector::{
-        ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey, ProviderBindingEpoch,
-        ProviderMetadataCpuInput,
-    };
+    use novarocks_connector_types::{ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey, ProviderBindingEpoch};
+    use novarocks_connector_api::connector::ProviderMetadataCpuInput;
 
     // This test begins after the real CPU response. It proves the receiving
     // transition, not worker execution or close; no method may invent that proof.
@@ -2104,7 +2097,7 @@ mod source_receiving_transition_tests {
         let late = ConnectorError::new(ConnectorErrorKind::Unavailable, "later unproven CPU close");
         let held = Arc::new(());
         let weak = Arc::downgrade(&held);
-        let owner = novarocks_spi::connector::ConnectorProcessLocalPayload::new(
+        let owner = novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
             ConnectorProviderBindingKey {
                 instance_id: ConnectorInstanceId::parse("ice").unwrap(),
                 incarnation: ProviderBindingEpoch::from_bytes([7; 16]),

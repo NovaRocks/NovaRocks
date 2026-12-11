@@ -27,11 +27,8 @@ use crate::commit::attempt::observation::PublicationReceipts;
 use crate::rest_protocol::endpoints::LoadedViewDocument;
 use crate::rest_protocol::mutation::CommitViewRequest;
 use crate::rest_protocol::view_metadata::{ViewMetadata, ViewObjectKind};
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationReceiving, ConnectorCurrentView, ConnectorProviderBindingKey,
-    ConnectorStorageTableIdentifier, ConnectorViewCapabilities, ConnectorViewIdentity,
-    ConnectorViewMetadata, ConnectorViewRequest,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationReceiving, ConnectorCurrentView, ConnectorStorageTableIdentifier, ConnectorViewCapabilities, ConnectorViewIdentity, ConnectorViewMetadata, ConnectorViewRequest};
+use novarocks_connector_types::ConnectorProviderBindingKey;
 use uuid::Uuid;
 
 type Outcome = ExternalMutationOutcome<ConnectorCatalogMutationReceipt>;
@@ -154,7 +151,7 @@ fn replacement(
     loaded: &ViewMetadata,
 ) -> PreparationResult<(
     ValidatedViewReplace,
-    Arc<[novarocks_spi::connector::ConnectorViewColumn]>,
+    Arc<[novarocks_connector_api::connector::ConnectorViewColumn]>,
 )> {
     let Mutation::Replace {
         definition,
@@ -188,7 +185,7 @@ pub(in crate::catalog_control) async fn preflight_replace(
     provider: &IcebergMetadata,
     operation: Mutation,
     context: ConnectorRequestContext,
-) -> Result<Arc<[novarocks_spi::connector::ConnectorViewColumn]>, ConnectorError> {
+) -> Result<Arc<[novarocks_connector_api::connector::ConnectorViewColumn]>, ConnectorError> {
     let result = async {
         let Mutation::Replace { expected_uuid, .. } = &operation else {
             return Err(invalid("materialized view replacement requires a replace intent").into());

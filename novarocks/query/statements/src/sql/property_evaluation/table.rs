@@ -6,10 +6,8 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_scalar_types::PureCompileControl;
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorCatalogMutationSession, ConnectorError,
-    DdlPropertyDeclaration, DdlPropertyValue,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationSession};
+use novarocks_connector_types::{ConnectorError, DdlPropertyDeclaration, DdlPropertyValue};
 use novarocks_sql::{
     analyze_error::AnalyzeError,
     semantic::command::{CommandLiteral, CreateTableSqlCommand, TableColumnSqlCommand},
@@ -412,7 +410,7 @@ mod tests {
     use super::*;
     use novarocks_catalog_types::schema::SqlType;
     use novarocks_constant_types::ConstantValue;
-    use novarocks_spi::connector::DdlPropertyType;
+    use novarocks_connector_types::DdlPropertyType;
     use novarocks_sql::{
         compiler::{RequiredConstantTarget, SqlCompileControl},
         semantic::command::CommandLiteral,

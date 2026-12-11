@@ -295,7 +295,7 @@ fn a_one_visit_route_reserves_then_advances_the_same_original_slot() {
 
 #[test]
 fn hash_materialization_charges_each_skipped_partition_to_the_shared_page() {
-    use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+    use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
     use std::num::NonZeroU32;
 
     let (owner, tracker) = fixture();

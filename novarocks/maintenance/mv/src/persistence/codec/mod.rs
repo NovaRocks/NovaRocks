@@ -47,7 +47,7 @@ mod tests;
 pub use model::*;
 
 use bytes::Bytes;
-use novarocks_spi::connector::ProviderSourceType;
+use novarocks_connector_types::ProviderSourceType;
 use prost::Message;
 
 use crate::persistence::generated as proto;

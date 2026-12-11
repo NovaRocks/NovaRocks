@@ -34,9 +34,10 @@ use novarocks_proto_codec::FieldPath;
 use novarocks_proto_codec::connector_write::{
     ConnectorWriteFragmentEncoder, ValidatedCommitFragment,
 };
-use novarocks_spi::connector::ConnectorWriteFragmentWireEncoder;
-use novarocks_spi::connector::write_stack::{ConnectorCommitFragment, WriteTargetOrdinal};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::ConnectorWriteFragmentWireEncoder;
+use novarocks_connector_api::connector::write_stack::ConnectorCommitFragment;
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_worker::connector_write_runtime::{
     ConnectorWriteObservation, ConnectorWriteObservationPort, ConnectorWriterAbortOutcome,
     ConnectorWriterObservation,
@@ -540,12 +541,9 @@ mod tests {
     };
     use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_proto::connector_write as dto;
-    use novarocks_spi::connector::ConnectorWriteFragmentWireEncoder;
-    use novarocks_spi::connector::write_stack::{ProviderWriteRuntime, WriteRuntimeAdapter};
-    use novarocks_spi::connector::{
-        CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId,
-    };
+    use novarocks_connector_api::connector::ConnectorWriteFragmentWireEncoder;
+    use novarocks_connector_api::connector::write_stack::{ProviderWriteRuntime, WriteRuntimeAdapter};
+    use novarocks_connector_types::{CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
     use prost::Message;
 
     use super::*;
@@ -606,13 +604,12 @@ mod tests {
             array::{Array, Int64Array, RecordBatch},
             datatypes::{DataType, Field, Schema},
         };
-        use novarocks_spi::connector::write_stack::{
+        use novarocks_connector_api::connector::write_stack::{
             ConnectorBatchWriter, ConnectorOpenWriterRequest, ConnectorWriteExecution,
             ConnectorWriterPhysicalContext,
         };
-        use novarocks_spi::connector::{
-            CatalogHandle, ConnectorRequestContext, ConnectorStopOwner,
-        };
+        use novarocks_connector_types::CatalogHandle;
+        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
         use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
         use std::{
             future::Future,
@@ -714,8 +711,8 @@ mod tests {
                     context: ConnectorRequestContext::try_new(
                         deadline,
                         stop.view(),
-                        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+                        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+                        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                     )
                     .unwrap(),
                 })
@@ -875,8 +872,8 @@ mod tests {
         }
     }
 
-    fn catalog_handle() -> novarocks_spi::connector::CatalogHandle {
-        novarocks_spi::connector::CatalogHandle::new(
+    fn catalog_handle() -> novarocks_connector_types::CatalogHandle {
+        novarocks_connector_types::CatalogHandle::new(
             ConnectorInstanceId::try_from_canonical("write_test").expect("canonical instance id"),
             CatalogVersion::from_bytes([5; 32]),
         )
@@ -890,7 +887,7 @@ mod tests {
     #[derive(Debug)]
     struct StubWriteRuntime {
         descriptor: ConnectorInstanceDescriptor,
-        catalog_handle: novarocks_spi::connector::CatalogHandle,
+        catalog_handle: novarocks_connector_types::CatalogHandle,
     }
 
     impl StubWriteRuntime {
@@ -915,7 +912,7 @@ mod tests {
             &self.descriptor
         }
 
-        fn catalog_handle(&self) -> &novarocks_spi::connector::CatalogHandle {
+        fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
             &self.catalog_handle
         }
     }
@@ -937,25 +934,25 @@ mod tests {
             &self,
             fragment: &ConnectorCommitFragment,
         ) -> Result<
-            novarocks_spi::connector::ConnectorEncodedPayload,
-            novarocks_spi::connector::ConnectorCodecError,
+            novarocks_connector_types::ConnectorEncodedPayload,
+            novarocks_connector_types::ConnectorCodecError,
         > {
             let value = self
                 .adapter
                 .commit_fragment(fragment)
                 .cloned()
                 .map_err(|error| {
-                    novarocks_spi::connector::ConnectorCodecError::new(
-                        novarocks_spi::connector::ConnectorFieldPath::root("commit_fragment"),
-                        novarocks_spi::connector::ConnectorCodecErrorKind::InvalidValue,
+                    novarocks_connector_types::ConnectorCodecError::new(
+                        novarocks_connector_types::ConnectorFieldPath::root("commit_fragment"),
+                        novarocks_connector_types::ConnectorCodecErrorKind::InvalidValue,
                         error.to_string(),
                     )
                 })?;
-            Ok(novarocks_spi::connector::ConnectorEncodedPayload::new(
-                novarocks_spi::connector::ConnectorEnvelopeHeader::new(
+            Ok(novarocks_connector_types::ConnectorEncodedPayload::new(
+                novarocks_connector_types::ConnectorEnvelopeHeader::new(
                     ConnectorProviderId::parse("iceberg").expect("provider id"),
                     catalog_handle(),
-                    novarocks_spi::connector::ConnectorCodecCategory::CommitFragment,
+                    novarocks_connector_types::ConnectorCodecCategory::CommitFragment,
                 ),
                 bytes::Bytes::from(value),
             ))
@@ -969,11 +966,11 @@ mod tests {
     fn data_file_fragment(path: &str) -> dto::ConnectorCommitFragment {
         use novarocks_proto_codec::connector_common::encode_connector_payload_message;
 
-        let payload = novarocks_spi::connector::ConnectorEncodedPayload::new(
-            novarocks_spi::connector::ConnectorEnvelopeHeader::new(
+        let payload = novarocks_connector_types::ConnectorEncodedPayload::new(
+            novarocks_connector_types::ConnectorEnvelopeHeader::new(
                 ConnectorProviderId::parse("iceberg").expect("provider id"),
                 catalog_handle(),
-                novarocks_spi::connector::ConnectorCodecCategory::CommitFragment,
+                novarocks_connector_types::ConnectorCodecCategory::CommitFragment,
             ),
             bytes::Bytes::copy_from_slice(path.as_bytes()),
         );

@@ -21,7 +21,8 @@ use crate::persistence::test_support::{
     KeyedProjectionFixture, observed_current_keyed, sample_keyed_projection,
 };
 use crate::state_store_repository::StateStoreMvRepository;
-use novarocks_spi::connector::{CatalogVersion, ConnectorInstanceId, ConnectorStopOwner};
+use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId};
+use novarocks_connector_api::connector::ConnectorStopOwner;
 use std::time::{Duration, Instant};
 
 fn target() -> MvTarget {
@@ -54,8 +55,8 @@ fn request(version: u8, cancellation: Arc<Cancellation>) -> MvCurrentProjectionR
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             cancellation.view(),
-            novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         )
         .unwrap(),
     )
@@ -326,8 +327,8 @@ async fn one_target_object_is_projected_once_however_many_attachments_see_it() {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             ConnectorStopOwner::new().view(),
-            novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         )
         .unwrap(),
     )
@@ -515,7 +516,7 @@ fn missing_p_with_existing_output_is_not_never_published() {
     // provider's explicit zero data-file and delete-file totals.
     let mut empty = KeyedProjectionFixture::new(target(), Some(7));
     empty.publication = None;
-    empty.file_totals = novarocks_spi::connector::SnapshotFileTotals {
+    empty.file_totals = novarocks_connector_api::connector::SnapshotFileTotals {
         data_files: Some(0),
         delete_files: Some(0),
     };
@@ -523,7 +524,7 @@ fn missing_p_with_existing_output_is_not_never_published() {
 
     let mut unknown = KeyedProjectionFixture::new(target(), Some(7));
     unknown.publication = None;
-    unknown.file_totals = novarocks_spi::connector::SnapshotFileTotals {
+    unknown.file_totals = novarocks_connector_api::connector::SnapshotFileTotals {
         data_files: None,
         delete_files: Some(0),
     };
@@ -607,7 +608,7 @@ async fn dependency_guard_uses_catalog_and_exact_object_not_locator_name() {
 
     let replacement = MvDependencyObjectIdentity::new(
         occurrence.catalog_at_binding.clone(),
-        novarocks_spi::connector::ConnectorTableObjectId::try_new(bytes::Bytes::from_static(&[99]))
+        novarocks_connector_types::ConnectorTableObjectId::try_new(bytes::Bytes::from_static(&[99]))
             .unwrap(),
     );
     service

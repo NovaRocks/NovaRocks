@@ -576,7 +576,7 @@ impl StateStoreMvRepositoryExecution<'_> {
 
     pub async fn find_keyed_by_target_object(
         &self,
-        object: &novarocks_spi::connector::ConnectorTableObjectId,
+        object: &novarocks_connector_types::ConnectorTableObjectId,
     ) -> Result<Option<keyed::LoadedKeyedMvProjection>, MvRepositoryError> {
         self.read_repository()
             .find_keyed_by_target_object(object)
@@ -800,7 +800,7 @@ impl ReadRepository<'_> {
 
     pub async fn find_keyed_by_target_object(
         &self,
-        object: &novarocks_spi::connector::ConnectorTableObjectId,
+        object: &novarocks_connector_types::ConnectorTableObjectId,
     ) -> Result<Option<keyed::LoadedKeyedMvProjection>, MvRepositoryError> {
         let mut found = None;
         for row in self.list_keyed_projections().await? {

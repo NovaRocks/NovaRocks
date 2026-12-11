@@ -41,7 +41,7 @@ use novarocks_physical_plan::{JoinKind, JoinSide};
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
 };
-use novarocks_spi::connector::ConnectorScalarValue;
+use novarocks_connector_types::ConnectorScalarValue;
 
 use super::aggregate_fixture::result_sink;
 use super::family_fixture::int64_rows;

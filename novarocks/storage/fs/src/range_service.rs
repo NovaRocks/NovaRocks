@@ -32,8 +32,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use bytes::{Bytes, BytesMut};
-use novarocks_spi::connector::ConnectorRangeScope;
-use novarocks_spi::connector::read_stack::{ConnectorWorkDelivery, ConnectorWorkObservation};
+use novarocks_connector_types::ConnectorRangeScope;
+use novarocks_connector_api::connector::read_stack::{ConnectorWorkDelivery, ConnectorWorkObservation};
 use tokio::sync::{Notify, oneshot};
 
 use crate::{
@@ -1514,7 +1514,7 @@ impl FileRangeService {
 mod tests {
     use super::*;
     use crate::{FileIdentity, FileIoFuture, FileIoJob, FsAccessResolver};
-    use novarocks_spi::connector::{ConnectorError, StorageAccessDomainId};
+    use novarocks_connector_types::{ConnectorError, StorageAccessDomainId};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::runtime::Handle;
     use tokio::sync::{Notify, Semaphore};
@@ -1742,7 +1742,7 @@ mod tests {
 
     #[tokio::test]
     async fn m03b_range_denial_before_admission_creates_no_io_or_exit_obligation() {
-        use novarocks_spi::connector::ConnectorErrorKind;
+        use novarocks_connector_types::ConnectorErrorKind;
 
         let (_dir, file) = fixture();
         let spawner = GateSpawner::new();
@@ -1775,7 +1775,7 @@ mod tests {
 
     #[tokio::test]
     async fn m03b_range_denial_on_physical_poll_reports_exact_error_and_drains() {
-        use novarocks_spi::connector::ConnectorErrorKind;
+        use novarocks_connector_types::ConnectorErrorKind;
 
         let (_dir, file) = fixture();
         let spawner = GateSpawner::new();
@@ -2207,7 +2207,7 @@ mod tests {
             |layout, _| {
                 assert_eq!(layout, Layout::array::<u8>(8).unwrap());
                 Err(ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+                    novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
                     "original source refused the range backing",
                 ))
             },
@@ -2513,7 +2513,7 @@ mod tests {
     #[tokio::test]
     async fn stopped_range_preserves_the_first_segments_actual_read_bytes() {
         let (_dir, file) = fixture();
-        let task_bytes = novarocks_spi::connector::ConnectorIoBytes::default();
+        let task_bytes = novarocks_connector_api::connector::ConnectorIoBytes::default();
         let file = file
             .access()
             .clone()

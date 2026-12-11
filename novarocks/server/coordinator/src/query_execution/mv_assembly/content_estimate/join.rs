@@ -19,10 +19,10 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadSourcePreparationRequest, ConnectorReadSourceSelection,
 };
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorRequestContext, ConnectorTableMetadata, StatisticsMetric,
     StatisticsMetricRequest,
 };
@@ -190,7 +190,7 @@ fn field_name<'a>(schema: &'a MvSourceSchemaObservation, id: &[u8]) -> Option<&'
 
 fn metrics<'a>(
     columns: impl IntoIterator<Item = &'a str>,
-) -> Result<StatisticsMetricRequest, novarocks_spi::connector::ConnectorError> {
+) -> Result<StatisticsMetricRequest, novarocks_connector_types::ConnectorError> {
     let metrics = std::iter::once(StatisticsMetric::RowCount)
         .chain(
             columns

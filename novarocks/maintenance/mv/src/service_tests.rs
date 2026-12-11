@@ -43,9 +43,8 @@ use bytes::Bytes;
 use novarocks_query::persisted_query_definition::{
     PersistedQueryDefinition, PersistedQueryDialect,
 };
-use novarocks_spi::connector::{
-    ConnectorCommittedVersion, ConnectorTableObjectId, LakePublicationId,
-};
+use novarocks_connector_api::connector::ConnectorCommittedVersion;
+use novarocks_connector_types::{ConnectorTableObjectId, LakePublicationId};
 use novarocks_state_store_testkit::testing::InMemoryStateStore;
 use uuid::Uuid;
 

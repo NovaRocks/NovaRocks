@@ -22,7 +22,8 @@ use bytes::Bytes;
 use novarocks_fs::{
     FileCancellation, FileError, FileErrorKind, FileIdentity, inspect_parquet_metadata,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorPrepareSplitRequest};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::ConnectorPrepareSplitRequest;
 use serde::{Deserialize, Serialize};
 
 use crate::access_binding::IcebergReadBinding;
@@ -130,7 +131,7 @@ pub fn decode_payload<T: for<'de> Deserialize<'de>>(
 }
 
 pub fn canonical_split_name_mapping(mapping: &str) -> Result<String, ConnectorError> {
-    if mapping.len() > novarocks_spi::connector::MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES
+    if mapping.len() > novarocks_connector_api::connector::MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES
     {
         return Err(ConnectorError::new(
             ConnectorErrorKind::ResourceExhausted,

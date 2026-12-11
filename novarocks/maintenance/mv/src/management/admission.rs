@@ -20,10 +20,8 @@ use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 
-use novarocks_spi::connector::{
-    CatalogHandle, ConnectorCommittedVersion, ConnectorControlRuntimeId,
-    ConnectorDocumentManagementOperation, ConnectorTableIdentity, ConnectorTableObjectId,
-};
+use novarocks_connector_types::{CatalogHandle, ConnectorControlRuntimeId, ConnectorTableIdentity, ConnectorTableObjectId};
+use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorDocumentManagementOperation};
 
 use crate::activity::{
     CanonicalMvTarget, MvActivityAdmissionError, MvActivityGate, MvActivityGateError,
@@ -299,8 +297,8 @@ struct TargetAdmissionState {
     dependencies: ManagementDependencySet,
     unsettled: HashMap<super::EffectIdentity, UnsettledEffect>,
     pending_slot_changes:
-        HashMap<super::EffectIdentity, novarocks_spi::connector::UnknownCommitEvidence>,
-    latest_slot_change_conclusion: Option<novarocks_spi::connector::CommitConclusion>,
+        HashMap<super::EffectIdentity, novarocks_connector_api::connector::UnknownCommitEvidence>,
+    latest_slot_change_conclusion: Option<novarocks_connector_api::connector::CommitConclusion>,
     pending_committed_effect: Option<super::EffectIdentity>,
     pending_continuation: Option<ManagementContinuation>,
     pending_observation: Option<ManagementObservationAuthorization>,
@@ -477,7 +475,7 @@ impl ManagementEntrance {
     pub fn latest_slot_change_conclusion(
         &self,
         table: &ConnectorTableIdentity,
-    ) -> Option<novarocks_spi::connector::CommitConclusion> {
+    ) -> Option<novarocks_connector_api::connector::CommitConclusion> {
         lock(&self.inner.state)
             .get(table)
             .and_then(|state| state.latest_slot_change_conclusion.clone())
@@ -486,9 +484,9 @@ impl ManagementEntrance {
     /// admission mutex. Only terminal conclusions retire pending evidence.
     pub fn resolve_pending_slot_changes(
         &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-    ) -> Result<SlotChangeConvergence, novarocks_spi::connector::ConnectorError> {
+        lease: &novarocks_connector_api::connector::ConnectorDocumentStorage,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
+    ) -> Result<SlotChangeConvergence, novarocks_connector_types::ConnectorError> {
         self.resolve_slot_changes(
             &request.catalog_handle,
             &request.target,
@@ -500,15 +498,16 @@ impl ManagementEntrance {
         &self,
         catalog: &CatalogHandle,
         table: &ConnectorTableIdentity,
-        object_id: &novarocks_spi::connector::ConnectorTableObjectId,
+        object_id: &novarocks_connector_types::ConnectorTableObjectId,
         mut resolve: impl FnMut(
-            novarocks_spi::connector::UnknownCommitEvidence,
+            novarocks_connector_api::connector::UnknownCommitEvidence,
         ) -> Result<
-            novarocks_spi::connector::CommitConclusion,
-            novarocks_spi::connector::ConnectorError,
+            novarocks_connector_api::connector::CommitConclusion,
+            novarocks_connector_types::ConnectorError,
         >,
-    ) -> Result<SlotChangeConvergence, novarocks_spi::connector::ConnectorError> {
-        use novarocks_spi::connector::{CommitConclusion, ConnectorError, ConnectorErrorKind};
+    ) -> Result<SlotChangeConvergence, novarocks_connector_types::ConnectorError> {
+        use novarocks_connector_api::connector::CommitConclusion;
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let pending = {
             let states = lock(&self.inner.state);
             match states.get(table) {
@@ -554,10 +553,11 @@ impl ManagementEntrance {
 
     pub async fn resolve_pending_slot_changes_async(
         &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-    ) -> Result<SlotChangeConvergence, novarocks_spi::connector::ConnectorError> {
-        use novarocks_spi::connector::{CommitConclusion, ConnectorError, ConnectorErrorKind};
+        lease: &novarocks_connector_api::connector::ConnectorDocumentStorage,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
+    ) -> Result<SlotChangeConvergence, novarocks_connector_types::ConnectorError> {
+        use novarocks_connector_api::connector::CommitConclusion;
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let catalog = &request.catalog_handle;
         let table = &request.target;
         let object_id = &request.object_id;
@@ -801,10 +801,10 @@ impl ManagementEntrance {
         &self,
         observation: &ManagementObservationState,
         responsibility: &EffectResponsibility,
-        evidence: novarocks_spi::connector::UnknownCommitEvidence,
+        evidence: novarocks_connector_api::connector::UnknownCommitEvidence,
     ) -> Result<(), ManagementAdmissionError> {
         use crate::persistence::keyed_documents::management_slot_name;
-        use novarocks_spi::connector::UnknownCommitIdentity;
+        use novarocks_connector_api::connector::UnknownCommitIdentity;
 
         if !matches!(
             observation.phase(),
@@ -1273,10 +1273,11 @@ impl ManagementEntrance {
     pub async fn reconcile_named_publications(
         &self,
         observed: &crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-    ) -> Result<(), novarocks_spi::connector::ConnectorError> {
-        use novarocks_spi::connector::{CommitConclusion, ConnectorErrorKind};
+        lease: &novarocks_connector_api::connector::ConnectorDocumentStorage,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
+    ) -> Result<(), novarocks_connector_types::ConnectorError> {
+        use novarocks_connector_api::connector::CommitConclusion;
+        use novarocks_connector_types::ConnectorErrorKind;
         let target = &observed.management_target;
         {
             let mut state = lock(&self.inner.state);
@@ -1483,7 +1484,7 @@ impl ManagementEntranceTicket {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SlotChangeConvergence {
     pub reinstall_current_projection: bool,
-    pub conclusions: Vec<novarocks_spi::connector::CommitConclusion>,
+    pub conclusions: Vec<novarocks_connector_api::connector::CommitConclusion>,
 }
 
 pub struct ManagementEntranceObligation {
@@ -1714,9 +1715,9 @@ impl ManagementEntranceObligation {
     /// admission. Publication/other unknowns keep using record_terminal.
     pub fn record_slot_change_unknown(
         mut self,
-        evidence: novarocks_spi::connector::UnknownCommitEvidence,
+        evidence: novarocks_connector_api::connector::UnknownCommitEvidence,
     ) -> Result<(), ManagementAdmissionError> {
-        use novarocks_spi::connector::UnknownCommitIdentity;
+        use novarocks_connector_api::connector::UnknownCommitIdentity;
         if self.request.operation != ConnectorDocumentManagementOperation::SingleTargetUpdate
             || self.request.effect_scope != EffectScope::CATALOG_COMMIT
             || !matches!(
@@ -1779,11 +1780,11 @@ impl ManagementEntranceObligation {
     /// barrier. Only passive evidence survives this transition.
     pub fn record_unknown_publication(
         mut self,
-        publication_id: novarocks_spi::connector::LakePublicationId,
-        original: &novarocks_spi::connector::ExternalMutationEvidence,
-        observation: Option<std::sync::Arc<novarocks_spi::connector::KeyedWriteObservation>>,
+        publication_id: novarocks_connector_types::LakePublicationId,
+        original: &novarocks_connector_api::connector::ExternalMutationEvidence,
+        observation: Option<std::sync::Arc<novarocks_connector_api::connector::KeyedWriteObservation>>,
     ) -> Result<(), ManagementAdmissionError> {
-        use novarocks_spi::connector::{CommitConclusion, UnknownCommitIdentity};
+        use novarocks_connector_api::connector::{CommitConclusion, UnknownCommitIdentity};
         let Some(DispatchedEffect::Exact(responsibility)) = self.dispatched.as_ref() else {
             return Err(ManagementAdmissionError::EffectNotDispatched);
         };
@@ -1821,9 +1822,9 @@ impl ManagementEntranceObligation {
     /// refreshes. Release only this exact local update's admission.
     pub fn defer_content_marker_observation(
         mut self,
-        original: &novarocks_spi::connector::ExternalMutationEvidence,
-        key: novarocks_spi::connector::ConnectorMarkerKey,
-        value: novarocks_spi::connector::ConnectorMarkerValue,
+        original: &novarocks_connector_api::connector::ExternalMutationEvidence,
+        key: novarocks_connector_api::connector::ConnectorMarkerKey,
+        value: novarocks_connector_api::connector::ConnectorMarkerValue,
     ) -> Result<(), ManagementAdmissionError> {
         let Some(DispatchedEffect::Exact(responsibility)) = self.dispatched.as_ref() else {
             return Err(ManagementAdmissionError::EffectNotDispatched);
@@ -1872,9 +1873,9 @@ impl ManagementEntranceObligation {
     /// reservation and requires exact committed Current convergence.
     pub fn observe_applied_create_name(
         &mut self,
-        receipt: &novarocks_spi::connector::ConnectorStagedCreateReceipt,
+        receipt: &novarocks_connector_api::connector::ConnectorStagedCreateReceipt,
     ) -> Result<(), ManagementAdmissionError> {
-        use novarocks_spi::connector::{ConnectorStagedCreateReceiptPhase, ExternalMutationEffect};
+        use novarocks_connector_api::connector::{ConnectorStagedCreateReceiptPhase, ExternalMutationEffect};
         let Some(DispatchedEffect::Exact(responsibility)) = self.dispatched.as_ref() else {
             return Err(ManagementAdmissionError::EffectNotDispatched);
         };

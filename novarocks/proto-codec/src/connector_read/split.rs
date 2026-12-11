@@ -22,8 +22,8 @@
 //! meaning is validated by the selected provider codec.
 
 use novarocks_proto::connector_read as dto;
-use novarocks_spi::connector::read_stack::{ConnectorReadSplitFacts, HostAddress, SplitWeight};
-use novarocks_spi::connector::{ConnectorCodecCategory, ConnectorEncodedPayload};
+use novarocks_connector_api::connector::read_stack::{ConnectorReadSplitFacts, HostAddress, SplitWeight};
+use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload};
 use prost::Message;
 
 use crate::{FieldPath, ProtocolError};

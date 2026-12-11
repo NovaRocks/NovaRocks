@@ -86,7 +86,7 @@ impl Fixture {
         Self::new_with_pin(pin, class, registry, capacity_config, compile_duration).await
     }
     async fn new_with_pin(
-        pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+        pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
         class: ResultWindowClass,
         registry: Arc<novarocks_query::system_tables::SystemTableRegistry>,
         capacity_config: ResultCapacityConfig,
@@ -103,7 +103,7 @@ impl Fixture {
         .await
     }
     async fn with_root_deadline(
-        pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+        pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
         class: ResultWindowClass,
         registry: Arc<novarocks_query::system_tables::SystemTableRegistry>,
         capacity_config: ResultCapacityConfig,

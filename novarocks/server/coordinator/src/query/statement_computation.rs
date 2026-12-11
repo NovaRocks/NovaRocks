@@ -514,12 +514,12 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
     }
     pub(crate) fn preparation_connector_context(
         &self,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
         #[cfg(novarocks_dev_controls)] nomination: Option<
             &Arc<novarocks_failpoint::target_binding::StatementWorkNomination>,
         >,
     ) -> Result<
-        novarocks_spi::connector::ConnectorRequestContext,
+        novarocks_connector_api::connector::ConnectorRequestContext,
         crate::query_execution::contract::DistributedQueryError,
     > {
         self.initial

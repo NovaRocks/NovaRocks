@@ -21,13 +21,8 @@
 //! assert that the perturbation is what fails.
 
 use arrow::datatypes::{DataType, Field};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorExecutionResources, ConnectorPayloadByteBudget,
-    ConnectorPayloadRetentionGuard, ConnectorReservationBackend, ConnectorResourceCheckpoint,
-    ConnectorResourceClass, ConnectorResourceLedger, ConnectorWriteBaseVersion,
-    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-    ProviderBindingEpoch,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceClass, ConnectorResourceLedger, ConnectorWriteBaseVersion};
 
 use crate::commit::write_stack::domain::{
     IcebergArtifactMetrics, IcebergArtifactPartition, IcebergContentRange, IcebergDataBranchRecipe,
@@ -40,11 +35,8 @@ use crate::commit::write_stack::planning::{IcebergDataBranchPlan, IcebergDeleteB
 use crate::delete_file::IcebergFileFormat;
 use crate::write_descriptor::IcebergPartitionDescriptor;
 
-use novarocks_spi::connector::write_stack::{
-    ConnectorCommitFragment, ConnectorWriteCommitSession, ConnectorWriteControl,
-    ConnectorWriteProductionProof, ConnectorWriteQueryIdentity, ConnectorWriterPhysicalContext,
-    WriteTargetOrdinal,
-};
+use novarocks_connector_api::connector::write_stack::{ConnectorCommitFragment, ConnectorWriteCommitSession, ConnectorWriteControl, ConnectorWriteProductionProof, ConnectorWriteQueryIdentity, ConnectorWriterPhysicalContext};
+use novarocks_connector_types::WriteTargetOrdinal;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -100,7 +92,7 @@ pub(crate) fn paid_fragments(
     fragments: Vec<ConnectorCommitFragment>,
 ) -> (
     Vec<ConnectorCommitFragment>,
-    novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+    novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
 ) {
     let (paid, author, _) = paid_fragments_counted(adapter, fragments);
     (paid, author)
@@ -111,10 +103,10 @@ pub(crate) fn paid_fragments_counted(
     fragments: Vec<ConnectorCommitFragment>,
 ) -> (
     Vec<ConnectorCommitFragment>,
-    novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+    novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
     Arc<std::sync::atomic::AtomicUsize>,
 ) {
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder,
     };
 
@@ -140,21 +132,19 @@ pub(crate) fn seal_staged_files(
     files: Vec<crate::commit::WrittenFile>,
     metadata: &crate::iceberg::spec::TableMetadata,
     session_id: [u8; 16],
-    owner: &novarocks_spi::connector::ConnectorProviderBindingKey,
-) -> Result<novarocks_spi::connector::ConnectorWriteReceipt, ConnectorError> {
+    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
+) -> Result<novarocks_connector_api::connector::ConnectorWriteReceipt, ConnectorError> {
     seal_staged_files_with_statistics(files, Vec::new(), metadata, session_id, owner)
 }
 
 pub(crate) fn seal_staged_files_with_statistics(
     files: Vec<crate::commit::WrittenFile>,
-    statistics: Vec<novarocks_spi::connector::StatisticsArtifactDraft>,
+    statistics: Vec<novarocks_connector_api::connector::StatisticsArtifactDraft>,
     metadata: &crate::iceberg::spec::TableMetadata,
     session_id: [u8; 16],
-    owner: &novarocks_spi::connector::ConnectorProviderBindingKey,
-) -> Result<novarocks_spi::connector::ConnectorWriteReceipt, ConnectorError> {
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorProviderId,
-    };
+    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
+) -> Result<novarocks_connector_api::connector::ConnectorWriteReceipt, ConnectorError> {
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorProviderId};
 
     use super::codec::CompactFragmentCodec;
     use super::domain::{IcebergCommitFragment, IcebergDataFileArtifact};
@@ -228,9 +218,9 @@ pub(crate) fn seal_staged_files_with_statistics(
 }
 
 pub(crate) fn open_staged_files(
-    receipt: &novarocks_spi::connector::ConnectorWriteReceipt,
+    receipt: &novarocks_connector_api::connector::ConnectorWriteReceipt,
     metadata: &crate::iceberg::spec::TableMetadata,
-    owner: &novarocks_spi::connector::ConnectorProviderBindingKey,
+    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
 ) -> Result<Arc<Vec<crate::commit::WrittenFile>>, ConnectorError> {
     let seal = crate::write_codec::open_compact_staged_files(
         receipt,
@@ -269,7 +259,7 @@ pub(crate) fn receive_write_query(
         commit,
         &query,
         fragments,
-        &novarocks_spi::connector::ConnectorPayloadRetentionGuard::new(()),
+        &novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::new(()),
     )?;
     control.confirm_write_received(commit, &query)
 }
@@ -360,8 +350,8 @@ pub(crate) fn staged_table_metadata() -> std::sync::Arc<crate::iceberg::spec::Ta
 }
 
 /// A stable test publication identity, bound by a real admission.
-fn document_publication_id() -> novarocks_spi::connector::LakePublicationId {
-    novarocks_spi::connector::LakePublicationId::try_from_uuid(
+fn document_publication_id() -> novarocks_connector_types::LakePublicationId {
+    novarocks_connector_types::LakePublicationId::try_from_uuid(
         uuid::Uuid::parse_str("019200aa-0000-7000-8000-0000000000ab").expect("publication uuid"),
     )
     .expect("publication id")
@@ -372,14 +362,14 @@ fn document_publication_id() -> novarocks_spi::connector::LakePublicationId {
 pub(crate) fn admitted_document_publication_declaration(
     runtime: &std::sync::Arc<crate::metadata_context::IcebergMetadataContext>,
     incarnation: ProviderBindingEpoch,
-    catalog_handle: novarocks_spi::connector::CatalogHandle,
-    target: novarocks_spi::connector::ConnectorTableIdentity,
-    object_id: novarocks_spi::connector::ConnectorTableObjectId,
+    catalog_handle: novarocks_connector_types::CatalogHandle,
+    target: novarocks_connector_types::ConnectorTableIdentity,
+    object_id: novarocks_connector_types::ConnectorTableObjectId,
     base: ConnectorWriteBaseVersion,
-    technique: novarocks_spi::connector::ConnectorManagedPublicationTechnique,
-    empty_input: novarocks_spi::connector::ConnectorManagedPublicationEmptyInputDisposition,
-) -> novarocks_spi::connector::ConnectorDocumentPublicationDeclaration {
-    use novarocks_spi::connector::*;
+    technique: novarocks_connector_api::connector::ConnectorManagedPublicationTechnique,
+    empty_input: novarocks_connector_api::connector::ConnectorManagedPublicationEmptyInputDisposition,
+) -> novarocks_connector_api::connector::ConnectorDocumentPublicationDeclaration {
+    use novarocks_connector_api::connector::*;
     use std::sync::Arc;
     let descriptor = ConnectorInstanceDescriptor {
         provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
@@ -468,22 +458,22 @@ pub(crate) fn admitted_document_publication_declaration(
 }
 
 pub(crate) fn document_publication_facts(
-    technique: novarocks_spi::connector::ConnectorManagedPublicationTechnique,
-    empty_input: novarocks_spi::connector::ConnectorManagedPublicationEmptyInputDisposition,
+    technique: novarocks_connector_api::connector::ConnectorManagedPublicationTechnique,
+    empty_input: novarocks_connector_api::connector::ConnectorManagedPublicationEmptyInputDisposition,
 ) -> IcebergDocumentPublicationFacts {
     document_publication_facts_with_shape(
         technique,
         empty_input,
-        novarocks_spi::connector::write_stack::ConnectorManagedPublicationShape::Data,
+        novarocks_connector_api::connector::write_stack::ConnectorManagedPublicationShape::Data,
     )
 }
 
 pub(crate) fn document_publication_facts_with_shape(
-    technique: novarocks_spi::connector::ConnectorManagedPublicationTechnique,
-    empty_input: novarocks_spi::connector::ConnectorManagedPublicationEmptyInputDisposition,
-    shape: novarocks_spi::connector::write_stack::ConnectorManagedPublicationShape,
+    technique: novarocks_connector_api::connector::ConnectorManagedPublicationTechnique,
+    empty_input: novarocks_connector_api::connector::ConnectorManagedPublicationEmptyInputDisposition,
+    shape: novarocks_connector_api::connector::write_stack::ConnectorManagedPublicationShape,
 ) -> IcebergDocumentPublicationFacts {
-    use novarocks_spi::connector::*;
+    use novarocks_connector_api::connector::*;
     // No network request is made by provider admission: the catalog explicitly
     // admits it, while ordinary I/O against this REST endpoint still refuses.
     let (_executor, runtime) = super::tests::unreachable_rest_runtime();
@@ -572,11 +562,8 @@ pub(crate) fn merge_on_read_input_shape() -> ConnectorWriteInputShape {
 /// perturbs only the input shape or the merge targets and asserts that the
 /// branch structure is what changes.
 pub(crate) fn session_material(input: ConnectorWriteInputShape) -> IcebergSessionMaterial {
-    use novarocks_connector_contract::ConnectorWriteBinding;
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId,
-    };
+    use novarocks_connector_types::ConnectorWriteBinding;
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
     let data = data_branch_plan();
     let instance_id = ConnectorInstanceId::parse("unit").unwrap();
     let write_binding = ConnectorWriteBinding::new(

@@ -780,9 +780,9 @@ fn try_run_single(
         None,
         None,
         dop,
-        novarocks_spi::connector::ScanOutputPolicy {
+        novarocks_connector_api::connector::ScanOutputPolicy {
             max_rows: std::num::NonZeroU32::new(batch_size).expect("positive fixture batch size"),
-            ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+            ..novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
         },
         state,
         Arc::new(NoopTaskEventSink),

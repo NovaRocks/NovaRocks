@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_functions::PureKernelAbi;
 use novarocks_local_compiler::{
     LocalCompileOptions, compile_fragment, validate_fragment_providers,

@@ -18,7 +18,7 @@
 //! Checked RAND fixture with the original physical Project, Filter and Limit.
 use super::{FixtureControl, options, package_admission};
 use arrow::datatypes::DataType;
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression::testkit::{
     ClaimAuthor, add_call, declare_call_controls, finish_unit, register_call_requests,
     register_constant,

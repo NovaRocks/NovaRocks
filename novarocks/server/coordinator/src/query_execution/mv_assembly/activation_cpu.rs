@@ -30,7 +30,8 @@ use crate::query_execution::{
     write_session::ConnectorWriteSession,
 };
 use novarocks_query::preparation::{CompletedPhysicalPlanCandidate, FinalPlanRuntimeAccess};
-use novarocks_spi::connector::{StatisticsRequiredAggregation, write_stack::WriteTargetOrdinal};
+use novarocks_connector_api::connector::StatisticsRequiredAggregation;
+use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_sql::{
     compiler::{
         ProviderReadFact, ProviderReadNeed, SessionOptimizerSettings, SqlCapturedCatalog,
@@ -121,17 +122,17 @@ pub(crate) enum AggregateDeltaAnalysis {
         window: SqlMvPrivateAggregateSourceWindow,
         sliced_to: Option<SqlMvPartitionSourceBinding>,
         kind: AggregateScopedRepairKind,
-        facts: novarocks_spi::connector::ConnectorChangeWindowFacts,
+        facts: novarocks_connector_api::connector::ConnectorChangeWindowFacts,
     },
     StateAppendOnly {
         window: SqlMvPrivateAggregateSourceWindow,
-        facts: novarocks_spi::connector::ConnectorChangeWindowFacts,
+        facts: novarocks_connector_api::connector::ConnectorChangeWindowFacts,
         kind: AppendOnlyAggregateKind,
     },
     StatePartition {
         source_slices: Vec<SqlMvPartitionSourceBinding>,
         group_key_ordinals: Vec<usize>,
-        affected: novarocks_spi::connector::read_stack::ConnectorExactSourcePartitionSlice,
+        affected: novarocks_connector_api::connector::read_stack::ConnectorExactSourcePartitionSlice,
     },
 }
 
@@ -586,13 +587,13 @@ pub(crate) struct MvWritePreparePublicationInput {
     pub(crate) session: Arc<ConnectorWriteSession>,
     pub(crate) intent: novarocks_mv::publication::MvRefreshPublicationIntent,
     pub(crate) admitted: Arc<crate::mv::domain::staged_create::AdmittedMvDataPublication>,
-    pub(crate) context: novarocks_spi::connector::ConnectorRequestContext,
+    pub(crate) context: novarocks_connector_api::connector::ConnectorRequestContext,
     pub(crate) kind: MvWritePublicationInputKind,
 }
 
 impl MvWritePreparePublicationInput {
     fn prepare(&self) -> Result<(), MvApplicationError> {
-        use novarocks_spi::connector::write_stack::ConnectorWriteRowChange;
+        use novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange;
 
         let metadata_only = matches!(self.kind, MvWritePublicationInputKind::MetadataOnly);
         let change = self

@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_connector_contract::{ConnectorRowMutationEffect, ConnectorWriteFieldToken};
+use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteFieldToken};
 
 #[derive(Clone, Copy)]
 enum Shape {

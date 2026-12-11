@@ -5,7 +5,7 @@ use novarocks_scalar_types::{
     CompileControlError, ValueTypeStorageHold, ValueTypeStorageLifetime,
     owned_resources::layout::arc_layout,
 };
-use novarocks_spi::connector::DiscoveryAllocation;
+use novarocks_connector_api::connector::DiscoveryAllocation;
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias, WorkError};
 use std::{
     alloc::Layout,

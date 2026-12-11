@@ -9,11 +9,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use novarocks_proto::connector_read as dto;
-use novarocks_spi::connector::read_stack::{
-    Bound, ConnectorExpression, ConnectorFunctionName, ConnectorValueType, Domain, Range,
-    TupleDomain, ValueSet,
-};
-use novarocks_spi::connector::{ConnectorCodecCategory, ConnectorEncodedPayload};
+use novarocks_connector_types::{Bound, ConnectorExpression, ConnectorFunctionName, ConnectorValueType, Domain, Range, TupleDomain, ValueSet};
+use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload};
 use prost::Message;
 
 use crate::{FieldPath, ProtocolError};
@@ -474,11 +471,8 @@ pub fn encode_connector_expression(expression: &ConnectorExpression) -> dto::Con
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use novarocks_spi::connector::read_stack::ConnectorValue;
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId,
-        ConnectorProviderId,
-    };
+    use novarocks_connector_types::ConnectorValue;
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId};
 
     use super::*;
 

@@ -20,10 +20,9 @@
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_failpoint::scope::{GrantHandle, ProcessBinding};
 use novarocks_failpoint::target_binding::StatementWorkNomination;
-use novarocks_spi::connector::read_stack::SchemaTableName;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorRequestContext,
-};
+use novarocks_connector_api::connector::read_stack::SchemaTableName;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;

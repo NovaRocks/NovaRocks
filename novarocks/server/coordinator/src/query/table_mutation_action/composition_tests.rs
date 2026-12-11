@@ -45,7 +45,7 @@ use novarocks_query::{
     session_control::{ClientSessionKey, SessionToken, StatementToken},
     session_error::QueryServiceErrorKind,
 };
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
 use novarocks_sql::compiler::{SqlCancellationObservation, SqlCompileControl};
 use novarocks_workload_control::{
     BusinessPermit, CancellationReason, ResultWindowAlias, WorkClass, WorkOwner, WorkRequest,

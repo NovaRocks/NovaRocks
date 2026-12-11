@@ -24,7 +24,7 @@ use novarocks_query::{
         GovernedStatementResidual, StatementActionValue,
     },
 };
-use novarocks_spi::connector::ConnectorControlPlanningPin;
+use novarocks_connector_api::connector::ConnectorControlPlanningPin;
 use novarocks_sql::{compiler::SqlCompileControl, planning::mv::SqlMvTarget};
 use novarocks_sql_parser::{
     Span,

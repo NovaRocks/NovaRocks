@@ -32,9 +32,8 @@ use novarocks_execution_types::{
 };
 use novarocks_memory::LocalMemoryManager;
 use novarocks_proto::novarocks as proto;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ResolvedVendedS3Access, StorageAccessRequest,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ResolvedVendedS3Access, StorageAccessRequest};
 use novarocks_worker::{
     ParticipationHost, ReleasedParticipationEvidence, SharedFactsRequest,
     WorkerResultRetainedLimits,

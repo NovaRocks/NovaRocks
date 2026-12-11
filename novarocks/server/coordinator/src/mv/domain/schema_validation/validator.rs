@@ -147,18 +147,15 @@ mod tests {
     use bytes::Bytes;
     use novarocks_mv::persistence::codec::PhysicalFieldLogicalIdentity;
     use novarocks_mv::product::MvTarget;
-    use novarocks_spi::connector::{
-        ConnectorCommittedVersion, ConnectorInstanceId, ConnectorRequestContext,
-        ConnectorTableIdentity, MvObservedSourceField,
-        MvSchemaValidationObservation as SpiObservation, MvSourceFormatVersion,
-    };
+    use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorRequestContext, MvObservedSourceField, MvSchemaValidationObservation as SpiObservation, MvSourceFormatVersion};
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             4096,
             64 * 1024,
         )
@@ -217,7 +214,7 @@ mod tests {
             })
             .collect();
         crate::mv::domain::storage_observation::source_schema_from_spi(
-            novarocks_spi::connector::MvSourceSchemaObservation::try_new(
+            novarocks_connector_api::connector::MvSourceSchemaObservation::try_new(
                 ConnectorTableIdentity {
                     instance_id: ConnectorInstanceId::parse(&occurrence.catalog_at_binding)
                         .unwrap(),

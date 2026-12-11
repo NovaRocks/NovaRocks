@@ -19,10 +19,8 @@ use crate::execution_error::ExecutionFailurePresentation;
 
 use std::{error::Error, fmt, future::Future, pin::Pin, sync::Arc};
 
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorNamespaceIdentity,
-    ConnectorRequestContext, ConnectorTableIdentity,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorNamespaceIdentity, ConnectorTableIdentity};
 use novarocks_sql::semantic::{CatalogSqlCommand, StatisticsSqlCommand};
 use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError, WorkScope};
 
@@ -404,8 +402,8 @@ impl CatalogTableReadBinding {
         if table.instance_id != planning.binding().descriptor().instance_id {
             return Err(CommandError::from_failure_cause(
                 novarocks_failure_types::SharedFailureCause::new(
-                    novarocks_spi::connector::ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::Internal,
+                    novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::Internal,
                         "Table read source does not match its original planning instance",
                     ),
                 ),
@@ -443,8 +441,8 @@ impl CatalogTablePropertyBinding {
         if table.instance_id != planning.binding().descriptor().instance_id {
             return Err(CommandError::from_failure_cause(
                 novarocks_failure_types::SharedFailureCause::new(
-                    novarocks_spi::connector::ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::Internal,
+                    novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::Internal,
                         "Table property target does not match its original planning instance",
                     ),
                 ),
@@ -498,8 +496,8 @@ impl CatalogNamespacePropertyBinding {
         use novarocks_failure_types::SharedFailureCause;
         if namespace.instance_id != planning.binding().descriptor().instance_id {
             return Err(CommandError::from_failure_cause(SharedFailureCause::new(
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "Schema property target does not match its original planning instance",
                 ),
             )));
@@ -617,7 +615,7 @@ pub trait StatisticsCommandConsumer: Send + Sync + 'static {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_workload_control::{
         ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };

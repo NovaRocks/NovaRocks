@@ -33,14 +33,9 @@ use novarocks_iceberg::typed_read::{
     IcebergTableHandleParams,
 };
 use novarocks_scalar_types::{ValueKind, ValueLogicalType, ValueTypeStorageLifetime};
-use novarocks_spi::connector::read_stack::{
-    ConnectorReadMetadata, ConnectorReadSchemaCreation, ConnectorSession, SchemaTableName,
-    TupleDomain,
-};
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderId, ProviderBindingEpoch,
-};
+use novarocks_connector_api::connector::read_stack::{ConnectorReadMetadata, ConnectorReadSchemaCreation, ConnectorSession, SchemaTableName};
+use novarocks_connector_types::TupleDomain;
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
 
 mod absorption;
 mod deployment_config_redaction;

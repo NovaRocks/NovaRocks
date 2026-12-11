@@ -35,9 +35,8 @@ use novarocks_execution::task_execution::operation::CredentialUpdate;
 use novarocks_execution_types::CatalogManagementMode;
 use novarocks_proto_codec::FieldPath;
 use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
-use novarocks_spi::connector::{
-    CatalogHandle, CredentialLeaseDescriptor, DevMemoryCatalogDefinition,
-};
+use novarocks_connector_types::CatalogHandle;
+use novarocks_connector_api::connector::{CredentialLeaseDescriptor, DevMemoryCatalogDefinition};
 
 use novarocks_cluster_types::WorkerProcessId;
 #[cfg(test)]
@@ -687,10 +686,8 @@ mod tests {
     #[test]
     fn managed_establish_announces_only_its_catalogs_and_descriptor_owners() {
         use novarocks_proto::catalog::{self, participation_catalog_assignment::Mode};
-        use novarocks_spi::connector::{
-            CatalogVersion, ConnectorInstanceId, CredentialLeaseId, CredentialLeaseProvider,
-            StorageAccessDomainId, StorageCredentialScopePrefix,
-        };
+        use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId, StorageAccessDomainId, StorageCredentialScopePrefix};
+        use novarocks_connector_api::connector::{CredentialLeaseId, CredentialLeaseProvider};
         use novarocks_task_codec::domain::{stored_credential, stored_message};
 
         let handle = |name| {

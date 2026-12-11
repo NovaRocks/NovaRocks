@@ -18,7 +18,7 @@
 use super::*;
 use std::num::NonZeroUsize;
 
-use novarocks_connector_contract::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
 use novarocks_execution_types::{
     CatalogManagementMode, CatalogManifestCommitment, RuntimeEndpoint,
 };

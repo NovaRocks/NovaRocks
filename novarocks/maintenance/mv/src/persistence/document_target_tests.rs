@@ -21,7 +21,7 @@ use crate::persistence::{
     test_support::{MvDocumentFixture, fixture_type},
 };
 use bytes::Bytes;
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
 use std::collections::BTreeMap;
 
 fn field(ordinal: u32, id: Bytes) -> ConnectorPreparedCreateFieldBinding {

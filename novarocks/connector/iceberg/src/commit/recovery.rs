@@ -252,7 +252,7 @@ impl FrozenPublicationFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::ConnectorMutationOperationId;
+    use novarocks_connector_types::ConnectorMutationOperationId;
 
     fn retention_facts() -> (
         FrozenPublicationFacts,
@@ -338,7 +338,7 @@ mod document_expiry_recovery_tests {
     use crate::commit::staging::{PreparedChange, StagingBase, StagingEngine};
     use crate::iceberg::spec::FormatVersion;
     use crate::iceberg::{TableIdent, TableUpdate};
-    use novarocks_spi::connector::ConnectorWriteOperationId;
+    use novarocks_connector_types::ConnectorWriteOperationId;
 
     #[tokio::test]
     async fn document_expiry_recovery_roundtrips_and_keeps_exact_identity() {

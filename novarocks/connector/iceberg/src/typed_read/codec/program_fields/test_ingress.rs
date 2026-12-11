@@ -22,24 +22,24 @@ use std::{collections::HashMap, sync::Arc};
 pub(crate) fn source_field(
     field: &FieldRef,
     path: &mut Vec<u32>,
-    facts: &mut Vec<novarocks_connector_contract::ConnectorSourceFieldFacts>,
+    facts: &mut Vec<novarocks_connector_types::ConnectorSourceFieldFacts>,
 ) -> FieldRef {
     source_field_inner(field, path, facts, true)
 }
 pub(crate) fn system_source_field(
     field: &FieldRef,
     path: &mut Vec<u32>,
-    facts: &mut Vec<novarocks_connector_contract::ConnectorSourceFieldFacts>,
+    facts: &mut Vec<novarocks_connector_types::ConnectorSourceFieldFacts>,
 ) -> FieldRef {
     source_field_inner(field, path, facts, false)
 }
 fn source_field_inner(
     field: &FieldRef,
     path: &mut Vec<u32>,
-    facts: &mut Vec<novarocks_connector_contract::ConnectorSourceFieldFacts>,
+    facts: &mut Vec<novarocks_connector_types::ConnectorSourceFieldFacts>,
     format_ids: bool,
 ) -> FieldRef {
-    use novarocks_connector_contract::{
+    use novarocks_connector_types::{
         ConnectorError, ConnectorSourceFieldFacts, ConnectorSourceInitialDefault,
     };
     use novarocks_scalar_types::ValueTypeStorageLifetime;

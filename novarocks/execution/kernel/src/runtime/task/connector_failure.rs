@@ -18,7 +18,7 @@
 //! Lossless execution context around a Connector-owned failure.
 
 use novarocks_failure_types::{BoundedDetail, FailureFact, FailureProjection};
-use novarocks_spi::connector::ConnectorError;
+use novarocks_connector_types::ConnectorError;
 use std::{error::Error, fmt, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,7 +120,7 @@ impl FailureProjection for ConnectorCallFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::{ConnectorErrorKind, ConnectorTableObjectBindingFailure};
+    use novarocks_connector_types::{ConnectorErrorKind, ConnectorTableObjectBindingFailure};
     #[test]
     fn execution_context_preserves_connector_facts_and_bounds_only_the_rendering() {
         for source in [

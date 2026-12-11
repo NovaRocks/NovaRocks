@@ -109,8 +109,8 @@ impl DmlQueryExecutionKernel for domain::QueryPreparationKernel {
 pub(crate) struct TestConnectorControlRegistry {
     active: std::sync::Mutex<
         std::collections::HashMap<
-            novarocks_spi::connector::ConnectorInstanceId,
-            Arc<novarocks_spi::connector::ConnectorControlBinding>,
+            novarocks_connector_types::ConnectorInstanceId,
+            Arc<novarocks_connector_api::connector::ConnectorControlBinding>,
         >,
     >,
 }
@@ -125,35 +125,35 @@ impl Default for TestConnectorControlRegistry {
 }
 
 #[cfg(test)]
-impl novarocks_spi::connector::ConnectorControlResolver for TestConnectorControlRegistry {
+impl novarocks_connector_api::connector::ConnectorControlResolver for TestConnectorControlRegistry {
     fn observe_current_binding(
         &self,
-        instance_id: &novarocks_spi::connector::ConnectorInstanceId,
+        instance_id: &novarocks_connector_types::ConnectorInstanceId,
     ) -> Result<
-        novarocks_spi::connector::ConnectorProviderBindingKey,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_types::ConnectorProviderBindingKey,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
             .get(instance_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` is not active",
                         instance_id.as_str()
                     ),
                 )
             })?;
-        Ok(novarocks_spi::connector::ConnectorProviderBindingKey {
+        Ok(novarocks_connector_types::ConnectorProviderBindingKey {
             instance_id: binding.descriptor().instance_id.clone(),
             incarnation: binding.incarnation(),
         })
@@ -161,25 +161,25 @@ impl novarocks_spi::connector::ConnectorControlResolver for TestConnectorControl
 
     fn observe_current_control_runtime(
         &self,
-        instance_id: &novarocks_spi::connector::ConnectorInstanceId,
+        instance_id: &novarocks_connector_types::ConnectorInstanceId,
     ) -> Result<
-        novarocks_spi::connector::ConnectorControlRuntimeId,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_types::ConnectorControlRuntimeId,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
             .get(instance_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` is not active",
                         instance_id.as_str()
@@ -191,32 +191,32 @@ impl novarocks_spi::connector::ConnectorControlResolver for TestConnectorControl
 
     fn acquire_current(
         &self,
-        instance_id: &novarocks_spi::connector::ConnectorInstanceId,
+        instance_id: &novarocks_connector_types::ConnectorInstanceId,
     ) -> Result<
-        novarocks_spi::connector::ConnectorControlPlanningPin,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorControlPlanningPin,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
             .get(instance_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` is not active",
                         instance_id.as_str()
                     ),
                 )
             })?;
-        Ok(novarocks_spi::connector::ConnectorControlPlanningPin::new(
+        Ok(novarocks_connector_api::connector::ConnectorControlPlanningPin::new(
             binding,
             || {},
         ))
@@ -224,28 +224,28 @@ impl novarocks_spi::connector::ConnectorControlResolver for TestConnectorControl
 }
 
 #[cfg(test)]
-impl novarocks_spi::connector::ConnectorCatalogMutationResolver for TestConnectorControlRegistry {
+impl novarocks_connector_api::connector::ConnectorCatalogMutationResolver for TestConnectorControlRegistry {
     fn acquire_current_mutation(
         &self,
-        instance_id: &novarocks_spi::connector::ConnectorInstanceId,
+        instance_id: &novarocks_connector_types::ConnectorInstanceId,
     ) -> Result<
-        novarocks_spi::connector::ConnectorCatalogMutationSession,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorCatalogMutationSession,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
             .get(instance_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active mutation binding",
                         instance_id.as_str()
@@ -253,12 +253,12 @@ impl novarocks_spi::connector::ConnectorCatalogMutationResolver for TestConnecto
                 )
             })?;
         let mutation = binding.mutation().cloned().ok_or_else(|| {
-            novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+            novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "test connector control binding has no mutation capability",
             )
         })?;
-        novarocks_spi::connector::ConnectorCatalogMutationSession::new(
+        novarocks_connector_api::connector::ConnectorCatalogMutationSession::new(
             binding.descriptor().clone(),
             binding.control_runtime_id(),
             binding.incarnation(),
@@ -269,17 +269,17 @@ impl novarocks_spi::connector::ConnectorCatalogMutationResolver for TestConnecto
 
     fn acquire_exact_mutation(
         &self,
-        control_runtime_id: novarocks_spi::connector::ConnectorControlRuntimeId,
+        control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId,
     ) -> Result<
-        novarocks_spi::connector::ConnectorCatalogMutationSession,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorCatalogMutationSession,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
@@ -287,18 +287,18 @@ impl novarocks_spi::connector::ConnectorCatalogMutationResolver for TestConnecto
             .find(|binding| binding.control_runtime_id() == control_runtime_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     "exact connector control runtime is unavailable",
                 )
             })?;
         let mutation = binding.mutation().cloned().ok_or_else(|| {
-            novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+            novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "test connector control binding has no mutation capability",
             )
         })?;
-        novarocks_spi::connector::ConnectorCatalogMutationSession::new(
+        novarocks_connector_api::connector::ConnectorCatalogMutationSession::new(
             binding.descriptor().clone(),
             binding.control_runtime_id(),
             binding.incarnation(),
@@ -309,28 +309,28 @@ impl novarocks_spi::connector::ConnectorCatalogMutationResolver for TestConnecto
 }
 
 #[cfg(test)]
-impl novarocks_spi::connector::ConnectorDataMutationResolver for TestConnectorControlRegistry {
+impl novarocks_connector_api::connector::ConnectorDataMutationResolver for TestConnectorControlRegistry {
     fn acquire_current_data_mutation(
         &self,
-        instance_id: &novarocks_spi::connector::ConnectorInstanceId,
+        instance_id: &novarocks_connector_types::ConnectorInstanceId,
     ) -> Result<
-        novarocks_spi::connector::ConnectorDataMutationSession,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorDataMutationSession,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
             .get(instance_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active data mutation binding",
                         instance_id.as_str()
@@ -342,17 +342,17 @@ impl novarocks_spi::connector::ConnectorDataMutationResolver for TestConnectorCo
 
     fn acquire_exact_data_mutation(
         &self,
-        control_runtime_id: novarocks_spi::connector::ConnectorControlRuntimeId,
+        control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId,
     ) -> Result<
-        novarocks_spi::connector::ConnectorDataMutationSession,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorDataMutationSession,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
@@ -360,8 +360,8 @@ impl novarocks_spi::connector::ConnectorDataMutationResolver for TestConnectorCo
             .find(|binding| binding.control_runtime_id() == control_runtime_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     "exact connector data mutation generation is unavailable",
                 )
             })?;
@@ -371,22 +371,22 @@ impl novarocks_spi::connector::ConnectorDataMutationResolver for TestConnectorCo
 
 #[cfg(test)]
 fn test_data_mutation_lease(
-    binding: Arc<novarocks_spi::connector::ConnectorControlBinding>,
+    binding: Arc<novarocks_connector_api::connector::ConnectorControlBinding>,
 ) -> Result<
-    novarocks_spi::connector::ConnectorDataMutationSession,
-    novarocks_spi::connector::ConnectorError,
+    novarocks_connector_api::connector::ConnectorDataMutationSession,
+    novarocks_connector_types::ConnectorError,
 > {
     let mutation = binding.data_mutation().cloned().ok_or_else(|| {
-        novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+        novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Unsupported,
             "test connector control binding has no data mutation capability",
         )
     })?;
-    let key = novarocks_spi::connector::ConnectorProviderBindingKey {
+    let key = novarocks_connector_types::ConnectorProviderBindingKey {
         instance_id: binding.descriptor().instance_id.clone(),
         incarnation: binding.incarnation(),
     };
-    novarocks_spi::connector::ConnectorDataMutationSession::new(
+    novarocks_connector_api::connector::ConnectorDataMutationSession::new(
         binding.descriptor().clone(),
         binding.control_runtime_id(),
         key.incarnation,
@@ -397,30 +397,30 @@ fn test_data_mutation_lease(
 }
 
 #[cfg(test)]
-impl novarocks_spi::connector::ConnectorMetadataMaintenanceResolver
+impl novarocks_connector_api::connector::ConnectorMetadataMaintenanceResolver
     for TestConnectorControlRegistry
 {
     fn acquire_current_metadata_maintenance(
         &self,
-        instance_id: &novarocks_spi::connector::ConnectorInstanceId,
+        instance_id: &novarocks_connector_types::ConnectorInstanceId,
     ) -> Result<
-        novarocks_spi::connector::ConnectorMetadataMaintenanceSession,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
             .get(instance_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active metadata maintenance binding",
                         instance_id.as_str()
@@ -432,17 +432,17 @@ impl novarocks_spi::connector::ConnectorMetadataMaintenanceResolver
 
     fn acquire_exact_metadata_maintenance(
         &self,
-        control_runtime_id: novarocks_spi::connector::ConnectorControlRuntimeId,
+        control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId,
     ) -> Result<
-        novarocks_spi::connector::ConnectorMetadataMaintenanceSession,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
@@ -450,8 +450,8 @@ impl novarocks_spi::connector::ConnectorMetadataMaintenanceResolver
             .find(|binding| binding.control_runtime_id() == control_runtime_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     "exact connector metadata maintenance generation is unavailable",
                 )
             })?;
@@ -460,30 +460,30 @@ impl novarocks_spi::connector::ConnectorMetadataMaintenanceResolver
 }
 
 #[cfg(test)]
-impl novarocks_spi::connector::ConnectorCleanupMaintenanceResolver
+impl novarocks_connector_api::connector::ConnectorCleanupMaintenanceResolver
     for TestConnectorControlRegistry
 {
     fn acquire_current_cleanup_maintenance(
         &self,
-        instance_id: &novarocks_spi::connector::ConnectorInstanceId,
+        instance_id: &novarocks_connector_types::ConnectorInstanceId,
     ) -> Result<
-        novarocks_spi::connector::ConnectorCleanupMaintenanceSession,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorCleanupMaintenanceSession,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
             .get(instance_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     "test connector cleanup binding is not active",
                 )
             })?;
@@ -492,17 +492,17 @@ impl novarocks_spi::connector::ConnectorCleanupMaintenanceResolver
 
     fn acquire_exact_cleanup_maintenance(
         &self,
-        control_runtime_id: novarocks_spi::connector::ConnectorControlRuntimeId,
+        control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId,
     ) -> Result<
-        novarocks_spi::connector::ConnectorCleanupMaintenanceSession,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorCleanupMaintenanceSession,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
@@ -510,8 +510,8 @@ impl novarocks_spi::connector::ConnectorCleanupMaintenanceResolver
             .find(|binding| binding.control_runtime_id() == control_runtime_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     "exact test connector cleanup generation is unavailable",
                 )
             })?;
@@ -521,22 +521,22 @@ impl novarocks_spi::connector::ConnectorCleanupMaintenanceResolver
 
 #[cfg(test)]
 fn test_cleanup_maintenance_lease(
-    binding: Arc<novarocks_spi::connector::ConnectorControlBinding>,
+    binding: Arc<novarocks_connector_api::connector::ConnectorControlBinding>,
 ) -> Result<
-    novarocks_spi::connector::ConnectorCleanupMaintenanceSession,
-    novarocks_spi::connector::ConnectorError,
+    novarocks_connector_api::connector::ConnectorCleanupMaintenanceSession,
+    novarocks_connector_types::ConnectorError,
 > {
     let cleanup = binding.cleanup_maintenance().cloned().ok_or_else(|| {
-        novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+        novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Unsupported,
             "test connector control binding has no cleanup maintenance capability",
         )
     })?;
-    let key = novarocks_spi::connector::ConnectorProviderBindingKey {
+    let key = novarocks_connector_types::ConnectorProviderBindingKey {
         instance_id: binding.descriptor().instance_id.clone(),
         incarnation: binding.incarnation(),
     };
-    novarocks_spi::connector::ConnectorCleanupMaintenanceSession::new(
+    novarocks_connector_api::connector::ConnectorCleanupMaintenanceSession::new(
         binding.descriptor().clone(),
         binding.control_runtime_id(),
         key.incarnation,
@@ -548,22 +548,22 @@ fn test_cleanup_maintenance_lease(
 
 #[cfg(test)]
 fn test_metadata_maintenance_lease(
-    binding: Arc<novarocks_spi::connector::ConnectorControlBinding>,
+    binding: Arc<novarocks_connector_api::connector::ConnectorControlBinding>,
 ) -> Result<
-    novarocks_spi::connector::ConnectorMetadataMaintenanceSession,
-    novarocks_spi::connector::ConnectorError,
+    novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession,
+    novarocks_connector_types::ConnectorError,
 > {
     let maintenance = binding.metadata_maintenance().cloned().ok_or_else(|| {
-        novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+        novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Unsupported,
             "test connector control binding has no metadata maintenance capability",
         )
     })?;
-    let key = novarocks_spi::connector::ConnectorProviderBindingKey {
+    let key = novarocks_connector_types::ConnectorProviderBindingKey {
         instance_id: binding.descriptor().instance_id.clone(),
         incarnation: binding.incarnation(),
     };
-    novarocks_spi::connector::ConnectorMetadataMaintenanceSession::new(
+    novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession::new(
         binding.descriptor().clone(),
         binding.control_runtime_id(),
         key.incarnation,
@@ -574,30 +574,30 @@ fn test_metadata_maintenance_lease(
 }
 
 #[cfg(test)]
-impl novarocks_spi::connector::ConnectorDistributedRewriteResolver
+impl novarocks_connector_api::connector::ConnectorDistributedRewriteResolver
     for TestConnectorControlRegistry
 {
     fn acquire_current_distributed_rewrite(
         &self,
-        instance_id: &novarocks_spi::connector::ConnectorInstanceId,
+        instance_id: &novarocks_connector_types::ConnectorInstanceId,
     ) -> Result<
-        novarocks_spi::connector::SharedConnectorDistributedRewrite,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::SharedConnectorDistributedRewrite,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
             .get(instance_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active distributed rewrite binding",
                         instance_id.as_str()
@@ -609,17 +609,17 @@ impl novarocks_spi::connector::ConnectorDistributedRewriteResolver
 
     fn acquire_exact_distributed_rewrite(
         &self,
-        control_runtime_id: novarocks_spi::connector::ConnectorControlRuntimeId,
+        control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId,
     ) -> Result<
-        novarocks_spi::connector::SharedConnectorDistributedRewrite,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::SharedConnectorDistributedRewrite,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
@@ -627,8 +627,8 @@ impl novarocks_spi::connector::ConnectorDistributedRewriteResolver
             .find(|binding| binding.control_runtime_id() == control_runtime_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     "exact connector distributed rewrite generation is unavailable",
                 )
             })?;
@@ -638,28 +638,28 @@ impl novarocks_spi::connector::ConnectorDistributedRewriteResolver
 
 #[cfg(test)]
 fn test_distributed_rewrite_lease(
-    binding: Arc<novarocks_spi::connector::ConnectorControlBinding>,
+    binding: Arc<novarocks_connector_api::connector::ConnectorControlBinding>,
 ) -> Result<
-    novarocks_spi::connector::SharedConnectorDistributedRewrite,
-    novarocks_spi::connector::ConnectorError,
+    novarocks_connector_api::connector::SharedConnectorDistributedRewrite,
+    novarocks_connector_types::ConnectorError,
 > {
     let rewrite = binding.distributed_rewrite().cloned().ok_or_else(|| {
-        novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+        novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Unsupported,
             "test connector control binding has no distributed rewrite capability",
         )
     })?;
     let write = binding.write().cloned().ok_or_else(|| {
-        novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+        novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Unsupported,
             "test connector control binding has no distributed write capability",
         )
     })?;
-    novarocks_spi::connector::SharedConnectorDistributedRewrite::new(
+    novarocks_connector_api::connector::SharedConnectorDistributedRewrite::new(
         binding.descriptor().clone(),
         binding.control_runtime_id(),
         binding.incarnation(),
-        novarocks_spi::connector::ConnectorControlPlanningPin::new(binding.clone(), || {}),
+        novarocks_connector_api::connector::ConnectorControlPlanningPin::new(binding.clone(), || {}),
         Arc::clone(binding.metadata()),
         Arc::clone(binding.planning()),
         rewrite,
@@ -670,28 +670,28 @@ fn test_distributed_rewrite_lease(
 }
 
 #[cfg(test)]
-impl novarocks_spi::connector::ConnectorStatisticsResolver for TestConnectorControlRegistry {
+impl novarocks_connector_api::connector::ConnectorStatisticsResolver for TestConnectorControlRegistry {
     fn acquire_current_statistics(
         &self,
-        instance_id: &novarocks_spi::connector::ConnectorInstanceId,
+        instance_id: &novarocks_connector_types::ConnectorInstanceId,
     ) -> Result<
-        novarocks_spi::connector::ConnectorStatisticsSession,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorStatisticsSession,
+        novarocks_connector_types::ConnectorError,
     > {
         let binding = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
             .get(instance_id)
             .cloned()
             .ok_or_else(|| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active statistics binding",
                         instance_id.as_str()
@@ -699,12 +699,12 @@ impl novarocks_spi::connector::ConnectorStatisticsResolver for TestConnectorCont
                 )
             })?;
         let statistics = binding.statistics().cloned().ok_or_else(|| {
-            novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+            novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "test connector control binding has no statistics capability",
             )
         })?;
-        novarocks_spi::connector::ConnectorStatisticsSession::new(
+        novarocks_connector_api::connector::ConnectorStatisticsSession::new(
             binding.descriptor().clone(),
             binding.incarnation(),
             statistics,
@@ -714,16 +714,16 @@ impl novarocks_spi::connector::ConnectorStatisticsResolver for TestConnectorCont
 }
 
 #[cfg(test)]
-impl novarocks_spi::connector::ConnectorControlRegistry for TestConnectorControlRegistry {
+impl novarocks_connector_api::connector::ConnectorControlRegistry for TestConnectorControlRegistry {
     fn register(
         &self,
-        binding: novarocks_spi::connector::ConnectorControlBinding,
-    ) -> Result<(), novarocks_spi::connector::ConnectorError> {
+        binding: novarocks_connector_api::connector::ConnectorControlBinding,
+    ) -> Result<(), novarocks_connector_types::ConnectorError> {
         let instance_id = binding.descriptor().instance_id.clone();
         let incarnation = binding.incarnation();
         let mut active = self.active.lock().map_err(|_| {
-            novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Internal,
+            novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::Internal,
                 "test connector control registry lock poisoned",
             )
         })?;
@@ -731,8 +731,8 @@ impl novarocks_spi::connector::ConnectorControlRegistry for TestConnectorControl
             if existing.incarnation() == incarnation {
                 return Ok(());
             }
-            return Err(novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+            return Err(novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 format!(
                     "connector control instance `{}` already has an active generation",
                     instance_id.as_str()
@@ -745,21 +745,21 @@ impl novarocks_spi::connector::ConnectorControlRegistry for TestConnectorControl
 
     fn retire_current(
         &self,
-        instance_id: &novarocks_spi::connector::ConnectorInstanceId,
-    ) -> Result<(), novarocks_spi::connector::ConnectorError> {
+        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+    ) -> Result<(), novarocks_connector_types::ConnectorError> {
         let removed = self
             .active
             .lock()
             .map_err(|_| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     "test connector control registry lock poisoned",
                 )
             })?
             .remove(instance_id);
         removed.map(|_| ()).ok_or_else(|| {
-            novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::NotFound,
+            novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::NotFound,
                 format!(
                     "connector control instance `{}` is not active",
                     instance_id.as_str()
@@ -952,8 +952,8 @@ fn require_backend_management_role(
 /// deliberately carries no credential — the connector authenticates through
 /// its installed control.
 pub(crate) fn typed_connector_session()
--> Result<novarocks_spi::connector::read_stack::ConnectorSession, String> {
-    novarocks_spi::connector::read_stack::ConnectorSession::try_new(
+-> Result<novarocks_connector_api::connector::read_stack::ConnectorSession, String> {
+    novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
         uuid::Uuid::now_v7().to_string(),
         "",
         "UTC",
@@ -1020,7 +1020,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
     query_opts: Option<QueryOptions>,
     root_distribution: novarocks_sql::compiler::RootDistributionRequirement,
     execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     write_session: Arc<crate::query_execution::write_session::ConnectorWriteSession>,
     overlays: &[crate::catalog_application::query_materializer::QueryLocalTableOverlay],
     provider_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,

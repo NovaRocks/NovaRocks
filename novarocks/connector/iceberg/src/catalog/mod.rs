@@ -78,9 +78,8 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorListingPageSize, ConnectorMutationFailure,
-};
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_api::connector::{ConnectorListingPageSize, ConnectorMutationFailure};
 
 use self::error::{CatalogOutcome, CatalogUnsupported};
 pub(crate) use self::metadata_read::{CatalogMetadataLoad, CatalogMetadataValidator};
@@ -281,12 +280,12 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     #[cfg(not(test))]
     fn bind_publication_generation(
         &self,
-        generation: novarocks_spi::connector::ProviderBindingEpoch,
+        generation: novarocks_connector_types::ProviderBindingEpoch,
     ) -> Result<(), ConnectorError>;
     #[cfg(test)]
     fn bind_publication_generation(
         &self,
-        _generation: novarocks_spi::connector::ProviderBindingEpoch,
+        _generation: novarocks_connector_types::ProviderBindingEpoch,
     ) -> Result<(), ConnectorError> {
         Ok(())
     }
@@ -296,12 +295,12 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     #[cfg(not(test))]
     fn positive_attribution_finalization(
         &self,
-    ) -> novarocks_spi::connector::ExternalMutationFinalization;
+    ) -> novarocks_connector_api::connector::ExternalMutationFinalization;
     #[cfg(test)]
     fn positive_attribution_finalization(
         &self,
-    ) -> novarocks_spi::connector::ExternalMutationFinalization {
-        novarocks_spi::connector::ExternalMutationFinalization::Complete
+    ) -> novarocks_connector_api::connector::ExternalMutationFinalization {
+        novarocks_connector_api::connector::ExternalMutationFinalization::Complete
     }
 
     #[cfg(not(test))]
@@ -318,15 +317,15 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         operation: admission::CatalogOperation,
         staged_expectation: Option<StagedPublicationExpectation>,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_spi::connector::ProviderBindingEpoch,
-        preparation: novarocks_spi::connector::ConnectorRequestContext,
+        generation: novarocks_connector_types::ProviderBindingEpoch,
+        preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> publication_dispatch::PreparationResult<publication_dispatch::PreparedPublication>;
 
     async fn resolve_create_table_location(
         &self,
         _table: &CatalogTableName,
         explicit: Option<String>,
-        _context: &novarocks_spi::connector::ConnectorRequestContext,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Option<String>, ConnectorError> {
         Ok(explicit)
     }
@@ -351,7 +350,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
             .await?
         {
             return Err(ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::NotFound,
+                novarocks_connector_types::ConnectorErrorKind::NotFound,
                 "Iceberg table namespace does not exist",
             ));
         }
@@ -371,8 +370,8 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         _request: catalog_request::CatalogCreatePublicationRequest,
     ) -> publication_dispatch::PreparationResult<catalog_request::FrozenCatalogPublication> {
         Err(publication_dispatch::PreparationFailure(
-            novarocks_spi::connector::ConnectorMutationFailure::new(
-                novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported,
+            novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                 "Catalog has no local create freezer",
             ),
         ))
@@ -384,14 +383,14 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         &self,
         _request: catalog_request::FrozenCatalogPublication,
         _descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        _generation: novarocks_spi::connector::ProviderBindingEpoch,
-        _preparation: novarocks_spi::connector::ConnectorRequestContext,
+        _generation: novarocks_connector_types::ProviderBindingEpoch,
+        _preparation: novarocks_connector_api::connector::ConnectorRequestContext,
         _document: catalog_request::CatalogResponseDocument,
         _read_binding: crate::access_binding::IcebergReadBinding,
     ) -> publication_dispatch::PreparationResult<publication_dispatch::PreparedPublication> {
         Err(publication_dispatch::PreparationFailure(
             ConnectorMutationFailure::new(
-                novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported,
+                novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                 "Catalog has no prepared artifactless publication mechanism",
             ),
         ))
@@ -404,7 +403,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         _document: Vec<u8>,
     ) -> Result<StagedCreateMaterial, ConnectorError> {
         Err(ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+            novarocks_connector_types::ConnectorErrorKind::Unsupported,
             "Catalog has no staged-create response materialization",
         ))
     }
@@ -415,12 +414,12 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         _operation: admission::CatalogOperation,
         _staged_expectation: Option<StagedPublicationExpectation>,
         _descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        _generation: novarocks_spi::connector::ProviderBindingEpoch,
-        _preparation: novarocks_spi::connector::ConnectorRequestContext,
+        _generation: novarocks_connector_types::ProviderBindingEpoch,
+        _preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> publication_dispatch::PreparationResult<publication_dispatch::PreparedPublication> {
         Err(publication_dispatch::PreparationFailure(
-            novarocks_spi::connector::ConnectorMutationFailure::new(
-                novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported,
+            novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                 "Test catalog has not installed a prepared publication mechanism",
             ),
         ))
@@ -434,8 +433,8 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         operation: admission::CatalogOperation,
         staged_expectation: Option<StagedPublicationExpectation>,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_spi::connector::ProviderBindingEpoch,
-        preparation: novarocks_spi::connector::ConnectorRequestContext,
+        generation: novarocks_connector_types::ProviderBindingEpoch,
+        preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> publication_dispatch::PreparationResult<publication_dispatch::PreparedPublication> {
         self.prepare_frozen_publication(
             request,
@@ -514,7 +513,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         _page_size: usize,
     ) -> Result<CatalogTablePage, ConnectorError> {
         Err(ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+            novarocks_connector_types::ConnectorErrorKind::Unsupported,
             "this Iceberg catalog has no table pagination capability",
         ))
     }
@@ -574,7 +573,8 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         binding: crate::access_binding::IcebergReadBinding,
         validator: Option<&CatalogMetadataValidator>,
     ) -> Result<CatalogMetadataLoad, ConnectorError> {
-        use novarocks_spi::connector::{ConnectorErrorKind, ConnectorOperationControl};
+        use novarocks_connector_types::ConnectorErrorKind;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         let context = binding.request_context().cloned().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -650,15 +650,15 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     async fn view_exists_for_request(
         &self,
         view: CatalogTableName,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<bool, ConnectorError>;
     #[cfg(test)]
     async fn view_exists_for_request(
         &self,
         view: CatalogTableName,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<bool, ConnectorError> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         context.check_active()?;
         let result = self.view_exists(view).await?;
         context.check_active()?;
@@ -668,15 +668,15 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     async fn load_view_document_for_request(
         &self,
         view: CatalogTableName,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<crate::rest_protocol::endpoints::LoadedViewDocument, ConnectorError>;
     #[cfg(test)]
     async fn load_view_document_for_request(
         &self,
         view: CatalogTableName,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<crate::rest_protocol::endpoints::LoadedViewDocument, ConnectorError> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         context.check_active()?;
         let result = self.load_view_document(view).await?;
         context.check_active()?;
@@ -688,10 +688,10 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     async fn list_views_for_request(
         &self,
         namespace: CatalogNamespaceName,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
         bound: ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         context.check_active()?;
         self.list_views(namespace, bound).await
     }
@@ -701,8 +701,8 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     async fn list_views_with_metadata_cpu(
         &self,
         _source: Arc<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>,
-        _cpu: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
-    ) -> Result<Vec<novarocks_spi::connector::ConnectorViewIdentity>, ConnectorError> {
+        _cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+    ) -> Result<Vec<novarocks_connector_api::connector::ConnectorViewIdentity>, ConnectorError> {
         Err(views_unsupported("list_views"))
     }
 
@@ -711,9 +711,9 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         namespace: CatalogNamespaceName,
         page_token: Option<Arc<str>>,
         page_size: usize,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<CatalogTablePage, ConnectorError> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         context.check_active()?;
         self.list_tables_page(namespace, page_token, page_size)
             .await
@@ -763,8 +763,8 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
 /// itself: no listing admission, no SDK call.
 pub(super) fn views_unsupported(operation: &'static str) -> ConnectorError {
     ConnectorError::from_domain(
-        novarocks_spi::connector::ConnectorErrorKind::Unsupported,
-        novarocks_spi::connector::DiscoveryViewDomainUnavailable(operation),
+        novarocks_connector_types::ConnectorErrorKind::Unsupported,
+        novarocks_connector_api::connector::DiscoveryViewDomainUnavailable(operation),
     )
 }
 

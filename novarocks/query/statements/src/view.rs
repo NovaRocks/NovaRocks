@@ -23,7 +23,7 @@
 
 use std::collections::HashMap;
 
-use novarocks_spi::connector::{ConnectorRequestContext, DropPolicy};
+use novarocks_connector_api::connector::{ConnectorRequestContext, DropPolicy};
 use novarocks_sql_parser::Span;
 use novarocks_sql_parser::ast::{ObjectName, Query, TrinoCreateView, TrinoDropView};
 

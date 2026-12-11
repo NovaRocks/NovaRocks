@@ -19,12 +19,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCommittedVersion, ConnectorControlRuntimeId,
-    ConnectorDocumentManagementOperation, ConnectorInstanceId, ConnectorProviderBindingKey,
-    ConnectorRequestContext, ConnectorStopOwner, ConnectorTableIdentity, ConnectorTableObjectId,
-    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, ProviderBindingEpoch,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorTableIdentity, ConnectorTableObjectId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, ProviderBindingEpoch};
+use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorDocumentManagementOperation, ConnectorRequestContext, ConnectorStopOwner};
 
 use super::*;
 
@@ -76,34 +72,34 @@ fn request_context() -> ConnectorRequestContext {
 /// The retained lease validates the reply's exact scope; tests do not
 /// write a seal or construct a FreshManagementObservation on this boundary.
 struct KeyedManagementObservationCaps {
-    descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
+    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
     epoch: ProviderBindingEpoch,
     reply: std::sync::Mutex<
         Result<
-            novarocks_spi::connector::KeyedDocumentView,
-            novarocks_spi::connector::KeyedDocumentReadError,
+            novarocks_connector_api::connector::KeyedDocumentView,
+            novarocks_connector_api::connector::KeyedDocumentReadError,
         >,
     >,
-    after_resolution: std::sync::Mutex<Option<novarocks_spi::connector::KeyedDocumentView>>,
+    after_resolution: std::sync::Mutex<Option<novarocks_connector_api::connector::KeyedDocumentView>>,
     conclusions:
-        std::sync::Mutex<std::collections::VecDeque<novarocks_spi::connector::CommitConclusion>>,
+        std::sync::Mutex<std::collections::VecDeque<novarocks_connector_api::connector::CommitConclusion>>,
     calls: Arc<std::sync::atomic::AtomicUsize>,
     async_calls: std::sync::atomic::AtomicUsize,
     async_exits: std::sync::atomic::AtomicUsize,
     async_gate: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
-fn unused_keyed_management_test_capability() -> novarocks_spi::connector::ConnectorError {
-    novarocks_spi::connector::ConnectorError::new(
-        novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+fn unused_keyed_management_test_capability() -> novarocks_connector_types::ConnectorError {
+    novarocks_connector_types::ConnectorError::new(
+        novarocks_connector_types::ConnectorErrorKind::Unsupported,
         "not used by keyed management observation tests",
     )
 }
 
-impl novarocks_spi::connector::ConnectorDocumentStorageObservation
+impl novarocks_connector_api::connector::ConnectorDocumentStorageObservation
     for KeyedManagementObservationCaps
 {
-    fn descriptor(&self) -> &novarocks_spi::connector::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
         &self.descriptor
     }
     fn incarnation(&self) -> ProviderBindingEpoch {
@@ -111,23 +107,23 @@ impl novarocks_spi::connector::ConnectorDocumentStorageObservation
     }
     fn observe_keyed_documents(
         &self,
-        _request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        _request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> Result<
-        novarocks_spi::connector::KeyedDocumentView,
-        novarocks_spi::connector::KeyedDocumentReadError,
+        novarocks_connector_api::connector::KeyedDocumentView,
+        novarocks_connector_api::connector::KeyedDocumentReadError,
     > {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.reply.lock().unwrap().clone()
     }
     fn observe_keyed_documents_async(
         &self,
-        _request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        _request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
                     Output = Result<
-                        novarocks_spi::connector::KeyedDocumentView,
-                        novarocks_spi::connector::KeyedDocumentReadError,
+                        novarocks_connector_api::connector::KeyedDocumentView,
+                        novarocks_connector_api::connector::KeyedDocumentReadError,
                     >,
                 > + Send
                 + '_,
@@ -152,28 +148,28 @@ impl novarocks_spi::connector::ConnectorDocumentStorageObservation
     }
     fn observe_full_keyed_documents(
         &self,
-        _request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        _request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> Result<
-        novarocks_spi::connector::FullKeyedDocumentView,
-        novarocks_spi::connector::KeyedDocumentReadError,
+        novarocks_connector_api::connector::FullKeyedDocumentView,
+        novarocks_connector_api::connector::KeyedDocumentReadError,
     > {
         Err(unused_keyed_management_test_capability().into())
     }
     fn decode_keyed_slot_change_evidence(
         &self,
-        _request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-        _evidence: novarocks_spi::connector::ExternalMutationEvidence,
+        _request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
+        _evidence: novarocks_connector_api::connector::ExternalMutationEvidence,
     ) -> Result<
-        novarocks_spi::connector::UnknownCommitEvidence,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::UnknownCommitEvidence,
+        novarocks_connector_types::ConnectorError,
     > {
         Err(unused_keyed_management_test_capability())
     }
     fn resolve_keyed_commit(
         &self,
-        _request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-        _evidence: novarocks_spi::connector::UnknownCommitEvidence,
-    ) -> Result<novarocks_spi::connector::CommitConclusion, novarocks_spi::connector::ConnectorError>
+        _request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
+        _evidence: novarocks_connector_api::connector::UnknownCommitEvidence,
+    ) -> Result<novarocks_connector_api::connector::CommitConclusion, novarocks_connector_types::ConnectorError>
     {
         let conclusion = self
             .conclusions
@@ -183,7 +179,7 @@ impl novarocks_spi::connector::ConnectorDocumentStorageObservation
             .ok_or_else(unused_keyed_management_test_capability)?;
         if matches!(
             conclusion,
-            novarocks_spi::connector::CommitConclusion::Committed(_)
+            novarocks_connector_api::connector::CommitConclusion::Committed(_)
         ) && let Some(view) = self.after_resolution.lock().unwrap().take()
         {
             *self.reply.lock().unwrap() = Ok(view);
@@ -192,10 +188,10 @@ impl novarocks_spi::connector::ConnectorDocumentStorageObservation
     }
     fn discover_documents(
         &self,
-        _request: novarocks_spi::connector::ConnectorDocumentDiscoveryRequest,
+        _request: novarocks_connector_api::connector::ConnectorDocumentDiscoveryRequest,
     ) -> Result<
-        novarocks_spi::connector::ConnectorDocumentDiscoveryPage,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorDocumentDiscoveryPage,
+        novarocks_connector_types::ConnectorError,
     > {
         Err(unused_keyed_management_test_capability())
     }
@@ -206,7 +202,7 @@ fn keyed_management_view(
     marker_owner: &str,
     marker_incarnation: &str,
     metadata: u8,
-) -> novarocks_spi::connector::KeyedDocumentView {
+) -> novarocks_connector_api::connector::KeyedDocumentView {
     use crate::persistence::test_support::{KeyedProjectionFixture, observed_current_keyed};
     let mut fixture = KeyedProjectionFixture::new(
         crate::product::MvTarget::from_parts(
@@ -233,12 +229,12 @@ fn keyed_management_view(
 }
 
 fn set_legacy_management_slot(
-    view: &mut novarocks_spi::connector::KeyedDocumentView,
+    view: &mut novarocks_connector_api::connector::KeyedDocumentView,
     marker_owner: &str,
     marker_incarnation: &str,
 ) {
     use crate::persistence::keyed_documents::{management_slot, management_slot_name};
-    use novarocks_spi::connector::ConnectorObservedSlot;
+    use novarocks_connector_api::connector::ConnectorObservedSlot;
 
     view.slots.insert(
         management_slot_name().unwrap(),
@@ -252,12 +248,12 @@ fn set_legacy_management_slot(
 fn keyed_management_lease(
     target: &ManagedMvTarget,
     reply: Result<
-        novarocks_spi::connector::KeyedDocumentView,
-        novarocks_spi::connector::KeyedDocumentReadError,
+        novarocks_connector_api::connector::KeyedDocumentView,
+        novarocks_connector_api::connector::KeyedDocumentReadError,
     >,
 ) -> (
-    novarocks_spi::connector::ConnectorDocumentStorage,
-    novarocks_spi::connector::KeyedDocumentObservationRequest,
+    novarocks_connector_api::connector::ConnectorDocumentStorage,
+    novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     Arc<std::sync::atomic::AtomicUsize>,
 ) {
     let (lease, request, caps) = keyed_management_lease_with_caps(target, reply);
@@ -267,15 +263,15 @@ fn keyed_management_lease(
 fn keyed_management_lease_with_caps(
     target: &ManagedMvTarget,
     reply: Result<
-        novarocks_spi::connector::KeyedDocumentView,
-        novarocks_spi::connector::KeyedDocumentReadError,
+        novarocks_connector_api::connector::KeyedDocumentView,
+        novarocks_connector_api::connector::KeyedDocumentReadError,
     >,
 ) -> (
-    novarocks_spi::connector::ConnectorDocumentStorage,
-    novarocks_spi::connector::KeyedDocumentObservationRequest,
+    novarocks_connector_api::connector::ConnectorDocumentStorage,
+    novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     Arc<KeyedManagementObservationCaps>,
 ) {
-    use novarocks_spi::connector::*;
+    use novarocks_connector_api::connector::*;
     let epoch = ProviderBindingEpoch::from_bytes([7; 16]);
     let descriptor = ConnectorInstanceDescriptor {
         provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
@@ -1568,13 +1564,8 @@ fn local_publication_cannot_claim_an_unissued_commit_or_unknown_effect() {
 
 #[test]
 fn publication_unknown_handoff_keeps_exact_passive_evidence_and_the_original_barrier() {
-    use novarocks_spi::connector::{
-        CommitConclusion, CommitProof, ConnectorInstanceDescriptor, ConnectorMutationOperationId,
-        ConnectorProcessLocalPayload, ConnectorProviderBindingKey, ConnectorProviderId,
-        ExternalMutationEvidence, KeyedDispatchRecord, KeyedSnapshotDispatch,
-        KeyedWriteObservation, LakePublicationId, ProviderBindingEpoch, UnknownCommitEvidence,
-        UnknownCommitIdentity,
-    };
+    use novarocks_connector_api::connector::{CommitConclusion, CommitProof, ConnectorProcessLocalPayload, ExternalMutationEvidence, KeyedDispatchRecord, KeyedSnapshotDispatch, KeyedWriteObservation, UnknownCommitEvidence, UnknownCommitIdentity};
+    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorProviderId, LakePublicationId, ProviderBindingEpoch};
 
     for conclusion in [
         CommitConclusion::StillUnknown,
@@ -3297,7 +3288,7 @@ fn one_bounded_path_does_not_bound_an_effect_that_spans_two() {
 
 #[test]
 fn slot_change_unknown_remains_manageable_until_a_terminal_conclusion() {
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         CommitConclusion, CommitProof, ConnectorSlotName, UnknownCommitEvidence,
         UnknownCommitIdentity,
     };
@@ -3379,7 +3370,7 @@ fn slot_change_unknown_remains_manageable_until_a_terminal_conclusion() {
                 .unwrap_err();
             assert_eq!(
                 error.kind(),
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest
             );
             assert!(
                 !resolver_called,
@@ -3463,7 +3454,7 @@ fn keyed_management_wrong_kind_is_rejected_before_owner_policy() {
 
 #[test]
 fn typed_keyed_replacement_closes_the_state_after_consuming_the_request() {
-    use novarocks_spi::connector::{ConnectorError, ConnectorTableObjectBindingFailure};
+    use novarocks_connector_types::{ConnectorError, ConnectorTableObjectBindingFailure};
     let target = target("mv", b"object-a");
     let mut state = ready_observation_state(target.clone(), "deployment-a", "inc-a");
     let pending = state
@@ -3651,7 +3642,7 @@ async fn async_state_consumes_the_ticket_before_foreign_pending_or_borrower_drop
 #[tokio::test(flavor = "current_thread")]
 async fn async_keyed_failure_preserves_the_original_shared_cause_and_fact() {
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use std::sync::atomic::Ordering::SeqCst;
     let target = target("mv", b"async-object");
     let mut state = ready_observation_state(target.clone(), "deployment-a", "inc-a");
@@ -3719,7 +3710,7 @@ async fn async_keyed_failure_preserves_the_original_shared_cause_and_fact() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn async_keyed_replacement_closes_the_original_liveness_and_retains_the_source() {
-    use novarocks_spi::connector::{ConnectorError, ConnectorTableObjectBindingFailure};
+    use novarocks_connector_types::{ConnectorError, ConnectorTableObjectBindingFailure};
     use std::sync::atomic::Ordering::SeqCst;
     let target = target("mv", b"async-object");
     let mut state = ready_observation_state(target.clone(), "deployment-a", "inc-a");
@@ -3832,10 +3823,10 @@ async fn async_keyed_request_and_provenance_refusals_cannot_install_foreign_mana
         failure
             .original_failure()
             .unwrap()
-            .downcast_ref::<novarocks_spi::connector::ConnectorError>()
+            .downcast_ref::<novarocks_connector_types::ConnectorError>()
             .unwrap()
             .kind(),
-        novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+        novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
     );
     assert_eq!(caps.async_calls.load(SeqCst), 2);
     assert_eq!(state.phase(), ManagementObservationPhase::Ready);
@@ -3845,7 +3836,7 @@ async fn async_keyed_request_and_provenance_refusals_cannot_install_foreign_mana
 #[tokio::test(flavor = "current_thread")]
 async fn async_keyed_legacy_refusal_retains_the_actual_codec_source_and_fact() {
     use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause, domain};
-    use novarocks_spi::connector::KeyedDocumentReadError;
+    use novarocks_connector_api::connector::KeyedDocumentReadError;
     let target = target("mv", b"async-object");
     let mut state = ready_observation_state(target.clone(), "deployment-a", "inc-a");
     let pending = state
@@ -4076,7 +4067,7 @@ fn a_lost_create_isolates_same_name_through_both_remote_effect_windows() {
 
 #[test]
 fn a_create_publication_receipt_releases_only_its_original_name() {
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorStagedCreateOperationId, ConnectorStagedCreateReceipt,
         ConnectorStagedCreateReceiptPhase, ExternalMutationEffect,
     };
@@ -4164,10 +4155,10 @@ fn non_aggregate_readmission_and_unknown_update_do_not_mint_effect_barriers() {
         EffectScope::CATALOG_COMMIT,
         ManagementTimestamp::from_unix_millis(100),
     );
-    let evidence = novarocks_spi::connector::UnknownCommitEvidence {
+    let evidence = novarocks_connector_api::connector::UnknownCommitEvidence {
         asserted_parent: Some(1),
         preselected_snapshot: 2,
-        identity: novarocks_spi::connector::UnknownCommitIdentity::SlotWriter {
+        identity: novarocks_connector_api::connector::UnknownCommitIdentity::SlotWriter {
             slot: crate::persistence::keyed_documents::management_slot_name().unwrap(),
         },
     };
@@ -4180,8 +4171,8 @@ fn non_aggregate_readmission_and_unknown_update_do_not_mint_effect_barriers() {
         entrance
             .resolve_slot_changes(mv.catalog(), mv.table(), mv.object_id(), |actual| {
                 assert_eq!(actual, evidence);
-                Ok(novarocks_spi::connector::CommitConclusion::Committed(
-                    novarocks_spi::connector::CommitProof::SlotWriter,
+                Ok(novarocks_connector_api::connector::CommitConclusion::Committed(
+                    novarocks_connector_api::connector::CommitProof::SlotWriter,
                 ))
             })
             .unwrap()

@@ -35,7 +35,7 @@ use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::system_table::SystemTableDeclaration;
 use novarocks_value_arrays::{
     ByteLayout, ValueError, ValueFailure,

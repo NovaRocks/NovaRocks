@@ -227,7 +227,7 @@ async fn immutable_artifacts(
         FileCancellation, FileIdentity, FileReadRange, FsAccessResolver, ObjectStoreAccessContext,
         ObjectStoreConfig, ObjectStoreProviderPool, ObjectStoreProviderPoolOptions, SecretValue,
     };
-    use novarocks_spi::connector::{StaticCredentialReference, StorageAccessDomainId};
+    use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
     let identity = rest.static_s3_identity();
     let endpoint = &rest.endpoints().minio_endpoint;
     let io = novarocks_iceberg::iceberg::io::FileIO::new_with_memory();

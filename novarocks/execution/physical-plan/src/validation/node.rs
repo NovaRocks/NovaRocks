@@ -20,7 +20,7 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arrow_schema::DataType;
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorCodecCategory, ConnectorEncodedPayload, MAX_CONNECTOR_WRITE_TARGETS,
 };
 

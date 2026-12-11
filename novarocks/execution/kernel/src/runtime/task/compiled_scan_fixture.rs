@@ -37,7 +37,7 @@ use arrow::record_batch::RecordBatch;
 use bytes::Bytes;
 use futures::Stream;
 use futures::future::BoxFuture;
-use novarocks_connector_contract::*;
+use novarocks_connector_types::*;
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_local_compiler::{
     LocalCompileOptions, compile_fragment, validate_fragment_providers,
@@ -47,7 +47,7 @@ use novarocks_physical_plan::*;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
-use novarocks_spi::connector::read_stack::ConnectorTurn;
+use novarocks_connector_api::connector::read_stack::ConnectorTurn;
 
 use crate::exec::chunk::Chunk;
 use crate::exec::node::scan::{
@@ -159,7 +159,7 @@ fn typed_frozen_read_with_distribution(
                         DataType::Int64 => ConnectorValueType::BigInt,
                         DataType::Utf8 => ConnectorValueType::Varchar,
                         _ if novarocks_local_program::is_aggregate_topn_key_type(ty) => {
-                            novarocks_connector_contract::connector_type_for_value_type(ty)
+                            novarocks_connector_types::connector_type_for_value_type(ty)
                                 .expect("declared ordered fixture connector assignment")
                         }
                         other => panic!("undeclared fixture scan type: {other:?}"),

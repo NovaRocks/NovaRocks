@@ -17,7 +17,8 @@
 
 //! Provider-frozen cohort inputs retained by one rewrite statement.
 
-use novarocks_spi::connector::{ConnectorControlPlanningPin, ConnectorPinnedFileSet};
+use novarocks_connector_api::connector::ConnectorControlPlanningPin;
+use novarocks_connector_types::ConnectorPinnedFileSet;
 
 /// The exact file set a mutation or rewrite cohort reads and later replaces.
 #[derive(Clone)]

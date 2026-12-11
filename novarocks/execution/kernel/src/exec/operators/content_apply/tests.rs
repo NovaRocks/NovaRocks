@@ -41,7 +41,7 @@ use arrow::{
     datatypes::Schema,
 };
 use novarocks_functions::KernelEvaluationControl;
-use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use std::num::{NonZeroU32, NonZeroU64};
 
 struct Control;

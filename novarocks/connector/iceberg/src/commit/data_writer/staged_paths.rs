@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorIoCleanupFuture, ConnectorRequestContext, ConnectorStopOwner,
 };
 
@@ -377,8 +377,8 @@ impl StagedPathJournal {
 mod tests {
     use std::time::Duration;
 
-    use novarocks_spi::connector::ConnectorOperationControl;
-    use novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext;
+    use novarocks_connector_api::connector::ConnectorOperationControl;
+    use novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext;
 
     use super::*;
     use crate::iceberg::{Error, ErrorKind};

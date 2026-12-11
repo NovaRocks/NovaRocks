@@ -63,7 +63,7 @@ fn committed_expiry_keeps_cleanup_failure_and_replays_without_republishing() {
     let first = executor.block_on(execution.wait()).unwrap();
     assert_eq!(
         execution.cleanup_responsibility(),
-        novarocks_spi::connector::ConnectorMetadataCleanupResponsibility::Retained
+        novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained
     );
     let ExternalMutationOutcome::KnownCommitted {
         effect: ExternalMutationEffect::Applied,
@@ -729,10 +729,8 @@ fn explicit_expiry_request(
     key: &ConnectorProviderBindingKey,
     clean_expired_metadata: bool,
 ) -> ConnectorMetadataMaintenancePlanningRequest {
-    use novarocks_spi::connector::{
-        ConnectorExpireSnapshotsExecute, ConnectorMaintenanceDuration,
-        ConnectorMaintenanceRetention,
-    };
+    use novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute;
+    use novarocks_connector_types::{ConnectorMaintenanceDuration, ConnectorMaintenanceRetention};
     let legacy = local_planning_request(key, true);
     ConnectorMetadataMaintenancePlanningRequest::try_new(
         legacy.operation_id(),

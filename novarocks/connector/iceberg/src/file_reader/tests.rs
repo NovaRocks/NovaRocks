@@ -81,7 +81,7 @@ fn iceberg_readers_ignore_bad_hints_and_keep_only_physical_ids() {
             let size = std::fs::metadata(&path).unwrap().len();
             let access = FsAccessResolver::new()
                 .resolve_location(
-                    novarocks_spi::connector::StorageAccessDomainId::from_bytes([17; 32]),
+                    novarocks_connector_types::StorageAccessDomainId::from_bytes([17; 32]),
                     location.as_ref(),
                     None,
                 )
@@ -516,7 +516,7 @@ fn position_path_predicate_reads_related_groups_and_reports_layout_degradation()
         let size = std::fs::metadata(&path).unwrap().len();
         let access = FsAccessResolver::new()
             .resolve_location(
-                novarocks_spi::connector::StorageAccessDomainId::from_bytes([1; 32]),
+                novarocks_connector_types::StorageAccessDomainId::from_bytes([1; 32]),
                 path.to_string_lossy(),
                 None,
             )
@@ -709,7 +709,7 @@ fn small_position_file_reports_whole_probe_even_when_one_group_matches() {
     assert!(size <= 64 * 1024);
     let access = FsAccessResolver::new()
         .resolve_location(
-            novarocks_spi::connector::StorageAccessDomainId::from_bytes([1; 32]),
+            novarocks_connector_types::StorageAccessDomainId::from_bytes([1; 32]),
             path.to_string_lossy(),
             None,
         )
@@ -792,7 +792,7 @@ fn delete_async_boundaries_preserve_physical_failure_kinds_and_content_corruptio
     use novarocks_fs::{
         FileCancellation, FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
     };
-    use novarocks_spi::connector::ConnectorErrorKind;
+    use novarocks_connector_types::ConnectorErrorKind;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("identified-delete-object.parquet");
@@ -800,7 +800,7 @@ fn delete_async_boundaries_preserve_physical_failure_kinds_and_content_corruptio
     let size = std::fs::metadata(&path).unwrap().len();
     let access = FsAccessResolver::new()
         .resolve_location(
-            novarocks_spi::connector::StorageAccessDomainId::from_bytes([1; 32]),
+            novarocks_connector_types::StorageAccessDomainId::from_bytes([1; 32]),
             path.to_string_lossy(),
             None,
         )
@@ -910,7 +910,7 @@ fn delete_async_range_admission_retains_resource_exhausted_and_physical_exit() {
     let size = std::fs::metadata(&path).unwrap().len();
     let access = FsAccessResolver::new()
         .resolve_location(
-            novarocks_spi::connector::StorageAccessDomainId::from_bytes([1; 32]),
+            novarocks_connector_types::StorageAccessDomainId::from_bytes([1; 32]),
             path.to_string_lossy(),
             None,
         )
@@ -946,7 +946,7 @@ fn delete_async_range_admission_retains_resource_exhausted_and_physical_exit() {
         .unwrap_err();
     assert_eq!(
         raw.kind(),
-        novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted
+        novarocks_connector_types::ConnectorErrorKind::ResourceExhausted
     );
     let parquet = runtime
         .block_on(visit_parquet_batches_async(
@@ -962,7 +962,7 @@ fn delete_async_range_admission_retains_resource_exhausted_and_physical_exit() {
         .unwrap_err();
     assert_eq!(
         parquet.kind(),
-        novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted
+        novarocks_connector_types::ConnectorErrorKind::ResourceExhausted
     );
     runtime.block_on(service.drain()).unwrap();
 }

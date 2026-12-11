@@ -2090,7 +2090,7 @@ mod tests {
 
     #[test]
     fn spj_query_on_spj_mv_injects_project_only_if_compensation_preserves_obligations() {
-        use novarocks_spi::connector::ConnectorCanonicalReadPoint;
+        use novarocks_connector_types::ConnectorCanonicalReadPoint;
 
         // SPJ MV: SELECT a, b, v FROM t WHERE a >= 0  (no aggregate).
         let mv_a = col(100, "a");

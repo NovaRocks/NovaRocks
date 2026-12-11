@@ -36,10 +36,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMutationFailure, ConnectorMutationFailureKind,
-    ConnectorMutationOperationId, ConnectorPropertyChange, ConnectorStorageTableIdentifier,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId};
+use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorPropertyChange, ConnectorStorageTableIdentifier};
 use uuid::Uuid;
 
 use crate::iceberg::spec::Schema;
@@ -678,7 +676,7 @@ mod tests {
         let error = replace(&decode_test_metadata(json), columns(&["a", "b"]), &[]).unwrap_err();
         assert_eq!(error.kind(), ConnectorMutationFailureKind::AlreadyExists);
         assert!(
-            matches!(error.existing_object(), Some(novarocks_spi::connector::ConnectorObjectKind::MaterializedView { storage_table }) if storage_table.name.as_ref() == "storage")
+            matches!(error.existing_object(), Some(novarocks_connector_api::connector::ConnectorObjectKind::MaterializedView { storage_table }) if storage_table.name.as_ref() == "storage")
         );
     }
 

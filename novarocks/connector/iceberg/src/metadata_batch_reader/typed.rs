@@ -22,10 +22,10 @@
 //! level. Generic Arrow attributes establish no nominal value domain.
 
 use super::*;
-use novarocks_connector_contract::{ConnectorReadExecutionSchema, PureProviderCompileError};
+use novarocks_connector_types::{ConnectorReadExecutionSchema, PureProviderCompileError};
 use novarocks_scalar_types::{FunctionValueType, ValueField, ValueKind, ValueLayout, ValueTypeRef};
-use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 type Failure = PureProviderCompileError<ConnectorError>;
 fn bad() -> Failure {

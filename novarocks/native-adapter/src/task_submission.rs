@@ -353,7 +353,7 @@ mod tests {
                 9,
                 vec![novarocks_local_program::SlotId::new(2)],
                 ProgramOutputRole::ProviderRoute {
-                    target: novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(0)
+                    target: novarocks_connector_types::WriteTargetOrdinal::try_new(0)
                         .unwrap(),
                 },
             )],
@@ -363,7 +363,7 @@ mod tests {
                 branch: 0,
                 layout: ProgramWriteLayoutPreference::None,
                 accepted_effects: Arc::from([
-                    novarocks_spi::connector::ConnectorRowMutationEffect::Insert,
+                    novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert,
                 ]),
             }],
         )

@@ -42,7 +42,7 @@ pub use submission::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use novarocks_spi::connector::{CatalogHandle, CatalogProperties};
+use novarocks_connector_types::{CatalogHandle, CatalogProperties};
 use sha2::{Digest, Sha256};
 
 use crate::query_execution::attempt_plan_facts::PlanOutputColumn;
@@ -666,7 +666,7 @@ impl PreparedDistributedQuery {
     pub(crate) fn rewritten_target_fact(
         &self,
     ) -> Result<
-        Option<&novarocks_spi::connector::read_stack::runtime::ConnectorRewrittenTargetFact>,
+        Option<&novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact>,
         String,
     > {
         self.attempt_access.rewritten_target_fact()
@@ -1988,10 +1988,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
-        ConnectorProviderId,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
 
     use super::{
         PreparedDistributedAttemptAffinity, PreparedDistributedTemplateIdentity,
@@ -2082,7 +2079,7 @@ mod tests {
 
     #[test]
     fn original_writer_catalog_survives_without_reads_and_merges_exact_read_once() {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationFinalization,
             ExternalMutationOutcome,
         };

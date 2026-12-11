@@ -49,7 +49,7 @@ use crate::{
     },
 };
 use novarocks_query::admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding};
-use novarocks_spi::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 
 /// The caller has already received these exact facts in its original Action.
 /// Moving this request preserves the same session and preparation receivers;

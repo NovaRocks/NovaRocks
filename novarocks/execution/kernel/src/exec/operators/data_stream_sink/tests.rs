@@ -2846,7 +2846,7 @@ mod typed_sender_header_tests {
 mod conditional_compiled_selection {
     use super::*;
     use arrow::array::Int64Array;
-    use novarocks_connector_contract::PureProviderProgramCatalog;
+    use novarocks_connector_api::PureProviderProgramCatalog;
     use novarocks_expression_types::{ExprKind, RootScope};
     use novarocks_functions::ConstantValidation;
     use novarocks_local_compiler::{

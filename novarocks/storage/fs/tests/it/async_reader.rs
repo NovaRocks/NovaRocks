@@ -43,7 +43,7 @@ use novarocks_fs::{
     ScanPredicateSource, TokioFileIoRuntime, inspect_parquet_metadata,
     inspect_parquet_metadata_async, open_file_reader, open_file_reader_async,
 };
-use novarocks_spi::connector::StorageAccessDomainId;
+use novarocks_connector_types::StorageAccessDomainId;
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use tokio::sync::Notify;

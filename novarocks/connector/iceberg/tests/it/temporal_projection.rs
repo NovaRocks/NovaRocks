@@ -27,7 +27,7 @@ use novarocks_iceberg::metadata_batch_reader::{
 use novarocks_scalar_types::{
     TemporalPrecision, TemporalType, ValueKind, ValueTypeStorageLifetime,
 };
-use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use std::{collections::HashMap, sync::Arc};
 
 #[test]

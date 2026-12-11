@@ -19,11 +19,7 @@
 
 use std::fmt;
 
-use novarocks_spi::connector::{
-    LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
-    LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationStatementTag,
-    LakePublicationTarget, LakePublicationTerminal,
-};
+use novarocks_connector_types::{LakePublicationDisposition, LakePublicationFamily, LakePublicationId, LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationStatementTag, LakePublicationTarget, LakePublicationTerminal};
 
 /// The only publication phases a DML statement may retain locally.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -352,10 +348,7 @@ fn validate_committed_finalization(
 
 #[cfg(test)]
 mod tests {
-    use novarocks_spi::connector::{
-        LakePublicationFamily, LakePublicationId, LakePublicationStatementTag,
-        LakePublicationTarget,
-    };
+    use novarocks_connector_types::{LakePublicationFamily, LakePublicationId, LakePublicationStatementTag, LakePublicationTarget};
 
     use super::*;
 

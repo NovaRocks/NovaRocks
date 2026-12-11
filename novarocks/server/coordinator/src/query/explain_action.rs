@@ -38,9 +38,8 @@ use novarocks_query::api::{ExecutionOutputObligation, LocalResultProducer, Owned
 use novarocks_query::session_control::{
     GovernedActionContext, GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
 };
-use novarocks_spi::connector::{
-    ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoProfile, SharedDependency,
-};
+use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoProfile};
+use novarocks_resource_api::SharedDependency;
 use novarocks_state_store::StateStoreExecutionRequests;
 use novarocks_workload_control::WorkError;
 use std::task::{Context, Poll};
@@ -75,7 +74,7 @@ pub(super) enum DeleteExplainPlan<'a> {
     RowLevel {
         target: &'a crate::catalog_application::resolver::TargetBackend,
         snapshot_id: Option<i64>,
-        strategy: novarocks_spi::connector::ConnectorRowMutationStrategy,
+        strategy: novarocks_connector_api::connector::ConnectorRowMutationStrategy,
         matching_read: Vec<String>,
     },
 }
@@ -83,7 +82,7 @@ pub(super) enum DeleteExplainPlan<'a> {
 pub(super) fn render_delete_plan(
     plan: DeleteExplainPlan<'_>,
 ) -> Result<Vec<String>, QueryServiceError> {
-    use novarocks_spi::connector::ConnectorRowMutationStrategy;
+    use novarocks_connector_api::connector::ConnectorRowMutationStrategy;
 
     let layout = "    Layout: [rows:bigint]".to_owned();
     match plan {
@@ -184,7 +183,8 @@ pub(super) fn explain_lines_result(
 mod delete_explain_tests {
     use super::*;
     use crate::catalog_application::resolver::TargetBackend;
-    use novarocks_spi::connector::{ConnectorProviderId, ConnectorRowMutationStrategy};
+    use novarocks_connector_types::ConnectorProviderId;
+    use novarocks_connector_api::connector::ConnectorRowMutationStrategy;
 
     fn target() -> TargetBackend {
         TargetBackend {
@@ -849,7 +849,7 @@ pub(super) fn build_explain_action(
 struct DeleteExplainPreparation {
     kernel: DmlExecutionKernel,
     target: crate::catalog_application::resolver::TargetBackend,
-    planning: novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     input: DeleteExplainStatementInput,
     prefix: Arc<CoordinatorCompletionCustody>,
     sources: ExplainActionSources,
@@ -1002,7 +1002,7 @@ async fn make_delete_explain_preparation(
                 )
                 .map_err(internal_error)?;
                 let planning_context =
-                    novarocks_spi::connector::ConnectorPlanningContext::try_from_request(connector)
+                    novarocks_connector_api::connector::ConnectorPlanningContext::try_from_request(connector)
                         .map_err(|error| internal_error(error.to_string()))?;
                 Ok::<_, QueryServiceError>((query, overlay, planning_context))
             })();

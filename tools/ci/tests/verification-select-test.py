@@ -176,7 +176,7 @@ class Selection(unittest.TestCase):
     def test_agent_navigation_does_not_narrow_shared_wire_contract_selection(self):
         repository = Path(__file__).resolve().parents[3]
         self.rules = json.loads((repository / 'tools/ci/verification/impact-rules.json').read_text())
-        for path in ('novarocks/spi/src/connector/write_stack/relation.rs',
+        for path in ('novarocks/connector/api/src/connector/write_stack/relation.rs',
                      'novarocks/execution/plan-codec/src/physical_summary_v2.rs'):
             with self.subTest(path=path):
                 wire = self.choose([path])

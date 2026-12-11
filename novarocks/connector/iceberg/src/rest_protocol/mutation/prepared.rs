@@ -24,9 +24,8 @@ use crate::commit::attempt::observation::{DispatchEvidence, ProtocolObservation}
 use crate::commit::publication_descriptor::{
     PublicationDescriptor, RecoveryBinding, RecoveryPrincipalScope,
 };
-use novarocks_spi::connector::{
-    ConnectorOperationControl, ConnectorRequestContext, ProviderBindingEpoch,
-};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::ProviderBindingEpoch;
 use std::sync::Arc;
 
 /// Only the catalog owner constructs this route from its admitted operation.
@@ -109,7 +108,7 @@ impl PreparedRestMutation {
         use crate::iceberg::{Error, ErrorKind};
         let stopped = PreparationFailure::from;
         let binding_failure = |step| {
-            PreparationFailure(novarocks_spi::connector::ConnectorMutationFailure::new(
+            PreparationFailure(novarocks_connector_api::connector::ConnectorMutationFailure::new(
                 crate::rest_protocol::evidence::not_written_kind(NotWrittenCause::Binding(step)),
                 "REST publication session or authentication preparation failed",
             ))
@@ -122,8 +121,8 @@ impl PreparedRestMutation {
         let request_context = RequestContext::from_connector(preparation);
         let session = tokio::select! {
             result = endpoints.session_in(&request_context) => result.map_err(|failure| match failure.original { Some(original) => PreparationFailure::from(original), None => binding_failure(failure.step) })?,
-            _ = preparation.stop().stopped() => return Err(PreparationFailure(novarocks_spi::connector::ConnectorMutationFailure::new(novarocks_spi::connector::ConnectorMutationFailureKind::Cancelled, "REST publication preparation cancelled"))),
-            _ = tokio::time::sleep_until(preparation.deadline().into()) => return Err(PreparationFailure(novarocks_spi::connector::ConnectorMutationFailure::new(novarocks_spi::connector::ConnectorMutationFailureKind::DeadlineExceeded, "REST publication preparation deadline elapsed"))),
+            _ = preparation.stop().stopped() => return Err(PreparationFailure(novarocks_connector_api::connector::ConnectorMutationFailure::new(novarocks_connector_api::connector::ConnectorMutationFailureKind::Cancelled, "REST publication preparation cancelled"))),
+            _ = tokio::time::sleep_until(preparation.deadline().into()) => return Err(PreparationFailure(novarocks_connector_api::connector::ConnectorMutationFailure::new(novarocks_connector_api::connector::ConnectorMutationFailureKind::DeadlineExceeded, "REST publication preparation deadline elapsed"))),
         };
         if let Some(endpoint) = route.view_endpoint() {
             endpoints.require_view_endpoint(&session, endpoint)?;
@@ -131,8 +130,8 @@ impl PreparedRestMutation {
         let mut headers = session.request_headers(delegation);
         tokio::select! {
             result = endpoints.owner().authorize_in(&mut headers, &request_context) => result.map_err(|failure| match failure.original { Some(original) => PreparationFailure::from(original), None => binding_failure(failure.step) })?,
-            _ = preparation.stop().stopped() => return Err(PreparationFailure(novarocks_spi::connector::ConnectorMutationFailure::new(novarocks_spi::connector::ConnectorMutationFailureKind::Cancelled, "REST publication preparation cancelled"))),
-            _ = tokio::time::sleep_until(preparation.deadline().into()) => return Err(PreparationFailure(novarocks_spi::connector::ConnectorMutationFailure::new(novarocks_spi::connector::ConnectorMutationFailureKind::DeadlineExceeded, "REST publication preparation deadline elapsed"))),
+            _ = preparation.stop().stopped() => return Err(PreparationFailure(novarocks_connector_api::connector::ConnectorMutationFailure::new(novarocks_connector_api::connector::ConnectorMutationFailureKind::Cancelled, "REST publication preparation cancelled"))),
+            _ = tokio::time::sleep_until(preparation.deadline().into()) => return Err(PreparationFailure(novarocks_connector_api::connector::ConnectorMutationFailure::new(novarocks_connector_api::connector::ConnectorMutationFailureKind::DeadlineExceeded, "REST publication preparation deadline elapsed"))),
         }
         preparation.check_active().map_err(stopped)?;
         let (method, endpoint, has_body) = route.request(&session);
@@ -225,7 +224,7 @@ impl PreparedRestMutation {
     pub(crate) async fn dispatch(
         self,
         context: EvidenceContext,
-    ) -> Result<PreparedRestOutcome, novarocks_spi::connector::ConnectorError> {
+    ) -> Result<PreparedRestOutcome, novarocks_connector_types::ConnectorError> {
         // First publication is independent of statement cancellation after
         // dispatch. A nested necessary publication retains its phase's own
         // stop and the deadline already bounded by the original journal.
@@ -236,7 +235,7 @@ impl PreparedRestMutation {
         {
             self.original.stop().clone()
         } else {
-            novarocks_spi::connector::ConnectorStopOwner::new().view()
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view()
         };
         let original = self
             .original
@@ -276,7 +275,7 @@ pub(crate) struct PreparedRestOutcome {
 impl PreparedRestOutcome {
     /// Mapping is a mechanism observation, not a retryable-error inference.
     pub(crate) fn dispatch_evidence(&self) -> DispatchEvidence {
-        use novarocks_spi::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
+        use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
         let observation = match &self.stage {
             DispatchStage::NotWritten(_) => ProtocolObservation {
                 adapter: "rest",
@@ -351,7 +350,7 @@ mod tests {
     use crate::catalog::publication::CatalogEvidencePolicy;
     use crate::commit::publication_descriptor::AttributionPlan;
     use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-    use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use std::time::{Duration, Instant};
 
     async fn endpoints(server: &TestServer) -> Arc<RestEndpoints> {
@@ -523,7 +522,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error.0.kind(),
-            novarocks_spi::connector::ConnectorMutationFailureKind::InvalidRequest
+            novarocks_connector_api::connector::ConnectorMutationFailureKind::InvalidRequest
         );
         assert!(
             endpoints
@@ -557,7 +556,7 @@ mod tests {
         let generation = ProviderBindingEpoch::new();
         owner.bind_publication_generation(generation).unwrap();
         let operation = OperationToken::from_mutation(
-            novarocks_spi::connector::ConnectorMutationOperationId::new(),
+            novarocks_connector_types::ConnectorMutationOperationId::new(),
         );
         let target = TableIdent::new(NamespaceIdent::new("db".into()), "t".into());
         let request = || {
@@ -609,7 +608,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.0.kind(),
-            novarocks_spi::connector::ConnectorMutationFailureKind::InvalidRequest
+            novarocks_connector_api::connector::ConnectorMutationFailureKind::InvalidRequest
         );
         let wrong_body = PublicationDescriptor::catalog(
             operation.to_bytes(),

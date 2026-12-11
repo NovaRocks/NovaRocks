@@ -67,7 +67,7 @@ fn original_runtime() -> (WorkloadControl, JointProgressDriver) {
 fn bind(scope: &WorkScope, driver: &mut JointProgressDriver) {
     let mut proposal = scope.begin_control_binding().unwrap();
     proposal
-        .push_dependency(&novarocks_resource_contract::SharedDependency::LocalHost)
+        .push_dependency(&novarocks_resource_api::SharedDependency::LocalHost)
         .unwrap();
     proposal.end_change().unwrap();
     let mut admission = proposal.submit().unwrap();
@@ -179,9 +179,9 @@ fn original_writer_index_is_available_before_first_record_and_without_coordinato
     let instance_id = session.catalog_properties().handle().catalog_name().clone();
     let supplied = Arc::new([19_u8; 32]);
     let fact = ConnectorRewrittenTargetFact::new(
-        novarocks_spi::connector::ConnectorProviderBindingKey {
+        novarocks_connector_types::ConnectorProviderBindingKey {
             instance_id: instance_id.clone(),
-            incarnation: novarocks_spi::connector::ProviderBindingEpoch::new(),
+            incarnation: novarocks_connector_types::ProviderBindingEpoch::new(),
         },
         Arc::clone(&supplied),
     );
@@ -334,7 +334,7 @@ fn provider_registration_refusal_withdraws_only_its_undispatched_production() {
     );
     assert_eq!(
         session.abort_production().unwrap(),
-        novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction::NotStarted,
+        novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::NotStarted,
     );
     session.abort_for_test(request_context()).unwrap();
     work.business.release();
@@ -389,7 +389,7 @@ fn provider_registration_panic_preserves_unproven_production_and_abort_access() 
     session.abort_for_test(request_context()).unwrap();
     assert_eq!(
         fixture.recorded.lock().unwrap().abort_production,
-        Some(novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction::Unproven),
+        Some(novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::Unproven),
     );
     let retirement = work.owner.retirement_observer().unwrap();
     work.business.release();
@@ -447,7 +447,7 @@ fn checked_writer_prefix_without_end_keeps_actual_record_and_refuses_cleanup_com
         assert!(matches!(
             outcome,
             ConnectorWriteAbortOutcome::KnownUncommitted {
-                cleanup: novarocks_spi::connector::ExternalMutationFinalization::Failed(_)
+                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Failed(_)
             }
         ));
         assert_eq!(owner.pending_records().unwrap(), 2);
@@ -458,7 +458,7 @@ fn checked_writer_prefix_without_end_keeps_actual_record_and_refuses_cleanup_com
         );
         assert_eq!(
             session.cleanup_responsibility().unwrap(),
-            novarocks_spi::connector::ConnectorMetadataCleanupResponsibility::Retained
+            novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained
         );
         let retired = work.owner.retirement_observer().unwrap();
         drop(session);
@@ -530,7 +530,7 @@ fn complete_actual_end_moves_same_set_then_requires_explicit_publication_disposi
     assert!(call.needed_ready().is_some());
     assert_eq!(
         call.publication_disposition(),
-        Some(novarocks_spi::connector::LakePublicationDisposition::KnownCommitted)
+        Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted)
     );
     // The actual Call has already installed the disposition and consumed its
     // original notice. Do not settle or notify the same cohort a second time.
@@ -629,7 +629,7 @@ fn complete_original_end_transfers_same_union_to_abort_call_and_retires_canonica
     assert_eq!(
         recorded.abort_production,
         Some(
-            novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction::CompleteReceived
+            novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::CompleteReceived
         )
     );
     assert_eq!(recorded.abort_received_fragments, Some(1));
@@ -677,12 +677,12 @@ fn cancel_between_precheck_and_claim_hands_same_complete_end_to_original_abort()
         .unwrap();
     assert!(accepted.belongs_to(&session));
     assert_eq!(session.accumulated_row_count().unwrap(), 3);
-    let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .unwrap();
     assert!(
@@ -714,7 +714,7 @@ fn cancel_between_precheck_and_claim_hands_same_complete_end_to_original_abort()
     assert_eq!(
         recorded.abort_production,
         Some(
-            novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction::CompleteReceived
+            novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::CompleteReceived
         )
     );
     assert_eq!(recorded.abort_received_fragments, Some(1));

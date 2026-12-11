@@ -25,7 +25,7 @@ use crate::connector::unified_statistics::{
 };
 use crate::query_execution::kernels::{DmlExecutionKernel, QueryPreparationKernel};
 use arrow::datatypes::DataType;
-use novarocks_spi::connector::{StatisticsMetric, StatisticsMetricRequest};
+use novarocks_connector_api::connector::{StatisticsMetric, StatisticsMetricRequest};
 use novarocks_sql::compiler::{StatisticsFact, StatisticsNeed};
 use novarocks_sql::planning::catalog::materialization_statistics_facts;
 use novarocks_sql::planning::dml::{
@@ -37,7 +37,7 @@ use novarocks_sql::planning::dml::{
 #[derive(Clone, Debug)]
 pub(crate) struct StatisticsSnapshotFailure {
     pub(crate) label: String,
-    pub(crate) error: novarocks_spi::connector::ConnectorError,
+    pub(crate) error: novarocks_connector_types::ConnectorError,
 }
 impl std::fmt::Display for StatisticsSnapshotFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -78,7 +78,7 @@ impl QueryStatisticsContext {
     pub(crate) async fn from_statistics_resolver_with_bindings_async(
         resolver: &impl QueryStatisticsResolver,
         bindings: Arc<QueryTableBindingStore>,
-        connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+        connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Self, String> {
         Self::from_statistics_resolver_with_bindings_async_typed(
             resolver,
@@ -92,7 +92,7 @@ impl QueryStatisticsContext {
     pub(crate) async fn from_statistics_resolver_with_bindings_async_typed(
         resolver: &impl QueryStatisticsResolver,
         bindings: Arc<QueryTableBindingStore>,
-        connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+        connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Self, StatisticsSnapshotFailure> {
         Ok(Self {
             snapshot: DmlStatisticsSnapshot::from_evidence(
@@ -153,7 +153,7 @@ impl_kernel_statistics_resolver!(DmlExecutionKernel);
 async fn project_statistics_evidence_async(
     resolver: &UnifiedStatisticsResolver,
     bindings: &QueryTableBindingStore,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<Vec<DmlStatisticsEvidence>, StatisticsSnapshotFailure> {
     let mut evidence = Vec::new();
     for (binding_id, binding) in bindings.captured_bindings() {
@@ -189,7 +189,7 @@ pub(crate) async fn resolve_statistics_need_async(
     resolver: &UnifiedStatisticsResolver,
     bindings: &QueryTableBindingStore,
     need: &StatisticsNeed,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<StatisticsFact, String> {
     let binding_id = need.binding();
     let evidence = match bindings.binding(binding_id) {
@@ -226,7 +226,7 @@ async fn project_binding_statistics_for_metrics_async(
     columns: &[novarocks_catalog_types::schema::ColumnDef],
     binding: &QueryTableBinding,
     requested_metrics: &[StatisticsMetric],
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<DmlStatisticsEvidence, StatisticsSnapshotFailure> {
     let Some(pin) = binding.statistics_pin.as_ref() else {
         return Ok(DmlStatisticsEvidence::Missing {
@@ -322,8 +322,8 @@ async fn project_binding_statistics_for_metrics_async(
         Err(StatisticsResolutionFailure::Connector(error))
             if matches!(
                 error.kind(),
-                novarocks_spi::connector::ConnectorErrorKind::Cancelled
-                    | novarocks_spi::connector::ConnectorErrorKind::DeadlineExceeded
+                novarocks_connector_types::ConnectorErrorKind::Cancelled
+                    | novarocks_connector_types::ConnectorErrorKind::DeadlineExceeded
             ) =>
         {
             return Err(StatisticsSnapshotFailure {
@@ -395,7 +395,7 @@ fn map_resolution_failure(error: StatisticsResolutionFailure) -> DmlStatisticsFa
 /// question about what is known.
 pub(crate) fn visible_row_metric_request<'a>(
     columns: impl IntoIterator<Item = (&'a str, &'a DataType)>,
-) -> Result<StatisticsMetricRequest, novarocks_spi::connector::ConnectorError> {
+) -> Result<StatisticsMetricRequest, novarocks_connector_types::ConnectorError> {
     let columns = columns.into_iter();
     let mut metrics = Vec::with_capacity(1 + columns.size_hint().0 * 5);
     metrics.push(StatisticsMetric::RowCount);
@@ -445,7 +445,7 @@ fn statistics_scalar_bounds_supported(data_type: &DataType) -> bool {
 
 fn metric_request(
     columns: &[novarocks_catalog_types::schema::ColumnDef],
-) -> Result<StatisticsMetricRequest, novarocks_spi::connector::ConnectorError> {
+) -> Result<StatisticsMetricRequest, novarocks_connector_types::ConnectorError> {
     visible_row_metric_request(
         columns
             .iter()
@@ -466,15 +466,8 @@ mod unified_tests {
     use arrow::datatypes::DataType;
     use bytes::Bytes;
     use novarocks_catalog_types::schema::ColumnDef;
-    use novarocks_spi::connector::{
-        ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
-        ConnectorExecutionDistribution, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorMetadata, ConnectorProviderBinding, ConnectorProviderId, ConnectorRequestContext,
-        ConnectorScan, ConnectorScanHandle, ConnectorScanPlanning, ConnectorStatistics,
-        ConnectorTableHandle, ConnectorTableMetadata, ConnectorTableRequest, ProviderBindingEpoch,
-        StatisticsDataVersion, StatisticsEvidence, StatisticsMetric, StatisticsReadRequest,
-        StatisticsReader,
-    };
+    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorExecutionDistribution, ConnectorMetadata, ConnectorRequestContext, ConnectorScan, ConnectorScanPlanning, ConnectorStatistics, ConnectorTableMetadata, ConnectorTableRequest, StatisticsDataVersion, StatisticsEvidence, StatisticsMetric, StatisticsReadRequest, StatisticsReader};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch};
 
     use super::*;
 
@@ -504,8 +497,8 @@ mod unified_tests {
                     arrow::datatypes::Field::new("k", DataType::Int64, true),
                 ])),
                 binding,
-                selector: novarocks_spi::connector::ConnectorReadSelector::Current,
-                planning_facts: novarocks_spi::connector::ConnectorTablePlanningFacts::empty(),
+                selector: novarocks_connector_types::ConnectorReadSelector::Current,
+                planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
             },
         )
         .expect("local materialization")
@@ -538,7 +531,7 @@ mod unified_tests {
 
         fn namespace_exists(
             &self,
-            _request: novarocks_spi::connector::ConnectorNamespaceRequest,
+            _request: novarocks_connector_api::connector::ConnectorNamespaceRequest,
         ) -> Result<bool, ConnectorError> {
             Err(Self::unsupported())
         }
@@ -549,18 +542,18 @@ mod unified_tests {
 
         fn list_tables(
             &self,
-            _request: novarocks_spi::connector::ConnectorListTablesRequest,
-        ) -> Result<Vec<novarocks_spi::connector::ConnectorTableIdentity>, ConnectorError> {
+            _request: novarocks_connector_api::connector::ConnectorListTablesRequest,
+        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError> {
             Err(Self::unsupported())
         }
 
         fn load_table(
             &self,
             _request: ConnectorTableRequest,
-            _creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+            _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
         > {
             Err(Self::unsupported().into())
         }
@@ -574,7 +567,7 @@ mod unified_tests {
         fn begin_scan(
             &self,
             _table: &ConnectorTableHandle,
-            _request: novarocks_spi::connector::ConnectorBeginScanRequest,
+            _request: novarocks_connector_api::connector::ConnectorBeginScanRequest,
         ) -> Result<ConnectorScan, ConnectorError> {
             Err(Self::unsupported())
         }
@@ -582,8 +575,8 @@ mod unified_tests {
         fn plan_splits(
             &self,
             _scan: &ConnectorScanHandle,
-            _request: novarocks_spi::connector::ConnectorSplitPlanningRequest,
-        ) -> Result<novarocks_spi::connector::ConnectorSplitPlanningResult, ConnectorError>
+            _request: novarocks_connector_api::connector::ConnectorSplitPlanningRequest,
+        ) -> Result<novarocks_connector_api::connector::ConnectorSplitPlanningResult, ConnectorError>
         {
             Err(Self::unsupported())
         }
@@ -728,15 +721,15 @@ mod unified_tests {
     }
 
     fn request_context(deadline: Instant, cancelled: bool) -> ConnectorRequestContext {
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         if cancelled {
             stop.request_stop();
         }
         ConnectorRequestContext::try_new(
             deadline,
             stop.view(),
-            novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         )
         .expect("request context")
     }
@@ -767,7 +760,7 @@ mod unified_tests {
         );
         let captured = bindings.captured_bindings();
         let connector_context = crate::connector::connector_request_context(
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         )
         .expect("connector context");
         let evidence = project_statistics_evidence_async(

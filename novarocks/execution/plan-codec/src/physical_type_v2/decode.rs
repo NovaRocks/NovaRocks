@@ -1885,7 +1885,7 @@ fn decode_body<'source, H, F: novarocks_scalar_types::ValueSchemaCreationFactory
                         .get(&source.id)
                         .ok_or(E::InvalidShape("paired source field was not materialized"))
                 })?;
-                if !novarocks_connector_contract::write_field_matches_execution_type_observed::<E>(
+                if !novarocks_connector_types::write_field_matches_execution_type_observed::<E>(
                     field,
                     value,
                     |units| {
@@ -1927,15 +1927,15 @@ fn decode_body<'source, H, F: novarocks_scalar_types::ValueSchemaCreationFactory
                         ))
                     })?;
                     let mut observe =
-                        |event: novarocks_connector_contract::WriteSchemaVisit<'_>| match event {
-                            novarocks_connector_contract::WriteSchemaVisit::Completed => {
+                        |event: novarocks_connector_types::WriteSchemaVisit<'_>| match event {
+                            novarocks_connector_types::WriteSchemaVisit::Completed => {
                                 work.step()?;
                                 work.flush().map_err(E::from)
                             }
                             _ => work.flush().map_err(E::from),
                         };
                     required(binding.value_type_id)?;
-                    novarocks_connector_contract::validate_write_source_field_schema_events::<E>(
+                    novarocks_connector_types::validate_write_source_field_schema_events::<E>(
                         field,
                         1,
                         &mut decoded_bytes,

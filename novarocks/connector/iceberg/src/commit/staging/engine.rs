@@ -31,7 +31,7 @@ use crate::commit::preparation::{CapturedMergePolicy, ManifestMergePolicy, Prepa
 use crate::iceberg::spec::{ManifestList, TableMetadata};
 use crate::iceberg::{Error, ErrorKind, Result, TableIdent, TableRequirement, TableUpdate};
 use async_trait::async_trait;
-use novarocks_spi::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 
 #[expect(
     clippy::large_enum_variant,

@@ -33,14 +33,8 @@ use crate::{
     },
 };
 use novarocks_mv::management::{ManagedMvTarget, MvManagementPhase, PublicMvMutationKey};
-use novarocks_spi::connector::{
-    AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT, ConnectorCatalogMutationOperation,
-    ConnectorCurrentView, ConnectorDropTableDataDisposition, ConnectorError, ConnectorErrorKind,
-    ConnectorMaterializedViewMutation, ConnectorMutationOperationId,
-    ConnectorMvTablePurgeCondition, ConnectorObjectKind, ConnectorOperationControl,
-    ConnectorSlotName, ConnectorTableObjectId, ConnectorTableRequest, ConnectorTableResolution,
-    DropPolicy, MV_RESULT_DOCUMENT_OWNER,
-};
+use novarocks_connector_api::connector::{AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT, ConnectorCatalogMutationOperation, ConnectorCurrentView, ConnectorDropTableDataDisposition, ConnectorMaterializedViewMutation, ConnectorMvTablePurgeCondition, ConnectorObjectKind, ConnectorOperationControl, ConnectorSlotName, ConnectorTableRequest, ConnectorTableResolution, DropPolicy, MV_RESULT_DOCUMENT_OWNER};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorTableObjectId};
 
 pub(super) async fn run(
     input: Input,

@@ -20,7 +20,7 @@
 use super::{CatalogResolutionError, CatalogResolutionResult, ConnectorQueryTableMaterialization};
 use crate::connector::schema_creation::CoordinatorSchemaLoad;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
 use novarocks_sql::compiler::{
     CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed,
     CatalogTimeTravelResolution,

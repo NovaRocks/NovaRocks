@@ -163,7 +163,7 @@ fn create(source: &Source) -> Box<WriterFinalStep> {
 fn prepared_grouped_statistics_emits_a_legal_first_row_above_the_grouping_target() {
     use arrow::array::BinaryArray;
     use arrow::record_batch::RecordBatch;
-    use novarocks_spi::connector::write_stack::ROOT_WRITE_RESULT_BODY_INDEX;
+    use novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_BODY_INDEX;
 
     let (program, _, state) = compiled_statistics_finish_fixture();
     let construction = try_runtime_input_construction_factory(

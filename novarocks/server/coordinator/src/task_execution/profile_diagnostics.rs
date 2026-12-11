@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_spi::connector::read_stack::SplitSourceProfile;
+use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 
 use super::graph::{TaskGraph, TaskNode};
 use crate::rpc::task_result_transport::TaskResultTransport;

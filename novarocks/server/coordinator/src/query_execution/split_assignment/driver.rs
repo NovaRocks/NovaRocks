@@ -37,7 +37,7 @@ use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_cluster_types::UniqueId;
 use novarocks_proto_codec::lifecycle::QueryExecutionId;
 
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorReadWireEncoder,
     read_stack::{SplitEnumeration, SplitPruningLedger},
 };

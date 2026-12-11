@@ -22,13 +22,8 @@ use prost::Message;
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 use novarocks_proto::catalog as wire;
-use novarocks_spi::connector::{
-    CATALOG_VERSION_BYTES, CatalogCredentialBinding, CatalogCredentialMode,
-    CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion,
-    ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole, DevMemoryCatalogDefinition,
-    MAX_CATALOG_SET_BYTES, MAX_CATALOGS_PER_QUERY, MAX_PRUNE_CATALOG_SET_BYTES,
-    MAX_REACHABLE_CATALOGS_PER_PRUNE, NodeLocalCredentialReference, StaticCredentialReference,
-};
+use novarocks_connector_types::{CATALOG_VERSION_BYTES, CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole, MAX_CATALOG_SET_BYTES, MAX_CATALOGS_PER_QUERY, MAX_PRUNE_CATALOG_SET_BYTES, MAX_REACHABLE_CATALOGS_PER_PRUNE, NodeLocalCredentialReference, StaticCredentialReference};
+use novarocks_connector_api::connector::DevMemoryCatalogDefinition;
 
 /// One exact, validated query-wide catalog contribution.
 #[derive(Clone, Debug, PartialEq)]

@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use novarocks_spi::connector::LakePublicationId;
+use novarocks_connector_types::LakePublicationId;
 use uuid::Uuid;
 
 use crate::iceberg::spec::Snapshot;
@@ -70,9 +70,9 @@ impl MvRefreshPublishPlan {
         loaded: &crate::iceberg::table::Table,
     ) -> Result<
         crate::commit::staging::PreparedChange,
-        novarocks_spi::connector::ConnectorMutationFailure,
+        novarocks_connector_api::connector::ConnectorMutationFailure,
     > {
-        use novarocks_spi::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
+        use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
         let invalid = |message| {
             ConnectorMutationFailure::new(ConnectorMutationFailureKind::InvalidRequest, message)
         };
@@ -259,7 +259,7 @@ mod tests {
             .expect("preparation must refuse");
         assert_eq!(
             error.kind(),
-            novarocks_spi::connector::ConnectorMutationFailureKind::InvalidRequest
+            novarocks_connector_api::connector::ConnectorMutationFailureKind::InvalidRequest
         );
         assert_eq!(
             error.message(),

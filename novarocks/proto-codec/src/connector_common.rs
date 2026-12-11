@@ -19,12 +19,7 @@
 
 use bytes::Bytes;
 use novarocks_proto::{catalog as catalog_dto, connector_common as dto};
-use novarocks_spi::connector::{
-    CATALOG_VERSION_BYTES, CatalogHandle, CatalogVersion, ConnectorCodecCategory,
-    ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath, ConnectorInstanceId,
-    ConnectorProviderId,
-};
+use novarocks_connector_types::{CATALOG_VERSION_BYTES, CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath, ConnectorInstanceId, ConnectorProviderId};
 use prost::Message;
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
@@ -454,8 +449,8 @@ mod compile_control_adapter_tests {
     #[test]
     fn connector_error_domain_keeps_whole_source_and_both_field_paths() {
         use novarocks_execution_types::failure::{FailureProjection, SharedFailureCause};
-        let raw = novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+        let raw = novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::CorruptData,
             "provider detail",
         );
         let codec =
@@ -477,9 +472,7 @@ mod compile_control_adapter_tests {
         use novarocks_execution_types::failure::{
             FailureClass, FailureProjection, SharedFailureCause,
         };
-        use novarocks_spi::connector::{
-            ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath,
-        };
+        use novarocks_connector_types::{ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath};
         let mut ledger =
             ConnectorDecodeLedger::new(ConnectorDecodeLimits::try_new(8, 8, 8, 8, 8).unwrap());
         ledger.charge_raw(7).unwrap();

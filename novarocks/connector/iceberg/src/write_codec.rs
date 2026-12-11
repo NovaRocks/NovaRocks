@@ -23,7 +23,7 @@ use base64::Engine;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
-use novarocks_spi::connector::{ConnectorCommittedVersion, ConnectorWriteReceipt};
+use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorWriteReceipt};
 
 use crate::commit::report::{IcebergColumnStats, IcebergWriterReport};
 use crate::delete_file::IcebergFileContent;
@@ -50,7 +50,7 @@ struct StagedSealFacts {
 pub(crate) struct StagedSeal {
     facts: StagedSealFacts,
     inventory: std::sync::Mutex<Option<StagedWriteInventory>>,
-    pub(crate) statistics: std::sync::Arc<[novarocks_spi::connector::StatisticsArtifactDraft]>,
+    pub(crate) statistics: std::sync::Arc<[novarocks_connector_api::connector::StatisticsArtifactDraft]>,
 }
 
 impl std::fmt::Debug for StagedSeal {
@@ -79,9 +79,9 @@ impl StagedSeal {
         &self,
         use_inventory: impl FnOnce(
             &StagedWriteInventory,
-        ) -> Result<R, novarocks_spi::connector::ConnectorError>,
-    ) -> Result<R, novarocks_spi::connector::ConnectorError> {
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+        ) -> Result<R, novarocks_connector_types::ConnectorError>,
+    ) -> Result<R, novarocks_connector_types::ConnectorError> {
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let inventory = self.inventory.lock().map_err(|_| {
             ConnectorError::new(
                 ConnectorErrorKind::Internal,
@@ -100,9 +100,9 @@ impl StagedSeal {
         &self,
         register_objects: impl FnOnce(
             &StagedWriteInventory,
-        ) -> Result<(), novarocks_spi::connector::ConnectorError>,
-    ) -> Result<StagedWriteInventory, novarocks_spi::connector::ConnectorError> {
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+        ) -> Result<(), novarocks_connector_types::ConnectorError>,
+    ) -> Result<StagedWriteInventory, novarocks_connector_types::ConnectorError> {
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let mut inventory = self.inventory.lock().map_err(|_| {
             ConnectorError::new(
                 ConnectorErrorKind::Internal,
@@ -122,16 +122,15 @@ impl StagedSeal {
 
 pub(crate) fn seal_compact_staged_files(
     received: &mut crate::commit::write_stack::receiving::IcebergReceiving,
-    statistics: Vec<novarocks_spi::connector::StatisticsArtifactDraft>,
+    statistics: Vec<novarocks_connector_api::connector::StatisticsArtifactDraft>,
     metadata: &TableMetadata,
     session_id: [u8; 16],
     row_count: u64,
     codec: crate::commit::write_stack::codec::CompactFragmentCodec,
-    owner: &novarocks_spi::connector::ConnectorProviderBindingKey,
-) -> Result<ConnectorWriteReceipt, novarocks_spi::connector::ConnectorError> {
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorErrorKind, ConnectorProcessLocalPayload,
-    };
+    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
+) -> Result<ConnectorWriteReceipt, novarocks_connector_types::ConnectorError> {
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_api::connector::ConnectorProcessLocalPayload;
     use sha2::{Digest, Sha256};
 
     let corrupt = |message: &str| ConnectorError::new(ConnectorErrorKind::CorruptData, message);
@@ -192,9 +191,9 @@ pub(crate) fn open_compact_staged_files(
     receipt: &ConnectorWriteReceipt,
     metadata: &TableMetadata,
     row_count: u64,
-    owner: &novarocks_spi::connector::ConnectorProviderBindingKey,
-) -> Result<std::sync::Arc<StagedSeal>, novarocks_spi::connector::ConnectorError> {
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
+) -> Result<std::sync::Arc<StagedSeal>, novarocks_connector_types::ConnectorError> {
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     let corrupt = |message: String| ConnectorError::new(ConnectorErrorKind::CorruptData, message);
     receipt.validate()?;
     let facts: StagedSealFacts = serde_json::from_slice(receipt.payload())
@@ -624,7 +623,7 @@ pub(crate) fn decode_write_receipt_output_facts(
 pub fn connector_write_receipt_with_partitioning(
     snapshot_id: i64,
     resulting_row_count: Option<u64>,
-    committed_partitioning: Option<novarocks_spi::connector::ConnectorCommittedPartitioning>,
+    committed_partitioning: Option<novarocks_connector_api::connector::ConnectorCommittedPartitioning>,
 ) -> Result<ConnectorWriteReceipt, String> {
     connector_write_receipt_with_partitioning_and_output_facts(
         snapshot_id,
@@ -637,7 +636,7 @@ pub fn connector_write_receipt_with_partitioning(
 pub(crate) fn connector_write_receipt_with_partitioning_and_output_facts(
     snapshot_id: i64,
     resulting_row_count: Option<u64>,
-    committed_partitioning: Option<novarocks_spi::connector::ConnectorCommittedPartitioning>,
+    committed_partitioning: Option<novarocks_connector_api::connector::ConnectorCommittedPartitioning>,
     output_facts: Option<IcebergWrittenOutputFacts>,
 ) -> Result<ConnectorWriteReceipt, String> {
     let payload = encode_write_receipt_with_output_facts(snapshot_id, output_facts)?;

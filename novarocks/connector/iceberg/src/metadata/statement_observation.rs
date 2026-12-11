@@ -17,13 +17,10 @@
 
 use std::sync::Arc;
 
-use novarocks_connector_contract::PureProviderCompileError;
-use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ConnectorReadReferenceFacts,
-    ConnectorRequestContext, ConnectorTableMetadata, ConnectorTablePreparation,
-    ConnectorTableRequest, ConnectorTableResolution,
-};
+use novarocks_connector_types::PureProviderCompileError;
+use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
+use novarocks_connector_api::connector::{ConnectorReadReferenceFacts, ConnectorRequestContext, ConnectorTableMetadata, ConnectorTablePreparation, ConnectorTableRequest, ConnectorTableResolution};
 
 use super::{
     IcebergMetadata, IcebergPreparedTableFacts, TableMetadataProjection,

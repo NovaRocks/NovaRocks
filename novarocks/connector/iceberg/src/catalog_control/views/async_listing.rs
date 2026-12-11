@@ -20,7 +20,7 @@ use super::*;
 use crate::catalog_control::statistics::scoped_cpu::{
     IcebergMetadataCpuOriginal, run_provider_metadata,
 };
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorListingCollector, ConnectorNamespaceOccupancy, ConnectorRequestContext,
     ProviderMetadataCpuPort, is_private_mv_table_name,
 };

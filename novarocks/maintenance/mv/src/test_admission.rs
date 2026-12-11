@@ -26,24 +26,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use novarocks_spi::connector::document_storage::{
+use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementAdmission, ConnectorDocumentManagementAdmissionRequest,
     ConnectorDocumentManagementOperation, ConnectorDocumentStorageBinding,
     ConnectorDocumentStorageManagement,
 };
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorMutationOperationId, ConnectorProviderId, ConnectorRequestContext, ConnectorStopOwner,
-    ConnectorTableIdentity, ConnectorTableObjectId, LakePublicationId, ProviderBindingEpoch,
-};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_types::{ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId, LakePublicationId, ProviderBindingEpoch};
 
 fn catalog_properties(
     instance_id: &ConnectorInstanceId,
-) -> novarocks_spi::connector::CatalogProperties {
-    novarocks_spi::connector::CatalogProperties::new(
-        novarocks_spi::connector::CatalogHandle::new(
+) -> novarocks_connector_types::CatalogProperties {
+    novarocks_connector_types::CatalogProperties::new(
+        novarocks_connector_types::CatalogHandle::new(
             instance_id.clone(),
-            novarocks_spi::connector::CatalogVersion::from_bytes([3; 32]),
+            novarocks_connector_types::CatalogVersion::from_bytes([3; 32]),
         ),
         ConnectorProviderId::parse("iceberg").expect("test provider"),
         1,

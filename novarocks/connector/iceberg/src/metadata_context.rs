@@ -27,11 +27,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use novarocks_catalog_types::naming::normalize_identifier;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorRequestContext,
-    ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedS3CredentialLeaseRefresher,
-    CredentialRenewalPath, MaterializationContext, VendedS3CredentialLeaseContribution,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext, ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedS3CredentialLeaseRefresher, CredentialRenewalPath, MaterializationContext, VendedS3CredentialLeaseContribution};
 
 use crate::catalog_control::IcebergCatalogControlState;
 use crate::iceberg::{NamespaceIdent, TableIdent};
@@ -459,8 +456,8 @@ impl IcebergMetadataContext {
     /// before those routes' first credential/network dispatch.
     pub(crate) fn metadata_action_initial_dependencies(
         &self,
-    ) -> Result<Vec<novarocks_spi::connector::SharedDependency>, ConnectorError> {
-        use novarocks_spi::connector::{NetworkServiceOrigin, SharedDependency};
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
+        use novarocks_resource_api::{NetworkServiceOrigin, SharedDependency};
         let config = self.control_state.configuration();
         let mut dependencies = Vec::new();
         match config.kind {
@@ -501,7 +498,7 @@ impl IcebergMetadataContext {
 
     pub(crate) fn read_planning_initial_dependencies(
         &self,
-    ) -> Result<Vec<novarocks_spi::connector::SharedDependency>, ConnectorError> {
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         let config = self.control_state.configuration();
         if config.kind != crate::catalog_config::IcebergCatalogKind::Hive {
             return self.metadata_action_initial_dependencies();
@@ -516,14 +513,14 @@ impl IcebergMetadataContext {
             )
         })?;
         let selected =
-            novarocks_spi::connector::SelectedThriftServiceOrigin::from_selected_address(address)
+            novarocks_resource_api::SelectedThriftServiceOrigin::from_selected_address(address)
                 .map_err(|_| {
                 ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
                     "HMS selected service address exceeds the dependency contract",
                 )
             })?;
-        Ok(vec![novarocks_spi::connector::SharedDependency::Thrift(
+        Ok(vec![novarocks_resource_api::SharedDependency::Thrift(
             selected.into_owned(),
         )])
     }
@@ -753,7 +750,7 @@ impl IcebergMetadataContext {
             crate::catalog::table_coordination::IcebergTableCoordinationGuard,
             IcebergPhysicalTable,
         ),
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_types::ConnectorError,
     > {
         self.coordinate_table_for_request_with_snapshots(
             namespace,
@@ -774,9 +771,9 @@ impl IcebergMetadataContext {
             crate::catalog::table_coordination::IcebergTableCoordinationGuard,
             IcebergPhysicalTable,
         ),
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_types::ConnectorError,
     > {
-        use novarocks_spi::connector::ConnectorError;
+        use novarocks_connector_types::ConnectorError;
         let observed = self
             .observe_table_classified_for_request_with_snapshots(
                 namespace, table, request, snapshots,
@@ -791,7 +788,7 @@ impl IcebergMetadataContext {
             .catalog_runtime()
             .block_on(async move {
                 let _waiting = activity.as_ref().map(|owner| {
-                    owner.enter(novarocks_spi::connector::CatalogActivityPhase::TableCoordination)
+                    owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::TableCoordination)
                 });
                 coordination.acquire(uuid, &wait_request).await
             })
@@ -803,7 +800,7 @@ impl IcebergMetadataContext {
             .map_err(|(kind, message)| {
                 if kind == ConnectorErrorKind::NotFound {
                     ConnectorError::table_object_binding(
-                        novarocks_spi::connector::ConnectorTableObjectBindingFailure::Missing,
+                        novarocks_connector_types::ConnectorTableObjectBindingFailure::Missing,
                         message,
                     )
                 } else {
@@ -812,7 +809,7 @@ impl IcebergMetadataContext {
             })?;
         if fresh.table.metadata().uuid() != uuid {
             return Err(ConnectorError::table_object_binding(
-                novarocks_spi::connector::ConnectorTableObjectBindingFailure::Replaced,
+                novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced,
                 "Iceberg table UUID changed while waiting for catalog coordination",
             ));
         }
@@ -829,9 +826,9 @@ impl IcebergMetadataContext {
             crate::catalog::table_coordination::IcebergTableCoordinationGuard,
             IcebergPhysicalTable,
         ),
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_types::ConnectorError,
     > {
-        use novarocks_spi::connector::ConnectorError;
+        use novarocks_connector_types::ConnectorError;
         let observed = self
             .observe_table_classified_for_request_with_snapshots_async(
                 namespace,
@@ -844,7 +841,7 @@ impl IcebergMetadataContext {
         let uuid = observed.table.metadata().uuid();
         let guard = {
             let _waiting = self.resources.catalog_runtime().activity().map(|owner| {
-                owner.enter(novarocks_spi::connector::CatalogActivityPhase::TableCoordination)
+                owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::TableCoordination)
             });
             self.table_coordination.acquire(uuid, request).await?
         };
@@ -859,7 +856,7 @@ impl IcebergMetadataContext {
             .map_err(|(kind, message)| {
                 if kind == ConnectorErrorKind::NotFound {
                     ConnectorError::table_object_binding(
-                        novarocks_spi::connector::ConnectorTableObjectBindingFailure::Missing,
+                        novarocks_connector_types::ConnectorTableObjectBindingFailure::Missing,
                         message,
                     )
                 } else {
@@ -868,7 +865,7 @@ impl IcebergMetadataContext {
             })?;
         if fresh.table.metadata().uuid() != uuid {
             return Err(ConnectorError::table_object_binding(
-                novarocks_spi::connector::ConnectorTableObjectBindingFailure::Replaced,
+                novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced,
                 "Iceberg table UUID changed while waiting for catalog coordination",
             ));
         }
@@ -929,7 +926,7 @@ impl IcebergMetadataContext {
         snapshots: crate::catalog::SnapshotLoading,
     ) -> Result<IcebergPhysicalTable, (ConnectorErrorKind, String)> {
         let control_error =
-            |error: novarocks_spi::connector::ConnectorError| (error.kind(), error.to_string());
+            |error: novarocks_connector_types::ConnectorError| (error.kind(), error.to_string());
         ConnectorOperationControl::check_active(request_context).map_err(control_error)?;
         let namespace = normalize_identifier(namespace).map_err(invalid_request)?;
         let table = normalize_identifier(table).map_err(invalid_request)?;
@@ -1403,7 +1400,7 @@ impl IcebergMetadataContext {
         request_context: Option<&ConnectorRequestContext>,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
         if let Some(request_context) = request_context {
-            novarocks_spi::connector::ConnectorOperationControl::check_active(request_context)?;
+            novarocks_connector_api::connector::ConnectorOperationControl::check_active(request_context)?;
         }
         let loaded = self.load_table_original_unbound(
             namespace,
@@ -1412,7 +1409,7 @@ impl IcebergMetadataContext {
             request_context,
         );
         if let Some(request_context) = request_context {
-            novarocks_spi::connector::ConnectorOperationControl::check_active(request_context)?;
+            novarocks_connector_api::connector::ConnectorOperationControl::check_active(request_context)?;
         }
         let loaded = loaded?;
         let Some(request_context) = request_context else {
@@ -1692,7 +1689,7 @@ impl IcebergMetadataContext {
         target: crate::catalog::CatalogTableName,
         binding: Option<crate::access_binding::IcebergReadBinding>,
         snapshots: crate::catalog::SnapshotLoading,
-    ) -> Result<crate::loaded_table::IcebergLoadedTable, novarocks_spi::connector::ConnectorError>
+    ) -> Result<crate::loaded_table::IcebergLoadedTable, novarocks_connector_types::ConnectorError>
     {
         match binding {
             Some(binding) => {
@@ -1847,7 +1844,7 @@ impl IcebergMetadataContext {
         table: TableIdent,
         expected_table_uuid: uuid::Uuid,
     ) -> Result<
-        novarocks_spi::connector::VendedS3CredentialLeaseContribution,
+        novarocks_connector_api::connector::VendedS3CredentialLeaseContribution,
         (ConnectorErrorKind, String),
     > {
         self.vended_original_attempt_contribution(seed, table, expected_table_uuid)
@@ -1859,7 +1856,7 @@ impl IcebergMetadataContext {
         seed: IcebergVendedCredentialLeaseSeed,
         table: TableIdent,
         expected_table_uuid: uuid::Uuid,
-    ) -> Result<novarocks_spi::connector::VendedS3CredentialLeaseContribution, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::VendedS3CredentialLeaseContribution, ConnectorError> {
         let renewal = seed.renewal_capability();
         let contribution = seed.into_vended_s3_credential_lease_contribution()?;
         let catalog = self
@@ -1907,7 +1904,7 @@ impl IcebergMetadataContext {
     pub(crate) fn list_namespaces_for_request(
         &self,
         request: &ConnectorRequestContext,
-        bound: novarocks_spi::connector::ConnectorListingPageSize,
+        bound: novarocks_connector_api::connector::ConnectorListingPageSize,
     ) -> Result<Vec<String>, (ConnectorErrorKind, String)> {
         let owner = Arc::clone(self.novarocks_catalog());
         let binding = self
@@ -1929,7 +1926,7 @@ impl IcebergMetadataContext {
     pub(crate) async fn list_namespaces_for_request_async(
         &self,
         request: &ConnectorRequestContext,
-        bound: novarocks_spi::connector::ConnectorListingPageSize,
+        bound: novarocks_connector_api::connector::ConnectorListingPageSize,
     ) -> Result<Vec<String>, (ConnectorErrorKind, String)> {
         let owner = Arc::clone(self.novarocks_catalog());
         let binding = self
@@ -1981,9 +1978,9 @@ impl IcebergMetadataContext {
         &self,
         namespace: &str,
         request: &ConnectorRequestContext,
-    ) -> Result<bool, novarocks_spi::connector::ConnectorError> {
+    ) -> Result<bool, novarocks_connector_types::ConnectorError> {
         let namespace = NamespaceIdent::new(normalize_identifier(namespace).map_err(|error| {
-            novarocks_spi::connector::ConnectorError::new(ConnectorErrorKind::InvalidRequest, error)
+            novarocks_connector_types::ConnectorError::new(ConnectorErrorKind::InvalidRequest, error)
         })?);
         let owner = Arc::clone(self.novarocks_catalog());
         let target = crate::catalog::CatalogNamespaceName::new(namespace.to_url_string());
@@ -2001,7 +1998,7 @@ impl IcebergMetadataContext {
         &self,
         namespace: &str,
         request: &ConnectorRequestContext,
-        bound: novarocks_spi::connector::ConnectorListingPageSize,
+        bound: novarocks_connector_api::connector::ConnectorListingPageSize,
     ) -> Result<Vec<String>, (ConnectorErrorKind, String)> {
         let namespace =
             NamespaceIdent::new(normalize_identifier(namespace).map_err(invalid_request)?);
@@ -2031,7 +2028,7 @@ impl IcebergMetadataContext {
         &self,
         namespace: &str,
         request: &ConnectorRequestContext,
-        bound: novarocks_spi::connector::ConnectorListingPageSize,
+        bound: novarocks_connector_api::connector::ConnectorListingPageSize,
     ) -> Result<Vec<String>, (ConnectorErrorKind, String)> {
         let namespace_label = namespace;
         let owner = Arc::clone(self.novarocks_catalog());
@@ -2145,7 +2142,7 @@ mod tests {
     };
 
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_spi::connector::ConnectorRequestScope;
+    use novarocks_connector_api::connector::ConnectorRequestScope;
     use serde::{Deserialize, Serialize};
 
     use crate::iceberg::io::{FileIOBuilder, Storage, StorageConfig, StorageFactory};
@@ -2403,7 +2400,7 @@ mod tests {
     // test; every guard is dropped before the runtime and warehouse exit.
     #[test]
     fn coordinated_observation_bypasses_request_and_generation_caches() {
-        use novarocks_spi::connector::ConnectorStopOwner;
+        use novarocks_connector_api::connector::ConnectorStopOwner;
         use std::time::{Duration, Instant};
 
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -2428,7 +2425,7 @@ mod tests {
         let created = runtime.block_on(
             crate::catalog::admission_test_support::create_static_fixture_table(
                 &context,
-                novarocks_spi::connector::ProviderBindingEpoch::from_bytes([9; 16]),
+                novarocks_connector_types::ProviderBindingEpoch::from_bytes([9; 16]),
                 crate::catalog::CatalogNamespaceName::new("analytics"),
                 crate::iceberg::TableCreation::builder()
                     .name("frozen".to_string())

@@ -24,16 +24,11 @@ use std::sync::Arc;
 use arrow::array::{Int64Array, new_null_array};
 use arrow::datatypes::{Schema as ArrowSchema, SchemaRef as ArrowSchemaRef};
 use arrow::record_batch::RecordBatch;
-use novarocks_connector_contract::{
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorWriteBinding,
-    ConnectorWriteFieldBinding, ConnectorWriteLayoutRecipe, ConnectorWriteLayoutRecipeDraft,
-};
-use novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference;
-use novarocks_spi::connector::{
-    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorError,
-    ConnectorErrorKind, ConnectorFieldPath, ConnectorPartitionKeyEvaluator,
-    ConnectorWriteLayoutExecution,
-};
+use novarocks_connector_types::{ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteLayoutRecipeDraft};
+use novarocks_connector_api::ConnectorWriteLayoutRecipe;
+use novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference;
+use novarocks_connector_types::{ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorError, ConnectorErrorKind, ConnectorFieldPath};
+use novarocks_connector_api::connector::{ConnectorPartitionKeyEvaluator, ConnectorWriteLayoutExecution};
 
 use super::frozen_write::parse_partition_transform;
 use super::write_adaptation::{adapt_temporal_batch, validate_temporal_batch_schema};

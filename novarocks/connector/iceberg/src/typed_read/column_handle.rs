@@ -33,10 +33,9 @@ use std::sync::Arc;
 
 use crate::wire::dto;
 use novarocks_proto_codec::connector_read::MAX_JSON_BYTES;
-use novarocks_spi::connector::read_stack::{
-    Bound, ColumnHandle, ConnectorValue, ConnectorValueType, Domain, Range, TupleDomain, ValueSet,
-};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{Bound, ConnectorValue, ConnectorValueType, Domain, Range, TupleDomain, ValueSet};
+use novarocks_connector_api::connector::read_stack::ColumnHandle;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
 
@@ -1112,7 +1111,7 @@ fn decode_bound(raw: &dto::Bound, value_type: ConnectorValueType) -> Result<Boun
 fn decode_bound_value(
     raw: &dto::Bound,
     value_type: ConnectorValueType,
-) -> Result<novarocks_spi::connector::read_stack::ConnectorValue, ConnectorError> {
+) -> Result<novarocks_connector_types::ConnectorValue, ConnectorError> {
     let value = raw
         .value
         .as_ref()
@@ -1124,7 +1123,7 @@ fn decode_bound_value(
 pub(super) mod tests {
     use std::sync::Arc as StdArc;
 
-    use novarocks_spi::connector::read_stack::ConnectorValue;
+    use novarocks_connector_types::ConnectorValue;
 
     use crate::iceberg::spec::{ListType, MapType, NestedField, PrimitiveType, Schema, StructType};
 
@@ -1320,12 +1319,8 @@ pub(super) mod tests {
     #[test]
     fn private_column_codec_admits_logical_depth_with_envelope_position() {
         use crate::wire::read::IcebergReadWireCodec;
-        use novarocks_spi::connector::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeContext,
-            ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader,
-            ConnectorInstanceId, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
-            ConnectorProviderId, MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
-        };
+        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH};
+        use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder};
         let depth = novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
         let mut field = NestedField::optional(
             depth as i32,

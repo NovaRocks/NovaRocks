@@ -46,7 +46,7 @@ impl<K: TransformKernel + InputEncodingPolicy + OperatorLifecycle, P: InputPrepa
 
     fn bind_connector_turn(
         &mut self,
-        turn: novarocks_spi::connector::read_stack::ConnectorTurn,
+        turn: novarocks_connector_api::connector::read_stack::ConnectorTurn,
         observation: crate::exec::pipeline::driver_step::ConnectorTurnObservation,
     ) {
         self.kernel.bind_connector_turn(turn, observation);

@@ -25,7 +25,7 @@ use std::sync::Arc;
 use arrow::array::{Array, Int8Array, Int64Array};
 use arrow::record_batch::RecordBatch;
 use novarocks_local_program::StaticLayout;
-use novarocks_spi::connector::binding::ConnectorPartitionKeyEvaluator;
+use novarocks_connector_api::connector::binding::ConnectorPartitionKeyEvaluator;
 
 use crate::exec::chunk::{Chunk, ChunkSchemaRef, record_batch_bytes};
 use crate::exec::pipeline::driver_step::DriverStep;
@@ -53,7 +53,7 @@ struct KeyProjection {
     input_ordinals: Arc<[usize]>,
     effects: Option<(
         usize,
-        Arc<[novarocks_connector_contract::ConnectorRowMutationEffect]>,
+        Arc<[novarocks_connector_types::ConnectorRowMutationEffect]>,
     )>,
     spread: Arc<WriteSpreadState>,
 }
@@ -65,7 +65,7 @@ impl WriteLayoutProjectionFactory {
         input_ordinals: Vec<usize>,
         effects: Option<(
             usize,
-            Arc<[novarocks_connector_contract::ConnectorRowMutationEffect]>,
+            Arc<[novarocks_connector_types::ConnectorRowMutationEffect]>,
         )>,
         writers: NonZeroU32,
     ) -> Self {

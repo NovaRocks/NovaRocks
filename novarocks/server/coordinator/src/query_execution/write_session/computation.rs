@@ -23,8 +23,8 @@ use crate::query_execution::write_result::{
 };
 use novarocks_proto_codec::connector_write::{ConnectorWriteCodecError, ValidatedCommitFragment};
 use novarocks_result_types::DeleteVerificationCounts;
-use novarocks_spi::connector::write_stack::{ConnectorCommitFragment, WriteStatisticsArtifact};
-use novarocks_spi::connector::{ConnectorPayloadRetentionGuard, ConnectorWriteFragmentWireDecoder};
+use novarocks_connector_api::connector::write_stack::{ConnectorCommitFragment, WriteStatisticsArtifact};
+use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, ConnectorWriteFragmentWireDecoder};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Weak;
 
@@ -577,7 +577,7 @@ impl ConnectorWriteSession {
             next_property_bytes = property_bytes
                 .and_then(|bytes| next_property_bytes.checked_add(bytes))
                 .filter(|bytes| {
-                    *bytes <= novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES
+                    *bytes <= novarocks_connector_api::connector::MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES
                 })
                 .ok_or_else(|| {
                     ConnectorError::new(

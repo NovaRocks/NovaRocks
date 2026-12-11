@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
-use novarocks_spi::connector::ConnectorDataSize;
+use novarocks_connector_types::ConnectorDataSize;
 
 use super::{ArgumentContext, QueryServiceError, invalid_procedure_argument};
 

@@ -3393,7 +3393,7 @@ impl DataStreamSinkOperator {
             && let Some(kind) = kind.as_any().downcast_ref::<arrow::array::Int8Array>()
             && !kind.is_null(0)
             && kind.value(0)
-                == novarocks_spi::connector::write_stack::WriterRowKind::CommitFragment.to_wire()
+                == novarocks_connector_api::connector::write_stack::WriterRowKind::CommitFragment.to_wire()
             && let Some(fragment) = fragment
                 .as_any()
                 .downcast_ref::<arrow::array::BinaryArray>()

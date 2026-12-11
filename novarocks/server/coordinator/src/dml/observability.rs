@@ -19,7 +19,7 @@
 
 use sha2::{Digest, Sha256};
 
-use novarocks_spi::connector::LakePublicationTerminal;
+use novarocks_connector_types::LakePublicationTerminal;
 
 use crate::dml::attempt::{
     DmlPublicationFinalization, DmlPublicationPhase, publication_disposition_name,
@@ -68,11 +68,7 @@ pub(crate) fn safe_target_fingerprint(terminal: &LakePublicationTerminal) -> Str
 
 #[cfg(test)]
 mod tests {
-    use novarocks_spi::connector::{
-        LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
-        LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget,
-        LakePublicationTerminal,
-    };
+    use novarocks_connector_types::{LakePublicationDisposition, LakePublicationFamily, LakePublicationId, LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal};
 
     use super::*;
 

@@ -28,7 +28,7 @@ use novarocks_query::system_tables::{
 use novarocks_scalar_types::{
     CompileControlError, TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey,
 };
-use novarocks_spi::connector::ConnectorOperationControl;
+use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_sql::system_table::SystemTableKeyValues;
 use novarocks_workload_control::{ResultPayloadBytes, WorkError};
 use std::{

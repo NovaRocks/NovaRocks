@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::DataType;
 use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId, ProviderReadOccurrenceId};
-use novarocks_spi::connector::StatisticsMetric;
+use novarocks_connector_api::connector::StatisticsMetric;
 
 use super::completion::{
     CatalogRelationFact, CatalogRelationNeed, CompileNeedId, CompilerContinuation, CompilerStep,
@@ -137,7 +137,7 @@ impl SqlFinalPlanCompileRequest {
 
     pub fn quoted_metadata_catalogs(
         &self,
-    ) -> Result<Vec<novarocks_spi::connector::ConnectorInstanceId>, SqlCompileError> {
+    ) -> Result<Vec<novarocks_connector_types::ConnectorInstanceId>, SqlCompileError> {
         self.statement
             .quoted_metadata_catalogs(&self.session, &self.control)
     }
@@ -1496,7 +1496,7 @@ pub(super) fn provider_columns(
             )));
         }
         let connector_type =
-            novarocks_connector_contract::connector_type_for_value_type(&source_value_type)
+            novarocks_connector_types::connector_type_for_value_type(&source_value_type)
                 .ok_or_else(|| {
                     SqlCompileError::Compilation(format!(
                         "scan output '{}' has no exact provider value type",
@@ -1627,12 +1627,8 @@ mod tests {
         ExactInputVersion, NodeKind, PredicateGuaranteeKind, ProviderColumnReference,
         ProviderReadReference,
     };
-    use novarocks_spi::connector::read_stack::ConnectorReadBinding;
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorReadRelationPayload,
-    };
+    use novarocks_connector_types::ConnectorReadBinding;
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload};
 
     use super::*;
     use crate::catalog::ResolvedAnalyzerTable;
@@ -2188,7 +2184,7 @@ mod tests {
                 crate::compiler::ProviderReadRelationNeed::Metadata { .. }
             )
             .then(|| {
-                novarocks_spi::connector::read_stack::ConnectorReadMetadataKind::try_new(
+                novarocks_connector_types::ConnectorReadMetadataKind::try_new(
                     "$fixture-metadata",
                 )
                 .expect("fixture metadata kind")
@@ -2336,7 +2332,7 @@ mod tests {
 
     #[test]
     fn ordinary_provider_read_offers_folded_bigint_bound_and_keeps_pruning_residual() {
-        use novarocks_spi::connector::read_stack::{Bound, ConnectorValue};
+        use novarocks_connector_types::{Bound, ConnectorValue};
 
         let control = SqlCompileControl::unbounded();
         let mut request = request(
@@ -2512,7 +2508,7 @@ mod tests {
         };
         assert_eq!(
             metadata.read.relation.kind(),
-            novarocks_spi::connector::read_stack::ConnectorReadRelationKind::SystemTable
+            novarocks_connector_types::ConnectorReadRelationKind::SystemTable
         );
         assert!(matches!(
             metadata.provided_properties.distribution,
@@ -3208,7 +3204,7 @@ mod tests {
         rows: u64,
         average_size: Option<f64>,
     ) -> DmlStatisticsEvidence {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence,
             StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
             StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
@@ -3272,7 +3268,7 @@ mod tests {
         compilation: SqlCompilation,
         frozen: DmlStatisticsEvidence,
     ) -> SqlCompileProgress {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             StatisticsMetricState, StatisticsMissing, StatisticsMissingKind,
         };
         let needs = match compilation.needs() {
@@ -3309,7 +3305,7 @@ mod tests {
                         )
                     })
                     .collect();
-                let answer = novarocks_spi::connector::StatisticsEvidence::try_new(
+                let answer = novarocks_connector_api::connector::StatisticsEvidence::try_new(
                     evidence.data_version().clone(),
                     evidence.evidence_revision().clone(),
                     evidence.row_coverage(),
@@ -3579,7 +3575,7 @@ mod tests {
         // Historical evidence-model key metrics captured after three INSERTs,
         // before TRC-5d2 retired their SQL projection. These are explicit inputs.
         // Missing bounds and other omitted metrics stay explicitly Missing.
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             StatisticsBasisRelation, StatisticsEvidence, StatisticsMetricObservation,
             StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
             StatisticsNumericNature,

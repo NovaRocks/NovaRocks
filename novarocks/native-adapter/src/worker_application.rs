@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use novarocks_cluster_types::NodeVersion;
 use novarocks_cluster_types::{AdvertiseEndpoint, RpcEndpoint, WorkerProcessId};
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_execution::runtime::execution_runtime::{
     ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig,
 };
@@ -23,7 +23,8 @@ use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
 #[cfg(test)]
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_spi::connector::{CatalogProperties, ConnectorExecutionRoleBindingFactory};
+use novarocks_connector_types::CatalogProperties;
+use novarocks_connector_api::connector::ConnectorExecutionRoleBindingFactory;
 use novarocks_worker::{
     CatalogManager, CatalogManagerConfig, ConnectorExecutionRoleBindingFactorySet,
     WorkerAdmissionEpochAuthority, WorkerResultRetainedLimits,
@@ -2558,7 +2559,7 @@ mod tests {
     /// composed ingress before any owner classifies it.
     #[test]
     fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
-        use novarocks_connector_contract::PureProviderProgramCatalog;
+        use novarocks_connector_api::PureProviderProgramCatalog;
         use novarocks_execution_types::task_execution::identity::TaskIdentity;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_functions::{

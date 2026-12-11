@@ -43,7 +43,7 @@ pub const MAX_WRITER_HANDLE_ENCODED_BYTES: usize = 16 * 1024 * 1024;
 #[cfg(test)]
 mod tests {
     use super::MAX_WRITER_HANDLE_ENCODED_BYTES;
-    use novarocks_spi::connector::write_stack::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
+    use novarocks_connector_api::connector::write_stack::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
 
     #[test]
     fn the_codec_handle_size_cap_matches_its_spi_budget() {

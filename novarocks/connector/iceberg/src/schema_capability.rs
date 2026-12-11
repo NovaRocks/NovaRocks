@@ -21,7 +21,7 @@
 
 // Design: ADR-0214 (docs/adr/ADR-0214-iceberg-schema-depth-by-decoder-owner.md)
 use crate::iceberg::spec::Schema;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 /// serde_json starts with 128 remaining levels and rejects the container
 /// that consumes the last level. This is an SDK implementation boundary,

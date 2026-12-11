@@ -34,11 +34,11 @@ use crate::wire::dto;
 use novarocks_proto_codec::connector_read::{
     MAX_JSON_BYTES, MAX_PATH_BYTES, MAX_SPLITS_PER_ASSIGNMENT,
 };
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorSplit, ConnectorSplitBatch, ConnectorSplitSource, DynamicFilterSnapshot, HostAddress,
     SchemaTableName, SplitWeight, SystemTableUnitHint,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::iceberg::spec::{
     FormatVersion, ManifestContentType, ManifestFile, PartitionSpec, Schema, TableMetadata,
@@ -1066,7 +1066,7 @@ pub(crate) fn parse_partition_spec(spec_json: &str) -> Result<PartitionSpec, Con
 
 #[cfg(test)]
 mod tests {
-    use novarocks_spi::connector::read_stack::TupleDomain;
+    use novarocks_connector_types::TupleDomain;
 
     use super::super::table_handle::tests::{identity_partition_spec, partitioned_schema};
     use super::*;

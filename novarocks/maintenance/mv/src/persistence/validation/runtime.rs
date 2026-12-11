@@ -23,7 +23,7 @@
 //! the old contract, an AST, a plan, an owner, or a registry handle.
 
 use bytes::Bytes;
-use novarocks_spi::connector::ProviderSourceType;
+use novarocks_connector_types::ProviderSourceType;
 
 use crate::persistence::codec::{
     AggregateInterpretation, ApplyKey, ApplyKeyComponent, ApplyKeyKind, BranchInterpretation,

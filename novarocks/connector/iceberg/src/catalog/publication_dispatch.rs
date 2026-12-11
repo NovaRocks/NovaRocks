@@ -23,20 +23,20 @@ use crate::catalog::publication::EvidenceContext;
 use crate::commit::attempt::observation::DispatchEvidence;
 use crate::commit::publication_descriptor::RecoveryBinding;
 use async_trait::async_trait;
-use novarocks_spi::connector::ExternalMutationFinalization;
+use novarocks_connector_api::connector::ExternalMutationFinalization;
 
 /// Preparation has never entered a mutation interval. Preserve its typed
 /// refusal independently of an SDK error kind or a later transport fact.
 #[derive(Debug)]
-pub(crate) struct PreparationFailure(pub novarocks_spi::connector::ConnectorMutationFailure);
+pub(crate) struct PreparationFailure(pub novarocks_connector_api::connector::ConnectorMutationFailure);
 pub(crate) type PreparationResult<T> = std::result::Result<T, PreparationFailure>;
 impl From<crate::iceberg::Error> for PreparationFailure {
     fn from(error: crate::iceberg::Error) -> Self {
         Self(crate::commit::attempt::before_dispatch_failure(&error))
     }
 }
-impl From<novarocks_spi::connector::ConnectorError> for PreparationFailure {
-    fn from(error: novarocks_spi::connector::ConnectorError) -> Self {
+impl From<novarocks_connector_types::ConnectorError> for PreparationFailure {
+    fn from(error: novarocks_connector_types::ConnectorError) -> Self {
         crate::iceberg::Error::new(
             crate::iceberg::ErrorKind::Unexpected,
             "Publication preparation stopped",
@@ -101,13 +101,13 @@ impl EvidenceContext {
     /// those belong to the statement/attempt that prepared the publication.
     pub(crate) fn for_io(
         self,
-        original: &novarocks_spi::connector::ConnectorRequestContext,
+        original: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> std::result::Result<
-        novarocks_spi::connector::ConnectorRequestContext,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorRequestContext,
+        novarocks_connector_types::ConnectorError,
     > {
         use crate::catalog::publication::EvidencePhase;
-        use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
         let inherited = original.necessary_finalization_deadline_cap();
         let deadline = match self.phase() {
             EvidencePhase::Reclamation => self.deadline(),
@@ -157,20 +157,18 @@ impl EvidenceContext {
 #[cfg(test)]
 mod tests {
     use crate::catalog::publication::CatalogEvidencePolicy;
-    use novarocks_spi::connector::{
-        ConnectorErrorKind, ConnectorOperationControl, ConnectorRangeScope,
-        ConnectorRequestContext, ConnectorStopOwner,
-    };
+    use novarocks_connector_types::{ConnectorErrorKind, ConnectorRangeScope};
+    use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext, ConnectorStopOwner};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     struct OriginalCredentialSink;
-    impl novarocks_spi::connector::ConnectorVendedCredentialLeaseSink for OriginalCredentialSink {
+    impl novarocks_connector_api::connector::ConnectorVendedCredentialLeaseSink for OriginalCredentialSink {
         fn offer_vended_s3_credential_lease(
             &self,
-            _: &novarocks_spi::connector::CatalogProperties,
-            _: novarocks_spi::connector::VendedS3CredentialLeaseContribution,
-        ) -> Result<(), novarocks_spi::connector::ConnectorError> {
+            _: &novarocks_connector_types::CatalogProperties,
+            _: novarocks_connector_api::connector::VendedS3CredentialLeaseContribution,
+        ) -> Result<(), novarocks_connector_types::ConnectorError> {
             panic!("phase projection must not offer credentials");
         }
     }
@@ -186,7 +184,7 @@ mod tests {
         )
         .unwrap()
         .with_vended_credential_lease_sink(Arc::new(OriginalCredentialSink))
-        .with_execution_source(novarocks_spi::connector::ConnectorScanBinding::for_test(
+        .with_execution_source(novarocks_connector_api::connector::ConnectorScanBinding::for_test(
             ConnectorRangeScope::for_test(1, 2, 3, 4, 5, 6).unwrap(),
         ));
         let marker = original.request_scope_extension_or_insert_with(|| 42_u64);

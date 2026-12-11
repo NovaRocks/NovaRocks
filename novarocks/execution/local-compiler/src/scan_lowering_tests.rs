@@ -26,7 +26,7 @@ use super::*;
 use crate::test_units::{PureUnitFixture, compiled_root};
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
-use novarocks_connector_contract::*;
+use novarocks_connector_types::*;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_program::{
@@ -191,7 +191,7 @@ pub(super) fn typed_public_schema_with_types(
     schema: Schema,
     types: Box<[FunctionValueType]>,
 ) -> ConnectorReadPublicFacts {
-    use novarocks_connector_contract::{
+    use novarocks_connector_types::{
         ConnectorReadExecutionSchema, ConnectorSourceFieldFacts, ConnectorSourceSchemaFacts,
         ConnectorSourceSchemaShape,
     };
@@ -233,7 +233,7 @@ pub(super) fn typed_public_schema_with_types(
         fields,
         storage,
         source_bytes,
-        |_| Ok::<_, novarocks_connector_contract::ConnectorError>(()),
+        |_| Ok::<_, novarocks_connector_types::ConnectorError>(()),
         |_| Ok(()),
     )
     .unwrap();

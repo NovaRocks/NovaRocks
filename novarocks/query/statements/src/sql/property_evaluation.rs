@@ -21,12 +21,12 @@ use std::collections::HashSet;
 
 use novarocks_constant_types::{ConstantError, ConstantValue};
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_spi::connector::{DdlPropertyDeclaration, DdlPropertyType, DdlPropertyValue};
+use novarocks_connector_types::{DdlPropertyDeclaration, DdlPropertyType, DdlPropertyValue};
 use novarocks_sql_parser::{Span, ast::Expr};
 
 // Keep the application public path while SPI owns the neutral instruction.
 use novarocks_scalar_types::{CompilePhase, PureCompileControl, ValueKind, ValueLogicalType};
-pub use novarocks_spi::connector::DdlPropertyChange;
+pub use novarocks_connector_types::DdlPropertyChange;
 use novarocks_sql::compiler::RequiredConstantTarget;
 
 pub mod table;

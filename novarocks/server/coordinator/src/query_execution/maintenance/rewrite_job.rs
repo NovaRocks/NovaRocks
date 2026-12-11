@@ -33,11 +33,8 @@ use novarocks_query::{
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_spi::connector::{
-    ConnectorRequestContext, ConnectorRewritePlanSource, ConnectorRewritePrepared,
-    ConnectorRewriteSelection, ConnectorRewriteSourceRequest, LakePublicationDisposition,
-    ProviderMetadataCpuPort, RewriteCpuPort, SharedConnectorDistributedRewrite,
-};
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorRewritePlanSource, ConnectorRewritePrepared, ConnectorRewriteSelection, ConnectorRewriteSourceRequest, ProviderMetadataCpuPort, RewriteCpuPort, SharedConnectorDistributedRewrite};
+use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_table_maintenance::{product::RewriteFailure, runtime::TerminalError};
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
@@ -79,7 +76,7 @@ pub(crate) struct RewriteDomain {
     engine: RequestScopedMaintenanceEngine,
     root: WorkScope,
     context: ConnectorRequestContext,
-    expected_object_id: Option<novarocks_spi::connector::ConnectorTableObjectId>,
+    expected_object_id: Option<novarocks_connector_types::ConnectorTableObjectId>,
     #[cfg(novarocks_dev_controls)]
     maintenance_observation: Option<crate::table_maintenance::test_controls::AuthorizedStatement>,
     rewrite: SharedConnectorDistributedRewrite,
@@ -95,7 +92,7 @@ pub(crate) struct RewriteDomain {
         std::sync::Mutex<Option<Arc<crate::query_execution::write_session::ConnectorWriteSession>>>,
     >,
     begin: Arc<crate::query_execution::write_session::WriteBeginReceiving>,
-    begin_source: Option<Arc<dyn novarocks_spi::connector::ConnectorRewriteWriteBeginSource>>,
+    begin_source: Option<Arc<dyn novarocks_connector_api::connector::ConnectorRewriteWriteBeginSource>>,
     write_stack: Option<novarocks_catalog::ConnectorWriteStackPin>,
     seal: Option<Arc<super::rewrite_preparation::RewriteCohortCpuOriginal>>,
     provider: Option<Arc<CoordinatorCompletionCustody>>,
@@ -107,7 +104,7 @@ pub(crate) struct RewriteDomain {
     tails: Vec<Option<StatementTail>>,
     publication: Option<StatementPublication>,
     publication_failure: Option<novarocks_failure_types::SharedFailureCause>,
-    receipt: Option<novarocks_spi::connector::ConnectorDistributedRewriteReceipt>,
+    receipt: Option<novarocks_connector_api::connector::ConnectorDistributedRewriteReceipt>,
     result: Option<Result<MaintenanceActionOutcome, TerminalError>>,
     health: Option<StatementBackendHealthFailure>,
     stopping: bool,
@@ -219,7 +216,7 @@ pub(crate) fn computation_service_error(error: TerminalError) -> QueryServiceErr
 }
 // Only the Provider's explicit public projection may replace the neutral
 // detail. Reading it invokes no foreign formatter or new failure selection.
-fn from_connector_cause(error: novarocks_spi::connector::ConnectorError) -> TerminalError {
+fn from_connector_cause(error: novarocks_connector_types::ConnectorError) -> TerminalError {
     let Some(detail) = error
         .public_failure_detail()
         .map(novarocks_failure_types::BoundedDetail::truncating)
@@ -720,9 +717,9 @@ fn form_original_domain(
         Arc::clone(execution.session_property_inputs()),
     );
     let publication = StatementPublication::new(crate::dml::attempt::DmlPublicationAttempt::new(
-        novarocks_spi::connector::LakePublicationId::new_v7(),
-        novarocks_spi::connector::LakePublicationFamily::MetadataMaintenance,
-        novarocks_spi::connector::LakePublicationTarget::try_new(
+        novarocks_connector_types::LakePublicationId::new_v7(),
+        novarocks_connector_types::LakePublicationFamily::MetadataMaintenance,
+        novarocks_connector_types::LakePublicationTarget::try_new(
             target.catalog.clone(),
             target.namespace.clone(),
             Some(target.table.clone()),
@@ -794,10 +791,10 @@ async fn begin_original(
     view: &RewriteDomainView,
     target: &MaintenanceTarget,
     intent: novarocks_table_maintenance::product::RewriteIntent,
-    operation_id: novarocks_spi::connector::ConnectorWriteOperationId,
+    operation_id: novarocks_connector_types::ConnectorWriteOperationId,
 ) -> Result<GovernedRewriteSession, TerminalError> {
     use crate::query_execution::write_session::ConnectorWriteSession;
-    use novarocks_spi::connector::RewriteCpuInput;
+    use novarocks_connector_api::connector::RewriteCpuInput;
     let source = upgrade_original(view)?;
     let mut original = source.lock().await;
     if original.stopping || original.plan_source.is_some() || original.session.is_some() {
@@ -875,7 +872,7 @@ async fn begin_original(
                 prepared.capture.clone(),
             );
         original.seal = Some(request_source.clone());
-        let mut input = Some(novarocks_spi::connector::RewriteCpuInput(
+        let mut input = Some(novarocks_connector_api::connector::RewriteCpuInput(
             request_source.clone(),
         ));
         cpu.submit_in(&mut input)
@@ -1104,7 +1101,7 @@ fn original_effect(
 }
 fn receive_mutation_failure(
     target: &mut Option<novarocks_failure_types::SharedFailureCause>,
-    failure: &novarocks_spi::connector::ConnectorMutationFailure,
+    failure: &novarocks_connector_api::connector::ConnectorMutationFailure,
 ) -> RewriteFailure {
     let cause = target
         .get_or_insert_with(|| novarocks_failure_types::SharedFailureCause::new(failure.clone()));
@@ -1112,7 +1109,7 @@ fn receive_mutation_failure(
 }
 fn receive_connector_failure(
     target: &mut Option<novarocks_failure_types::SharedFailureCause>,
-    failure: &novarocks_spi::connector::ConnectorError,
+    failure: &novarocks_connector_types::ConnectorError,
 ) -> RewriteFailure {
     let cause = target
         .get_or_insert_with(|| novarocks_failure_types::SharedFailureCause::new(failure.clone()));
@@ -1122,8 +1119,8 @@ fn project_rewrite_publication(
     publication: &StatementPublication,
     failure_receiving: &mut Option<novarocks_failure_types::SharedFailureCause>,
 ) -> Result<novarocks_table_maintenance::product::RewriteCommit, RewriteFailure> {
-    use novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion;
-    use novarocks_spi::connector::{ConnectorWriteAbortOutcome, ExternalMutationFinalization};
+    use novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion;
+    use novarocks_connector_api::connector::{ConnectorWriteAbortOutcome, ExternalMutationFinalization};
     use novarocks_table_maintenance::product::RewriteCommit;
     if let Some(effect) = original_effect(publication) {
         let needed = publication
@@ -1320,7 +1317,7 @@ async fn product_session_abort(
 async fn product_session_finalize_committed(
     this: &mut GovernedRewriteSession,
 ) -> Result<novarocks_table_maintenance::product::RewriteReceiptFacts, RewriteFailure> {
-    use novarocks_spi::connector::RewriteCpuInput;
+    use novarocks_connector_api::connector::RewriteCpuInput;
     let mut original = this.original.lock().await;
     let receipt = match original
         .publication
@@ -1405,7 +1402,7 @@ async fn product_port_begin_rewrite<'a>(
         &this.original,
         target,
         intent,
-        novarocks_spi::connector::ConnectorWriteOperationId::new(),
+        novarocks_connector_types::ConnectorWriteOperationId::new(),
     )
     .await;
     match result {

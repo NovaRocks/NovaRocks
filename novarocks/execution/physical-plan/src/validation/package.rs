@@ -149,7 +149,7 @@ fn validate_package_core(
     for layout in input.layouts.values() {
         usage.add_items(layout.inputs().len());
         usage.add_bytes(layout.inputs().len().saturating_mul(std::mem::size_of::<
-            novarocks_connector_contract::ConnectorWriteFieldToken,
+            novarocks_connector_types::ConnectorWriteFieldToken,
         >()));
         usage.add_bytes(layout.payload().payload().len());
     }
@@ -339,7 +339,7 @@ fn validate_package_scans(input: &FragmentPackageInput, errors: &mut ValidationC
                 .iter()
                 .zip(relation.schema())
                 .all(|(assignment, field)| {
-                    novarocks_connector_contract::connector_type_accepts_arrow(
+                    novarocks_connector_types::connector_type_accepts_arrow(
                         assignment.value_type(),
                         field.ty.data_type(),
                     )
@@ -487,13 +487,13 @@ fn validate_package_writes(input: &FragmentPackageInput, errors: &mut Validation
 }
 
 fn validate_public_read_properties(
-    frozen: &novarocks_connector_contract::FrozenConnectorRead,
+    frozen: &novarocks_connector_types::FrozenConnectorRead,
     relation: &crate::Relation,
     outputs: &[(crate::ProviderColumnReference, crate::ValueId)],
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    use novarocks_connector_contract::{
+    use novarocks_connector_types::{
         ConnectorReadDistribution, ConnectorReadNullOrdering, ConnectorReadSortDirection,
     };
     let public = frozen.public_facts().source().properties();
@@ -553,7 +553,7 @@ fn legacy_writer_field_difference(
 ) -> Option<&'static str> {
     if novarocks_scalar_types::field_logical_type(field) != Ok(target.logical_type()) {
         Some("logical_type")
-    } else if !novarocks_connector_contract::arrow_data_types_exact(
+    } else if !novarocks_connector_types::arrow_data_types_exact(
         field.data_type(),
         target.data_type(),
     ) {

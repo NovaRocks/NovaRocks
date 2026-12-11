@@ -48,10 +48,8 @@ use novarocks_query::{
         property_evaluation::prepare_trino_create_schema,
     },
 };
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest,
-    ConnectorMutationOperationId, ConnectorProviderBindingKey, CreatePolicy,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, CreatePolicy};
+use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorProviderBindingKey};
 use novarocks_sql::{compiler::SqlCompileControl, semantic::CatalogSqlCommand};
 use novarocks_sql_parser::{Span, ast::TrinoCreateSchema};
 use novarocks_workload_control::WorkError;

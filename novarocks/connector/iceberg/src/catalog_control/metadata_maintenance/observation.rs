@@ -21,7 +21,7 @@
 use super::*;
 use crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal;
 use crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::raw_read_failure;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorMaxCompactableDataFilesSource, ProviderMetadataCpuInput, ProviderMetadataCpuPort,
 };
 

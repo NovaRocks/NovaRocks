@@ -297,14 +297,14 @@ struct Receipt {
     bytes: u64,
 }
 
-impl novarocks_spi::connector::ConnectorResourceLedger for AccountedBytes {
+impl novarocks_connector_api::connector::ConnectorResourceLedger for AccountedBytes {
     fn checkpoint(
         &self,
     ) -> std::result::Result<
-        novarocks_spi::connector::ConnectorResourceCheckpoint,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorResourceCheckpoint,
+        novarocks_connector_types::ConnectorError,
     > {
-        Ok(novarocks_spi::connector::ConnectorResourceCheckpoint::new(
+        Ok(novarocks_connector_api::connector::ConnectorResourceCheckpoint::new(
             0,
         ))
     }
@@ -314,8 +314,8 @@ impl novarocks_spi::connector::ConnectorResourceLedger for AccountedBytes {
         class: ConnectorResourceClass,
         bytes: u64,
     ) -> std::result::Result<
-        Box<dyn novarocks_spi::connector::ConnectorReservationBackend>,
-        novarocks_spi::connector::ConnectorError,
+        Box<dyn novarocks_connector_api::connector::ConnectorReservationBackend>,
+        novarocks_connector_types::ConnectorError,
     > {
         assert_eq!(class, ConnectorResourceClass::WriterState);
         self.0
@@ -327,7 +327,7 @@ impl novarocks_spi::connector::ConnectorResourceLedger for AccountedBytes {
     }
 }
 
-impl novarocks_spi::connector::ConnectorReservationBackend for Receipt {
+impl novarocks_connector_api::connector::ConnectorReservationBackend for Receipt {
     fn bytes(&self) -> u64 {
         self.bytes
     }
@@ -335,7 +335,7 @@ impl novarocks_spi::connector::ConnectorReservationBackend for Receipt {
     fn try_grow(
         &mut self,
         additional: u64,
-    ) -> std::result::Result<(), novarocks_spi::connector::ConnectorError> {
+    ) -> std::result::Result<(), novarocks_connector_types::ConnectorError> {
         self.used
             .fetch_add(additional, std::sync::atomic::Ordering::Relaxed);
         self.bytes += additional;
@@ -345,7 +345,7 @@ impl novarocks_spi::connector::ConnectorReservationBackend for Receipt {
     fn shrink_to(
         &mut self,
         bytes: u64,
-    ) -> std::result::Result<(), novarocks_spi::connector::ConnectorError> {
+    ) -> std::result::Result<(), novarocks_connector_types::ConnectorError> {
         self.used
             .fetch_sub(self.bytes - bytes, std::sync::atomic::Ordering::Relaxed);
         self.bytes = bytes;

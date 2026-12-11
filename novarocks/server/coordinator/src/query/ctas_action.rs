@@ -44,19 +44,15 @@ use novarocks_query::{
         StatementActionValue,
     },
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorMetadataCleanupResponsibility, ConnectorRequestContext,
-    ConnectorStagedWriteProof, ConnectorWriteAbortOutcome, CreatePolicy, ExternalMutationEffect,
-    ExternalMutationEvidence, ExternalMutationFinalization, LakePublicationDisposition,
-    LakePublicationFamily, LakePublicationId, LakePublicationStatementTag, LakePublicationTarget,
-};
+use novarocks_connector_types::{ConnectorError, LakePublicationDisposition, LakePublicationFamily, LakePublicationId, LakePublicationStatementTag, LakePublicationTarget};
+use novarocks_connector_api::connector::{ConnectorMetadataCleanupResponsibility, ConnectorRequestContext, ConnectorStagedWriteProof, ConnectorWriteAbortOutcome, CreatePolicy, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization};
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     sync::Mutex,
     task::{Context, Poll},
 };
 
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteNeededReady, ConnectorWritePublicationCompletion,
 };
 type WriteOutcome = Result<ConnectorWritePublicationCompletion, ConnectorError>;
@@ -224,12 +220,12 @@ struct CtasSource {
     target_disposal_observed: bool,
     worker_launch_attempted: bool,
     target_abort:
-        PhaseSlot<Result<novarocks_spi::connector::ConnectorStagedCreateAbortOutcome, CtasFailure>>,
+        PhaseSlot<Result<novarocks_connector_api::connector::ConnectorStagedCreateAbortOutcome, CtasFailure>>,
     continuation_error: Option<WorkError>,
     cleanup_refusal: Option<CtasFailure>,
     target: Option<PreparedStandardCtasTarget>,
     stage_effect: Option<(
-        novarocks_spi::connector::ConnectorStagedCreateReceipt,
+        novarocks_connector_api::connector::ConnectorStagedCreateReceipt,
         ExternalMutationFinalization,
     )>,
     write_input: Option<Arc<GovernedCtasWriteInput>>,
@@ -438,7 +434,7 @@ fn service(error: DmlError) -> QueryServiceError {
 }
 fn terminal_failure(
     failure: CtasFailure,
-    terminal: novarocks_spi::connector::LakePublicationTerminal,
+    terminal: novarocks_connector_types::LakePublicationTerminal,
     sql: &str,
 ) -> QueryServiceError {
     service(failure.into_governed_dml_error(sql)).attach_publication_terminal(terminal)
@@ -1448,7 +1444,7 @@ impl GovernedStatementAction for CtasAction {
                 || matches!(
                     observation.raw_outcome(),
                     Some(Ok(
-                        novarocks_spi::connector::ConnectorStagedCreatePublishOutcome::NoOp { .. }
+                        novarocks_connector_api::connector::ConnectorStagedCreatePublishOutcome::NoOp { .. }
                     ))
                 )
             {
@@ -1699,7 +1695,7 @@ fn health() -> StatementBackendHealthFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::ExternalMutationOutcome;
+    use novarocks_connector_api::connector::ExternalMutationOutcome;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     #[test]
     fn original_provider_cause_reaches_actual_statement_terminal_projection() {
@@ -1721,7 +1717,7 @@ mod tests {
             .clone();
         assert_eq!(original.failure_fact().class(), FailureClass::Unsupported);
         let failure = mutation_failure(
-            novarocks_spi::connector::ConnectorMutationFailure::from_connector(connector),
+            novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(connector),
         );
         for committed in [false, true] {
             let mut attempt = DmlPublicationAttempt::new(
@@ -1872,7 +1868,7 @@ mod tests {
         use crate::query_execution::{
             write_result::DecodedPreparedWriteSet, write_session::tests as fixture,
         };
-        use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
+        use novarocks_connector_types::WriteTargetOrdinal;
         let mut actual = fixture::known_committed();
         if let ExternalMutationOutcome::KnownCommitted { effect, .. } = &mut actual {
             *effect = ExternalMutationEffect::NoOp;

@@ -26,9 +26,8 @@ use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection,
     connector_reason::{ICEBERG_COMMIT_ERROR, ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA},
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMutationFailure, ConnectorMutationFailureKind,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
 
 #[derive(Debug)]
 struct InvalidMetadata(String);

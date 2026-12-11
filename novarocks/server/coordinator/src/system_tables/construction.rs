@@ -22,7 +22,7 @@ use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_query::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::{compiler::SqlCompileControl, system_table::SystemTableDeclaration};
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias, WorkError, WorkScope};
 use std::{alloc::Layout, fmt, sync::Arc};

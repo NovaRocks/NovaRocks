@@ -1007,7 +1007,7 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
     use crate::runtime::task::scan::compiled_fixture::{
         FixtureScanOp, add_typed_scan, providers, scan_chunk,
     };
-    use novarocks_connector_contract::FrozenConnectorRead;
+    use novarocks_connector_types::FrozenConnectorRead;
     use novarocks_physical_plan::ProviderReadOccurrenceId;
     let catalog = aggregate_catalog(&[
         (

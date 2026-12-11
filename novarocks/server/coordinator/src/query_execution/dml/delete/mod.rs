@@ -52,7 +52,7 @@ pub(crate) enum OwnedDeleteStatement {
 #[derive(Clone)]
 pub(crate) struct ResolvedEqualityDeleteTarget {
     pub(crate) target: crate::catalog_application::resolver::TargetBackend,
-    pub(crate) planning: novarocks_spi::connector::ConnectorControlPlanningPin,
+    pub(crate) planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -99,7 +99,7 @@ pub(crate) struct PreparedDeleteWrite {
     table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
     match_read: Option<crate::catalog_application::query_materializer::QueryLocalTableOverlay>,
     execution: QueryExecutionContext,
-    connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
     write_session: Arc<crate::query_execution::write_session::ConnectorWriteSession>,
 }
 
@@ -109,7 +109,7 @@ pub(crate) struct PreparedDeleteWrite {
 )]
 enum DeleteWritePlan {
     Direct(novarocks_sql::planning::dml::DmlWritePlanInput),
-    Materialized(novarocks_spi::connector::ConnectorControlPlanningPin),
+    Materialized(novarocks_connector_api::connector::ConnectorControlPlanningPin),
 }
 
 impl PreparedDeleteWrite {
@@ -185,11 +185,11 @@ pub(crate) async fn prepare_delete_write_async(
     statement: &OwnedDeleteStatement,
     target: &crate::catalog_application::resolver::TargetBackend,
     target_ref: &str,
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     retained_target: Option<crate::connector::write_target::ConnectorWriteTargetBinding>,
     execution: QueryExecutionContext,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
-    operation_id: novarocks_spi::connector::ConnectorWriteOperationId,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    operation_id: novarocks_connector_types::ConnectorWriteOperationId,
     begin_receiving: Arc<crate::query_execution::write_session::WriteBeginReceiving>,
 ) -> Result<PreparedDeleteWrite, crate::dml::error::DmlExecutionError> {
     match statement {
@@ -230,20 +230,20 @@ pub(crate) async fn prepare_delete_write_async(
 #[cfg(novarocks_dev_controls)]
 async fn load_equality_delete_target_async(
     target: &crate::catalog_application::resolver::TargetBackend,
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<crate::connector::write_target::ConnectorWriteTargetBinding, String> {
     let context =
         crate::connector::context_for_planning_pin(&planning_pin, connector_context.clone())?;
     let metadata = crate::connector::schema_creation::load_coordinator_table_async(
         planning_pin.binding().metadata().as_ref(),
-        novarocks_spi::connector::ConnectorTableRequest {
-            table: novarocks_spi::connector::ConnectorTableIdentity {
+        novarocks_connector_api::connector::ConnectorTableRequest {
+            table: novarocks_connector_types::ConnectorTableIdentity {
                 instance_id: planning_pin.binding().descriptor().instance_id.clone(),
                 namespace: Arc::from(target.namespace.as_str()),
                 table: Arc::from(target.table.as_str()),
             },
-            resolution: novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
+            resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
             context,
         },
     )
@@ -254,9 +254,9 @@ async fn load_equality_delete_target_async(
 
 async fn begin_delete_write_session_async(
     state: &DmlExecutionKernel,
-    planning_pin: &novarocks_spi::connector::ConnectorControlPlanningPin,
-    write_lease: &novarocks_spi::connector::ConnectorWrite,
-    request: novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest,
+    planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    write_lease: &novarocks_connector_api::connector::ConnectorWrite,
+    request: novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
     begin_receiving: &crate::query_execution::write_session::WriteBeginReceiving,
 ) -> Result<Arc<crate::query_execution::write_session::ConnectorWriteSession>, String> {
     let catalog_properties = write_lease.catalog_properties().cloned().ok_or_else(|| {
@@ -291,7 +291,7 @@ pub struct DeleteStatementInput {
 pub struct DeleteDescriptionInput {
     pub(crate) statement: OwnedDeleteStatement,
     pub(crate) request: novarocks_query::admitted_query_context::RequestContext,
-    pub(crate) connector: novarocks_spi::connector::ConnectorRequestContext,
+    pub(crate) connector: novarocks_connector_api::connector::ConnectorRequestContext,
     pub(crate) parameters: Arc<novarocks_sql::compiler::SqlPreparedParameters>,
     pub(crate) target_span: novarocks_sql_parser::Span,
     pub(crate) source: Arc<str>,
@@ -350,7 +350,7 @@ impl DeleteEngine for DmlExecutionKernel {
     ) -> Result<PreparedDeleteDescription, crate::dml::error::DmlExecutionError> {
         use crate::dml::error::DmlExecutionError;
         use novarocks_query::session_error::QueryServiceError;
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_sql::analyze_error::AnalyzeError;
 
         let session = input.request.session();

@@ -22,9 +22,9 @@ fn operation_for_test(
     runtime: &crate::metadata_context::IcebergMetadataContext,
     table: &crate::iceberg::table::Table,
 ) -> crate::iceberg::Result<super::operation::IcebergCommitOperation> {
-    let context = novarocks_spi::connector::ConnectorRequestContext::try_new(
+    let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         2 * 1024 * 1024,
         4 * 1024 * 1024,
     )
@@ -33,7 +33,7 @@ fn operation_for_test(
     })?;
     super::operation::IcebergCommitOperation::new(
         super::model::OperationToken::from_write(
-            novarocks_spi::connector::ConnectorWriteOperationId::new(),
+            novarocks_connector_types::ConnectorWriteOperationId::new(),
         ),
         table.metadata().location(),
         runtime.resources().planning_binding().clone(),
@@ -147,8 +147,8 @@ pub(crate) async fn append_contents_for_test(
     .await;
     match outcome {
         crate::catalog::error::CatalogOutcome::KnownCommitted {
-            effect: novarocks_spi::connector::ExternalMutationEffect::Applied,
-            finalization: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+            effect: novarocks_connector_api::connector::ExternalMutationEffect::Applied,
+            finalization: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
             receipt,
         } if receipt.snapshot_id == Some(snapshot_id) => Ok(snapshot_id),
         outcome => Err(crate::iceberg::Error::new(
@@ -191,27 +191,14 @@ mod keyed_publication_trace_tests {
     use crate::commit::write_stack::test_support::receive_write_query;
     use arrow::datatypes::{DataType, Field};
     use bytes::Bytes;
-    use novarocks_spi::connector::write_stack::ConnectorManagedPublicationShape;
-    use novarocks_spi::connector::write_stack::session::{
+    use novarocks_connector_api::connector::write_stack::ConnectorManagedPublicationShape;
+    use novarocks_connector_api::connector::write_stack::session::{
         ConnectorWriteBeginRequest, ConnectorWriteControl, ConnectorWriteFinishPublication,
         ConnectorWriteFinishRequest, ConnectorWriteSessionFlavor,
         ConnectorWriteSessionReconcileRequest,
     };
-    use novarocks_spi::connector::{
-        CatalogProperties, ConnectorControlBinding, ConnectorControlPlanningPin,
-        ConnectorDocumentFormat, ConnectorDocumentManagementAdmissionRequest,
-        ConnectorDocumentManagementOperation, ConnectorDocumentPublicationDeclaration,
-        ConnectorDocumentStorageBinding, ConnectorDocumentStorageManagement,
-        ConnectorManagedPartitionField, ConnectorManagedPartitionSpecObservation,
-        ConnectorManagedPartitionSpecReplacement, ConnectorManagedPartitionTransform,
-        ConnectorManagedPublicationEmptyInputDisposition, ConnectorManagedPublicationTechnique,
-        ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorRequestContext,
-        ConnectorTableIdentity, ConnectorTableObjectId, ConnectorWriteAdmissionPurpose,
-        ConnectorWriteBaseVersion, ConnectorWriteFieldRequest, ConnectorWriteInputRequest,
-        ConnectorWriteIntent, ConnectorWriteOperationId, ConnectorWriteTargetRef,
-        ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
-        LakePublicationId,
-    };
+    use novarocks_connector_types::{CatalogProperties, ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorWriteFieldRequest, ConnectorWriteOperationId, LakePublicationId};
+    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorDocumentFormat, ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorDocumentPublicationDeclaration, ConnectorDocumentStorageBinding, ConnectorDocumentStorageManagement, ConnectorManagedPartitionField, ConnectorManagedPartitionSpecObservation, ConnectorManagedPartitionSpecReplacement, ConnectorManagedPartitionTransform, ConnectorManagedPublicationEmptyInputDisposition, ConnectorManagedPublicationTechnique, ConnectorRequestContext, ConnectorWriteAdmissionPurpose, ConnectorWriteBaseVersion, ConnectorWriteInputRequest, ConnectorWriteIntent, ConnectorWriteTargetRef, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
 
     use super::*;
     use crate::commit::write_stack::control::ICEBERG_WRITE_SESSION_MARKER_PROPERTY;
@@ -349,7 +336,7 @@ mod keyed_publication_trace_tests {
         catalog: Arc<RecordingCatalog>,
         table: Table,
         provider: crate::metadata::IcebergMetadata,
-        catalog_handle: novarocks_spi::connector::CatalogHandle,
+        catalog_handle: novarocks_connector_types::CatalogHandle,
         _warehouse: Option<crate::testkit::rest_catalog::RestTestCatalog>,
         load_modes: Arc<Mutex<Vec<crate::catalog::SnapshotLoading>>>,
     }
@@ -363,18 +350,18 @@ mod keyed_publication_trace_tests {
     }
 
     impl ConnectorDocumentStorageManagement for LocalDocumentTestCapability {
-        fn descriptor(&self) -> &novarocks_spi::connector::ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
             self.storage.descriptor()
         }
 
-        fn incarnation(&self) -> novarocks_spi::connector::ProviderBindingEpoch {
+        fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
             self.storage.incarnation()
         }
 
         fn admit_management(
             &self,
             request: ConnectorDocumentManagementAdmissionRequest,
-        ) -> Result<Bytes, novarocks_spi::connector::ConnectorError> {
+        ) -> Result<Bytes, novarocks_connector_types::ConnectorError> {
             let operation = match request.operation() {
                 ConnectorDocumentManagementOperation::Create => "create",
                 ConnectorDocumentManagementOperation::SingleTargetUpdate => "single-target-update",
@@ -394,8 +381,8 @@ mod keyed_publication_trace_tests {
             }))
             .map(Bytes::from)
             .map_err(|error| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Internal,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Internal,
                     format!("encode test document admission: {error}"),
                 )
             })
@@ -405,7 +392,7 @@ mod keyed_publication_trace_tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             2 * 1024 * 1024,
             4 * 1024 * 1024,
         )
@@ -456,16 +443,16 @@ mod keyed_publication_trace_tests {
             .build()
             .expect("schema");
         let catalog = RecordingCatalog::new(inner);
-        let descriptor = novarocks_spi::connector::ConnectorInstanceDescriptor {
-            provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+        let descriptor = novarocks_connector_types::ConnectorInstanceDescriptor {
+            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                 .expect("provider id"),
-            instance_id: novarocks_spi::connector::ConnectorInstanceId::parse("ice")
+            instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice")
                 .expect("instance id"),
         };
-        let incarnation = novarocks_spi::connector::ProviderBindingEpoch::from_bytes([6; 16]);
-        let catalog_handle = novarocks_spi::connector::CatalogHandle::new(
+        let incarnation = novarocks_connector_types::ProviderBindingEpoch::from_bytes([6; 16]);
+        let catalog_handle = novarocks_connector_types::CatalogHandle::new(
             descriptor.instance_id.clone(),
-            novarocks_spi::connector::CatalogVersion::from_bytes([17; 32]),
+            novarocks_connector_types::CatalogVersion::from_bytes([17; 32]),
         );
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
@@ -546,7 +533,7 @@ mod keyed_publication_trace_tests {
 
     fn document_storage_lease(
         fixture: &Fixture,
-    ) -> novarocks_spi::connector::ConnectorDocumentStorage {
+    ) -> novarocks_connector_api::connector::ConnectorDocumentStorage {
         document_control_planning_pin(fixture)
             .derive_document_storage_lease()
             .expect("document storage lease")
@@ -709,7 +696,7 @@ mod keyed_publication_trace_tests {
 
     fn iceberg_handle<'a>(
         fixture: &Fixture,
-        plan: &'a novarocks_spi::connector::write_stack::session::ConnectorWriteSessionPlan,
+        plan: &'a novarocks_connector_api::connector::write_stack::session::ConnectorWriteSessionPlan,
     ) -> &'a crate::commit::write_stack::domain::IcebergWriteCommitSession {
         crate::commit::write_stack::runtime::build_write_adapter(
             fixture.provider.descriptor().clone(),

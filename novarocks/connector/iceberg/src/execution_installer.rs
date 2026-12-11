@@ -19,10 +19,8 @@
 
 use std::sync::Arc;
 
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogProperties, CatalogRuntime, CatalogRuntimeMaterializer, ConnectorError,
-    ConnectorErrorKind, ConnectorProviderId,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorProviderId};
+use novarocks_connector_api::connector::{CatalogRuntime, CatalogRuntimeMaterializer};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::resources::IcebergExecutionResources;

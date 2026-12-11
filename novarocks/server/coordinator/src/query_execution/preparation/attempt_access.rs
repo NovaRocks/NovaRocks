@@ -21,9 +21,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::query_execution::artifact::FragmentId;
-use novarocks_spi::connector::{
-    CatalogProperties, ConnectorControlPlanningPin, ConnectorReadAttemptAccess,
-};
+use novarocks_connector_types::CatalogProperties;
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorReadAttemptAccess};
 
 /// The single owner of everything that may open the immutable scans across
 /// replacement attempts of one logical execution. It contains no attempt
@@ -38,7 +37,7 @@ pub(crate) type ConnectorAttemptAccessPlan = LogicalExecutionAccessScope;
 pub(crate) struct ConnectorAttemptAccessEntry {
     pub(crate) content_target: bool,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) scan_table: Option<novarocks_spi::connector::read_stack::SchemaTableName>,
+    pub(crate) scan_table: Option<novarocks_connector_api::connector::read_stack::SchemaTableName>,
     catalog_properties: CatalogProperties,
     planning_pin: ConnectorControlPlanningPin,
     access: ConnectorReadAttemptAccess,
@@ -59,7 +58,7 @@ pub(crate) struct FrozenReadCapability {
     pub(crate) catalog: CatalogProperties,
     pub(crate) content_target: bool,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) scan_table: novarocks_spi::connector::read_stack::SchemaTableName,
+    pub(crate) scan_table: novarocks_connector_api::connector::read_stack::SchemaTableName,
 }
 
 /// Proof of the immutable static plan's complete placement validation. The
@@ -209,7 +208,7 @@ impl LogicalExecutionAccessScope {
     pub(crate) fn rewritten_target_fact(
         &self,
     ) -> Result<
-        Option<&novarocks_spi::connector::read_stack::runtime::ConnectorRewrittenTargetFact>,
+        Option<&novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact>,
         String,
     > {
         let mut matches = self.entries.values().filter_map(|entry| {

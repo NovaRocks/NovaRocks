@@ -542,7 +542,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use novarocks_spi::connector::ConnectorMutationFailureKind as Kind;
+    use novarocks_connector_api::connector::ConnectorMutationFailureKind as Kind;
     use uuid::Uuid;
 
     use super::MutationOutcome;
@@ -1107,7 +1107,7 @@ mod tests {
         use super::*;
         use crate::catalog::view_request::OPERATION_ID_SUMMARY_KEY;
         use crate::iceberg::spec::{SqlViewRepresentation, ViewRepresentation, ViewVersion};
-        use novarocks_spi::connector::ConnectorMutationOperationId;
+        use novarocks_connector_types::ConnectorMutationOperationId;
 
         fn summary() -> HashMap<String, String> {
             HashMap::from([("engine-name".to_string(), "novarocks".to_string())])

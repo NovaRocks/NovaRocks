@@ -34,7 +34,7 @@ use novarocks_scalar_types::{
     ValueTypeStorageLifetime,
     owned_resources::layout::{LayoutResourceError, arc_layout},
 };
-use novarocks_spi::connector::ConnectorStopView;
+use novarocks_connector_api::connector::ConnectorStopView;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypeConstructionError {
@@ -600,7 +600,7 @@ impl PureCompileControl for TypeConstruction<'_> {
 mod tests {
     use super::*;
     use novarocks_scalar_types::{ValueKind, ValueTypeRef};
-    use novarocks_spi::connector::ConnectorStopOwner;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
 
     #[test]
     fn observation_only_type_creation_does_not_hold_a_tracker_reservation() {

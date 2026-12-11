@@ -28,10 +28,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::{DataType, TimeUnit};
 use novarocks_scalar_types::{CompileCheckpoints, TemporalPrecision, TemporalType};
-use novarocks_spi::connector::read_stack::{
-    Bound, ConnectorValue, ConnectorValueType, Constraint, Domain, MAX_CONNECTOR_VALUE_BYTES,
-    Range, TupleDomain, ValueSet,
-};
+use novarocks_connector_types::{Bound, ConnectorValue, ConnectorValueType, Constraint, Domain, MAX_CONNECTOR_VALUE_BYTES, Range, TupleDomain, ValueSet};
 
 use super::completion::{ProviderPredicateOccurrenceId, ProviderReadPredicateNeed};
 use crate::analysis::scalar_effects::ScalarEffectQuery;
@@ -257,7 +254,7 @@ fn complete_datetime_offer(
         })
     };
     let value_type = ConnectorValueType::Temporal(target);
-    let invalid = |error: novarocks_spi::connector::ConnectorError| {
+    let invalid = |error: novarocks_connector_types::ConnectorError| {
         super::SqlCompileError::Compilation(error.to_string())
     };
     let mut ranges = Vec::with_capacity(domain.values().ranges().len());

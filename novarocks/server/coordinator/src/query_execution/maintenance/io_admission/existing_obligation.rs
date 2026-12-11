@@ -8,7 +8,7 @@
 
 use super::MetadataIoAdmission;
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorOperationControlView, ConnectorRequestContext,
     ConnectorStopView,
 };

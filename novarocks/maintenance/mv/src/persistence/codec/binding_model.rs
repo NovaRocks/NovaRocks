@@ -5,7 +5,7 @@
 
 use bytes::Bytes;
 use novarocks_scalar_types::CanonicalFactWriter;
-use novarocks_spi::connector::ProviderSourceType;
+use novarocks_connector_types::ProviderSourceType;
 use prost::Message;
 
 use super::keyed::DataVersionFormat;

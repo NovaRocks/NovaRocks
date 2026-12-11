@@ -19,7 +19,7 @@
 
 use arrow::datatypes::{DataType, TimeUnit};
 use novarocks_fs::{ParquetMetadataInspection, ParquetPhysicalType};
-use novarocks_spi::connector::ConnectorError;
+use novarocks_connector_types::ConnectorError;
 
 use crate::file_reader::field_identity::{
     FieldIdentityError, ResolvedParquetFields, resolve_parquet_fields,

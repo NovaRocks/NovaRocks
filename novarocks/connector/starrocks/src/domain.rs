@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
 use bytes::Bytes;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId};
 
 use crate::STARROCKS_CONTRACT_VERSION;
 

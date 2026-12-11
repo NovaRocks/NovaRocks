@@ -46,7 +46,8 @@ pub use novarocks_coordination_types::{
 
 /// The connector explicitly approved its bounded diagnostic for protocol use.
 pub fn has_explicit_connector_detail(error: &crate::session_error::QueryServiceError) -> bool {
-    use novarocks_spi::connector::{ConnectorError, ConnectorMutationFailure};
+    use novarocks_connector_types::ConnectorError;
+    use novarocks_connector_api::connector::ConnectorMutationFailure;
     let Some(cause) = error.failure_cause() else {
         return false;
     };
@@ -67,7 +68,8 @@ pub fn prefixed_connector_failure_detail(
     error: &crate::session_error::QueryServiceError,
 ) -> Option<&str> {
     use novarocks_failure_types::SharedFailureCause;
-    use novarocks_spi::connector::{ConnectorError, ConnectorMutationFailure};
+    use novarocks_connector_types::ConnectorError;
+    use novarocks_connector_api::connector::ConnectorMutationFailure;
 
     let selected = error.execution_failure()?.fact();
     let cause = error
@@ -95,7 +97,7 @@ pub fn data_mutation_publication_effect(
     tag: &str,
 ) -> Option<crate::api::StatementExternalEffectDisposition> {
     use crate::api::StatementExternalEffectDisposition as Effect;
-    use novarocks_spi::connector::{LakePublicationDisposition as Verdict, LakePublicationFamily};
+    use novarocks_connector_types::{LakePublicationDisposition as Verdict, LakePublicationFamily};
     let terminal = error.publication_terminal()?;
     if terminal.header().family() != LakePublicationFamily::DataMutation
         || !terminal
@@ -681,7 +683,7 @@ mod boundary_tests {
 
     #[test]
     fn ordinary_provider_unsupported_keeps_its_source_and_generic_sql_identity() {
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let source = ConnectorError::new(
             ConnectorErrorKind::Unsupported,
             "UnsupportedCompiledShape is only diagnostic text here",
@@ -777,7 +779,7 @@ mod boundary_tests {
 
     #[test]
     fn preparation_site_and_diagnostic_do_not_upgrade_foreign_unsupported_facts() {
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let provider = ConnectorError::new(
             ConnectorErrorKind::Unsupported,
             "compiled shape unavailable",

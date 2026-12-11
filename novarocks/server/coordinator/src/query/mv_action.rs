@@ -51,9 +51,8 @@ use novarocks_query::{
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_spi::connector::{
-    ConnectorInstanceId, ConnectorOperationControl, ConnectorRequestContext,
-};
+use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_sql::planning::mv::SqlMvTarget;
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
@@ -131,7 +130,7 @@ pub(crate) fn classify_refresh_execution_failure(
 ) -> novarocks_mv::refresh_failure::MvRefreshFailureClass {
     use novarocks_failure_types::{FailureClass, FailureProjection, ResourceScope};
     use novarocks_mv::refresh_failure::MvRefreshFailureClass as Class;
-    use novarocks_spi::connector::ConnectorErrorKind;
+    use novarocks_connector_types::ConnectorErrorKind;
 
     let cause = error.failure_cause();
     let fact = error

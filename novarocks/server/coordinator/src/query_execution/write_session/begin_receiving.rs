@@ -22,7 +22,7 @@ use std::sync::atomic::AtomicBool;
 type BeginOutcome = Result<Arc<ConnectorWriteSession>, ConnectorError>;
 struct BeginInput {
     write_stack_pin: ConnectorWriteStackPin,
-    catalog_properties: novarocks_spi::connector::CatalogProperties,
+    catalog_properties: novarocks_connector_types::CatalogProperties,
     finish_publication: WritePublicationState,
     metadata_only_publication: bool,
 }
@@ -76,9 +76,9 @@ impl WriteBeginReceiving {
     }
     pub(super) fn bind_catalog_session(
         &self,
-        request: &mut novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest,
+        request: &mut novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
         write: &ConnectorWriteStackPin,
-        catalog: &novarocks_spi::connector::CatalogProperties,
+        catalog: &novarocks_connector_types::CatalogProperties,
     ) {
         request.catalog_session = self.session_properties.connector_catalog_overrides(
             catalog.handle().catalog_name().as_str(),
@@ -114,7 +114,7 @@ impl WriteBeginReceiving {
     pub(super) fn install_input(
         &self,
         write_stack_pin: ConnectorWriteStackPin,
-        catalog_properties: novarocks_spi::connector::CatalogProperties,
+        catalog_properties: novarocks_connector_types::CatalogProperties,
     ) {
         self.install_publication_input(
             write_stack_pin,
@@ -125,14 +125,14 @@ impl WriteBeginReceiving {
     pub(super) fn install_publication_input(
         &self,
         write_stack_pin: ConnectorWriteStackPin,
-        catalog_properties: novarocks_spi::connector::CatalogProperties,
+        catalog_properties: novarocks_connector_types::CatalogProperties,
         finish_publication: WritePublicationState,
     ) {
         let metadata_only_publication = matches!(
             &finish_publication,
             WritePublicationState::Pending { declaration }
                 if declaration.technique()
-                    == novarocks_spi::connector::ConnectorManagedPublicationTechnique::MetadataOnly
+                    == novarocks_connector_api::connector::ConnectorManagedPublicationTechnique::MetadataOnly
         );
         let mut slot = self.input.lock().unwrap_or_else(|p| p.into_inner());
         assert!(
@@ -148,7 +148,7 @@ impl WriteBeginReceiving {
     }
     pub(super) fn control(
         &self,
-    ) -> Arc<dyn novarocks_spi::connector::write_stack::ConnectorWriteControl> {
+    ) -> Arc<dyn novarocks_connector_api::connector::write_stack::ConnectorWriteControl> {
         self.input
             .lock()
             .unwrap_or_else(|p| p.into_inner())

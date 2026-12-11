@@ -22,7 +22,7 @@ use arrow::datatypes::DataType;
 use bytes::Bytes;
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_scalar_types::{CompileControlError, FunctionValueType};
-use novarocks_spi::connector::{ConnectorProviderId, ConnectorTableObjectId};
+use novarocks_connector_types::{ConnectorProviderId, ConnectorTableObjectId};
 
 fn column(id: u32) -> OutputColumn {
     OutputColumn {

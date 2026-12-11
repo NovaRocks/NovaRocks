@@ -207,11 +207,7 @@ fn maintenance_commit_messages_are_forwarded_as_authored() {
 
 #[test]
 fn commit_reasons_keep_their_publication_and_effect_diagnostic_paths() {
-    use novarocks_spi::connector::{
-        LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
-        LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget,
-        LakePublicationTerminal,
-    };
+    use novarocks_connector_types::{LakePublicationDisposition, LakePublicationFamily, LakePublicationId, LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal};
 
     for reason in [
         COMMIT_TRANSACTION_CONFLICT,
@@ -269,11 +265,7 @@ fn commit_reasons_keep_their_publication_and_effect_diagnostic_paths() {
 #[test]
 fn retained_provider_detail_preserves_the_full_original_utf8_body_and_suffixes() {
     use novarocks_failure_types::{BoundedDetail, SharedFailureCause};
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorErrorKind, LakePublicationDisposition, LakePublicationFamily,
-        LakePublicationId, LakePublicationMarkerHeader, LakePublicationNextAction,
-        LakePublicationTarget, LakePublicationTerminal,
-    };
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LakePublicationDisposition, LakePublicationFamily, LakePublicationId, LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal};
 
     #[derive(Debug)]
     struct ProviderOrigin;

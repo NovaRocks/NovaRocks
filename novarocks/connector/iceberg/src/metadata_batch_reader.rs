@@ -66,11 +66,11 @@ impl MetadataOutputColumn {
 pub fn metadata_table_output_columns(
     metadata_table_type: MetadataTableType,
     metadata: &TableMetadata,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     Vec<MetadataOutputColumn>,
-    novarocks_connector_contract::PureProviderCompileError<
-        novarocks_spi::connector::ConnectorError,
+    novarocks_connector_types::PureProviderCompileError<
+        novarocks_connector_types::ConnectorError,
     >,
 > {
     use crate::typed_read::IcebergSystemTableType;
@@ -231,11 +231,11 @@ mod typed;
 pub(crate) fn metadata_alias_value_type(
     ty: &DataType,
     nullable: bool,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     novarocks_scalar_types::FunctionValueType,
-    novarocks_connector_contract::PureProviderCompileError<
-        novarocks_spi::connector::ConnectorError,
+    novarocks_connector_types::PureProviderCompileError<
+        novarocks_connector_types::ConnectorError,
     >,
 > {
     typed::value(ty, nullable, creation)
@@ -245,11 +245,11 @@ pub(crate) fn metadata_alias_value_type(
 /// The caller chooses explicit FE pure preparation or a real BE creation hold.
 pub fn metadata_output_execution_schema(
     columns: &[MetadataOutputColumn],
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
-    novarocks_connector_contract::ConnectorReadExecutionSchema,
-    novarocks_connector_contract::PureProviderCompileError<
-        novarocks_spi::connector::ConnectorError,
+    novarocks_connector_types::ConnectorReadExecutionSchema,
+    novarocks_connector_types::PureProviderCompileError<
+        novarocks_connector_types::ConnectorError,
     >,
 > {
     typed::schema(columns, creation)
@@ -263,13 +263,13 @@ mod tests {
         metadata: &crate::iceberg::spec::TableMetadata,
     ) -> Result<
         Vec<super::MetadataOutputColumn>,
-        novarocks_connector_contract::PureProviderCompileError<
-            novarocks_spi::connector::ConnectorError,
+        novarocks_connector_types::PureProviderCompileError<
+            novarocks_connector_types::ConnectorError,
         >,
     > {
         let mut request = |_| Ok(());
         let mut work = |_| Ok(());
-        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
             novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,

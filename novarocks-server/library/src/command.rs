@@ -89,7 +89,7 @@ fn start_backend_scan_io(
     let owner = memory.create_service_observation();
     ScanIoRuntime::start_observed(
         &config.runtime,
-        novarocks_spi::connector::read_stack::ConnectorWorkObservation::new(move |step| {
+        novarocks_connector_api::connector::read_stack::ConnectorWorkObservation::new(move |step| {
             owner.run(step)
         }),
         Some(memory_thread_roles().scan),

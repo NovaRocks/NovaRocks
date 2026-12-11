@@ -31,7 +31,7 @@ use novarocks_execution_types::{
     failure::FailureProjection,
 };
 use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
-use novarocks_spi::connector::CatalogHandle;
+use novarocks_connector_types::CatalogHandle;
 
 use crate::api::{
     BackendScanWork, CatalogPlacementFacts, ExecutionSchedulingFacts, PlanScanIdentity,

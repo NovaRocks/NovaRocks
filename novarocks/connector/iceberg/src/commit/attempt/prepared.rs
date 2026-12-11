@@ -24,9 +24,8 @@ use crate::catalog::publication_dispatch::{
     PreparationFailure, PreparationResult, PreparedPublication,
 };
 use crate::commit::publication_descriptor::PublicationDescriptor;
-use novarocks_spi::connector::{
-    ConnectorOperationControl, ConnectorRequestContext, ProviderBindingEpoch,
-};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::ProviderBindingEpoch;
 use std::sync::Arc;
 
 #[async_trait]
@@ -139,8 +138,8 @@ impl PublicationPreparer for CatalogPublisher {
                 "TARGET_REPLACED: Iceberg rewrite target changed before commit",
             )
             .with_source(
-                novarocks_spi::connector::ConnectorError::table_object_binding(
-                    novarocks_spi::connector::ConnectorTableObjectBindingFailure::Replaced,
+                novarocks_connector_types::ConnectorError::table_object_binding(
+                    novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced,
                     "TARGET_REPLACED: Iceberg rewrite target changed before commit",
                 )
                 .with_public_failure_detail(),

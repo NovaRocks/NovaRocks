@@ -22,7 +22,7 @@ use crate::mv::domain::refresh::target::IcebergMvTarget;
 use crate::mv::domain::refresh::target_binding::MvTargetBinding;
 use crate::mv::domain::storage_observation::{MvRefreshBaseObservation, MvSourceSchemaObservation};
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
 
 /// Pure/domain failures keep their original category. Provider and repository
 /// failures retain the actual typed cause through the same preparation result.
@@ -175,7 +175,7 @@ impl MvRefreshPreparationIo {
         use novarocks_mv::persistence::keyed_documents::{
             resolve_current_view_documents_with_history, resolve_rebuild_view_documents,
         };
-        use novarocks_spi::connector::{ConnectorViewIdentity, ConnectorViewRequest};
+        use novarocks_connector_api::connector::{ConnectorViewIdentity, ConnectorViewRequest};
         let planning =
             crate::connector::metadata_binding_typed(source.connector_control(), &target.catalog)?;
         let identity = ConnectorViewIdentity {
@@ -490,7 +490,7 @@ impl MvRefreshPreparationIo {
         context: &ConnectorRequestContext,
     ) -> Result<(), PreparationError> {
         use crate::mv::domain::refresh::planning::RefreshStateBaseline;
-        use novarocks_spi::connector::read_stack::{
+        use novarocks_connector_api::connector::read_stack::{
             ConnectorReadChangeWindow, ConnectorReadSourcePreparationRequest, SchemaTableName,
         };
         let RefreshStateBaseline::SnapshotBacked {

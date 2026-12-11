@@ -35,8 +35,8 @@ use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
 use novarocks_query::sql::catalog::SessionCatalogPort;
 use novarocks_query::system_tables::SystemTableRegistry;
 use novarocks_query::view::ViewService;
-use novarocks_spi::connector::ConnectorControlRegistry;
-use novarocks_spi::connector::MvStorageObservationPort;
+use novarocks_connector_api::connector::ConnectorControlRegistry;
+use novarocks_connector_api::connector::MvStorageObservationPort;
 
 /// Query compilation and distributed-query preparation dependencies.
 ///
@@ -252,10 +252,10 @@ impl DmlExecutionKernel {
     }
     pub(crate) fn snapshot_io_profile(
         &self,
-        profile: novarocks_spi::connector::ConnectorMetadataMaintenanceIoProfile,
+        profile: novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
     ) -> Result<
-        novarocks_spi::connector::ConnectorMetadataMaintenanceIoProfile,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
+        novarocks_connector_types::ConnectorError,
     > {
         let Some(binding) = &self.state_store else {
             return Ok(profile);
@@ -264,7 +264,7 @@ impl DmlExecutionKernel {
         dependencies.extend_from_slice(binding.blocking_dependency_facts());
         dependencies.sort_unstable();
         dependencies.dedup();
-        novarocks_spi::connector::ConnectorMetadataMaintenanceIoProfile::from_geometry(
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile::from_geometry(
             *profile.geometry(),
             dependencies,
         )
@@ -339,7 +339,7 @@ impl DmlExecutionKernel {
         &self,
         query_options: Option<&novarocks_proto_codec::lifecycle::QueryOptions>,
         execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
-    ) -> Result<novarocks_spi::connector::ConnectorRequestContext, String> {
+    ) -> Result<novarocks_connector_api::connector::ConnectorRequestContext, String> {
         match &self.connector_runtime {
             Some(runtime) => crate::connector::connector_request_context_for_execution_on_runtime(
                 query_options,
@@ -670,7 +670,7 @@ impl novarocks_query::sql::session::registry::SessionCatalogPropertyPort
                 "external catalog configuration admission is not installed",
             )
         })?;
-        let instance = match novarocks_spi::connector::ConnectorInstanceId::parse(catalog) {
+        let instance = match novarocks_connector_types::ConnectorInstanceId::parse(catalog) {
             Ok(instance) if instance.as_str() == catalog => instance,
             _ => return Ok(SessionCatalogPropertyAdmission::Absent),
         };
@@ -730,7 +730,7 @@ impl SessionCatalogPort for SessionCatalogResolver {
                 "external catalogs require a configured coordinator catalog application",
             )
         })?;
-        let instance_id = novarocks_spi::connector::ConnectorInstanceId::parse(catalog_name)
+        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(catalog_name)
             .map_err(|error| {
                 QueryServiceError::new(
                     QueryServiceErrorKind::BadDatabase,
@@ -763,7 +763,7 @@ impl SessionCatalogPort for SessionCatalogResolver {
 
     async fn external_namespace_exists(
         &self,
-        request: novarocks_spi::connector::ConnectorRequestContext,
+        request: novarocks_connector_api::connector::ConnectorRequestContext,
         _capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         catalog_name: &str,
         namespace_name: &str,
@@ -831,7 +831,7 @@ mod session_catalog_tests {
         assert!(metadata.identity().is_none());
         assert_eq!(metadata.declarations().count(), 0);
         assert!(resolver.database_exists("information_schema").unwrap());
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let (_control, _root, capacity, _positions) =
             crate::query_execution::internal_result_cpu::admitted_internal_fixture();
@@ -894,7 +894,7 @@ mod session_catalog_tests {
             ),
             Arc::new(SystemTableRegistry::try_new([]).unwrap()),
         );
-        let cancellation = novarocks_spi::connector::ConnectorStopOwner::new();
+        let cancellation = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let request = crate::connector::connector_request_context(cancellation.view())
             .expect("connector request context");
         cancellation.request_stop();
@@ -922,11 +922,11 @@ mod session_catalog_tests {
             .failure_cause()
             .expect("original namespace cancellation");
         let connector = cause
-            .downcast_ref::<novarocks_spi::connector::ConnectorError>()
+            .downcast_ref::<novarocks_connector_types::ConnectorError>()
             .unwrap();
         assert_eq!(
             connector.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::Cancelled
+            novarocks_connector_types::ConnectorErrorKind::Cancelled
         );
         assert_eq!(connector.message(), "connector request was cancelled");
     }

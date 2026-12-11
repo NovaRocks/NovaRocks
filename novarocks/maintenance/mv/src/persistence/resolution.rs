@@ -12,7 +12,7 @@ use super::codec::{
 use super::documents::MvDocumentError;
 use super::identity::{DocumentRevision, PublicationIdentity};
 use super::keyed_documents::{MV_DOCUMENT_OWNER, never_published};
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorMarkerKey, ConnectorMvRefreshState, ConnectorSnapshotOperation,
     ConnectorSnapshotRecord, KeyedDocumentReadError, KeyedDocumentView, KeyedFullRefreshMarkers,
     KeyedSnapshotObservation,
@@ -97,7 +97,7 @@ pub(super) fn resolve_refresh_state(
                 }
                 if observation.records.iter().any(|record| {
                     record.owner == MV_DOCUMENT_OWNER
-                        && record.name == novarocks_spi::connector::MV_STORAGE_RESET_RECORD_NAME
+                        && record.name == novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME
                 }) {
                     if refresh_state.is_some() {
                         return Err(MvDocumentError::Contract(

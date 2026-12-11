@@ -29,10 +29,8 @@ use novarocks_query::{
     session_error::QueryServiceError,
     session_outcome::{cancellation_error, governed_cancellation_error},
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorMetadataMaintenanceIoProfile, ConnectorTableRequest,
-    ConnectorTableResolution,
-};
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_api::connector::{ConnectorMetadataMaintenanceIoProfile, ConnectorTableRequest, ConnectorTableResolution};
 use novarocks_workload_control::WorkError;
 use std::{
     future::Future,

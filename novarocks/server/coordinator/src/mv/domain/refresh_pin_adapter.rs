@@ -18,7 +18,7 @@
 use crate::mv::domain::refresh::pin::RefreshSnapshotPinOccurrence;
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_mv::persistence::exact_revision::persist_exact_connector_revision;
-use novarocks_spi::connector::ConnectorExactSemanticRevision;
+use novarocks_connector_types::ConnectorExactSemanticRevision;
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 
 pub(crate) fn finish_pin_occurrence(
@@ -64,7 +64,7 @@ mod tests {
     use crate::mv::domain::application::MvApplicationErrorKind;
     use crate::mv::domain::refresh::pin::RefreshSnapshotPin;
     use crate::query_execution::mv_assembly::refresh_preparation::async_facts::PreparationError;
-    use novarocks_spi::connector::ConnectorRequestContext;
+    use novarocks_connector_api::connector::ConnectorRequestContext;
 
     fn observation(
         object: &[u8],
@@ -73,12 +73,10 @@ mod tests {
         crate::mv::domain::storage_observation::MvRefreshBaseObservation,
         ConnectorExactSemanticRevision,
     ) {
-        use novarocks_spi::connector::{
-            ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId,
-        };
+        use novarocks_connector_types::{ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId};
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1,
             1,
         )
@@ -94,7 +92,7 @@ mod tests {
         let observation =
             crate::mv::domain::storage_observation::MvRefreshBaseObservation::try_new(
                 ConnectorTableIdentity {
-                    instance_id: novarocks_spi::connector::ConnectorInstanceId::parse(
+                    instance_id: novarocks_connector_types::ConnectorInstanceId::parse(
                         "iceberg.rest",
                     )
                     .unwrap(),

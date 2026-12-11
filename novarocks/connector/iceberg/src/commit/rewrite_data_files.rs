@@ -31,7 +31,7 @@ use crate::iceberg::spec::{DataFile, ManifestContentType};
 use crate::iceberg::table::Table;
 #[cfg(test)]
 use async_trait::async_trait;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 struct LiveManifestEntry {
     data_file: DataFile,

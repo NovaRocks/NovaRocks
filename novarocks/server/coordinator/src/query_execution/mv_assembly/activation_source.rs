@@ -50,7 +50,7 @@ use novarocks_query::{
     api::StatementBackendHealthFailure,
     preparation::{FinalPlanRuntimeAccess, FrozenReadAccess, ReadAccessSink},
 };
-use novarocks_spi::connector::ConnectorRequestContext;
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]

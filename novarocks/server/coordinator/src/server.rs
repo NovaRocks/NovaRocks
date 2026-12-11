@@ -39,8 +39,8 @@ use novarocks_native_adapter::management_http::{ManagementWork, MetricsHttpServe
 use novarocks_native_adapter::role_stop::RoleStop;
 use novarocks_query::cancellation::QueryCancellationReason;
 use novarocks_query::session::QuerySessionFactory;
-use novarocks_spi::connector::ConnectorControlRoleBindingFactory;
-use novarocks_spi::connector::MvStorageObservationPort;
+use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
+use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_state_store_runtime::{StateStoreHostInput, StateStoreProviderRegistry};
 
 use crate::{
@@ -126,7 +126,7 @@ struct CoordinatorRoleProducts {
     unified_statistics: Arc<crate::connector::UnifiedStatisticsResolver>,
     catalog_application: Arc<dyn novarocks_catalog::CatalogApplicationPort>,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
-    connector_control: Arc<dyn novarocks_spi::connector::ConnectorControlRegistry>,
+    connector_control: Arc<dyn novarocks_connector_api::connector::ConnectorControlRegistry>,
     typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
     query_control: novarocks_query::session_control::QueryControlService,
     logical_execution_launcher:
@@ -379,7 +379,7 @@ async fn build_coordinator_role_products(
     });
 
     let statistics_connector_control = Arc::clone(&connector_control)
-        as Arc<dyn novarocks_spi::connector::ConnectorControlRegistry>;
+        as Arc<dyn novarocks_connector_api::connector::ConnectorControlRegistry>;
     let statistics_statement_executor = core_capabilities::statistics_attempt_executor(
         core_capabilities::StatisticsAttemptExecutorPorts::new(
             logical_execution_launcher.clone(),
@@ -1416,7 +1416,7 @@ mod tests {
         DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
-    use novarocks_spi::connector::UnavailableMvStorageObservationPort;
+    use novarocks_connector_api::connector::UnavailableMvStorageObservationPort;
     use novarocks_workload_control::{WorkClass, WorkRequest};
 
     use super::{
@@ -1697,23 +1697,23 @@ mod tests {
     /// object store.
     struct EchoingControlRoleFactory;
 
-    impl novarocks_spi::connector::ConnectorControlRoleBindingFactory for EchoingControlRoleFactory {
-        fn provider_id(&self) -> novarocks_spi::connector::ConnectorProviderId {
-            novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+    impl novarocks_connector_api::connector::ConnectorControlRoleBindingFactory for EchoingControlRoleFactory {
+        fn provider_id(&self) -> novarocks_connector_types::ConnectorProviderId {
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                 .expect("static provider ID")
         }
 
         fn normalize_and_validate(
             &self,
-            properties: novarocks_spi::connector::CatalogProperties,
+            properties: novarocks_connector_types::CatalogProperties,
         ) -> Result<
-            novarocks_spi::connector::NormalizedCatalogProperties,
-            novarocks_spi::connector::ConnectorMaterializationError,
+            novarocks_connector_api::connector::NormalizedCatalogProperties,
+            novarocks_connector_api::connector::ConnectorMaterializationError,
         > {
-            novarocks_spi::connector::NormalizedCatalogProperties::try_new(properties).map_err(
-                |detail| novarocks_spi::connector::ConnectorMaterializationError::new(
-                    novarocks_spi::connector::ConnectorMaterializationErrorClass::InvalidDefinition,
-                    novarocks_spi::connector::ConnectorMaterializationRetryDisposition::UntilDefinitionChanges,
+            novarocks_connector_api::connector::NormalizedCatalogProperties::try_new(properties).map_err(
+                |detail| novarocks_connector_api::connector::ConnectorMaterializationError::new(
+                    novarocks_connector_api::connector::ConnectorMaterializationErrorClass::InvalidDefinition,
+                    novarocks_connector_api::connector::ConnectorMaterializationRetryDisposition::UntilDefinitionChanges,
                     detail,
                 ),
             )
@@ -1721,26 +1721,26 @@ mod tests {
 
         fn open_catalog(
             &self,
-            identity: novarocks_spi::connector::CatalogScopeIdentity,
-        ) -> Arc<dyn novarocks_spi::connector::ProviderCatalogControlFactory> {
+            identity: novarocks_connector_api::connector::CatalogScopeIdentity,
+        ) -> Arc<dyn novarocks_connector_api::connector::ProviderCatalogControlFactory> {
             Arc::new(EchoingCatalogFactory { identity })
         }
     }
 
     struct EchoingCatalogFactory {
-        identity: novarocks_spi::connector::CatalogScopeIdentity,
+        identity: novarocks_connector_api::connector::CatalogScopeIdentity,
     }
 
-    impl novarocks_spi::connector::ProviderCatalogControlFactory for EchoingCatalogFactory {
+    impl novarocks_connector_api::connector::ProviderCatalogControlFactory for EchoingCatalogFactory {
         fn materialize(
             &self,
-            properties: novarocks_spi::connector::NormalizedCatalogProperties,
-            _context: novarocks_spi::connector::MaterializationContext,
+            properties: novarocks_connector_api::connector::NormalizedCatalogProperties,
+            _context: novarocks_connector_api::connector::MaterializationContext,
         ) -> futures::future::BoxFuture<
             'static,
             Result<
-                novarocks_spi::connector::ConnectorControlRoleBinding,
-                novarocks_spi::connector::ConnectorMaterializationError,
+                novarocks_connector_api::connector::ConnectorControlRoleBinding,
+                novarocks_connector_api::connector::ConnectorMaterializationError,
             >,
         > {
             use futures::FutureExt;
@@ -1760,14 +1760,14 @@ mod tests {
                     1,
                 )
                 .with_catalog_properties(properties.as_catalog_properties().clone())
-                .map_err(novarocks_spi::connector::ConnectorMaterializationError::from)?;
-                novarocks_spi::connector::ConnectorControlRoleBinding::try_new(
+                .map_err(novarocks_connector_api::connector::ConnectorMaterializationError::from)?;
+                novarocks_connector_api::connector::ConnectorControlRoleBinding::try_new(
                     properties,
                     Arc::new(control),
                     None,
                     None,
                 )
-                .map_err(novarocks_spi::connector::ConnectorMaterializationError::from)
+                .map_err(novarocks_connector_api::connector::ConnectorMaterializationError::from)
             }
             .boxed()
         }
@@ -1792,7 +1792,7 @@ mod tests {
             .with_session_property_registry_for_test(Arc::new(
                 novarocks_query::sql::session::registry::SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(
                     novarocks_query::sql::session::registry::EmptyCatalogPropertyDeclarationFactory::new(
-                        novarocks_spi::connector::ConnectorProviderId::parse("iceberg").unwrap(),
+                        novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
                     ),
                 )]).unwrap(),
             )),
@@ -1829,7 +1829,7 @@ mod tests {
             ))
             .expect("open coordinator query session");
         let instance_id =
-            novarocks_spi::connector::ConnectorInstanceId::parse("warehouse").expect("instance ID");
+            novarocks_connector_types::ConnectorInstanceId::parse("warehouse").expect("instance ID");
 
         let result = session
             .execute_statement(
@@ -2124,9 +2124,7 @@ mod tests {
             testkit::rest_catalog::RestTestCatalog,
         };
         use novarocks_mv::{persistence::test_support::KeyedProjectionFixture, product::MvTarget};
-        use novarocks_spi::connector::{
-            CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-        };
+        use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
         use novarocks_state_store::StateStoreProviderFactory;
         use novarocks_state_store_runtime::{
             StateStoreHostInput, StateStoreProviderRegistration, StateStoreProviderRegistry,

@@ -50,26 +50,12 @@ use novarocks_query::{
     cancellation::QueryCancellationView,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_spi::connector::document_storage::{
+use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementAdmission, ConnectorDocumentManagementAdmissionRequest,
     ConnectorDocumentManagementOperation, ConnectorDocumentStorage, KeyedCreateIntent,
 };
-use novarocks_spi::connector::{
-    CatalogHandle, ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
-    ConnectorControlPlanningPin, ConnectorError, ConnectorMaterializedViewMutation,
-    ConnectorMutationFailure, ConnectorMutationOperationId, ConnectorMvTablePurgeCondition,
-    ConnectorObservedSlot, ConnectorRequestContext, ConnectorStagedCreateAbortOutcome,
-    ConnectorStagedCreateAbortRequest, ConnectorStagedCreateNeededCommitted,
-    ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest,
-    ConnectorStagedCreatePublication, ConnectorStagedCreatePublicationAdjudicationOutcome,
-    ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublicationPayload,
-    ConnectorStagedCreatePublicationReceiving, ConnectorStagedCreatePublishOutcome,
-    ConnectorStagedCreatePublishRequest, ConnectorStagedCreateSession, ConnectorStagedTableHandle,
-    ConnectorTableIdentity, ConnectorTableObjectCaptureRequest, ConnectorTableObjectId,
-    ConnectorTableObjectSelector, ConnectorTableResolution, ConnectorViewRequest, CreatePolicy,
-    ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
-    LakePublicationId, MV_RESULT_DOCUMENT_OWNER,
-};
+use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorMutationOperationId, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTableObjectSelector, LakePublicationId};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorControlPlanningPin, ConnectorMaterializedViewMutation, ConnectorMutationFailure, ConnectorMvTablePurgeCondition, ConnectorObservedSlot, ConnectorRequestContext, ConnectorStagedCreateAbortOutcome, ConnectorStagedCreateAbortRequest, ConnectorStagedCreateNeededCommitted, ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublication, ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublicationPayload, ConnectorStagedCreatePublicationReceiving, ConnectorStagedCreatePublishOutcome, ConnectorStagedCreatePublishRequest, ConnectorStagedCreateSession, ConnectorStagedTableHandle, ConnectorTableObjectCaptureRequest, ConnectorTableResolution, ConnectorViewRequest, CreatePolicy, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome, MV_RESULT_DOCUMENT_OWNER};
 use novarocks_state_store::StateStoreExecutionRequests;
 use std::{
     future::{Future, poll_fn},
@@ -179,7 +165,7 @@ struct State {
     reset: ConnectorCatalogMutationReceiving,
     reset_committed: AtomicBool,
     current: CurrentProjectionCapture,
-    observed_create_receipt: Mutex<Option<novarocks_spi::connector::ConnectorStagedCreateReceipt>>,
+    observed_create_receipt: Mutex<Option<novarocks_connector_api::connector::ConnectorStagedCreateReceipt>>,
     name_capture: Arc<CurrentMetadataCapture>,
 }
 struct Body {
@@ -206,7 +192,7 @@ struct Body {
     documents: Option<MvCreateDocuments>,
     publication: Option<ConnectorStagedCreatePublication>,
     publication_result: Option<Result<ConnectorStagedCreatePublishOutcome, ConnectorError>>,
-    committed_public_view: Option<novarocks_spi::connector::ConnectorCurrentView>,
+    committed_public_view: Option<novarocks_connector_api::connector::ConnectorCurrentView>,
     abort_result: Option<Result<ConnectorStagedCreateAbortOutcome, ConnectorError>>,
     terminal: Option<Result<(), CreatePhaseFailure>>,
     project: Option<ProjectInput>,
@@ -882,10 +868,10 @@ impl CreateOriginal {
         // use current-generation presence as an independent owner or add a cycle.
         if let Some(handle) = body.handle.as_ref() {
             match body.staged_session.cleanup_responsibility(handle) {
-                Ok(novarocks_spi::connector::ConnectorMetadataCleanupResponsibility::Disposed) => {
+                Ok(novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Disposed) => {
                     Poll::Ready(())
                 }
-                Ok(novarocks_spi::connector::ConnectorMetadataCleanupResponsibility::Retained) => {
+                Ok(novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained) => {
                     Poll::Pending
                 }
                 Err(error) => {
@@ -938,7 +924,7 @@ impl Body {
             .await
         {
             Err(CaptureFailure::Provider(error))
-                if error.kind() == novarocks_spi::connector::ConnectorErrorKind::NotFound =>
+                if error.kind() == novarocks_connector_types::ConnectorErrorKind::NotFound =>
             {
                 Ok(true)
             }
@@ -1450,7 +1436,7 @@ impl Body {
                     .view_metadata()
                     .ok_or_else(|| invalid("CREATE lost the original View capability"))?;
                 match capability
-                    .current_view(novarocks_spi::connector::ConnectorViewRequest {
+                    .current_view(novarocks_connector_api::connector::ConnectorViewRequest {
                         view: public.identity().clone(),
                         context,
                     })
@@ -1475,7 +1461,7 @@ impl Body {
                 };
                 let error = submission.err().unwrap_or_else(|| {
                     ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::Internal,
+                        novarocks_connector_types::ConnectorErrorKind::Internal,
                         "CREATE returned no exact public view outcome",
                     )
                 });
@@ -1489,7 +1475,7 @@ impl Body {
     async fn compensate_created_view(
         &mut self,
         state: &State,
-        unexpected: &novarocks_spi::connector::ConnectorCurrentView,
+        unexpected: &novarocks_connector_api::connector::ConnectorCurrentView,
     ) -> bool {
         let context = self.create_compensation_context(state);
         let operation = ConnectorCatalogMutationOperation::MaterializedView(
@@ -1573,7 +1559,7 @@ impl Body {
                 ConnectorTableObjectId::try_new(bytes::Bytes::from(binding.table_uuid.to_string()))
                     .map_err(provider)?;
             let documents =
-                novarocks_spi::connector::aggregate_state_create_documents(target.object_id())
+                novarocks_connector_api::connector::aggregate_state_create_documents(target.object_id())
                     .map_err(provider)?;
             let slot = documents
                 .slots
@@ -1849,9 +1835,9 @@ impl Body {
         // The existing registration author only confirms that the catalog's
         // current generation is published; it does not mutate a table cache.
         let instance =
-            novarocks_spi::connector::ConnectorInstanceId::parse(&self.input.plan.target.catalog)
+            novarocks_connector_types::ConnectorInstanceId::parse(&self.input.plan.target.catalog)
                 .map_err(|e| invalid(e.to_string()))?;
-        novarocks_spi::connector::ConnectorControlResolver::acquire_current(
+        novarocks_connector_api::connector::ConnectorControlResolver::acquire_current(
             self.input.ports.connector_control(),
             &instance,
         )
@@ -2067,7 +2053,7 @@ mod original_stage_tests {
     use crate::wake::StatusIntakeWake;
     use bytes::Bytes;
     use novarocks_mv::management::{DeploymentOwner, MvManagementPhase, ProcessIncarnation};
-    use novarocks_spi::connector::*;
+    use novarocks_connector_api::connector::*;
     use novarocks_sql::column_value_type::ColumnValueType;
     use novarocks_state_store::{
         StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreReadExecution,
@@ -2351,8 +2337,8 @@ mod original_stage_tests {
             .unwrap();
         let object_id =
             ConnectorTableObjectId::try_new(Bytes::from_static(b"orders-object")).unwrap();
-        let exact = novarocks_spi::connector::ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            novarocks_spi::connector::ConnectorProviderId::parse("iceberg").unwrap(),
+        let exact = novarocks_connector_types::ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
             &object_id,
             Some(1),
         ).unwrap();
@@ -2365,7 +2351,7 @@ mod original_stage_tests {
             )
             .unwrap();
         let observation = crate::mv::domain::storage_observation::source_schema_from_spi(
-            novarocks_spi::connector::MvSourceSchemaObservation::try_new(
+            novarocks_connector_api::connector::MvSourceSchemaObservation::try_new(
                 ConnectorTableIdentity {
                     instance_id: ConnectorInstanceId::parse(current_catalog).unwrap(),
                     namespace: Arc::from(current_database),
@@ -2373,7 +2359,7 @@ mod original_stage_tests {
                 },
                 object_id,
                 Bytes::from_static(b"schema-1"),
-                novarocks_spi::connector::MvSourceFormatVersion::V3,
+                novarocks_connector_api::connector::MvSourceFormatVersion::V3,
                 Some(1),
                 true,
                 vec![
@@ -2467,7 +2453,8 @@ mod original_stage_tests {
         use crate::mv::domain::application::{MvCreateStatement, MvCreateStorage};
         use crate::mv::domain::refresh::target::IcebergMvTarget;
         use crate::query_execution::mv_assembly::create_publication::CreateStorageDeclarations;
-        use novarocks_spi::connector::{ConnectorDataType, DdlPropertyValue};
+        use novarocks_connector_api::connector::ConnectorDataType;
+        use novarocks_connector_types::DdlPropertyValue;
 
         let stop = ConnectorStopOwner::new();
         let context = ConnectorRequestContext::try_new(

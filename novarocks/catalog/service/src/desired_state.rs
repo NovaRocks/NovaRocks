@@ -27,12 +27,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use novarocks_cluster_types::CoordinatorProcessId;
-use novarocks_spi::connector::{
-    CatalogCredentialBinding, CatalogHandle, CatalogNonSecretProperty, CatalogProperties,
-    CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-    MAX_CATALOG_NON_SECRET_PROPERTIES, canonical_catalog_credential_binding_bytes,
-    canonicalize_catalog_credential_bindings,
-};
+use novarocks_connector_types::{CatalogCredentialBinding, CatalogHandle, CatalogNonSecretProperty, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId, MAX_CATALOG_NON_SECRET_PROPERTIES, canonical_catalog_credential_binding_bytes, canonicalize_catalog_credential_bindings};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -709,7 +704,7 @@ fn update_framed(hasher: &mut Sha256, value: &[u8]) {
 
 fn projection_error(
     config: &CatalogLogicalConfig,
-    error: novarocks_spi::connector::ConnectorError,
+    error: novarocks_connector_types::ConnectorError,
 ) -> CatalogApplicationError {
     CatalogApplicationError::new(
         CatalogApplicationErrorKind::InvalidRequest,

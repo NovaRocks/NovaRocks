@@ -20,10 +20,8 @@ use novarocks_cluster_harness::{
     isolated_iceberg_rest::IsolatedIcebergRestFixture,
     publication_catalog::{CatalogRequestEvent, PublicationCatalogFixture},
 };
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationReceiving, ConnectorStorageTableIdentifier, ConnectorTableObjectId,
-    ConnectorViewDefinition,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationReceiving, ConnectorStorageTableIdentifier, ConnectorViewDefinition};
+use novarocks_connector_types::ConnectorTableObjectId;
 use serde_json::{Value, json};
 
 const NS: &str = "db";
@@ -176,7 +174,7 @@ fn materialized_view_mutations_and_purge_on_real_rest() {
     });
     let uuid = first.version.uuid;
     let view_url = format!("{namespace_url}/views/v");
-    let independently_read = |receipt: &novarocks_spi::connector::ConnectorCurrentView| {
+    let independently_read = |receipt: &novarocks_connector_api::connector::ConnectorCurrentView| {
         assert_eq!(receipt.version.uuid, uuid);
         assert_eq!(
             receipt.kind,

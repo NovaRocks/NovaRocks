@@ -26,6 +26,7 @@ name = "oss_parquet_probe"
 path = "src/bin/oss_parquet_probe.rs"
 
 [dependencies]
+novarocks-connector-types.workspace = true
 anyhow.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 bytes.workspace = true
@@ -34,7 +35,7 @@ parquet = { workspace = true, features = ["arrow", "variant_experimental"] }
 novarocks-iceberg.workspace = true
 novarocks-fs.workspace = true
 novarocks-server-application = { workspace = true, default-features = true }
-novarocks-spi.workspace = true
+novarocks-connector-api.workspace = true
 
 [lints]
 workspace = true

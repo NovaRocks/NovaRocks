@@ -43,12 +43,12 @@ arrow.workspace = true
 arrow-buffer.workspace = true
 novarocks-functions.workspace = true
 novarocks-function-types.workspace = true
-novarocks-connector-contract.workspace = true
+novarocks-connector-types.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-local-program.workspace = true
 novarocks-proto-codec.workspace = true
 novarocks-proto.workspace = true
-novarocks-spi.workspace = true
+novarocks-connector-api.workspace = true
 prost.workspace = true
 
 [dev-dependencies]

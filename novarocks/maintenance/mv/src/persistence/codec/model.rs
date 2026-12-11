@@ -30,7 +30,7 @@ use bytes::Bytes;
 use novarocks_query::persisted_query_definition::{
     PersistedQueryDefinition, PersistedQueryDialect,
 };
-use novarocks_spi::connector::ProviderSourceType;
+use novarocks_connector_types::ProviderSourceType;
 
 pub const MV_PERSISTENCE_FORMAT_VERSION: u32 = 1;
 pub const DEFINITION_FORMAT_VERSION: u32 = 2;
@@ -251,13 +251,13 @@ pub enum TargetPartitionTransform {
     Void,
 }
 
-impl TryFrom<&novarocks_spi::connector::MvExactPartitionTransform> for TargetPartitionTransform {
+impl TryFrom<&novarocks_connector_api::connector::MvExactPartitionTransform> for TargetPartitionTransform {
     type Error = String;
 
     fn try_from(
-        value: &novarocks_spi::connector::MvExactPartitionTransform,
+        value: &novarocks_connector_api::connector::MvExactPartitionTransform,
     ) -> Result<Self, Self::Error> {
-        use novarocks_spi::connector::MvExactPartitionTransform as Source;
+        use novarocks_connector_api::connector::MvExactPartitionTransform as Source;
         Ok(match value {
             Source::Identity => Self::Identity,
             Source::Year => Self::Year,
@@ -273,11 +273,11 @@ impl TryFrom<&novarocks_spi::connector::MvExactPartitionTransform> for TargetPar
     }
 }
 
-impl TryFrom<&novarocks_spi::connector::MvExactPartitionField> for TargetPartitionFieldBinding {
+impl TryFrom<&novarocks_connector_api::connector::MvExactPartitionField> for TargetPartitionFieldBinding {
     type Error = String;
 
     fn try_from(
-        value: &novarocks_spi::connector::MvExactPartitionField,
+        value: &novarocks_connector_api::connector::MvExactPartitionField,
     ) -> Result<Self, Self::Error> {
         Ok(Self {
             partition_field_id: FieldIdentity::try_new(value.partition_field_id().to_vec())

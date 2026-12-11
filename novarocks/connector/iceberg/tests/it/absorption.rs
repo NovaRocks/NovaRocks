@@ -23,10 +23,8 @@ use novarocks_iceberg::iceberg::spec::{
 use novarocks_iceberg::typed_read::{
     IcebergColumnHandle, IcebergTableHandle, IcebergTableHandleParams,
 };
-use novarocks_spi::connector::read_stack::{
-    Bound, ConnectorValue, ConnectorValueType, Constraint, Domain, Range, SchemaTableName,
-    TupleDomain, ValueSet,
-};
+use novarocks_connector_types::{Bound, ConnectorValue, ConnectorValueType, Constraint, Domain, Range, TupleDomain, ValueSet};
+use novarocks_connector_api::connector::read_stack::SchemaTableName;
 
 fn absorb(primitive: PrimitiveType, transform: Transform, domain: Domain) -> bool {
     let schema = Arc::new(

@@ -18,7 +18,7 @@
 //! Restricted delegation of one existing Node's original control dependency set.
 
 use super::*;
-use novarocks_resource_contract::SelectedNetworkOrigin;
+use novarocks_resource_api::SelectedNetworkOrigin;
 
 /// One paid original control-source adjustment. No Work owner, completion,
 /// release, physical claim, arbitrary source or general builder is exposed.

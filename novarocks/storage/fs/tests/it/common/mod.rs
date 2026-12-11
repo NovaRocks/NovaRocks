@@ -31,7 +31,7 @@ use novarocks_fs::{
     FileReadContext, FileReadRange, FileReadRequest, FileResult, FileU64Future, FsAccessResolver,
     PhysicalPruning, ReaderSizing,
 };
-use novarocks_spi::connector::StorageAccessDomainId;
+use novarocks_connector_types::StorageAccessDomainId;
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 use parquet::file::properties::WriterProperties;

@@ -22,9 +22,8 @@
 use crate::iceberg::spec::{FormatVersion, TableMetadata};
 use crate::iceberg::table::Table;
 use arrow::datatypes::SchemaRef as ArrowSchemaRef;
-use novarocks_spi::connector::{
-    ConnectorColumnDefinition, ConnectorDataType, ConnectorError, ConnectorErrorKind,
-};
+use novarocks_connector_api::connector::{ConnectorColumnDefinition, ConnectorDataType};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 /// A data-file writer cannot encode these logical types, regardless of their
 /// physical Arrow carrier or depth in the target schema.
@@ -312,10 +311,10 @@ pub fn ensure_column_id_not_regressed(current: i32, next: i32) -> Result<(), Str
 // Design: ADR-0233 (docs/adr/ADR-0233-iceberg-mor-only-and-provider-owned-write-validation.md)
 pub fn row_mutation_strategy_from_metadata(
     metadata: &TableMetadata,
-    intent: &novarocks_spi::connector::ConnectorRowMutationIntent,
+    intent: &novarocks_connector_api::connector::ConnectorRowMutationIntent,
     table: &str,
-) -> Result<novarocks_spi::connector::ConnectorRowMutationStrategy, ConnectorError> {
-    use novarocks_spi::connector::{ConnectorRowMutationIntent, ConnectorRowMutationStrategy};
+) -> Result<novarocks_connector_api::connector::ConnectorRowMutationStrategy, ConnectorError> {
+    use novarocks_connector_api::connector::{ConnectorRowMutationIntent, ConnectorRowMutationStrategy};
 
     let invalid = |message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message);
     ensure_iceberg_write_supported_from_metadata(metadata).map_err(invalid)?;
@@ -705,7 +704,7 @@ mod tests {
     #[test]
     fn variant_and_uuid_reject_update_and_insert_only_merge_but_allow_delete() {
         use crate::iceberg::spec::{NestedField, PrimitiveType, Type, VariantType};
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorRowMutationEffect, ConnectorRowMutationIntent, ConnectorRowMutationStrategy,
         };
         for data_type in [
@@ -788,7 +787,7 @@ mod tests {
     #[test]
     fn spi5h_delete_strategy_is_keyed_on_format_version_alone() {
         use crate::iceberg::spec::FormatVersion;
-        use novarocks_spi::connector::{ConnectorRowMutationIntent, ConnectorRowMutationStrategy};
+        use novarocks_connector_api::connector::{ConnectorRowMutationIntent, ConnectorRowMutationStrategy};
 
         assert_eq!(
             row_mutation_strategy_from_metadata(
@@ -827,7 +826,7 @@ mod tests {
 
     #[test]
     fn update_strategy_is_merge_on_read_regardless_of_properties_and_requires_v3() {
-        use novarocks_spi::connector::{ConnectorRowMutationIntent, ConnectorRowMutationStrategy};
+        use novarocks_connector_api::connector::{ConnectorRowMutationIntent, ConnectorRowMutationStrategy};
 
         for properties in [
             vec![],
@@ -863,7 +862,7 @@ mod tests {
 
     #[test]
     fn every_merge_shape_requires_v3_even_when_it_only_inserts() {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorRowMutationEffect as E, ConnectorRowMutationIntent as I,
         };
         let metadata = strategy_metadata(FormatVersion::V2, &[ROW_LINEAGE_ON]);
@@ -885,7 +884,7 @@ mod tests {
 
     #[test]
     fn every_merge_shape_is_merge_on_read_regardless_of_properties() {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorRowMutationEffect as E, ConnectorRowMutationIntent as I,
             ConnectorRowMutationStrategy,
         };
@@ -926,7 +925,7 @@ mod tests {
         use crate::iceberg::spec::{
             FormatVersion, NestedField, PartitionField, PrimitiveType, Transform, Type,
         };
-        use novarocks_spi::connector::ConnectorRowMutationIntent;
+        use novarocks_connector_api::connector::ConnectorRowMutationIntent;
 
         // Reuse the variant-partition table, which the write guards reject.
         let table = make_table_with(

@@ -21,7 +21,7 @@
 //! facts before they diverge into their own field-signing rules. Keeping the
 //! shared resolution here stops the two paths from drifting apart.
 
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorWriteFieldRequest};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorWriteFieldRequest};
 
 use crate::iceberg::spec::{Schema, TableMetadata};
 
@@ -56,7 +56,7 @@ pub(crate) fn snapshot_token(target_snapshot_id: Option<i64>) -> String {
 pub(crate) fn exact_requested_write_fields(
     metadata: &TableMetadata,
     requested: &[ConnectorWriteFieldRequest],
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     exact_requested_write_fields_at_schema(metadata, metadata.current_schema(), requested, creation)
 }
@@ -66,7 +66,7 @@ pub(crate) fn exact_requested_write_fields_at_schema(
     metadata: &TableMetadata,
     iceberg_schema: &Schema,
     requested: &[ConnectorWriteFieldRequest],
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     creation
         .work(0)
@@ -96,8 +96,8 @@ pub(crate) fn exact_requested_write_fields_from_declaration(
     document: &crate::schema_mapping::nominal_declaration::TableNominalDocument,
     iceberg_schema: &Schema,
     requested: &[ConnectorWriteFieldRequest],
-    execution: &novarocks_connector_contract::ConnectorReadExecutionSchema,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    execution: &novarocks_connector_types::ConnectorReadExecutionSchema,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let arrow_schema =
         crate::scalar_integer_domain::sql_schema_from_document(iceberg_schema, document)?;
@@ -155,7 +155,7 @@ pub(crate) fn exact_requested_write_fields_from_declaration(
 /// the original Iceberg/nominal author may grant the raw Fixed projection.
 pub(crate) fn canonical_data_write_fields(
     metadata: &TableMetadata,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     data_write_fields(metadata, DataWriteLayout::Canonical, creation)
 }
@@ -163,7 +163,7 @@ pub(crate) fn canonical_data_write_fields(
 /// The pinned rewrite reader supplies the exact stored values directly to its writer.
 pub(crate) fn exact_rewrite_data_write_fields(
     metadata: &TableMetadata,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     data_write_fields(metadata, DataWriteLayout::Storage, creation)
 }
@@ -177,7 +177,7 @@ enum DataWriteLayout {
 fn data_write_fields(
     metadata: &TableMetadata,
     layout: DataWriteLayout,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let document =
         crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
@@ -196,8 +196,8 @@ fn data_write_fields(
 pub(crate) fn canonical_data_write_fields_from_declaration(
     document: &crate::schema_mapping::nominal_declaration::TableNominalDocument,
     schema: &Schema,
-    execution: &novarocks_connector_contract::ConnectorReadExecutionSchema,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    execution: &novarocks_connector_types::ConnectorReadExecutionSchema,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     data_write_fields_from_declaration(
         document,
@@ -211,9 +211,9 @@ pub(crate) fn canonical_data_write_fields_from_declaration(
 fn data_write_fields_from_declaration(
     document: &crate::schema_mapping::nominal_declaration::TableNominalDocument,
     schema: &Schema,
-    execution: &novarocks_connector_contract::ConnectorReadExecutionSchema,
+    execution: &novarocks_connector_types::ConnectorReadExecutionSchema,
     layout: DataWriteLayout,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let original = crate::scalar_integer_domain::sql_schema_from_document(schema, document)?;
     let integers = crate::scalar_integer_domain::of_schema(schema, &document.integers)?;
@@ -274,7 +274,7 @@ fn project_write_field<'source>(
     scratch: &mut novarocks_scalar_types::owned_resources::type_validation::TypeValidationScratch<
         'source,
     >,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<arrow::datatypes::Field, ConnectorError> {
     use arrow::datatypes::DataType;
     creation
@@ -361,7 +361,7 @@ fn clone_write_field<'source>(
     scratch: &mut novarocks_scalar_types::owned_resources::type_validation::TypeValidationScratch<
         'source,
     >,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<arrow::datatypes::Field, ConnectorError> {
     let (request, work) = creation.observers();
     let mut allocations = |layout, occurrences| {
@@ -386,7 +386,7 @@ fn clone_write_field<'source>(
 fn rebuild_write_field(
     source: &arrow::datatypes::Field,
     data_type: arrow::datatypes::DataType,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<arrow::datatypes::Field, ConnectorError> {
     let (request, work) = creation.observers();
     let mut allocations = |layout, occurrences| {
@@ -455,12 +455,12 @@ impl WriteValueFailure {
             ),
             Self::Type(cause)=>ConnectorError::new(ConnectorErrorKind::Internal,format!("writer Field clone source is invalid: {cause:?}")),
             Self::Control(cause) => crate::metadata::metadata_creation_error(
-                novarocks_connector_contract::PureProviderCompileError::Control(cause),
+                novarocks_connector_types::PureProviderCompileError::Control(cause),
             ),
             Self::Resource(cause) => ConnectorError::new(
                 if matches!(cause, novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel) {
-                    novarocks_spi::connector::ConnectorErrorKind::Internal
-                } else { novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted },
+                    novarocks_connector_types::ConnectorErrorKind::Internal
+                } else { novarocks_connector_types::ConnectorErrorKind::ResourceExhausted },
                 format!("writer value root construction failed: {cause:?}"),
             ),
         }
@@ -470,7 +470,7 @@ impl WriteValueFailure {
 pub(crate) fn writer_value_with_nullable(
     value: &novarocks_scalar_types::FunctionValueType,
     nullable: bool,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<novarocks_scalar_types::FunctionValueType, ConnectorError> {
     if value.nullable() == nullable {
         return Ok(value.clone());
@@ -492,7 +492,7 @@ pub(crate) fn writer_value_with_nullable(
 pub(crate) fn exact_metadata_write_fields(
     _metadata: &TableMetadata,
     fields: &[ConnectorWriteFieldRequest],
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let mut authored = creation
         .reserve(fields.len())
@@ -529,7 +529,7 @@ pub(crate) fn position_mutation_base(
     location: Option<&str>,
     target_ref: &str,
     snapshot_id: Option<i64>,
-) -> Result<novarocks_spi::connector::ConnectorWriteBaseVersion, ConnectorError> {
+) -> Result<novarocks_connector_api::connector::ConnectorWriteBaseVersion, ConnectorError> {
     use sha2::{Digest, Sha256};
     let metadata_identity = crate::read_snapshot::metadata_identity(metadata)
         .map_err(|error| ConnectorError::new(ConnectorErrorKind::CorruptData, error))?;
@@ -538,7 +538,7 @@ pub(crate) fn position_mutation_base(
         |path| format!("{:x}", Sha256::digest(path.as_bytes())),
     );
     let snapshot = snapshot_token(snapshot_id);
-    novarocks_spi::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(format!(
+    novarocks_connector_api::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(format!(
         "iceberg/position-mutation-base/v2/{}/{target_ref}/{snapshot}/{metadata_object}/{metadata_identity}",
         metadata.uuid(),
     )))
@@ -552,11 +552,11 @@ pub(crate) fn mv_content_position_base(
     metadata: &TableMetadata,
     target_ref: &str,
     snapshot_id: Option<i64>,
-) -> Result<novarocks_spi::connector::ConnectorWriteBaseVersion, ConnectorError> {
+) -> Result<novarocks_connector_api::connector::ConnectorWriteBaseVersion, ConnectorError> {
     use crate::document_storage::keyed::{
         envelope::decode_marker, keys::MARKER_PREFIX, view::MV_DOCUMENT_OWNER,
     };
-    use novarocks_spi::connector::MV_PENDING_MARKER_FORMAT_VERSION;
+    use novarocks_connector_api::connector::MV_PENDING_MARKER_FORMAT_VERSION;
     use serde_json::Value;
     use sha2::{Digest, Sha256};
 
@@ -588,7 +588,7 @@ pub(crate) fn mv_content_position_base(
     }
     let digest = Sha256::digest(serde_json::to_vec(&value).map_err(corrupt)?);
     let snapshot = snapshot_token(snapshot_id);
-    novarocks_spi::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(format!(
+    novarocks_connector_api::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(format!(
         "iceberg/mv-content-position-base/v1/{}/{target_ref}/{snapshot}/{digest:x}",
         metadata.uuid(),
     )))
@@ -600,9 +600,9 @@ pub(crate) fn mv_aggregate_state_base(
     table_uuid: &str,
     target_ref: &str,
     snapshot: Option<i64>,
-) -> Result<novarocks_spi::connector::ConnectorWriteBaseVersion, ConnectorError> {
+) -> Result<novarocks_connector_api::connector::ConnectorWriteBaseVersion, ConnectorError> {
     let snapshot = snapshot_token(snapshot);
-    novarocks_spi::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(format!(
+    novarocks_connector_api::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(format!(
         "iceberg/mv-aggregate-state-base/v1/{table_uuid}/{target_ref}/{snapshot}"
     )))
 }
@@ -683,7 +683,7 @@ mod tests {
             })
         };
         let mut work = |units| observe(FieldCloneEvent::Work(units));
-        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+        let mut creation = novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
             novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,
@@ -793,10 +793,10 @@ mod tests {
     use arrow::datatypes::{DataType, Field};
     use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
-    fn context() -> novarocks_spi::connector::ConnectorRequestContext {
-        novarocks_spi::connector::ConnectorRequestContext::try_new(
+    fn context() -> novarocks_connector_api::connector::ConnectorRequestContext {
+        novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024 * 1024,
             4 * 1024 * 1024,
         )
@@ -840,7 +840,7 @@ mod tests {
     #[test]
     fn content_publication_position_base_preserves_the_physical_snapshot_across_pending_addition() {
         use crate::document_storage::keyed::{envelope::encode_marker, keys::marker_key};
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorDocumentFormat, ConnectorMarkerKey, ConnectorMarkerValue,
             MV_PENDING_MARKER_FORMAT_VERSION,
         };
@@ -1245,9 +1245,9 @@ mod tests {
     }
     #[test]
     fn cancelled_writer_type_author_refuses_before_the_operation() {
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         stop.request_stop();
-        let context = novarocks_spi::connector::ConnectorRequestContext::try_new(
+        let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             stop.view(),
             1024 * 1024,

@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use arrow::array::{Array, Int8Array, Int32Array, Int64Array, ListArray, MapArray, StringArray};
 use arrow::datatypes::{DataType, Field};
-use novarocks_connector_contract::ConnectorRowMutationEffect;
+use novarocks_connector_types::ConnectorRowMutationEffect;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::ConstantPool;
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};

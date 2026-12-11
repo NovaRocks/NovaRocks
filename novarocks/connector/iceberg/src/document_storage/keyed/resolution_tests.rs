@@ -23,7 +23,7 @@ use crate::document_storage::keyed::{
     record::encode_record,
 };
 use bytes::Bytes;
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
 use std::collections::HashMap;
 
 fn evidence(parent: Option<i64>) -> UnknownCommitEvidence {

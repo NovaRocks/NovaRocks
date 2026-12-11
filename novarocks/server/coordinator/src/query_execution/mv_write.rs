@@ -24,7 +24,7 @@
 //! rest of query assembly.
 
 use novarocks_proto_codec::lifecycle::QueryOptions;
-use novarocks_spi::connector::ConnectorWriteReceipt;
+use novarocks_connector_api::connector::ConnectorWriteReceipt;
 
 use novarocks_mv::publication::{MvRefreshCommittedFacts, MvRefreshPublicationIntent};
 

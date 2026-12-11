@@ -162,7 +162,7 @@ struct CatalogQualificationSource {
 impl CatalogQualificationSource {
     fn observe(
         &self,
-        candidates: &[novarocks_spi::connector::ConnectorInstanceId],
+        candidates: &[novarocks_connector_types::ConnectorInstanceId],
     ) -> Result<novarocks_sql::compiler::CatalogQualifications, SqlCompileError> {
         self.bindings
             .observe_catalog_qualifications(candidates, Some(self.application.as_ref()))

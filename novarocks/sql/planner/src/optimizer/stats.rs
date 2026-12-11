@@ -3451,7 +3451,7 @@ mod tests {
             op: Operator::PhysicalChangeEventExpand(ChangeEventExpandOp {
                 events: vec![ChangeEventSpec {
                     predicate: None,
-                    effect: novarocks_spi::connector::ConnectorRowMutationEffect::Delete,
+                    effect: novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete,
                     assignments: vec![ChangeEventOutputExpr {
                         write_input: None,
                         output_column_id: ColumnId::new_for_test(101),

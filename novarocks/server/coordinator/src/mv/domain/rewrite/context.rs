@@ -38,12 +38,11 @@ use novarocks_mv::persistence::{
         reconstruct_keyed_runtime_bindings, reconstruct_runtime_bindings,
     },
 };
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadChangeWindow, ConnectorReadSourceSelection,
 };
-use novarocks_spi::connector::{
-    ConnectorChangeWindowFacts, ConnectorExactSemanticRevision, ConnectorTableObjectId,
-};
+use novarocks_connector_api::connector::ConnectorChangeWindowFacts;
+use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorTableObjectId};
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_sql::compiler::{
@@ -119,7 +118,7 @@ pub struct IcebergMvRewriteContext {
     pub(crate) equivalent_context_from: BTreeMap<SqlMvRelationOccurrenceId, i64>,
     pub target_snapshot_id: Option<i64>,
     pub target_table_uuid: String,
-    pub(crate) target_write_fields: Arc<[novarocks_spi::connector::ConnectorWriteFieldRequest]>,
+    pub(crate) target_write_fields: Arc<[novarocks_connector_types::ConnectorWriteFieldRequest]>,
     pub runtime_bindings: MvRuntimeBindings,
     analysis: MvRewriteAnalysisFacts,
     sql_schema: SqlImvSchemaContractFacts,
@@ -142,7 +141,7 @@ impl IcebergMvRewriteContext {
     /// repeated occurrences of one self-joined object stay separate.
     pub fn exact_revisions_by_occurrence(
         &self,
-    ) -> BTreeMap<u32, novarocks_spi::connector::ConnectorExactSemanticRevision> {
+    ) -> BTreeMap<u32, novarocks_connector_types::ConnectorExactSemanticRevision> {
         self.pin
             .iter()
             .map(|(occurrence_id, source)| (occurrence_id.get(), source.semantic_revision.clone()))
@@ -467,7 +466,7 @@ impl IcebergMvRewriteContext {
     pub(crate) fn to_sql_rewrite_snapshot_with_target_file_metadata(
         &self,
         target_binding: SqlTableBindingId,
-        target_metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+        target_metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     ) -> Result<SqlImvRewriteSnapshotHandle, String> {
         self.to_sql_rewrite_snapshot(target_binding)?
             .with_target_file_metadata(
@@ -479,9 +478,9 @@ impl IcebergMvRewriteContext {
 
     pub(crate) fn content_target_fields(
         &self,
-        target_metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+        target_metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     ) -> Result<Vec<novarocks_sql::compiler::SqlImvContentField>, String> {
-        use novarocks_spi::connector::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
+        use novarocks_connector_types::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
 
         let mapping = &self.mv_definition.facts.mapping().columns;
         let outputs = &self.runtime_bindings.outputs;
@@ -537,7 +536,7 @@ impl IcebergMvRewriteContext {
     pub(crate) fn to_sql_content_rewrite_snapshot(
         &self,
         target_binding: SqlTableBindingId,
-        target_metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+        target_metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     ) -> Result<SqlImvRewriteSnapshotHandle, String> {
         use novarocks_mv::persistence::codec::MappingPushdownClass;
         let fields = self.content_target_fields(target_metadata)?;
@@ -1112,22 +1111,20 @@ pub fn first_union_branch_query(
 }
 
 pub(crate) fn arrow_type_from_provider_type(
-    source_type: &novarocks_spi::connector::ProviderSourceType,
+    source_type: &novarocks_connector_types::ProviderSourceType,
 ) -> Result<DataType, String> {
-    use novarocks_spi::connector::ProviderSourceType;
+    use novarocks_connector_types::ProviderSourceType;
     let ProviderSourceType::Iceberg(source_type) = source_type;
     let mut nodes = source_type.nodes().iter();
     provider_type_node(&mut nodes, 1)
 }
 
 fn provider_type_node(
-    nodes: &mut std::slice::Iter<'_, novarocks_spi::connector::IcebergSourceTypeNode>,
+    nodes: &mut std::slice::Iter<'_, novarocks_connector_types::IcebergSourceTypeNode>,
     depth: usize,
 ) -> Result<DataType, String> {
     use arrow::datatypes::Field;
-    use novarocks_spi::connector::{
-        IcebergSourcePrimitive as Primitive, IcebergSourceTypeNode as Node,
-    };
+    use novarocks_connector_types::{IcebergSourcePrimitive as Primitive, IcebergSourceTypeNode as Node};
     if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(novarocks_scalar_types::ValueTypeError::TooDeep.to_string());
     }

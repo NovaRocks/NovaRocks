@@ -6,7 +6,7 @@
 //! Finite test-only expiry of inline MV documents and their old snapshots.
 
 use novarocks_query::sql::PreparedMaintenanceCall;
-use novarocks_spi::connector::KeyedSnapshotObservation;
+use novarocks_connector_api::connector::KeyedSnapshotObservation;
 use novarocks_sql_parser::ast::{LiteralKind, ObjectName};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -267,7 +267,7 @@ mod tests {
         KeyedSnapshotObservation {
             snapshot_id: id,
             parent,
-            operation: novarocks_spi::connector::ConnectorSnapshotOperation::Append,
+            operation: novarocks_connector_api::connector::ConnectorSnapshotOperation::Append,
             refresh_state: Ok(None),
             refresh_state_digest: None,
             slot_storage_effect_digest: None,

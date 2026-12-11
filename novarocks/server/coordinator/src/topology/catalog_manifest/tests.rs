@@ -23,7 +23,7 @@ use novarocks_execution_types::{CatalogManifest, WorkerProcessDescriptor};
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyPort,
 };
-use novarocks_spi::connector::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
 use tokio::sync::Notify;
 
 const LOCAL_VERSION: &str = "novarocks-00000006";

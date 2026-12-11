@@ -37,7 +37,7 @@ use novarocks_query::{
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
 };
-use novarocks_spi::connector::ConnectorRequestContext;
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_sql::planning::mv::SqlMvTarget;
 use source::{ControlSource, Phase, PhaseObligation};
 use std::{

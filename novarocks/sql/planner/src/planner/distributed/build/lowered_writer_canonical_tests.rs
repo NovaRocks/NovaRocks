@@ -38,7 +38,7 @@ use novarocks_iceberg_functions::{
 };
 use novarocks_physical_plan::{PhysicalCallSite, PhysicalNode};
 use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
 };
 use std::sync::Mutex;
@@ -539,7 +539,7 @@ enum LicensedWriterProjectionFixture {
 fn assert_licensed_nested_writer_projection(mode: LicensedWriterProjectionFixture) {
     use crate::analysis::{ExprKind, TypedExpr};
     use novarocks_catalog_types::schema::ColumnDef;
-    use novarocks_spi::connector::ConnectorWriteFieldToken;
+    use novarocks_connector_types::ConnectorWriteFieldToken;
 
     let nested =
         |leaf, nullable| DataType::Struct(vec![Arc::new(Field::new("f", leaf, nullable))].into());

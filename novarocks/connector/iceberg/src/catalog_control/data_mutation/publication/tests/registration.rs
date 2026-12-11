@@ -26,11 +26,8 @@ use crate::iceberg::spec::{
 use arrow::array::{ArrayRef, Int64Array};
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
 use arrow::record_batch::RecordBatch;
-use novarocks_spi::connector::{
-    ConnectorAddFilesRecursion, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard,
-    ConnectorRequestInitiation, ConnectorStopOwner, ConnectorTableIdentity, ConnectorTableRequest,
-    ConnectorTableResolution,
-};
+use novarocks_connector_api::connector::{ConnectorAddFilesRecursion, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorRequestInitiation, ConnectorStopOwner, ConnectorTableRequest, ConnectorTableResolution};
+use novarocks_connector_types::ConnectorTableIdentity;
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use std::path::{Path, PathBuf};
@@ -121,7 +118,7 @@ fn request(
                 resolution: ConnectorTableResolution::StrictBaseTable,
                 context: context.clone(),
             },
-            &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+            &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
                 novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 &mut |_| Ok(()),
                 &mut |_| Ok(()),

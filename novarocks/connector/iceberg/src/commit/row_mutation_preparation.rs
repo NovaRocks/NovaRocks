@@ -23,14 +23,8 @@
 
 use arrow::datatypes::{DataType, Field};
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMutationEffectField,
-    ConnectorMutationMatchContract, ConnectorMutationSourceField, ConnectorMutationTargetField,
-    ConnectorOperationControl, ConnectorProviderBindingKey, ConnectorRowMutationEffect,
-    ConnectorRowMutationPreparation, ConnectorRowMutationPreparationIdentity,
-    ConnectorRowMutationPreparationOutcome, ConnectorRowMutationPreparationRequest,
-    ConnectorRowMutationStrategy, ConnectorTableHandle, ConnectorWriteFieldToken,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ConnectorTableHandle, ConnectorWriteFieldToken};
+use novarocks_connector_api::connector::{ConnectorMutationEffectField, ConnectorMutationMatchContract, ConnectorMutationSourceField, ConnectorMutationTargetField, ConnectorOperationControl, ConnectorRowMutationEffect, ConnectorRowMutationPreparation, ConnectorRowMutationPreparationIdentity, ConnectorRowMutationPreparationOutcome, ConnectorRowMutationPreparationRequest, ConnectorRowMutationStrategy};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -92,8 +86,8 @@ pub(crate) struct AdmittedRowMutation {
 
 pub(crate) fn open_admission(
     owner: &ConnectorProviderBindingKey,
-    request: &novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest,
-    admission: &novarocks_spi::connector::ConnectorProcessLocalPayload,
+    request: &novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
+    admission: &novarocks_connector_api::connector::ConnectorProcessLocalPayload,
     namespace: &str,
     table_name: &str,
 ) -> Result<AdmittedRowMutation, ConnectorError> {
@@ -104,7 +98,7 @@ pub(crate) fn open_admission(
     if preparation.owner() != owner
         || preparation.target_ref() != &request.target_ref
         || Some(preparation.base_version()) != request.base.as_ref()
-        || request.intent != novarocks_spi::connector::ConnectorWriteIntent::RowDelta
+        || request.intent != novarocks_connector_api::connector::ConnectorWriteIntent::RowDelta
     {
         return Err(invalid(
             "Iceberg row mutation request differs from its admitted target",
@@ -596,10 +590,8 @@ pub(crate) fn preparation_for_test_source(
     source: ConnectorTableHandle,
     schema: arrow::datatypes::SchemaRef,
 ) -> ConnectorRowMutationPreparation {
-    use novarocks_spi::connector::{
-        ConnectorRowMutationIntent, ConnectorWriteBaseVersion, ConnectorWriteOperationId,
-        ConnectorWriteTargetRef, ProviderBindingEpoch,
-    };
+    use novarocks_connector_api::connector::{ConnectorRowMutationIntent, ConnectorWriteBaseVersion, ConnectorWriteTargetRef};
+    use novarocks_connector_types::{ConnectorWriteOperationId, ProviderBindingEpoch};
     let owner = ConnectorProviderBindingKey {
         instance_id: source.owner().clone(),
         incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
@@ -656,11 +648,8 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorRequestContext, ConnectorRowMutationIntent,
-        ConnectorRowMutationStrategy, ConnectorWriteBaseVersion, ConnectorWriteOperationId,
-        ConnectorWriteTargetRef, ProviderBindingEpoch,
-    };
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorWriteOperationId, ProviderBindingEpoch};
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorRowMutationIntent, ConnectorRowMutationStrategy, ConnectorWriteBaseVersion, ConnectorWriteTargetRef};
 
     use super::*;
     use crate::iceberg::spec::{
@@ -691,7 +680,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             16 * 1024,
             64 * 1024,
         )

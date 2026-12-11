@@ -900,7 +900,7 @@ mod tests {
         };
         use novarocks_proto::novarocks::QueryTerminalProfileContributionTelemetry as RawTelemetry;
         use novarocks_proto_codec::lifecycle::terminal::CanonicalTerminalTelemetry;
-        use novarocks_spi::connector::read_stack::SplitSourceProfile;
+        use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
         use std::sync::OnceLock;
 
         #[derive(Debug)]

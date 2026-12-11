@@ -27,7 +27,7 @@ use crate::view::{
     ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
 };
 use crate::view_service::QueryViewService;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorObjectKind,
     ConnectorRequestContext, ConnectorStopOwner, ConnectorStorageTableIdentifier,
 };
@@ -104,13 +104,13 @@ impl ViewEngine for FakeViewEngine {
         &self,
         target: &ViewTarget,
         _context: &ConnectorRequestContext,
-        policy: novarocks_spi::connector::DropPolicy,
+        policy: novarocks_connector_api::connector::DropPolicy,
     ) -> Result<(), crate::api::CommandError> {
         if let Some(error) = &self.mutation_error {
             return Err(error.clone());
         }
         if self.views.lock().unwrap().remove(target).is_some()
-            || policy == novarocks_spi::connector::DropPolicy::NoOpIfMissing
+            || policy == novarocks_connector_api::connector::DropPolicy::NoOpIfMissing
         {
             Ok(())
         } else {
@@ -161,8 +161,8 @@ fn connector_context() -> &'static ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(300),
             ConnectorStopOwner::new().view(),
-            novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         )
         .unwrap()
     })

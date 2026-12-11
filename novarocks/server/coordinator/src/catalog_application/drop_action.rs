@@ -44,12 +44,8 @@ use novarocks_query::{
     },
     session_error::QueryServiceError,
 };
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationReceiving, ConnectorCatalogMutationSession,
-    ConnectorControlPlanningPin, ConnectorNamespaceIdentity, ConnectorRequestContext,
-    ConnectorTableIdentity, ExternalMutationEffect, ExternalMutationOutcome,
-    ProviderMetadataCpuPort, is_private_mv_table_name,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationReceiving, ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationOutcome, ProviderMetadataCpuPort, is_private_mv_table_name};
+use novarocks_connector_types::{ConnectorNamespaceIdentity, ConnectorTableIdentity};
 use novarocks_sql::semantic::CatalogSqlCommand;
 use novarocks_workload_control::WorkError;
 use std::{

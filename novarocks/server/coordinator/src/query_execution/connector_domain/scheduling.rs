@@ -30,7 +30,7 @@ use std::fmt;
 use novarocks_cluster_types::UniqueId;
 use novarocks_proto::connector_read as dto;
 use novarocks_proto_codec::connector_read::ConnectorReadEncoder;
-use novarocks_spi::connector::ConnectorReadWireEncoder;
+use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 
 use super::handle::Split;
 

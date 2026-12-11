@@ -20,12 +20,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-use novarocks_spi::connector::{
-    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
-    CatalogNonSecretProperty, ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole,
-    MAX_CATALOG_NON_SECRET_PROPERTIES, NodeLocalCredentialReference, StaticCredentialReference,
-    canonicalize_catalog_credential_bindings,
-};
+use novarocks_connector_types::{CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole, MAX_CATALOG_NON_SECRET_PROPERTIES, NodeLocalCredentialReference, StaticCredentialReference, canonicalize_catalog_credential_bindings};
 use novarocks_state_store::{
     AttemptOutcome, CommitObservation, CommitReceipt, Direction, Key, KeyRange,
     OriginalReadTransaction, OriginalWriteTransaction, Precondition, RangePage, RangeRequest,

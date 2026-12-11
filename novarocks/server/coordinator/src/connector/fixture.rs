@@ -23,10 +23,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use novarocks_spi::connector::{
-    ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorError,
-    ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey,
-};
+use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorControlResolver};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey};
 
 #[derive(Clone, Default)]
 pub struct FixtureConnectorRegistry {
@@ -103,7 +101,7 @@ impl ConnectorControlResolver for FixtureControlResolver {
     fn observe_current_control_runtime(
         &self,
         instance_id: &ConnectorInstanceId,
-    ) -> Result<novarocks_spi::connector::ConnectorControlRuntimeId, ConnectorError> {
+    ) -> Result<novarocks_connector_types::ConnectorControlRuntimeId, ConnectorError> {
         Ok(self.registry.binding(instance_id)?.control_runtime_id())
     }
 

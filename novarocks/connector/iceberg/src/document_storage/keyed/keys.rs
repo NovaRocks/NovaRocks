@@ -15,10 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMarkerKey, ConnectorSlotName, DocumentIdentity,
-    KeyedDocumentReadError, validate_document_token,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorMarkerKey, ConnectorSlotName, DocumentIdentity, KeyedDocumentReadError, validate_document_token};
 
 pub(crate) const PREFIX: &str = "novarocks.doc.";
 pub(crate) const V2_PREFIX: &str = "novarocks.doc.v2.";

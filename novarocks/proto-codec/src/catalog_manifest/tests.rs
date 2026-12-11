@@ -17,7 +17,7 @@
 
 use super::*;
 use novarocks_execution_types::{CatalogManifestProgress, CatalogManifestReader};
-use novarocks_spi::connector::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
 
 fn manifest_of_length(length: usize) -> CatalogManifest {
     CatalogManifest::try_from_handles([CatalogHandle::new(

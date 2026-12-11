@@ -84,10 +84,7 @@ pub use project_metadata::{
 
 use std::{collections::BTreeMap, error::Error, fmt, sync::Arc};
 
-use novarocks_connector_contract::{
-    ConnectorReadProgramRecipe, ConnectorWriteRecipe, PureProviderProgramCatalog,
-    PureProviderProgramError,
-};
+use novarocks_connector_api::{ConnectorReadProgramRecipe, ConnectorWriteRecipe, PureProviderProgramCatalog, PureProviderProgramError};
 use novarocks_physical_plan::{FragmentPackage, NodeId};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
@@ -100,7 +97,7 @@ pub struct ProviderValidatedFragment {
     package: Arc<FragmentPackage>,
     reads: BTreeMap<NodeId, ConnectorReadProgramRecipe>,
     writes: BTreeMap<NodeId, ConnectorWriteRecipe>,
-    layouts: BTreeMap<NodeId, novarocks_connector_contract::ConnectorWriteLayoutRecipe>,
+    layouts: BTreeMap<NodeId, novarocks_connector_api::ConnectorWriteLayoutRecipe>,
 }
 impl ProviderValidatedFragment {
     pub fn package(&self) -> &Arc<FragmentPackage> {
@@ -121,7 +118,7 @@ impl ProviderValidatedFragment {
         Arc<FragmentPackage>,
         BTreeMap<NodeId, ConnectorReadProgramRecipe>,
         BTreeMap<NodeId, ConnectorWriteRecipe>,
-        BTreeMap<NodeId, novarocks_connector_contract::ConnectorWriteLayoutRecipe>,
+        BTreeMap<NodeId, novarocks_connector_api::ConnectorWriteLayoutRecipe>,
     ) {
         (self.package, self.reads, self.writes, self.layouts)
     }

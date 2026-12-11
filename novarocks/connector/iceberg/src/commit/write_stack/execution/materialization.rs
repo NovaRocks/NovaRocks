@@ -25,15 +25,12 @@ use std::sync::{Arc, Mutex};
 use arrow::array::{Array, BinaryArray, Int32Array, Int64Array, StringArray, StructArray};
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
     ConnectorPositionShardSource, ConnectorPreparedWriterFinish, ConnectorWriterPhysicalContext,
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorExecutionResources, ConnectorOperationControl,
-    ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorResourceClass,
-    ConnectorResourceReservation,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorOperationControl, ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorResourceClass, ConnectorResourceReservation};
 use roaring::{RoaringBitmap, RoaringTreemap};
 
 use crate::access_binding::IcebergReadBinding;

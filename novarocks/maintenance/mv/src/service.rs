@@ -429,7 +429,7 @@ fn readiness_error(error: MvRepositoryError) -> MvProductError {
 impl MvKeyedProductService {
     pub fn new_with_keyed_management_continuation(
         repository: Arc<crate::state_store_repository::StateStoreMvRepository>,
-        runtime: Arc<ProcessRuntime<MvTarget, novarocks_spi::connector::LakePublicationId>>,
+        runtime: Arc<ProcessRuntime<MvTarget, novarocks_connector_types::LakePublicationId>>,
         management: Arc<crate::management::ManagementEntrance>,
         policy: crate::management::RemoteEffectPolicy,
     ) -> Self {

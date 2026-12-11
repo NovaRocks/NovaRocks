@@ -42,9 +42,8 @@ use crate::iceberg::spec::{
     Snapshot, TableMetadata,
 };
 use crate::metadata_context::IcebergMetadataContext;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorRequestContext,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 
 const MARKER: &str = "novarocks.connector.maintenance.v2";
 
@@ -925,7 +924,7 @@ async fn reclaim_round_using(
     let planning_binding = ports.planning_binding;
     let clock = ports.clock;
     let storage = ports.storage;
-    if proof.effect != novarocks_spi::connector::ExternalMutationEffect::Applied {
+    if proof.effect != novarocks_connector_api::connector::ExternalMutationEffect::Applied {
         return Err(corrupt("Reclamation requires exact Applied publication"));
     }
     let policy = catalog.evidence_policy();
@@ -1191,7 +1190,7 @@ fn unavailable(message: impl Into<String>) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::Unavailable, message.into())
 }
 fn iceberg_error(error: crate::iceberg::Error) -> ConnectorError {
-    use novarocks_spi::connector::ConnectorMutationFailureKind as Failure;
+    use novarocks_connector_api::connector::ConnectorMutationFailureKind as Failure;
     let failure = crate::commit::attempt::before_dispatch_failure(&error);
     let kind = match failure.kind() {
         Failure::Interrupted => ConnectorErrorKind::Interrupted,
@@ -1547,7 +1546,7 @@ mod tests {
     #[tokio::test]
     async fn owned_delete_ack_is_recorded_before_stop_wrapper_returns_and_no_work_detaches() {
         use crate::catalog::listing_admission::ListingAdmission;
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),

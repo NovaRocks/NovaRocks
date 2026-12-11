@@ -23,7 +23,7 @@ use crate::runtime::{
     task::{ExecutionFailure, ExecutionResult, OperatorFailureSite, PipelineOperation},
 };
 use novarocks_functions::KernelFailure;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ENGINE_OUTPUT_POLICY, ScanOutputPolicy,
     read_stack::{ConnectorTurn, ConnectorTurnPort},
 };

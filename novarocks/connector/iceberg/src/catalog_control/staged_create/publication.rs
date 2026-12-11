@@ -34,8 +34,9 @@ use crate::commit::recovery::FrozenPublicationFacts;
 use crate::commit::staging::{PreparedChange, Preparer, StagingBase};
 use crate::iceberg::{Error, ErrorKind};
 use async_trait::async_trait;
-use novarocks_spi::connector::ExternalMutationOutcome;
-use novarocks_spi::connector::{ConnectorOperationControl, ProviderBindingEpoch};
+use novarocks_connector_api::connector::ExternalMutationOutcome;
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::ProviderBindingEpoch;
 
 fn iceberg_error(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::DataInvalid, message)
@@ -491,11 +492,8 @@ mod tests {
         Schema, SortOrder, Struct, TableMetadataBuilder, Type,
     };
     use crate::resources::IcebergMetadataResources;
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ConnectorStopOwner,
-        CreatePolicy, LakePublicationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, LakePublicationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
+    use novarocks_connector_api::connector::{ConnectorStopOwner, CreatePolicy};
     use std::time::Duration;
 
     struct Fixture {
@@ -798,8 +796,8 @@ mod tests {
         journal.conclude_entry(
             entry,
             DispatchEvidence::Unknown {
-                failure: novarocks_spi::connector::ConnectorMutationFailure::new(
-                    novarocks_spi::connector::ConnectorMutationFailureKind::Unavailable,
+                failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                    novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
                     "lost custom-location response",
                 ),
                 observation: Default::default(),
@@ -932,9 +930,9 @@ mod tests {
         fn begin_publish_original(
             &self,
             request: ConnectorStagedCreatePublishRequest,
-            receiving: novarocks_spi::connector::ConnectorStagedCreatePublicationRecorder,
+            receiving: novarocks_connector_api::connector::ConnectorStagedCreatePublicationRecorder,
         ) -> Result<
-            Arc<dyn novarocks_spi::connector::ConnectorStagedCreatePublicationSource>,
+            Arc<dyn novarocks_connector_api::connector::ConnectorStagedCreatePublicationSource>,
             ConnectorError,
         > {
             let source = super::super::scoped_publication::PublicationOriginal::new(
@@ -974,7 +972,7 @@ mod tests {
         crate::testkit::rest_catalog::RestTestCatalog,
         std::path::PathBuf,
         Arc<OriginalFixtureCapability>,
-        novarocks_spi::connector::ConnectorStagedCreateSession,
+        novarocks_connector_api::connector::ConnectorStagedCreateSession,
         ConnectorStagedCreatePublishRequest,
     ) {
         original_publication_with_fixture(Fixture::new(true), CreatePolicy::FailIfExists)
@@ -987,7 +985,7 @@ mod tests {
         crate::testkit::rest_catalog::RestTestCatalog,
         std::path::PathBuf,
         Arc<OriginalFixtureCapability>,
-        novarocks_spi::connector::ConnectorStagedCreateSession,
+        novarocks_connector_api::connector::ConnectorStagedCreateSession,
         ConnectorStagedCreatePublishRequest,
     ) {
         let operation = fixture.prepared.operation_id();
@@ -1011,9 +1009,9 @@ mod tests {
             source: Mutex::new(None),
         });
         let lease =
-            novarocks_spi::connector::ConnectorStagedCreateSession::new_with_control_runtime(
+            novarocks_connector_api::connector::ConnectorStagedCreateSession::new_with_control_runtime(
                 capability.adapter.descriptor.clone(),
-                novarocks_spi::connector::ConnectorControlRuntimeId::new(),
+                novarocks_connector_types::ConnectorControlRuntimeId::new(),
                 capability.adapter.incarnation,
                 capability.clone(),
                 || {},
@@ -1060,7 +1058,7 @@ mod tests {
             std::fs::write(&winner, b"winner file").unwrap();
             assert!(data.exists());
             let receiving =
-                novarocks_spi::connector::ConnectorStagedCreatePublicationReceiving::default();
+                novarocks_connector_api::connector::ConnectorStagedCreatePublicationReceiving::default();
             let mut execution = lease.begin_publish_original(request, &receiving).unwrap();
             let outcome = std::future::poll_fn(|cx| execution.poll_result(cx))
                 .await
@@ -1128,7 +1126,7 @@ mod tests {
             Some(OperationState::Prepared(_))
         ));
         let receiving =
-            novarocks_spi::connector::ConnectorStagedCreatePublicationReceiving::default();
+            novarocks_connector_api::connector::ConnectorStagedCreatePublicationReceiving::default();
         let execution = lease
             .begin_publish_original(request.clone(), &receiving)
             .unwrap();
@@ -1212,7 +1210,7 @@ mod tests {
         }
         let (_directory, data, capability, lease, request) = original_publication_fixture();
         let receiving =
-            novarocks_spi::connector::ConnectorStagedCreatePublicationReceiving::default();
+            novarocks_connector_api::connector::ConnectorStagedCreatePublicationReceiving::default();
         let mut execution = lease.begin_publish_original(request, &receiving).unwrap();
         let source = capability
             .source
@@ -1318,8 +1316,8 @@ mod tests {
             journal.conclude_entry(
                 entry,
                 DispatchEvidence::Unknown {
-                    failure: novarocks_spi::connector::ConnectorMutationFailure::new(
-                        novarocks_spi::connector::ConnectorMutationFailureKind::Unavailable,
+                    failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                        novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
                         "injected lost final response",
                     ),
                     observation: Default::default(),
@@ -1736,7 +1734,7 @@ mod tests {
                     .len()
                     > 64 * 1024
             );
-            let statistics = novarocks_spi::connector::StatisticsArtifactDraft::try_new(
+            let statistics = novarocks_connector_api::connector::StatisticsArtifactDraft::try_new(
                 vec![1],
                 crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1,
                 Bytes::from_static(include_bytes!(

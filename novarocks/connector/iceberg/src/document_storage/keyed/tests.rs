@@ -21,7 +21,7 @@ use crate::iceberg::spec::{
     TableMetadataBuilder, Type,
 };
 use bytes::Bytes;
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
 use std::collections::{BTreeMap, HashMap};
 
 const GOLDEN_ID: &str = "b4e51690c34c67348567bf924b8bb5d41ed7f2dc43621d985e352facb425b17e";
@@ -101,7 +101,7 @@ fn with_snapshots(
     serde_json::from_value(json).unwrap()
 }
 fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
-    let binding = ConnectorProviderBinding::iceberg("test", [1; 16], "test").unwrap();
+    let binding = ConnectorProviderBinding::try_new(novarocks_connector_types::ConnectorProviderId::parse("iceberg").expect("valid static provider identity"), "test", [1; 16], "test").unwrap();
     KeyedDocumentObservationRequest {
         owner: binding.binding_key().clone(),
         catalog_handle: CatalogHandle::new(

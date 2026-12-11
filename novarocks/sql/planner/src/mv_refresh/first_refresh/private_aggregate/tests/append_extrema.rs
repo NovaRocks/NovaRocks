@@ -19,7 +19,7 @@ use super::*;
 use crate::mv_refresh::first_refresh::{
     SqlMvPrivateAggregateSourceWindow, analyze_private_aggregate_state_append_only_extrema,
 };
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
     ConnectorChangeWindowPartitionImpact, ConnectorChangeWindowVolume,
 };

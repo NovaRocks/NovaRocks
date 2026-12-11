@@ -30,7 +30,7 @@ use crate::{
     physical_type_v2::{DecodedTypeTable, EncodedTypeTable, clone_value_type_observed},
     physical_writer_schema_v2::{decode_role, role},
 };
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorMutationContributionGroupId, ConnectorWriteFieldToken, ConnectorWriteRouteId,
     WriteTargetOrdinal,
 };

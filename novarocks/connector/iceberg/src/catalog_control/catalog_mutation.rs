@@ -23,20 +23,8 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use novarocks_catalog_types::naming::normalize_identifier;
-use novarocks_spi::connector::{
-    ConnectorCatalogMutation, ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
-    ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
-    ConnectorColumnDefinition, ConnectorColumnPath, ConnectorColumnPosition,
-    ConnectorCommittedPartitioning, ConnectorCommittedVersion, ConnectorDataType,
-    ConnectorDropTableDataDisposition, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceDescriptor, ConnectorMaterializedViewMutation, ConnectorMutationFailure,
-    ConnectorMutationFailureKind, ConnectorMutationOperationId, ConnectorObjectKind,
-    ConnectorOperationControl, ConnectorPartitionTransform, ConnectorPropertyAuthority,
-    ConnectorPropertyChange, ConnectorRefAction, ConnectorRequestContext, ConnectorSchemaChange,
-    ConnectorTableIdentity, CreateOrReplacePolicy, CreatePolicy, DropPolicy,
-    ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
-    ExternalMutationOutcome, ProviderBindingEpoch,
-};
+use novarocks_connector_api::connector::{ConnectorCatalogMutation, ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt, ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest, ConnectorColumnDefinition, ConnectorColumnPath, ConnectorColumnPosition, ConnectorCommittedPartitioning, ConnectorCommittedVersion, ConnectorDataType, ConnectorDropTableDataDisposition, ConnectorMaterializedViewMutation, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorObjectKind, ConnectorOperationControl, ConnectorPartitionTransform, ConnectorPropertyAuthority, ConnectorPropertyChange, ConnectorRefAction, ConnectorRequestContext, ConnectorSchemaChange, CreateOrReplacePolicy, CreatePolicy, DropPolicy, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId, ConnectorTableIdentity, ProviderBindingEpoch};
 
 use crate::catalog::admission::{
     CatalogAdmissionRequest, CatalogAdmissionTarget, CatalogOperation, connector_unsupported,
@@ -88,13 +76,13 @@ impl ConnectorCatalogMutation for IcebergMetadata {
 
     fn initial_dependencies(
         &self,
-    ) -> Result<Vec<novarocks_spi::connector::SharedDependency>, ConnectorError> {
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         self.runtime().metadata_action_initial_dependencies()
     }
 
     fn table_property_declarations(
         &self,
-    ) -> Result<Vec<novarocks_spi::connector::DdlPropertyDeclaration>, ConnectorError> {
+    ) -> Result<Vec<novarocks_connector_types::DdlPropertyDeclaration>, ConnectorError> {
         crate::table_properties::table_property_declarations().map_err(|cause| {
             ConnectorError::new(
                 ConnectorErrorKind::Internal,
@@ -105,8 +93,8 @@ impl ConnectorCatalogMutation for IcebergMetadata {
 
     fn schema_property_declarations(
         &self,
-    ) -> Result<Vec<novarocks_spi::connector::DdlPropertyDeclaration>, ConnectorError> {
-        use novarocks_spi::connector::{DdlPropertyDeclaration, DdlPropertyType, DdlPropertyValue};
+    ) -> Result<Vec<novarocks_connector_types::DdlPropertyDeclaration>, ConnectorError> {
+        use novarocks_connector_types::{DdlPropertyDeclaration, DdlPropertyType, DdlPropertyValue};
         DdlPropertyDeclaration::new(
             "location",
             DdlPropertyType::Varchar,
@@ -123,8 +111,8 @@ impl ConnectorCatalogMutation for IcebergMetadata {
 
     fn branch_property_declarations(
         &self,
-    ) -> Result<Vec<novarocks_spi::connector::DdlPropertyDeclaration>, ConnectorError> {
-        use novarocks_spi::connector::{DdlPropertyDeclaration, DdlPropertyType, DdlPropertyValue};
+    ) -> Result<Vec<novarocks_connector_types::DdlPropertyDeclaration>, ConnectorError> {
+        use novarocks_connector_types::{DdlPropertyDeclaration, DdlPropertyType, DdlPropertyValue};
         DdlPropertyDeclaration::new(
             "snapshot_id",
             DdlPropertyType::Bigint,
@@ -238,7 +226,7 @@ impl ConnectorCatalogMutation for IcebergMetadata {
     fn execute_async<'a>(
         &'a self,
         request: ConnectorCatalogMutationRequest,
-        receiving: &'a novarocks_spi::connector::ConnectorCatalogMutationReceiving,
+        receiving: &'a novarocks_connector_api::connector::ConnectorCatalogMutationReceiving,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -283,7 +271,7 @@ impl ConnectorCatalogMutation for IcebergMetadata {
     fn reconcile_async<'a>(
         &'a self,
         request: ConnectorCatalogMutationReconcileRequest,
-        receiving: &'a novarocks_spi::connector::ConnectorCatalogMutationReceiving,
+        receiving: &'a novarocks_connector_api::connector::ConnectorCatalogMutationReceiving,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -385,16 +373,16 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
         Mutation::AlterRef { table, action } => (
             match action {
                 ConnectorRefAction::Create { kind, .. } => match kind {
-                    novarocks_spi::connector::ConnectorRefKind::Branch => {
+                    novarocks_connector_api::connector::ConnectorRefKind::Branch => {
                         CatalogOperation::CreateBranch
                     }
-                    novarocks_spi::connector::ConnectorRefKind::Tag => CatalogOperation::CreateTag,
+                    novarocks_connector_api::connector::ConnectorRefKind::Tag => CatalogOperation::CreateTag,
                 },
                 ConnectorRefAction::Drop { kind, .. } => match kind {
-                    novarocks_spi::connector::ConnectorRefKind::Branch => {
+                    novarocks_connector_api::connector::ConnectorRefKind::Branch => {
                         CatalogOperation::DropBranch
                     }
-                    novarocks_spi::connector::ConnectorRefKind::Tag => CatalogOperation::DropTag,
+                    novarocks_connector_api::connector::ConnectorRefKind::Tag => CatalogOperation::DropTag,
                 },
                 ConnectorRefAction::FastForwardBranch { .. } => CatalogOperation::FastForwardBranch,
             },
@@ -464,7 +452,7 @@ fn validate_request(
 }
 
 fn validate_context(
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<(), ConnectorError> {
     if context.is_cancelled() {
         return Err(ConnectorError::new(
@@ -757,7 +745,7 @@ fn prepare_table_creation(
     if format_version != FormatVersion::V3
         && columns.iter().any(|column| {
             column.default.as_ref().is_some_and(|value| {
-                !matches!(value, novarocks_spi::connector::ConnectorDefaultValue::Null)
+                !matches!(value, novarocks_connector_api::connector::ConnectorDefaultValue::Null)
             })
         })
     {
@@ -1071,7 +1059,7 @@ fn prepare_create_preflight(
     table: &ConnectorTableIdentity,
     columns: &[ConnectorColumnDefinition],
     comment: Option<&str>,
-    properties: &[(Arc<str>, novarocks_spi::connector::DdlPropertyValue)],
+    properties: &[(Arc<str>, novarocks_connector_types::DdlPropertyValue)],
 ) -> crate::catalog::publication_dispatch::PreparationResult<CreatePreflightFacts> {
     ensure_owner(provider, &table.instance_id)?;
     let properties = crate::table_properties::prepare_create_table_properties(
@@ -1083,10 +1071,10 @@ fn prepare_create_preflight(
     request.context.check_active()?;
     let namespace = normalize_identifier(&table.namespace).map_err(invalid)?;
     let name = normalize_identifier(&table.table).map_err(invalid)?;
-    if novarocks_spi::connector::is_aggregate_state_table_name(&name) {
+    if novarocks_connector_api::connector::is_aggregate_state_table_name(&name) {
         return Err(invalid("Iceberg aggregate state table has a reserved name").into());
     }
-    if novarocks_spi::connector::is_mv_storage_table_name(&name) {
+    if novarocks_connector_api::connector::is_mv_storage_table_name(&name) {
         return Err(invalid("Iceberg materialized view storage table has a reserved name").into());
     }
     let seed = receipt(provider, request.operation_id, request.operation.kind())?;
@@ -1230,7 +1218,7 @@ fn execute_create_table(
         }
         Err(CreatePreparationFailure::Source(error)) => Err(error),
         Ok(PreparedCreate::NoOp(receipt)) => Ok(ExternalMutationOutcome::KnownCommitted {
-            cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+            cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
             effect: ExternalMutationEffect::NoOp,
             receipt: *receipt,
             finalization: ExternalMutationFinalization::Complete,
@@ -1384,7 +1372,7 @@ fn execute_drop_table(
         }
         Ok(None) => {
             return Ok(ExternalMutationOutcome::KnownCommitted {
-                cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
                 effect: ExternalMutationEffect::NoOp,
                 receipt: seed,
                 finalization: ExternalMutationFinalization::Complete,
@@ -1424,14 +1412,14 @@ fn execute_drop_table(
 }
 
 fn validate_managed_drop_current(
-    fence: Option<&novarocks_spi::connector::ConnectorManagedDropFence>,
+    fence: Option<&novarocks_connector_api::connector::ConnectorManagedDropFence>,
     table: &crate::loaded_table::IcebergLoadedTable,
 ) -> Result<(), ConnectorError> {
     let Some(fence) = fence else {
         return Ok(());
     };
     let metadata = table.metadata();
-    let object = novarocks_spi::connector::ConnectorTableObjectId::try_new(Bytes::from(
+    let object = novarocks_connector_types::ConnectorTableObjectId::try_new(Bytes::from(
         metadata.uuid().to_string(),
     ))?;
     let version = crate::document_storage::observation::committed_version_from_metadata(
@@ -1454,7 +1442,7 @@ fn drop_table(
 ) -> Result<ExternalMutationEffect, ConnectorError> {
     let request = ConnectorCatalogMutationRequest {
         operation_id: ConnectorMutationOperationId::new(),
-        target: novarocks_spi::connector::ConnectorProviderBindingKey {
+        target: novarocks_connector_types::ConnectorProviderBindingKey {
             instance_id: provider.descriptor().instance_id.clone(),
             incarnation: provider.incarnation(),
         },
@@ -1480,9 +1468,9 @@ fn drop_table(
 /// Project a typed catalog mutation failure onto the neutral error vocabulary.
 #[cfg(test)]
 fn map_mutation_failure(
-    failure: &novarocks_spi::connector::ConnectorMutationFailure,
+    failure: &novarocks_connector_api::connector::ConnectorMutationFailure,
 ) -> ConnectorError {
-    use novarocks_spi::connector::ConnectorMutationFailureKind as Kind;
+    use novarocks_connector_api::connector::ConnectorMutationFailureKind as Kind;
     let kind = match failure.kind() {
         Kind::Interrupted => ConnectorErrorKind::Interrupted,
         Kind::NotFound => ConnectorErrorKind::NotFound,
@@ -1698,7 +1686,7 @@ fn committed_partitioning_from_metadata(
                         field.source_id
                     ))
                 })?;
-            novarocks_spi::connector::ConnectorCommittedPartitionField::try_new(
+            novarocks_connector_api::connector::ConnectorCommittedPartitionField::try_new(
                 field.field_id,
                 field.name.clone(),
                 field.source_id,
@@ -1714,8 +1702,8 @@ fn committed_partitioning_from_metadata(
 
 fn committed_partition_transform(
     transform: &Transform,
-) -> Result<novarocks_spi::connector::ConnectorManagedPartitionTransform, ConnectorError> {
-    use novarocks_spi::connector::ConnectorManagedPartitionTransform as Neutral;
+) -> Result<novarocks_connector_api::connector::ConnectorManagedPartitionTransform, ConnectorError> {
+    use novarocks_connector_api::connector::ConnectorManagedPartitionTransform as Neutral;
 
     match transform {
         Transform::Identity => Ok(Neutral::Identity),
@@ -1905,7 +1893,7 @@ fn prepare_property_change(
 fn validate_mv_property_target(
     table: &crate::iceberg::table::Table,
     expected: Option<&(
-        novarocks_spi::connector::ConnectorTableObjectId,
+        novarocks_connector_types::ConnectorTableObjectId,
         ConnectorCommittedVersion,
     )>,
 ) -> Result<(), ConnectorError> {
@@ -1928,7 +1916,7 @@ fn validate_mv_property_target(
 
 fn prepare_set_table_properties(
     metadata: &crate::iceberg::spec::TableMetadata,
-    properties: &[(Arc<str>, novarocks_spi::connector::DdlPropertyChange)],
+    properties: &[(Arc<str>, novarocks_connector_types::DdlPropertyChange)],
     control: &dyn ConnectorOperationControl,
 ) -> Result<crate::commit::staging::PreparedChange, ConnectorError> {
     prepare_set_table_property_entries(metadata, properties.iter(), control)
@@ -1936,15 +1924,15 @@ fn prepare_set_table_properties(
 
 pub(crate) fn prepare_set_table_property_entries<'a>(
     metadata: &crate::iceberg::spec::TableMetadata,
-    properties: impl Iterator<Item = &'a (Arc<str>, novarocks_spi::connector::DdlPropertyChange)>
+    properties: impl Iterator<Item = &'a (Arc<str>, novarocks_connector_types::DdlPropertyChange)>
     + Clone,
     control: &dyn ConnectorOperationControl,
 ) -> Result<crate::commit::staging::PreparedChange, ConnectorError> {
-    use novarocks_spi::connector::InvalidTableProperty;
+    use novarocks_connector_types::InvalidTableProperty;
 
     let prepare = || {
         use crate::table_properties::{ExtraPropertyWrite, project_partial_raw_table_property};
-        use novarocks_spi::connector::{DdlPropertyChange, DdlPropertyValue};
+        use novarocks_connector_types::{DdlPropertyChange, DdlPropertyValue};
         use std::collections::HashSet;
         control.check_active()?;
         if properties.clone().next().is_none() {
@@ -2207,7 +2195,7 @@ fn prepare_schema_change(
     }
     if let ConnectorSchemaChange::AddColumn { column, .. } = change
         && column.default.as_ref().is_some_and(|value| {
-            !matches!(value, novarocks_spi::connector::ConnectorDefaultValue::Null)
+            !matches!(value, novarocks_connector_api::connector::ConnectorDefaultValue::Null)
         })
         && metadata.format_version() != FormatVersion::V3
     {
@@ -2820,7 +2808,7 @@ fn widen_type(current: &Type, target: Type) -> Result<Type, ConnectorError> {
 
 fn ensure_owner(
     provider: &IcebergMetadata,
-    owner: &novarocks_spi::connector::ConnectorInstanceId,
+    owner: &novarocks_connector_types::ConnectorInstanceId,
 ) -> Result<(), ConnectorError> {
     if owner == &provider.descriptor().instance_id {
         Ok(())
@@ -2879,7 +2867,7 @@ fn execute_view_publication(
                         .list_tables_for_request(
                             &namespace,
                             &request.context,
-                            novarocks_spi::connector::ConnectorListingPageSize::DEFAULT,
+                            novarocks_connector_api::connector::ConnectorListingPageSize::DEFAULT,
                         )
                         .map_err(|(kind, message)| ConnectorError::new(kind, message))?
                         .iter()
@@ -3020,7 +3008,7 @@ fn execute_view_publication(
             cleanup: ExternalMutationFinalization::Complete,
         }),
         Ok(PreparedView::NoOp(receipt)) => Ok(ExternalMutationOutcome::KnownCommitted {
-            cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+            cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
             effect: ExternalMutationEffect::NoOp,
             receipt: *receipt,
             finalization: ExternalMutationFinalization::Complete,
@@ -3073,7 +3061,7 @@ fn prepare_namespace_publication(
             properties,
             policy,
         } => {
-            use novarocks_spi::connector::DdlPropertyValue;
+            use novarocks_connector_types::DdlPropertyValue;
             let properties = match properties.as_slice() {
                 [] => HashMap::new(),
                 [(name, DdlPropertyValue::Varchar(location))] if name.as_ref() == "location" => {
@@ -3235,10 +3223,10 @@ fn execute_guarded_publication(
     table: &ConnectorTableIdentity,
     source_branch: &str,
     target_branch: &str,
-    committed_version: &novarocks_spi::connector::ConnectorCommittedVersion,
+    committed_version: &novarocks_connector_api::connector::ConnectorCommittedVersion,
     expected_target_snapshot_id: Option<i64>,
     expected_table_uuid: &str,
-    guard: &novarocks_spi::connector::ConnectorRefreshPublicationGuard,
+    guard: &novarocks_connector_api::connector::ConnectorRefreshPublicationGuard,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
     use crate::commit::model::{AttemptToken, OperationToken, RequestShape};
     let prepared = provider
@@ -3359,7 +3347,7 @@ fn execute_guarded_publication(
 
 fn ensure_mv_publication_staging_ref(
     staging_ref: &str,
-    publication_id: novarocks_spi::connector::LakePublicationId,
+    publication_id: novarocks_connector_types::LakePublicationId,
 ) -> Result<(), ConnectorError> {
     let expected = format!(
         "{}{}",
@@ -3737,7 +3725,7 @@ fn reconcile_evidence(
                 .all(|(key, value)| physical.table.metadata().properties().get(key) == Some(value))
             {
                 Ok(ExternalMutationOutcome::KnownCommitted {
-                    cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+                    cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
                     effect: ExternalMutationEffect::Applied,
                     receipt: receipt(provider, evidence.operation_id(), evidence.operation_kind())?,
                     finalization: ExternalMutationFinalization::Complete,
@@ -3933,7 +3921,7 @@ fn known_uncommitted(
 ) -> ExternalMutationOutcome<ConnectorCatalogMutationReceipt> {
     ExternalMutationOutcome::KnownUncommitted {
         failure: failure(&error),
-        cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+        cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
     }
 }
 
@@ -3945,7 +3933,7 @@ fn known_conflict(
             ConnectorMutationFailureKind::Conflict,
             message.into(),
         ),
-        cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+        cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
     }
 }
 
@@ -4013,16 +4001,8 @@ mod tests {
     #[path = "catalog_mutation_mv_rest_tests.rs"]
     mod mv_rest;
 
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogProperties, CatalogVersion, ConnectorControlBinding,
-        ConnectorControlPlanningPin, ConnectorDocumentFormat,
-        ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
-        ConnectorDocumentStorageBinding, ConnectorDocumentStorageManagement, ConnectorInstanceId,
-        ConnectorMetadata, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorRefKind,
-        ConnectorRequestContext, ConnectorTableObjectBindingFailure,
-        ConnectorTableObjectCaptureRequest, ConnectorTableObjectRebindRequest,
-        ConnectorTableObjectSelector, ConnectorTableResolution,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableObjectBindingFailure, ConnectorTableObjectSelector};
+    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorDocumentFormat, ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorDocumentStorageBinding, ConnectorDocumentStorageManagement, ConnectorMetadata, ConnectorRefKind, ConnectorRequestContext, ConnectorTableObjectCaptureRequest, ConnectorTableObjectRebindRequest, ConnectorTableResolution};
 
     use crate::access_binding::IcebergReadBinding;
     use crate::catalog_control::IcebergCatalogControlState;
@@ -4074,7 +4054,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             64 * 1024,
             256 * 1024,
         )
@@ -4181,11 +4161,8 @@ mod tests {
 
     #[test]
     fn hms_catalog_mutation_variants_refuse_before_catalog_or_file_io() {
-        use novarocks_spi::connector::{
-            ConnectorNamespaceIdentity, ConnectorRefKind, ConnectorRefreshPublicationGuard,
-            ConnectorRequestInitiation, ConnectorViewDefinition, ConnectorViewDialect,
-            ConnectorViewIdentity, LakePublicationId,
-        };
+        use novarocks_connector_types::{ConnectorNamespaceIdentity, LakePublicationId};
+        use novarocks_connector_api::connector::{ConnectorRefKind, ConnectorRefreshPublicationGuard, ConnectorRequestInitiation, ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity};
         // Build an opaque, valid document intent using the explicit publication
         // test owner. No preparation is performed through the HMS generation.
         let (_document_executor, _document_warehouse, document_provider) = document_provider();
@@ -4459,7 +4436,7 @@ mod tests {
         create: bool,
         conditional: bool,
     ) -> ConnectorCatalogMutationRequest {
-        let namespace = novarocks_spi::connector::ConnectorNamespaceIdentity {
+        let namespace = novarocks_connector_types::ConnectorNamespaceIdentity {
             instance_id: provider.descriptor().instance_id.clone(),
             namespace: "db".into(),
         };
@@ -4496,7 +4473,7 @@ mod tests {
     #[test]
     fn namespace_rest_preserves_evaluated_schema_location_in_publication() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::{DdlPropertyType, DdlPropertyValue};
+        use novarocks_connector_types::{DdlPropertyType, DdlPropertyValue};
 
         let location = "s3://warehouse/other-db";
         let response =
@@ -4544,7 +4521,8 @@ mod tests {
     #[test]
     fn async_namespace_keeps_location_and_conditional_outcome_on_the_original_lease() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::{ConnectorCatalogMutationReceiving, DdlPropertyValue};
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_types::DdlPropertyValue;
 
         let location = "s3://warehouse/other-db";
         let response =
@@ -4715,7 +4693,7 @@ mod tests {
     #[test]
     fn async_namespace_drop_reconciles_only_its_original_journal() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
 
         let path = "/v1/namespaces/db";
         for status in [204, 409, 503] {
@@ -4851,7 +4829,7 @@ mod tests {
             );
             let (_executor, provider) = variant_definition_provider(&server.url());
             let mut request = namespace_request(&provider, true, false);
-            let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
             request.context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
                 stop.view(),
@@ -4941,7 +4919,7 @@ mod tests {
                 unreachable!()
             };
             namespace.instance_id =
-                novarocks_spi::connector::ConnectorInstanceId::parse("foreign").unwrap();
+                novarocks_connector_types::ConnectorInstanceId::parse("foreign").unwrap();
             assert!(
                 matches!(provider.execute(request).unwrap(), ExternalMutationOutcome::KnownUncommitted { failure, .. } if failure.kind() == ConnectorMutationFailureKind::InvalidRequest)
             );
@@ -5055,7 +5033,7 @@ mod tests {
     }
 
     fn view_request(provider: &IcebergMetadata, mode: &str) -> ConnectorCatalogMutationRequest {
-        let view = novarocks_spi::connector::ConnectorViewIdentity {
+        let view = novarocks_connector_api::connector::ConnectorViewIdentity {
             instance_id: provider.descriptor().instance_id.clone(),
             namespace: "db".into(),
             view: "v".into(),
@@ -5074,12 +5052,12 @@ mod tests {
             } else {
                 ConnectorCatalogMutationOperation::CreateView {
                     view,
-                    definition: novarocks_spi::connector::ConnectorViewDefinition {
-                        dialect: novarocks_spi::connector::ConnectorViewDialect::Trino,
+                    definition: novarocks_connector_api::connector::ConnectorViewDefinition {
+                        dialect: novarocks_connector_api::connector::ConnectorViewDialect::Trino,
                         raw_sql: "select 1 as a".into(),
                         default_catalog: Some("source".into()),
                         default_namespace: "source_db".into(),
-                        columns: vec![novarocks_spi::connector::ConnectorViewColumn {
+                        columns: vec![novarocks_connector_api::connector::ConnectorViewColumn {
                             name: "a".into(),
                             value_type: novarocks_scalar_types::FunctionValueType::new(
                                 arrow::datatypes::DataType::Int32,
@@ -5249,10 +5227,8 @@ mod tests {
     #[test]
     fn classified_view_listing_preserves_kinds_and_refuses_incomplete_classification() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::{
-            ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorNamespaceIdentity,
-            ConnectorViewMetadata,
-        };
+        use novarocks_connector_api::connector::{ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorViewMetadata};
+        use novarocks_connector_types::ConnectorNamespaceIdentity;
         let mut plain = complete_view_response();
         plain["metadata"]["schemas"] = serde_json::json!("broken schema");
         let mut spark = complete_view_response();
@@ -5326,7 +5302,7 @@ mod tests {
                 unreachable!()
             };
             definition.raw_sql = "SELECT CAST(1 AS tinyint) AS a".into();
-            definition.columns = vec![novarocks_spi::connector::ConnectorViewColumn {
+            definition.columns = vec![novarocks_connector_api::connector::ConnectorViewColumn {
                 name: "a".into(),
                 value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int8,
@@ -5753,7 +5729,7 @@ mod tests {
                     ),
             );
             let (_executor, provider) = variant_definition_provider(&server.url());
-            let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
                 stop.view(),
@@ -5769,12 +5745,12 @@ mod tests {
                         assert!(matches!(provider.execute(request).unwrap(), ExternalMutationOutcome::KnownUncommitted { failure, .. } if failure.kind() == ConnectorMutationFailureKind::Cancelled));
                     } else {
                         let ConnectorCatalogMutationOperation::CreateView { view, .. } = request.operation else { unreachable!() };
-                        let request = novarocks_spi::connector::ConnectorViewRequest { view, context: request.context };
+                        let request = novarocks_connector_api::connector::ConnectorViewRequest { view, context: request.context };
                         let error = if action == "exists" {
-                            novarocks_spi::connector::ConnectorViewMetadata::view_exists(&provider, request).unwrap_err()
+                            novarocks_connector_api::connector::ConnectorViewMetadata::view_exists(&provider, request).unwrap_err()
                         } else {
                             crate::metadata::with_pure_schema_creation(&request.context.clone(), |creation|
-                                novarocks_spi::connector::ConnectorViewMetadata::load_view(&provider, request, creation)
+                                novarocks_connector_api::connector::ConnectorViewMetadata::load_view(&provider, request, creation)
                                     .map_err(crate::metadata::metadata_creation_error)).unwrap_err()
                         };
                         assert_eq!(error.kind(), ConnectorErrorKind::Cancelled);
@@ -5823,7 +5799,7 @@ mod tests {
                 };
                 if invalid == "nested-instance" {
                     view.instance_id =
-                        novarocks_spi::connector::ConnectorInstanceId::parse("foreign").unwrap();
+                        novarocks_connector_types::ConnectorInstanceId::parse("foreign").unwrap();
                 }
                 if invalid == "name" {
                     view.view = "bad/name".into();
@@ -5883,7 +5859,7 @@ mod tests {
                         "create"
                     },
                 );
-                let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+                let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
                 request.context = ConnectorRequestContext::try_new(
                     Instant::now()
                         + if cancel {
@@ -5997,7 +5973,7 @@ mod tests {
 
     fn document_storage_lease(
         provider: &IcebergMetadata,
-    ) -> novarocks_spi::connector::ConnectorDocumentStorage {
+    ) -> novarocks_connector_api::connector::ConnectorDocumentStorage {
         document_control_planning_pin(provider)
             .derive_document_storage_lease()
             .expect("document storage lease")
@@ -6129,7 +6105,7 @@ mod tests {
 
     fn object_binding_rebind_request(
         table: ConnectorTableIdentity,
-        expected_object_id: novarocks_spi::connector::ConnectorTableObjectId,
+        expected_object_id: novarocks_connector_types::ConnectorTableObjectId,
     ) -> ConnectorTableObjectRebindRequest {
         ConnectorTableObjectRebindRequest {
             table,
@@ -6177,13 +6153,13 @@ mod tests {
         table: &ConnectorTableIdentity,
         columns: &[ConnectorColumnDefinition],
         partitioning: &[Option<String>],
-        properties: &[(Arc<str>, novarocks_spi::connector::DdlPropertyValue)],
+        properties: &[(Arc<str>, novarocks_connector_types::DdlPropertyValue)],
         policy: CreatePolicy,
     ) -> Result<ExternalMutationEffect, ConnectorError> {
         let mut overrides = properties.to_vec();
         overrides.push((
             "partitioning".into(),
-            novarocks_spi::connector::DdlPropertyValue::ArrayVarchar(partitioning.to_vec()),
+            novarocks_connector_types::DdlPropertyValue::ArrayVarchar(partitioning.to_vec()),
         ));
         let properties = evaluated_create_property_inputs(&overrides);
         let request = ConnectorCatalogMutationRequest {
@@ -6292,7 +6268,7 @@ mod tests {
 
     #[test]
     fn keyed_marker_execute_preserves_current_records_and_other_properties() {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorMarkerKey, ConnectorMarkerValue, KeyedMarkerWrite, KeyedMutation,
         };
         let (_executor, _warehouse, provider) = document_provider();
@@ -6392,7 +6368,7 @@ mod tests {
     #[test]
     fn fenced_marker_async_reconciliation_uses_original_scope_and_does_not_republish() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorCatalogMutationReceiving, ConnectorMarkerKey, ConnectorMarkerValue,
             KeyedMarkerWrite, KeyedMutation,
         };
@@ -6567,7 +6543,7 @@ mod tests {
 
     #[test]
     fn keyed_marker_reconcile_checks_every_exact_value_and_mismatch_stays_unknown() {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorMarkerKey, ConnectorMarkerValue, KeyedMarkerWrite, KeyedMutation,
         };
         let (_executor, _warehouse, provider) = document_provider();
@@ -6761,7 +6737,7 @@ mod tests {
                     Reply::json(200, &serde_json::json!({"metadata-location":"memory://metadata/old.json", "metadata":test_metadata(HashMap::new())})).with_delay(Duration::from_secs(2))])
                 .on("DELETE", path, Reply::status(204)));
             let (_executor, provider) = variant_definition_provider(&server.url());
-            let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
             let mut request = drop_request(&provider, DropPolicy::FailIfMissing, true);
             request.context = ConnectorRequestContext::try_new(
                 Instant::now()
@@ -6840,8 +6816,8 @@ mod tests {
 
     fn partitioning_property(
         fields: &[&str],
-    ) -> Arc<[(Arc<str>, novarocks_spi::connector::DdlPropertyChange)]> {
-        use novarocks_spi::connector::{DdlPropertyChange, DdlPropertyValue};
+    ) -> Arc<[(Arc<str>, novarocks_connector_types::DdlPropertyChange)]> {
+        use novarocks_connector_types::{DdlPropertyChange, DdlPropertyValue};
         Arc::from([(
             "partitioning".into(),
             DdlPropertyChange::Set(DdlPropertyValue::ArrayVarchar(
@@ -7083,7 +7059,7 @@ mod tests {
                 let (server, _) = server(&base, "new", false);
                 let (_executor, provider) = variant_definition_provider(&server.url());
                 let original = unknown(provider.execute(request(&provider, "schema")).unwrap());
-                let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+                let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
                 let context = ConnectorRequestContext::try_new(
                     if expired {
                         Instant::now() - Duration::from_secs(1)
@@ -7120,7 +7096,7 @@ mod tests {
             let (_executor, provider) = variant_definition_provider(&server.url());
             let original = unknown(provider.execute(request(&provider, "schema")).unwrap());
             let wire = original.1.without_process_local_payload();
-            let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
             stop.request_stop();
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
@@ -7267,7 +7243,7 @@ mod tests {
             ));
             let evidence = journal.entry_evidence(entry).unwrap();
             let reads = server.count("GET", PATH);
-            let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
             stop.request_stop();
             let stopped = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
@@ -7382,7 +7358,7 @@ mod tests {
                         ),
                 );
                 let (_executor, provider) = variant_definition_provider(&server.url());
-                let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+                let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
                 let mut request = create_request(
                     &provider,
                     ConnectorMutationOperationId::new(),
@@ -7541,10 +7517,8 @@ mod tests {
 
     #[test]
     fn async_typed_storage_affects_one_metadata_version_without_a_new_snapshot() {
-        use novarocks_spi::connector::{
-            ConnectorCatalogMutationReceiving, DdlPropertyChange, DdlPropertyValue,
-            InvalidTableProperty,
-        };
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_types::{DdlPropertyChange, DdlPropertyValue, InvalidTableProperty};
         let (executor, warehouse, provider) = provider();
         let table = guarded_table(&provider);
         let pin = document_control_planning_pin(&provider);
@@ -7666,7 +7640,8 @@ mod tests {
 
     #[test]
     fn evaluated_table_properties_publish_one_version_and_preserve_old_spec() {
-        use novarocks_spi::connector::{DdlPropertyChange::Set, DdlPropertyValue};
+        use novarocks_connector_types::DdlPropertyChange::Set;
+        use novarocks_connector_types::DdlPropertyValue;
 
         let (_executor, warehouse, provider) = provider();
         create_namespace(&provider, "typed");
@@ -7957,7 +7932,7 @@ mod tests {
 
         let first = current.fields().first().expect("partition field");
         let mut mismatched_fields = current.fields().to_vec();
-        mismatched_fields[0] = novarocks_spi::connector::ConnectorCommittedPartitionField::try_new(
+        mismatched_fields[0] = novarocks_connector_api::connector::ConnectorCommittedPartitionField::try_new(
             first.partition_field_id(),
             format!("{}_changed", first.partition_field_name()),
             first.source_field_id(),
@@ -8426,7 +8401,7 @@ mod tests {
     #[test]
     fn activity_preflight_reads_before_a_journal_keep_waits_and_typed_stops_visible() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             CatalogActivityPhase as P, CatalogActivityReader, CatalogScopeIdentity,
         };
         for kind in ["create", "drop", "view"] {
@@ -8474,7 +8449,7 @@ mod tests {
                     "drop" => drop_request(&provider, DropPolicy::FailIfMissing, false),
                     _ => view_request(&provider, "create"),
                 };
-                let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+                let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
                 request.context = ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(if timed_out { 2 } else { 20 }),
                     stop.view(),
@@ -8553,13 +8528,13 @@ mod tests {
         provider: IcebergMetadata,
         request: ConnectorCatalogMutationRequest,
         operation_id: ConnectorMutationOperationId,
-        stop: novarocks_spi::connector::ConnectorStopOwner,
+        stop: novarocks_connector_api::connector::ConnectorStopOwner,
         entered_rx: std::sync::mpsc::Receiver<()>,
     }
 
     fn keyed_finalization_fixture(projection_error: bool) -> KeyedFinalizationFixture {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             CatalogScopeIdentity, ConnectorMarkerKey, ConnectorMarkerValue, ConnectorStopOwner,
             KeyedMarkerWrite, KeyedMutation,
         };
@@ -8704,7 +8679,7 @@ mod tests {
 
     #[test]
     fn activity_producer_keyed_reload_is_finalization_after_applied_evidence() {
-        use novarocks_spi::connector::{CatalogActivityPhase as P, CatalogActivityReader};
+        use novarocks_connector_api::connector::{CatalogActivityPhase as P, CatalogActivityReader};
         // Exercise both a usable projection and an actual wrong-object response
         // after the exact same Applied dispatch. Cancellation belongs to the
         // preparation request and cannot revoke either publication fact.
@@ -8801,7 +8776,7 @@ mod tests {
             "keyed-documents",
             Some(Bytes::from(vec![
                 0;
-                novarocks_spi::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
+                novarocks_connector_api::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
                     + 1
             ])),
             Some(committed_version.clone()),
@@ -9413,7 +9388,7 @@ mod tests {
 
     #[test]
     fn json_create_and_alter_refuse_only_actual_new_definitions() {
-        use novarocks_spi::connector::ConnectorStructField;
+        use novarocks_connector_api::connector::ConnectorStructField;
 
         let (_runtime, _warehouse, provider) = provider();
         create_namespace(&provider, "atomic");
@@ -9531,7 +9506,7 @@ mod tests {
                     nullable: true,
                     // A legacy default on a lower format must not mask the
                     // observed existence or the JSON target refusal.
-                    default: Some(novarocks_spi::connector::ConnectorDefaultValue::String(
+                    default: Some(novarocks_connector_api::connector::ConnectorDefaultValue::String(
                         "not-json".into(),
                     )),
                 },
@@ -9606,7 +9581,7 @@ mod tests {
                 "payload.value",
             ),
             (
-                ConnectorDataType::Struct(vec![novarocks_spi::connector::ConnectorStructField {
+                ConnectorDataType::Struct(vec![novarocks_connector_api::connector::ConnectorStructField {
                     name: "v".into(),
                     data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Variant)),
                     nullable: true,
@@ -9647,7 +9622,7 @@ mod tests {
                     ConnectorDataType::Array(Box::new(data_type))
                 } else {
                     ConnectorDataType::Struct(vec![
-                        novarocks_spi::connector::ConnectorStructField {
+                        novarocks_connector_api::connector::ConnectorStructField {
                             name: format!("n{level}").into(),
                             data_type,
                             nullable: true,
@@ -9763,7 +9738,7 @@ mod tests {
                         .map(|version| {
                             (
                                 Arc::from("format_version"),
-                                novarocks_spi::connector::DdlPropertyValue::Integer(version),
+                                novarocks_connector_types::DdlPropertyValue::Integer(version),
                             )
                         })
                         .collect::<Vec<_>>();
@@ -9832,7 +9807,7 @@ mod tests {
             unreachable!()
         };
         *columns = vec![definition_column(ConnectorDataType::Variant)];
-        let stopped = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stopped = novarocks_connector_api::connector::ConnectorStopOwner::new();
         stopped.request_stop();
         let mut cancelled = request.clone();
         cancelled.context = ConnectorRequestContext::try_new(
@@ -9851,7 +9826,7 @@ mod tests {
         let mut expired = request.clone();
         expired.context = ConnectorRequestContext::try_new(
             Instant::now() - Duration::from_secs(1),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             64 * 1024,
             256 * 1024,
         )
@@ -9898,12 +9873,12 @@ mod tests {
         let server = TestServer::start(Script::new());
         let (_executor, provider) = variant_definition_provider(&server.url());
         let plain = ConnectorDataType::Struct(vec![
-            novarocks_spi::connector::ConnectorStructField {
+            novarocks_connector_api::connector::ConnectorStructField {
                 name: "metadata".into(),
                 data_type: ConnectorDataType::Binary,
                 nullable: true,
             },
-            novarocks_spi::connector::ConnectorStructField {
+            novarocks_connector_api::connector::ConnectorStructField {
                 name: "value".into(),
                 data_type: ConnectorDataType::Binary,
                 nullable: true,
@@ -10058,7 +10033,7 @@ mod tests {
         )];
         let error = reject_variant_shredding_properties(&properties).unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-        let value = novarocks_spi::connector::DdlPropertyValue::MapVarcharVarchar(
+        let value = novarocks_connector_types::DdlPropertyValue::MapVarcharVarchar(
             properties
                 .iter()
                 .map(|(key, value)| (key.to_string(), Some(value.to_string())))
@@ -10076,9 +10051,9 @@ mod tests {
     fn keyed_channel_request(
         provider: &IcebergMetadata,
         table: &ConnectorTableIdentity,
-        mutation: novarocks_spi::connector::KeyedMutation,
+        mutation: novarocks_connector_api::connector::KeyedMutation,
     ) -> ConnectorCatalogMutationRequest {
-        use novarocks_spi::connector::{KeyedDocumentObservationRequest, KeyedMutationIntent};
+        use novarocks_connector_api::connector::{KeyedDocumentObservationRequest, KeyedMutationIntent};
         let lease = document_storage_lease(provider);
         let owner = ConnectorProviderBindingKey {
             instance_id: provider.descriptor().instance_id.clone(),
@@ -10129,8 +10104,8 @@ mod tests {
         }
     }
 
-    fn keyed_configuration_change() -> novarocks_spi::connector::KeyedMutation {
-        use novarocks_spi::connector::{
+    fn keyed_configuration_change() -> novarocks_connector_api::connector::KeyedMutation {
+        use novarocks_connector_api::connector::{
             ConnectorSlotName, ConnectorSlotValue, KeyedMutation, KeyedSlotChange,
         };
         KeyedMutation::SlotChange(KeyedSlotChange {
@@ -10148,10 +10123,8 @@ mod tests {
 
     #[test]
     fn combined_slot_and_storage_publish_one_metadata_version_with_one_slot_snapshot() {
-        use novarocks_spi::connector::{
-            ConnectorCatalogMutationReceiving, ConnectorSlotName, DdlPropertyChange,
-            DdlPropertyValue, DocumentIdentity, InvalidTableProperty, KeyedMutation,
-        };
+        use novarocks_connector_api::connector::{ConnectorCatalogMutationReceiving, ConnectorSlotName, DocumentIdentity, KeyedMutation};
+        use novarocks_connector_types::{DdlPropertyChange, DdlPropertyValue, InvalidTableProperty};
         let (executor, warehouse, provider) = document_provider();
         let table = guarded_table(&provider);
         let planning = document_control_planning_pin(&provider);
@@ -10287,7 +10260,7 @@ mod tests {
 
     #[test]
     fn keyed_slot_channel_commits_same_values_and_refuses_stale_observations() {
-        use novarocks_spi::connector::ConnectorSlotName;
+        use novarocks_connector_api::connector::ConnectorSlotName;
         let (_executor, _warehouse, provider) = document_provider();
         let table = guarded_table(&provider);
         let first = keyed_channel_request(&provider, &table, keyed_configuration_change());
@@ -10360,7 +10333,7 @@ mod tests {
 
     #[test]
     fn keyed_marker_channel_is_metadata_only_and_same_value_replay_is_stable() {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorMarkerKey, ConnectorMarkerValue, KeyedMarkerWrite, KeyedMutation,
         };
         let (_executor, _warehouse, provider) = document_provider();
@@ -10433,7 +10406,7 @@ mod tests {
             }
             assert!(
                 crate::table_properties::extra_property_sets(
-                    &novarocks_spi::connector::DdlPropertyValue::MapVarcharVarchar(vec![(
+                    &novarocks_connector_types::DdlPropertyValue::MapVarcharVarchar(vec![(
                         key.into(),
                         Some("spoofed".into())
                     )]),
@@ -10450,7 +10423,7 @@ mod tests {
     }
     #[test]
     fn keyed_expiry_dispatches_version_deletion_without_snapshot_removal() {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorDocumentVersion, KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation,
         };
         let (_executor, _warehouse, provider) = document_provider();
@@ -10559,7 +10532,7 @@ mod tests {
 
     #[test]
     fn keyed_slot_evidence_is_bound_to_table_operation_and_valid_slot_names() {
-        use novarocks_spi::connector::{KeyedDocumentObservationRequest, UnknownCommitIdentity};
+        use novarocks_connector_api::connector::{KeyedDocumentObservationRequest, UnknownCommitIdentity};
         let (_executor, _warehouse, provider) = document_provider();
         let table = guarded_table(&provider);
         let loaded = provider
@@ -10787,7 +10760,7 @@ mod tests {
         for key in [nominal_declaration::PROPERTY, "novarocks.nominal-types.v2"] {
             assert!(
                 crate::table_properties::extra_property_sets(
-                    &novarocks_spi::connector::DdlPropertyValue::MapVarcharVarchar(vec![(
+                    &novarocks_connector_types::DdlPropertyValue::MapVarcharVarchar(vec![(
                         key.into(),
                         Some("{}".into())
                     )]),
@@ -10856,7 +10829,7 @@ mod tests {
 
     #[test]
     fn async_keyed_slot_receiving_preserves_actual_receipts_owner_and_stale_refusal() {
-        use novarocks_spi::connector::{ConnectorCatalogMutationReceiving, ConnectorSlotName};
+        use novarocks_connector_api::connector::{ConnectorCatalogMutationReceiving, ConnectorSlotName};
         let (executor, _warehouse, provider) = document_provider();
         let table = guarded_table(&provider);
         let planning = document_control_planning_pin(&provider);
@@ -11027,7 +11000,7 @@ mod tests {
 
     #[test]
     fn async_keyed_applied_is_received_before_necessary_reload_and_normal_child_exit() {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             CatalogActivityPhase as P, CatalogActivityReader, ConnectorCatalogMutationReceiving,
         };
         // The same two real HTTP replies as the original synchronous oracle.
@@ -11190,7 +11163,7 @@ mod tests {
 
     #[test]
     fn async_property_publication_retains_original_and_applies_then_noops() {
-        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         let (executor, _warehouse, provider) = document_provider();
         let table = guarded_table(&provider);
         let lease = document_control_planning_pin(&provider)
@@ -11303,7 +11276,7 @@ mod tests {
     #[test]
     fn async_property_partition_conflict_is_original_uncommitted_without_dispatch() {
         use novarocks_failure_types::FailureProjection;
-        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         let (executor, _warehouse, provider) = document_provider();
         let table = guarded_table(&provider);
         let loaded = provider
@@ -11318,7 +11291,7 @@ mod tests {
         .unwrap();
         let first = &current.fields()[0];
         let mut fields = current.fields().to_vec();
-        fields[0] = novarocks_spi::connector::ConnectorCommittedPartitionField::try_new(
+        fields[0] = novarocks_connector_api::connector::ConnectorCommittedPartitionField::try_new(
             first.partition_field_id(),
             format!("{}_changed", first.partition_field_name()),
             first.source_field_id(),
@@ -11399,7 +11372,7 @@ mod tests {
 
     #[test]
     fn async_drop_publication_preserves_positive_receipt_and_missing_noop() {
-        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         let (executor, _warehouse, provider) = document_provider();
         let table = guarded_table(&provider);
         let lease = document_control_planning_pin(&provider)
@@ -11475,7 +11448,7 @@ mod tests {
     #[test]
     fn async_rest_drop_uses_one_dispatch_and_only_applied_authorizes_purge() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         for code in [204, 503] {
             let path = "/v1/namespaces/atomic/tables/events";
             let server = TestServer::start(Script::new()
@@ -11538,7 +11511,7 @@ mod tests {
     #[test]
     fn async_catalog_owned_purge_rechecks_uuid_and_ownership_and_never_enqueues_local_cleanup() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         let path = "/v1/namespaces/atomic/tables/events";
         for (code, other_uuid, changed_owner) in [
             (204, false, false),
@@ -11642,7 +11615,7 @@ mod tests {
     fn async_materialized_view_creation_retains_actual_response_and_respects_declared_capabilities()
     {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorCatalogMutationReceiving, ConnectorStorageTableIdentifier,
         };
         let path = "/v1/namespaces/db/views";
@@ -11758,10 +11731,8 @@ mod tests {
     #[test]
     fn async_view_pages_keep_terminal_evidence_and_local_classification_errors() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::{
-            ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorNamespaceIdentity,
-            ConnectorViewMetadata, ConnectorViewPageRequest,
-        };
+        use novarocks_connector_api::connector::{ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorViewMetadata, ConnectorViewPageRequest};
+        use novarocks_connector_types::ConnectorNamespaceIdentity;
         let path = "/v1/namespaces/db/views";
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
             "../rest_protocol/tests/fixtures/views/mv-spec.load-view.json"
@@ -11818,7 +11789,7 @@ mod tests {
     #[test]
     fn async_foreign_materialized_view_metadata_operations_use_only_view_endpoints() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         let source = "/v1/namespaces/db/views/v";
         let rename = "/v1/views/rename";
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
@@ -11859,7 +11830,7 @@ mod tests {
             let operation = match action {
                 "rename" => ConnectorMaterializedViewMutation::Rename {
                     expected_uuid,
-                    target: novarocks_spi::connector::ConnectorViewIdentity {
+                    target: novarocks_connector_api::connector::ConnectorViewIdentity {
                         instance_id: view.instance_id.clone(),
                         namespace: "target".into(),
                         view: "renamed".into(),
@@ -11972,7 +11943,7 @@ mod tests {
     }
     #[test]
     fn ddl_table_property_metadata_preserves_explicit_defaults_and_name_partition() {
-        use novarocks_spi::connector::{DdlPropertyType as T, DdlPropertyValue as V};
+        use novarocks_connector_types::{DdlPropertyType as T, DdlPropertyValue as V};
         let declarations = crate::table_properties::table_property_declarations().unwrap();
         let declaration = |name: &str| {
             declarations
@@ -12052,7 +12023,7 @@ mod tests {
         use crate::table_properties::{
             ExtraPropertyWrite, extra_property_sets, extra_property_unsets,
         };
-        use novarocks_spi::connector::DdlPropertyValue;
+        use novarocks_connector_types::DdlPropertyValue;
 
         let key = "novarocks.update.mode";
         let value = "copy-on-write";
@@ -12120,7 +12091,7 @@ mod tests {
     #[test]
     fn ddl_extra_properties_reject_null_values_and_normalized_duplicate_keys() {
         use crate::table_properties::{ExtraPropertyWrite as Op, extra_property_sets};
-        use novarocks_spi::connector::DdlPropertyValue as V;
+        use novarocks_connector_types::DdlPropertyValue as V;
         for value in [
             V::Null,
             V::ArrayVarchar(vec![]),
@@ -12154,7 +12125,7 @@ mod tests {
     #[test]
     fn ddl_extra_properties_reuse_original_variant_document_and_nominal_guard_order() {
         use crate::table_properties::{ExtraPropertyWrite as Op, extra_property_sets};
-        use novarocks_spi::connector::DdlPropertyValue as V;
+        use novarocks_connector_types::DdlPropertyValue as V;
         let value = V::MapVarcharVarchar(vec![
             ("novarocks.doc.v2.invalid".into(), Some("source".into())),
             (
@@ -12189,7 +12160,8 @@ mod tests {
     #[test]
     fn ddl_extra_properties_protect_named_raw_keys_without_claiming_a_writer() {
         use crate::table_properties::{ExtraPropertyWrite as Op, extra_property_sets};
-        use novarocks_spi::connector::{ConnectorPropertyChange, DdlPropertyValue as V};
+        use novarocks_connector_api::connector::ConnectorPropertyChange;
+        use novarocks_connector_types::DdlPropertyValue as V;
         for key in [
             "format-version",
             "format_version",
@@ -12242,7 +12214,7 @@ mod tests {
 
     #[test]
     fn ddl_extra_unsets_preserve_if_exists_and_original_set_only_variant_refusal() {
-        use novarocks_spi::connector::ConnectorPropertyChange;
+        use novarocks_connector_api::connector::ConnectorPropertyChange;
         let keys = vec![
             "UNKNOWN.KEY".into(),
             "write.parquet.variant-shredding.future".into(),
@@ -12266,7 +12238,7 @@ mod tests {
     #[test]
     fn ddl_data_sizes_preserve_pinned_units_rounding_and_raw_projection() {
         use crate::table_properties::{DataSizeProperty as P, normalize_data_size_property};
-        use novarocks_spi::connector::DdlPropertyValue as V;
+        use novarocks_connector_types::DdlPropertyValue as V;
         let control = context();
         // Expected bytes are independent source-derived examples; execution
         // against the exact Java dependency remains a separate oracle.
@@ -12329,7 +12301,7 @@ mod tests {
             DataSizePropertyFailure, DataSizeRangeFailure as Range, normalize_data_size_property,
         };
         use novarocks_failure_types::SharedFailureCause;
-        use novarocks_spi::connector::DdlPropertyValue as V;
+        use novarocks_connector_types::DdlPropertyValue as V;
         use std::error::Error;
         let control = context();
         let failure = |property, value| {
@@ -12415,7 +12387,7 @@ mod tests {
     fn ddl_data_size_scan_preserves_original_control_failure_and_source() {
         use crate::table_properties::{DataSizeProperty, normalize_data_size_property};
         use novarocks_failure_types::{FailureFact, FailureProjection};
-        use novarocks_spi::connector::DdlPropertyValue;
+        use novarocks_connector_types::DdlPropertyValue;
         use std::{
             error::Error,
             fmt,
@@ -12469,7 +12441,7 @@ mod tests {
     #[test]
     fn ddl_partial_raw_projection_preserves_values_keys_and_reset_intentions() {
         use crate::table_properties::{ExtraPropertyWrite, project_partial_raw_table_property};
-        use novarocks_spi::connector::{DdlPropertyChange as C, DdlPropertyValue as V};
+        use novarocks_connector_types::{DdlPropertyChange as C, DdlPropertyValue as V};
         let control = context();
         let cases = [
             (
@@ -12628,7 +12600,7 @@ mod tests {
         use crate::table_properties::{
             ExtraPropertyWrite as W, project_partial_raw_table_property as project,
         };
-        use novarocks_spi::connector::{DdlPropertyChange as C, DdlPropertyValue as V};
+        use novarocks_connector_types::{DdlPropertyChange as C, DdlPropertyValue as V};
         let control = context();
         for (name, change) in [
             ("format_version", C::Reset(V::Integer(2))),
@@ -12707,7 +12679,7 @@ mod tests {
             ExtraPropertyWrite, project_partial_raw_table_property as project,
         };
         use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
-        use novarocks_spi::connector::{DdlPropertyChange as C, DdlPropertyValue as V};
+        use novarocks_connector_types::{DdlPropertyChange as C, DdlPropertyValue as V};
         use std::{
             error::Error,
             fmt,
@@ -12771,7 +12743,7 @@ mod tests {
             &context(),
         )
         .unwrap_err();
-        let property = novarocks_spi::connector::InvalidTableProperty::from_connector_error(&error)
+        let property = novarocks_connector_types::InvalidTableProperty::from_connector_error(&error)
             .expect("actual raw property projection owns this data refusal");
         assert_eq!(property.source_error().failure_fact(), error.failure_fact());
         assert_eq!(property.source_error().message(), error.message());
@@ -12793,7 +12765,8 @@ mod tests {
     #[test]
     fn ddl_partitioning_strings_preserve_the_exact_domain_grammar_and_order() {
         use crate::table_properties::parse_table_partitioning_property as parse;
-        use novarocks_spi::connector::{ConnectorPartitionTransform as P, DdlPropertyValue as V};
+        use novarocks_connector_api::connector::ConnectorPartitionTransform as P;
+        use novarocks_connector_types::DdlPropertyValue as V;
         let fields = [
             "COL_1",
             "YeAr(TS)\t\r\n",
@@ -12861,7 +12834,8 @@ mod tests {
     #[test]
     fn ddl_partitioning_strings_reject_wrong_forms_and_leave_schema_binding_original() {
         use crate::table_properties::parse_table_partitioning_property as parse;
-        use novarocks_spi::connector::{ConnectorPartitionTransform as P, DdlPropertyValue as V};
+        use novarocks_connector_api::connector::ConnectorPartitionTransform as P;
+        use novarocks_connector_types::DdlPropertyValue as V;
         let control = context();
         for text in [
             "",
@@ -12937,7 +12911,7 @@ mod tests {
     fn ddl_partitioning_string_scan_retains_the_original_control_cause() {
         use crate::table_properties::parse_table_partitioning_property as parse;
         use novarocks_failure_types::{FailureFact, FailureProjection};
-        use novarocks_spi::connector::DdlPropertyValue;
+        use novarocks_connector_types::DdlPropertyValue;
         use std::{
             error::Error,
             fmt,
@@ -12993,8 +12967,8 @@ mod tests {
     }
 
     fn evaluated_create_property_defaults()
-    -> Vec<(Arc<str>, novarocks_spi::connector::DdlPropertyValue)> {
-        use novarocks_spi::connector::DdlPropertyValue as V;
+    -> Vec<(Arc<str>, novarocks_connector_types::DdlPropertyValue)> {
+        use novarocks_connector_types::DdlPropertyValue as V;
         // These are explicit fixture inputs from the installed declarations,
         // not evidence that a QA default expression has been evaluated.
         let declarations = crate::table_properties::table_property_declarations().unwrap();
@@ -13017,8 +12991,8 @@ mod tests {
     }
 
     fn evaluated_create_property_inputs(
-        overrides: &[(Arc<str>, novarocks_spi::connector::DdlPropertyValue)],
-    ) -> Vec<(Arc<str>, novarocks_spi::connector::DdlPropertyValue)> {
+        overrides: &[(Arc<str>, novarocks_connector_types::DdlPropertyValue)],
+    ) -> Vec<(Arc<str>, novarocks_connector_types::DdlPropertyValue)> {
         let mut inputs = evaluated_create_property_defaults()
             .into_iter()
             .filter(|(name, _)| !overrides.iter().any(|(actual, _)| actual == name))
@@ -13032,7 +13006,7 @@ mod tests {
     #[test]
     fn evaluated_create_properties_keep_dedicated_facts_and_raw_set_author() {
         use crate::table_properties::prepare_create_table_properties as prepare;
-        use novarocks_spi::connector::DdlPropertyValue as V;
+        use novarocks_connector_types::DdlPropertyValue as V;
         let control = context();
         for (version, expected) in [
             (1, FormatVersion::V1),
@@ -13101,7 +13075,7 @@ mod tests {
     #[test]
     fn evaluated_create_properties_refuse_missing_duplicate_null_and_unrecognized_inputs() {
         use crate::table_properties::prepare_create_table_properties as prepare;
-        use novarocks_spi::connector::DdlPropertyValue as V;
+        use novarocks_connector_types::DdlPropertyValue as V;
         use std::error::Error;
         let control = context();
         for required in ["format", "format_version", "partitioning"] {
@@ -13157,7 +13131,7 @@ mod tests {
     fn evaluated_create_property_copy_preserves_original_control_failure() {
         use crate::table_properties::prepare_create_table_properties as prepare;
         use novarocks_failure_types::{FailureFact, FailureProjection};
-        use novarocks_spi::connector::DdlPropertyValue as V;
+        use novarocks_connector_types::DdlPropertyValue as V;
         use std::{
             error::Error,
             fmt,
@@ -13212,7 +13186,7 @@ mod tests {
     #[test]
     fn async_ordinary_create_keeps_original_receiving_after_a_borrowed_wait_is_cancelled() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer, wait_until_requests};
-        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         let table_path = "/v1/namespaces/atomic/tables/events";
         let server = TestServer::start(
             Script::new()
@@ -13222,7 +13196,7 @@ mod tests {
         let (executor, provider) = variant_definition_provider(&server.url());
         let planning = document_control_planning_pin(&provider);
         let lease = planning.derive_mutation_lease().unwrap();
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let mut request = create_request(
             &provider,
             ConnectorMutationOperationId::new(),
@@ -13284,7 +13258,7 @@ mod tests {
     #[test]
     fn async_ordinary_rest_create_retains_unknown_evidence_without_replaying() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         let server = TestServer::start(
             Script::new()
                 .on("GET", "/v1/config", Reply::config(&[], &[], None))
@@ -13342,7 +13316,7 @@ mod tests {
     #[test]
     fn async_rest_create_reconciliation_keeps_both_calls_and_does_not_guess_from_absence() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         let server = TestServer::start(
             Script::new()
                 .on("GET", "/v1/config", Reply::config(&[], &[], None))
@@ -13424,10 +13398,10 @@ mod tests {
         incarnation: ProviderBindingEpoch,
         runs: std::sync::atomic::AtomicUsize,
     }
-    impl novarocks_spi::connector::ProviderMetadataCpuPort for ActualCreateMetadataCpu {
+    impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ActualCreateMetadataCpu {
         fn submit_metadata_in(
             &self,
-            input: &mut Option<novarocks_spi::connector::ProviderMetadataCpuInput>,
+            input: &mut Option<novarocks_connector_api::connector::ProviderMetadataCpuInput>,
         ) -> Result<(), ConnectorError> {
             let source = input.as_ref().expect("actual metadata phase");
             assert_eq!(source.descriptor(), &self.descriptor);
@@ -13477,7 +13451,7 @@ mod tests {
 
     #[test]
     fn async_ordinary_create_without_cpu_keeps_a_typed_source_refusal_before_publication() {
-        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         let (executor, _warehouse, provider) = provider();
         create_namespace(&provider, "atomic");
         let request = create_request(
@@ -13650,9 +13624,8 @@ mod tests {
 
     #[test]
     fn schema_default_invalid_request_is_not_a_table_property_projection() {
-        use novarocks_spi::connector::{
-            ConnectorDefaultValue, DdlPropertyValue, InvalidTableProperty,
-        };
+        use novarocks_connector_api::connector::ConnectorDefaultValue;
+        use novarocks_connector_types::{DdlPropertyValue, InvalidTableProperty};
         let control = context();
         let typed = crate::table_properties::prepare_create_table_properties(
             &[

@@ -16,13 +16,8 @@
 // under the License.
 
 use arrow::{array::Int64Array, datatypes::DataType};
-use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldToken,
-    ConnectorWriteLayoutRecipeCompiler, ConnectorWriteLayoutRecipeDraft, PureProviderCompileError,
-    PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldToken, ConnectorWriteLayoutRecipeDraft, PureProviderCompileError};
+use novarocks_connector_api::{ConnectorWriteLayoutRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
 use novarocks_execution::exec::pipeline::executor::run_compiled_write_layout_component_for_test;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::{ExprKind, RootScope};

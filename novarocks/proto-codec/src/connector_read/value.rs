@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use novarocks_proto::connector_read as dto;
-use novarocks_spi::connector::read_stack::{ConnectorValue, ConnectorValueType};
+use novarocks_connector_types::{ConnectorValue, ConnectorValueType};
 
 use crate::FieldPath;
 

@@ -273,7 +273,7 @@ impl MaintenanceTestControls {
         self: &Arc<Self>,
         nomination: &StatementWorkNomination,
         target: &MaintenanceTarget,
-        object: &novarocks_spi::connector::ConnectorTableObjectId,
+        object: &novarocks_connector_types::ConnectorTableObjectId,
         capacity: &QueryResultCapacityBinding,
     ) -> Result<Option<AuthorizedStatement>, String> {
         let Some(mut receipt) = self.begin_submission(nomination, target)? else {
@@ -332,7 +332,7 @@ struct SubmissionReceipt {
 impl SubmissionReceipt {
     fn capture(&self, object: &[u8]) -> Result<(), String> {
         if object.is_empty()
-            || object.len() > novarocks_spi::connector::MAX_CONNECTOR_TABLE_OBJECT_ID_BYTES
+            || object.len() > novarocks_connector_types::MAX_CONNECTOR_TABLE_OBJECT_ID_BYTES
         {
             return Err("maintenance captured an empty object identity".into());
         }
@@ -939,7 +939,7 @@ mod tests {
         assert!(!fixture.ready().exists());
     }
     fn claim(fixture: &Fixture, admitted: &Admitted) -> AuthorizedStatement {
-        let object = novarocks_spi::connector::ConnectorTableObjectId::try_new(
+        let object = novarocks_connector_types::ConnectorTableObjectId::try_new(
             bytes::Bytes::from_static(b"original-object"),
         )
         .unwrap();
@@ -969,7 +969,7 @@ mod tests {
                 .claim_statement(
                     &fixture.nomination,
                     &target("orders"),
-                    &novarocks_spi::connector::ConnectorTableObjectId::try_new(
+                    &novarocks_connector_types::ConnectorTableObjectId::try_new(
                         bytes::Bytes::from_static(b"replacement-object")
                     )
                     .unwrap(),

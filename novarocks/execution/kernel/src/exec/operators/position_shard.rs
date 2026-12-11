@@ -34,7 +34,7 @@ use arrow::buffer::{Buffer, OffsetBuffer};
 use arrow::datatypes::DataType;
 use hashbrown::HashMap;
 use hashbrown::hash_map::{DefaultHashBuilder, IntoIter};
-use novarocks_connector_contract::PositionShardWindow;
+use novarocks_connector_types::PositionShardWindow;
 use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
 use novarocks_functions::selected_copy::{self, CopyConstructionError, CopyIndexView};
 use novarocks_functions::{AggregateStateAllocator, KernelDiagnostic, KernelFailure};

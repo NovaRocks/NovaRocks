@@ -24,13 +24,8 @@
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_spi::connector::{
-    CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorControlPlanningPin, ConnectorControlRegistry,
-    ConnectorError, ConnectorInstanceId, ConnectorRequestContext, ConnectorTableIdentity,
-    ConnectorTableObjectBindingFailure, ConnectorTableObjectCaptureRequest,
-    ConnectorTableObjectSelector, ConnectorTableResolution, LakePublicationId,
-    StatisticsDataVersion,
-};
+use novarocks_connector_types::{CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorError, ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectBindingFailure, ConnectorTableObjectSelector, LakePublicationId};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorControlRegistry, ConnectorRequestContext, ConnectorTableObjectCaptureRequest, ConnectorTableResolution, StatisticsDataVersion};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -74,7 +69,7 @@ pub struct StatisticsAttemptRequest {
 /// through collection, publication and actual close.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StatisticsAttemptBinding {
-    pub table: novarocks_spi::connector::ConnectorTableHandle,
+    pub table: novarocks_connector_types::ConnectorTableHandle,
     pub data_version: StatisticsDataVersion,
     pub sql_columns: Vec<arrow::datatypes::FieldRef>,
 }
@@ -94,7 +89,7 @@ pub trait StatisticsTargetResolver: Send + Sync {
         _target: &'a StatisticsTableTarget,
         _context: ConnectorRequestContext,
         _lease: &'a ConnectorControlPlanningPin,
-        _cpu: Arc<dyn novarocks_spi::connector::StatisticsCpuPort>,
+        _cpu: Arc<dyn novarocks_connector_api::connector::StatisticsCpuPort>,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -137,7 +132,7 @@ impl StatisticsTargetResolver for ConnectorStatisticsTargetResolver {
         target: &'a StatisticsTableTarget,
         context: ConnectorRequestContext,
         lease: &'a ConnectorControlPlanningPin,
-        cpu: Arc<dyn novarocks_spi::connector::StatisticsCpuPort>,
+        cpu: Arc<dyn novarocks_connector_api::connector::StatisticsCpuPort>,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -152,7 +147,7 @@ impl StatisticsTargetResolver for ConnectorStatisticsTargetResolver {
             if lease.binding().statistics().is_none() {
                 return Err(StatisticsApplicationError::from_connector_error(
                     ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                        novarocks_connector_types::ConnectorErrorKind::Unsupported,
                         "connector control generation has no statistics capability",
                     ),
                 ));
@@ -179,7 +174,7 @@ impl StatisticsTargetResolver for ConnectorStatisticsTargetResolver {
                 .binding()
                 .metadata()
                 .admit_table_job(
-                    novarocks_spi::connector::ConnectorTableJobAdmissionRequest {
+                    novarocks_connector_api::connector::ConnectorTableJobAdmissionRequest {
                         table: ConnectorTableIdentity {
                             instance_id: ConnectorInstanceId::parse(&target.catalog).map_err(
                                 |error| StatisticsApplicationError::new(error.to_string()),
@@ -187,7 +182,7 @@ impl StatisticsTargetResolver for ConnectorStatisticsTargetResolver {
                             namespace: Arc::from(target.namespace.as_str()),
                             table: Arc::from(target.table.as_str()),
                         },
-                        job: novarocks_spi::connector::ConnectorTableJobKind::Statistics,
+                        job: novarocks_connector_api::connector::ConnectorTableJobKind::Statistics,
                         context: context.clone(),
                     },
                 )
@@ -268,7 +263,7 @@ pub struct StatisticsApplicationError {
     source: Option<ConnectorError>,
     statistics_failure: Option<super::publication::StatisticsFailure>,
     publication_failure: Option<super::publication::StatisticsPublicationFailure>,
-    publication_terminal: Option<novarocks_spi::connector::LakePublicationTerminal>,
+    publication_terminal: Option<novarocks_connector_types::LakePublicationTerminal>,
 }
 
 impl StatisticsApplicationError {
@@ -300,7 +295,7 @@ impl StatisticsApplicationError {
     fn from_target_error(error: ConnectorError, target: &StatisticsTableTarget) -> Self {
         let mut projected = Self::from_connector_error(error);
         if projected.source.as_ref().is_some_and(|source| {
-            source.kind() == novarocks_spi::connector::ConnectorErrorKind::NotFound
+            source.kind() == novarocks_connector_types::ConnectorErrorKind::NotFound
         }) {
             projected.user_error = Some(
                 novarocks_sql::analyze_error::AnalyzeError::unknown_table(
@@ -339,10 +334,7 @@ impl StatisticsApplicationError {
         >,
     ) -> Option<Self> {
         use super::publication::StatisticsPublicationOutcome as O;
-        use novarocks_spi::connector::{
-            LakePublicationDisposition as D, LakePublicationFamily, LakePublicationMarkerHeader,
-            LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal,
-        };
+        use novarocks_connector_types::{LakePublicationDisposition as D, LakePublicationFamily, LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal};
         let (failure, publication_failure, disposition) = match result {
             Ok(O::NoOp {
                 finalization_failure: None,
@@ -445,13 +437,13 @@ impl StatisticsApplicationError {
             if error.execution_failure().is_none() && terminal.do_not_retry() {
                 let header = terminal.header();
                 let disposition = match terminal.disposition() {
-                    novarocks_spi::connector::LakePublicationDisposition::KnownCommitted => {
+                    novarocks_connector_types::LakePublicationDisposition::KnownCommitted => {
                         "KnownCommitted"
                     }
-                    novarocks_spi::connector::LakePublicationDisposition::CommitUnknown => {
+                    novarocks_connector_types::LakePublicationDisposition::CommitUnknown => {
                         "CommitUnknown"
                     }
-                    novarocks_spi::connector::LakePublicationDisposition::KnownUncommitted => {
+                    novarocks_connector_types::LakePublicationDisposition::KnownUncommitted => {
                         unreachable!()
                     }
                 };
@@ -537,7 +529,7 @@ mod tests {
     }
     #[test]
     fn publication_errors_keep_no_op_committed_unknown_and_retry_dispositions_distinct() {
-        use novarocks_spi::connector::LakePublicationDisposition as D;
+        use novarocks_connector_types::LakePublicationDisposition as D;
         for (outcome, disposition) in [
             (
                 O::NoOp {
@@ -588,7 +580,7 @@ mod tests {
     #[test]
     fn missing_analyze_target_preserves_both_table_not_found_and_original_cause() {
         let original = ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::NotFound,
+            novarocks_connector_types::ConnectorErrorKind::NotFound,
             "opaque original miss",
         );
         let error = StatisticsApplicationError::from_target_error(original.clone(), &target())
@@ -607,7 +599,7 @@ mod tests {
         );
         assert!(error.message().contains("ice.db.t"));
         let unsupported = ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+            novarocks_connector_types::ConnectorErrorKind::Unsupported,
             "unsupported relation",
         );
         assert!(
@@ -620,7 +612,7 @@ mod tests {
     #[test]
     fn connector_source_survives_statement_error_projection() {
         let original = ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+            novarocks_connector_types::ConnectorErrorKind::Unsupported,
             "source relation is unsupported",
         );
         let error = StatisticsApplicationError::from_connector_error(original.clone())

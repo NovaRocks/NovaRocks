@@ -61,8 +61,8 @@ use novarocks_query::preparation::{
     StatisticsFactPort, TableSequenceArgumentFactPort,
 };
 #[cfg(novarocks_dev_controls)]
-use novarocks_spi::connector::ConnectorOperationControl;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_api::connector::{
     ConnectorRequestContext, MvStorageObservationPort, read_stack::ConnectorSession,
 };
 use novarocks_sql::compiler::{
@@ -340,7 +340,7 @@ impl StatementFactScope {
     ) -> Self {
         self.planning = Some(StatementPlanningInputs {
             cancellation,
-            batch_target_rows: novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+            batch_target_rows: novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
                 .max_rows
                 .get() as usize,
             control,
@@ -356,7 +356,7 @@ impl StatementFactScope {
     ) -> Self {
         self.planning = Some(StatementPlanningInputs {
             cancellation,
-            batch_target_rows: novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+            batch_target_rows: novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
                 .max_rows
                 .get() as usize,
             control,
@@ -456,8 +456,8 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
         {
             return Err(novarocks_sql::compiler::SqlCompileError::CompilationSource(
                 novarocks_failure_types::SharedFailureCause::new(
-                    novarocks_spi::connector::ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                    novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::Unsupported,
                         "system tables are unsupported in DELETE, UPDATE and MERGE sources",
                     ),
                 ),
@@ -836,7 +836,7 @@ mod tests {
         let error = catalog_fact_from(
             &a_need(),
             Err(CatalogResolutionError::from_connector(
-                novarocks_spi::connector::ConnectorError::compile_interruption(original.clone()),
+                novarocks_connector_types::ConnectorError::compile_interruption(original.clone()),
             )),
         )
         .expect_err("the original provider refusal is not a catalog fact");

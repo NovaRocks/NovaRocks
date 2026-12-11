@@ -28,12 +28,8 @@ use novarocks_mv::{
     },
 };
 use novarocks_query::api::StatementExternalEffectDisposition as StatementEffect;
-use novarocks_spi::connector::{
-    CommitConclusion, ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
-    ConnectorControlPlanningPin, ConnectorDocumentManagementOperation,
-    ConnectorMutationOperationId, ConnectorOperationControl, ConnectorRequestContext,
-    ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
-};
+use novarocks_connector_api::connector::{CommitConclusion, ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorControlPlanningPin, ConnectorDocumentManagementOperation, ConnectorOperationControl, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
+use novarocks_connector_types::ConnectorMutationOperationId;
 
 #[derive(Default)]
 pub(super) struct ResetEffects {
@@ -244,16 +240,16 @@ pub(super) async fn reset_storage(
 
 fn mutation_error(
     kind: MvApplicationErrorKind,
-    error: novarocks_spi::connector::ConnectorMutationFailure,
+    error: novarocks_connector_api::connector::ConnectorMutationFailure,
 ) -> MvApplicationError {
     let cause = novarocks_failure_types::SharedFailureCause::new(error);
     MvApplicationError::new(kind, cause.detail()).with_original_failure(cause)
 }
 
 fn rejected_reset(
-    failure: novarocks_spi::connector::ConnectorMutationFailure,
+    failure: novarocks_connector_api::connector::ConnectorMutationFailure,
 ) -> MvApplicationError {
-    use novarocks_spi::connector::ConnectorMutationFailureKind;
+    use novarocks_connector_api::connector::ConnectorMutationFailureKind;
     let kind = if failure.kind() == ConnectorMutationFailureKind::Conflict {
         MvApplicationErrorKind::BindingInvalidated
     } else {

@@ -41,10 +41,8 @@ use novarocks_query::{
         StatementActionValue,
     },
 };
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorMetadataCleanupResponsibility, ConnectorRequestContext,
-    ConnectorWriteOperationId,
-};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorMetadataCleanupResponsibility, ConnectorRequestContext};
+use novarocks_connector_types::ConnectorWriteOperationId;
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::task::{Context, Poll};
 
@@ -828,11 +826,11 @@ pub(crate) fn prepare(
         Arc::clone(&session_receiving),
         Arc::clone(input.context.execution().session_property_inputs()),
     );
-    let publication_id = novarocks_spi::connector::LakePublicationId::new_v7();
+    let publication_id = novarocks_connector_types::LakePublicationId::new_v7();
     let attempt = DmlPublicationAttempt::new(
         publication_id,
-        novarocks_spi::connector::LakePublicationFamily::DataMutation,
-        novarocks_spi::connector::LakePublicationTarget::try_new(
+        novarocks_connector_types::LakePublicationFamily::DataMutation,
+        novarocks_connector_types::LakePublicationTarget::try_new(
             target.catalog.clone(),
             target.namespace.clone(),
             Some(target.table.clone()),

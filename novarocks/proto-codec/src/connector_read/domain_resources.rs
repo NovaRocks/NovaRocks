@@ -23,7 +23,7 @@ use super::predicate::{decode_domain, encode_domain};
 use crate::{FieldPath, FieldPathSegment, ProtocolError, ProtocolErrorKind};
 use novarocks_proto::connector_read as dto;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
-use novarocks_spi::connector::read_stack::{ConnectorValue, Domain, Range};
+use novarocks_connector_types::{ConnectorValue, Domain, Range};
 use std::{alloc::Layout, fmt};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

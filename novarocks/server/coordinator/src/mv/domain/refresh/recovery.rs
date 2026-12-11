@@ -30,12 +30,11 @@ use novarocks_mv::persistence::{
         resolve_historical_keyed_publication,
     },
 };
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadChangeWindow, ConnectorReadSourcePreparationRequest, SchemaTableName,
 };
-use novarocks_spi::connector::{
-    ConnectorChangeWindowFacts, ConnectorExactSemanticRevision, ConnectorRequestContext,
-};
+use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorRequestContext};
+use novarocks_connector_types::ConnectorExactSemanticRevision;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) struct StrictRecovery {

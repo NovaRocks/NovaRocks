@@ -34,7 +34,7 @@ use novarocks_query::api::{BackendScanWork, PlanScanIdentity};
 use novarocks_query::coordination::{
     AttemptSchedule, ScheduledFrozenUnits, ScheduledScanAssignment,
 };
-use novarocks_spi::connector::CatalogHandle;
+use novarocks_connector_types::CatalogHandle;
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
@@ -954,7 +954,7 @@ impl TaskManifestBinding {
 
     pub(crate) fn write_root_targets(
         &self,
-    ) -> Option<&[novarocks_spi::connector::write_stack::WriteTargetOrdinal]> {
+    ) -> Option<&[novarocks_connector_types::WriteTargetOrdinal]> {
         self.compiled_template
             .template
             .plan_facts()
@@ -1023,8 +1023,8 @@ impl TaskManifestBinding {
         transport: &'a novarocks_native_adapter::CoordinatorRpcTransport,
     ) -> impl Iterator<
         Item = Result<
-            novarocks_resource_contract::SelectedNetworkOrigin<'a>,
-            novarocks_resource_contract::DependencyFactError,
+            novarocks_resource_api::SelectedNetworkOrigin<'a>,
+            novarocks_resource_api::DependencyFactError,
         >,
     > + 'a {
         self.participations.iter().flat_map(move |participation| {

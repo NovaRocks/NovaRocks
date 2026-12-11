@@ -26,10 +26,8 @@ use crate::query_execution::planning::write_sink::{
     admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
 };
 use novarocks_query::admitted_query_context::QueryExecutionContext;
-use novarocks_spi::connector::{
-    ConnectorWriteAdmissionPurpose, ConnectorWriteFieldRequest, ConnectorWriteInputRequest,
-    ConnectorWriteIntent,
-};
+use novarocks_connector_api::connector::{ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent};
+use novarocks_connector_types::ConnectorWriteFieldRequest;
 use novarocks_sql::literal::{parse_date_string_to_days, parse_datetime_string_to_micros};
 use novarocks_sql::planning::dml::DmlWriteSinkMode;
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
@@ -63,7 +61,7 @@ impl PreparedEqualityDelete {
             },
         };
         use novarocks_scalar_types::CompilePhase;
-        use novarocks_spi::connector::DdlPropertyValue;
+        use novarocks_connector_types::DdlPropertyValue;
 
         let invariant = || {
             QueryServiceError::new(
@@ -219,9 +217,9 @@ pub(super) async fn prepare_equality_delete_statement_async(
     statement: &PreparedEqualityDelete,
     target: &crate::catalog_application::resolver::TargetBackend,
     target_ref: &str,
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     execution: QueryExecutionContext,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     begin_receiving: Arc<crate::query_execution::write_session::WriteBeginReceiving>,
 ) -> Result<super::PreparedDeleteWrite, crate::dml::error::DmlExecutionError> {
     require_iceberg_target(target)?;
@@ -258,7 +256,7 @@ struct EqualityDeletePreparation<'a> {
     target_ref: &'a str,
     target_binding: crate::connector::write_target::ConnectorWriteTargetBinding,
     execution: QueryExecutionContext,
-    connector_context: &'a novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &'a novarocks_connector_api::connector::ConnectorRequestContext,
     begin_receiving: Arc<crate::query_execution::write_session::WriteBeginReceiving>,
 }
 
@@ -306,7 +304,7 @@ async fn prepare_equality_delete_rows<'a>(
                 equality_fields: input.fields.clone(),
             },
             ConnectorWriteAdmissionPurpose::OrdinaryDml,
-            novarocks_spi::connector::write_stack::ConnectorWriteSessionFlavor::Ordinary,
+            novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::Ordinary,
             connector_context.clone(),
         )?,
         begin_receiving.as_ref(),
@@ -371,7 +369,7 @@ fn lower_literal(expression: &novarocks_sql_parser::ast::Expr) -> Result<Literal
 
 fn bind_equality_delete_write(
     target: &crate::catalog_application::resolver::TargetBackend,
-    planning_pin: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     write_session: &crate::query_execution::write_session::ConnectorWriteSession,
 ) -> Result<
     (
@@ -498,7 +496,7 @@ fn equality_delete_literal_ast(value: &Expr, data_type: &DataType) -> Result<Exp
 /// Keep the admitted provider's complete binding beside the unchanged literal
 /// validation projection; a Field never re-authors its semantic domain.
 fn equality_delete_input_fields(
-    metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     columns: &[Field],
 ) -> Result<Vec<ConnectorWriteFieldRequest>, String> {
     columns
@@ -559,7 +557,7 @@ fn equality_delete_input_fields(
 /// provider-signed DML write type for the columns whose write encoding differs
 /// from their read encoding (ADR-0055 decision 5).
 fn resolve_equality_delete_key_columns(
-    table_metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    table_metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     column_names: &[String],
     rows: &[Vec<Literal>],
 ) -> Result<Vec<Field>, String> {
@@ -622,7 +620,7 @@ fn validate_equality_delete_columns(
 /// tests. Production first asks its exact provider generation for admission.
 #[cfg(test)]
 fn equality_delete_key_columns(
-    metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     names: &[String],
     rows: &[Vec<Literal>],
 ) -> Result<Vec<Field>, String> {
@@ -646,7 +644,7 @@ impl EqualityDeleteInput {
 }
 
 fn resolve_equality_delete_input(
-    metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     names: &[String],
     rows: &[Vec<Literal>],
 ) -> Result<EqualityDeleteInput, String> {
@@ -660,7 +658,7 @@ fn resolve_equality_delete_input(
 
 #[cfg(test)]
 fn prepare_equality_delete_input<T>(
-    metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     names: &[String],
     rows: &[Vec<Literal>],
     begin_session: impl FnOnce(&[ConnectorWriteFieldRequest]) -> Result<T, String>,
@@ -949,12 +947,8 @@ pub(in crate::query_execution) mod tests {
 
     use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
     use bytes::Bytes;
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorRequestContext, ConnectorTableColumnPlanningFact,
-        ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
-        ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity,
-        ConnectorTableMetadata, ConnectorTablePlanningFacts,
-    };
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility, ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity, ConnectorTablePlanningFacts};
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorTableMetadata};
 
     use novarocks_sql::semantic::Literal;
 
@@ -1021,7 +1015,7 @@ pub(in crate::query_execution) mod tests {
     fn request_context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             64 * 1_024,
             64 * 1_024,
         )
@@ -1071,7 +1065,7 @@ pub(in crate::query_execution) mod tests {
                     ConnectorTableColumnRole::Ordinary,
                 )
                 .with_write_input(write_target_type.as_ref().map(|target| {
-                    novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
+                    novarocks_connector_types::ConnectorWriteFieldRequest::try_new_typed(
                         field.clone().with_data_type(target.clone()),
                         bindings[ordinal].clone(),
                     )
@@ -1085,11 +1079,11 @@ pub(in crate::query_execution) mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            &request_context(),
+            request_context().max_total_payload_bytes(),
         )
         .expect("planning facts");
         crate::connector::schema_creation::declared_test_metadata(
-            novarocks_spi::connector::ConnectorTableMetadataHeader {
+            novarocks_connector_api::connector::ConnectorTableMetadataHeader {
                 identity: ConnectorTableIdentity {
                     instance_id: instance_id.clone(),
                     namespace: Arc::from("db"),
@@ -1116,7 +1110,7 @@ pub(in crate::query_execution) mod tests {
             metadata.planning_facts.column_facts().to_vec(),
             vec![],
             vec![],
-            &request_context(),
+            request_context().max_total_payload_bytes(),
         )
         .unwrap();
         let error = super::resolve_equality_delete_key_columns(&metadata, &["id".to_string()], &[])
@@ -1422,7 +1416,7 @@ pub(in crate::query_execution) mod tests {
         prepared: &super::PreparedEqualityDelete,
     ) {
         use novarocks_scalar_types::FunctionValueType;
-        use novarocks_spi::connector::ConnectorWriteFieldRequest;
+        use novarocks_connector_types::ConnectorWriteFieldRequest;
         use novarocks_sql_parser::ast::{Expr, LiteralKind, SelectItem, SetExpr, SyntaxEq};
 
         assert!(Arc::ptr_eq(&prepared.statement, statement));
@@ -1496,7 +1490,7 @@ pub(in crate::query_execution) mod tests {
                 .unwrap();
             super::validate_equality_literals(&field, &values.iter().collect::<Vec<_>>()).unwrap();
             let fields = [
-                novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
+                novarocks_connector_types::ConnectorWriteFieldRequest::try_new_typed(
                     field,
                     novarocks_scalar_types::FunctionValueType::new(data_type, true),
                 )
@@ -1517,7 +1511,7 @@ pub(in crate::query_execution) mod tests {
         });
         for data_type in [DataType::Binary, DataType::BinaryView] {
             let fields = [
-                novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
+                novarocks_connector_types::ConnectorWriteFieldRequest::try_new_typed(
                     Field::new("key", data_type.clone(), true),
                     novarocks_scalar_types::FunctionValueType::new(data_type.clone(), true),
                 )
@@ -1546,9 +1540,9 @@ pub(in crate::query_execution) mod tests {
 
     #[test]
     fn equality_input_uses_signed_text_view_but_retains_fixed_storage_domain() {
-        use novarocks_connector_contract::ConnectorReadExecutionSchema;
+        use novarocks_connector_types::ConnectorReadExecutionSchema;
         use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
-        use novarocks_spi::connector::ConnectorWriteFieldRequest;
+        use novarocks_connector_types::ConnectorWriteFieldRequest;
 
         for (storage, read, write, expected, literal) in [
             (
@@ -1606,14 +1600,14 @@ pub(in crate::query_execution) mod tests {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
-                &context,
+                context.max_total_payload_bytes(),
             )
             .unwrap();
             let base = plain_table();
             let metadata =
                 crate::connector::schema_creation::with_schema_creation(&context, |creation| {
                     ConnectorTableMetadata::try_new_with_read_projection(
-                        novarocks_spi::connector::ConnectorTableMetadataHeader {
+                        novarocks_connector_api::connector::ConnectorTableMetadataHeader {
                             identity: base.identity,
                             planning_facts,
                             definition_facts: base.definition_facts,
@@ -1694,7 +1688,7 @@ pub(in crate::query_execution) mod tests {
 
     #[test]
     fn equality_session_admission_precedes_carrier_validation_and_keeps_original_failures() {
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use std::sync::atomic::{AtomicUsize, Ordering};
         for (declaration, domain) in [
             (

@@ -35,11 +35,8 @@ use novarocks_functions::{EngineFunctionCatalogBuilder, FunctionArgument};
 use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration};
 use novarocks_physical_plan::{PhysicalCallSite, PhysicalNode, WriterAggregateCall};
 use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
-use novarocks_spi::connector::{
-    ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteFieldToken,
-    ConnectorWriteRouteId, StatisticsArtifactIdentity, StatisticsRequiredAggregation,
-    StatisticsScanColumn,
-};
+use novarocks_connector_api::connector::{ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId, StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn};
+use novarocks_connector_types::ConnectorWriteFieldToken;
 use std::{cell::RefCell, sync::Mutex};
 
 #[derive(Default)]
@@ -198,9 +195,9 @@ pub(crate) fn authored_with_catalog(
         let routes = (0..counts.len())
             .map(|i| {
                 ChangeStreamWriteRouteSpec {
-            requirements: novarocks_spi::connector::write_stack::ConnectorWriteRouteRequirements {
-                colocation: novarocks_spi::connector::write_stack::ConnectorWriteColocation::None,
-                layout: novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference::None,
+            requirements: novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements {
+                colocation: novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::None,
+                layout: novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference::None,
             },
                 route_id: ConnectorWriteRouteId::from_bytes([u8::try_from(i + 1).unwrap(); 32]),
                 write_target_ordinal: WriteTargetOrdinal::try_new(u32::try_from(i).unwrap())
@@ -617,7 +614,7 @@ fn writer_state_repeated_and_sparse_overlapping_channels_have_real_non_contribut
         .unwrap();
     assert_eq!(
         no,
-        novarocks_spi::connector::write_stack::WRITE_RELATION_COLUMN_COUNT + 1
+        novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT + 1
     );
     assert_eq!(fragment.nodes().get(&finish.id).unwrap().id, finish.id);
 }
@@ -634,7 +631,7 @@ fn writer_state_disjoint_original_signatures_do_not_drop_sparse_branches() {
     assert_eq!(finish.final_aggregates.len(), 2);
     assert_eq!(
         fragment.nodes()[&node.inputs[0]].output.columns.len(),
-        novarocks_spi::connector::write_stack::WRITE_RELATION_COLUMN_COUNT + 2
+        novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT + 2
     );
 }
 #[test]

@@ -23,14 +23,9 @@ pub(crate) use existing_obligation::ExistingMetadataObligation;
 
 use futures::task::AtomicWaker;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-use novarocks_resource_contract::SharedDependency;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorIoAdmissionPort, ConnectorIoCleanupFuture,
-    ConnectorIoProgressSource, ConnectorIoRequest, ConnectorIoRequestSource,
-    ConnectorMetadataBacking, ConnectorMetadataMaintenanceIoProfile, ConnectorOriginalResultScope,
-    ConnectorOwnedMetadataInventory, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
-    OriginalResultCheckClass, OriginalResultCheckError,
-};
+use novarocks_resource_api::SharedDependency;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoProgressSource, ConnectorIoRequest, ConnectorIoRequestSource, ConnectorMetadataBacking, ConnectorMetadataMaintenanceIoProfile, ConnectorOriginalResultScope, ConnectorOwnedMetadataInventory, ConnectorPayloadRetentionGuard, ConnectorRequestContext, OriginalResultCheckClass, OriginalResultCheckError};
 use novarocks_workload_control::joint_admission::{
     AsyncActionAdmission, AsyncActionGrant, AsyncActionSource, JointLane, JointProposalSlotWait,
     JointTryBegin, RetainedPayloadAlias, RetainedPayloadGrant, RootDomainBinding,
@@ -753,9 +748,9 @@ impl MetadataIoAdmission {
         payload: &RetainedPayloadGrant,
     ) -> Result<(), WorkError> {
         let alias = payload.retain_alias().map_err(|cause| match cause {
-            novarocks_resource_contract::RetentionPinError::Released => WorkError::Released,
-            novarocks_resource_contract::RetentionPinError::Conflict => WorkError::Conflict,
-            novarocks_resource_contract::RetentionPinError::Overflow => {
+            novarocks_resource_api::RetentionPinError::Released => WorkError::Released,
+            novarocks_resource_api::RetentionPinError::Conflict => WorkError::Conflict,
+            novarocks_resource_api::RetentionPinError::Overflow => {
                 WorkError::ArithmeticOverflow
             }
         })?;
@@ -1524,10 +1519,10 @@ impl MetadataIoAdmission {
     /// This does not create an owner, budget, or computation permission.
     pub(crate) fn original_result_scope(
         &self,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<
-        novarocks_spi::connector::ConnectorOriginalResultScope,
-        novarocks_spi::connector::OriginalResultCheckError,
+        novarocks_connector_api::connector::ConnectorOriginalResultScope,
+        novarocks_connector_api::connector::OriginalResultCheckError,
     > {
         super::rewrite_capture::borrow_positive_capture(self, context)
     }
@@ -1555,7 +1550,7 @@ impl MetadataIoAdmission {
     pub(crate) fn check_existing_metadata_obligation_context(
         self: &Arc<Self>,
         root: &WorkScope,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<(), WorkError> {
         let original: Arc<dyn ConnectorIoAdmissionPort> = self.clone();
         if !context
@@ -1572,7 +1567,7 @@ impl MetadataIoAdmission {
     pub(crate) fn existing_metadata_obligation(
         self: &Arc<Self>,
         root: &WorkScope,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<ExistingMetadataObligation, novarocks_failure_types::SharedFailureCause> {
         ExistingMetadataObligation::capture(self, root, context)
     }
@@ -2214,7 +2209,7 @@ mod pending_tests;
 mod original_governor_tests {
     use super::fixtures::{drive_original, original_governor};
     use super::*;
-    use novarocks_spi::connector::ConnectorIoPermit;
+    use novarocks_connector_api::connector::ConnectorIoPermit;
     use novarocks_workload_control::ResultCapacityConfig;
     use std::{
         num::NonZeroUsize,
@@ -2374,7 +2369,7 @@ mod original_governor_tests {
 
     #[test]
     fn provider_retention_and_publication_fact_survive_the_original_progress_loan() {
-        use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
         let (control, mut driver, root) = original_governor();
         let scope = root.owner.scope();
         let bytes = MetadataIoAdmission::body_metadata_bytes().unwrap();
@@ -2538,7 +2533,7 @@ mod original_governor_tests {
     fn cleanup_initial_domains_keep_provider_and_supplied_original_store_facts() {
         let (control, mut driver, root) = original_governor();
         let provider = SharedDependency::Network(
-            novarocks_spi::connector::NetworkServiceOrigin::from_selected_url(
+            novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
                 &url::Url::parse("https://cleanup-catalog.example.test:8443/root").unwrap(),
             )
             .unwrap(),
@@ -2585,7 +2580,7 @@ mod original_governor_tests {
         let (control, mut driver, root) = original_governor();
         let route = |url| {
             SharedDependency::Network(
-                novarocks_spi::connector::NetworkServiceOrigin::from_selected_url(
+                novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
                     &url::Url::parse(url).unwrap(),
                 )
                 .unwrap(),
@@ -2649,7 +2644,7 @@ mod original_governor_tests {
     #[test]
     fn metadata_obligation_token_requires_the_same_positive_source_and_preserves_its_control() {
         use novarocks_failure_types::FailureProjection;
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorOperationControl, ConnectorRequestContext, ConnectorStopOwner,
         };
         let (control, mut driver, root) = original_governor();
@@ -2724,10 +2719,10 @@ mod original_governor_tests {
         let refused = settlement.check_active(binding.scope()).unwrap_err();
         assert_eq!(
             refused
-                .downcast_ref::<novarocks_spi::connector::ConnectorError>()
+                .downcast_ref::<novarocks_connector_types::ConnectorError>()
                 .expect("the original obligation control cause")
                 .kind(),
-            novarocks_spi::connector::ConnectorErrorKind::Cancelled
+            novarocks_connector_types::ConnectorErrorKind::Cancelled
         );
         assert_eq!(
             refused.failure_fact(),
@@ -2747,7 +2742,7 @@ mod original_governor_tests {
     fn original_owner_constructor_preserves_selected_domains_and_actual_byte_author() {
         let (control, mut driver, root) = original_governor();
         let selected = SharedDependency::Network(
-            novarocks_spi::connector::NetworkServiceOrigin::from_selected_url(
+            novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
                 &url::Url::parse("https://catalog.example.test:8443/root").unwrap(),
             )
             .unwrap(),
@@ -2811,7 +2806,7 @@ mod original_governor_tests {
 
     #[test]
     fn owned_metadata_inventory_sums_independent_contexts_and_keeps_backing_aliases() {
-        use novarocks_spi::connector::{ConnectorOwnedMetadata, ConnectorStopOwner};
+        use novarocks_connector_api::connector::{ConnectorOwnedMetadata, ConnectorStopOwner};
         use std::time::{Duration, Instant};
 
         let (control, mut driver, root) = original_governor();
@@ -2829,8 +2824,8 @@ mod original_governor_tests {
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
                 stopped.view(),
-                novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+                novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+                novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             )
             .unwrap()
             .with_io_admission(Arc::clone(&source) as Arc<dyn ConnectorIoAdmissionPort>)
@@ -3124,7 +3119,7 @@ mod original_governor_tests {
         let scope = root.owner.scope();
         let source_bytes = MetadataIoAdmission::body_metadata_bytes().unwrap();
         let route = SharedDependency::Network(
-            novarocks_resource_contract::NetworkServiceOrigin::from_selected_url(
+            novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
                 &url::Url::parse("https://statistics-rebind.invalid").unwrap(),
             )
             .unwrap(),
@@ -3214,7 +3209,7 @@ mod original_governor_tests {
         }
         assert!(ready);
         let route = SharedDependency::Network(
-            novarocks_resource_contract::NetworkServiceOrigin::from_selected_url(
+            novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
                 &url::Url::parse("https://new-vended-fe-fs.invalid").unwrap(),
             )
             .unwrap(),
@@ -3312,7 +3307,7 @@ mod original_governor_tests {
             );
         }
         let route = SharedDependency::Network(
-            novarocks_resource_contract::NetworkServiceOrigin::from_selected_url(
+            novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
                 &url::Url::parse("https://owned-peak-selected-service.invalid").unwrap(),
             )
             .unwrap(),
@@ -3697,7 +3692,7 @@ mod original_governor_tests {
 
     #[test]
     fn selected_request_survives_the_same_original_progress_body_loan() {
-        use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
 
         let (control, mut driver, root) = original_governor();
         let source_bytes = MetadataIoAdmission::body_metadata_bytes().unwrap();
@@ -3719,7 +3714,7 @@ mod original_governor_tests {
         .unwrap()
         .with_io_admission(source.clone());
         let route = SharedDependency::Network(
-            novarocks_resource_contract::NetworkServiceOrigin::from_selected_url(
+            novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
                 &url::Url::parse("https://original-loaned-request.invalid").unwrap(),
             )
             .unwrap(),

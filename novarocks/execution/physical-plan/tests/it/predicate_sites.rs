@@ -447,7 +447,7 @@ fn truth_only_change_condition_is_not_a_relation_search_predicate() {
         kind: NodeKind::ChangeEventExpand {
             events: Box::new([ChangeEventSpec {
                 predicate: Some(root),
-                effect: novarocks_connector_contract::ConnectorRowMutationEffect::Insert,
+                effect: novarocks_connector_types::ConnectorRowMutationEffect::Insert,
                 assignments: Box::default(),
             }]),
             effect_output: effect,

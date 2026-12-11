@@ -16,7 +16,7 @@ fn compile_captured_refresh_explain(
     imv_rewrite: novarocks_sql::compiler::SqlImvPlanningInput,
     catalog: &dyn novarocks_sql::compiler::SqlCatalogSnapshot,
     level: novarocks_sql::compiler::ExplainLevel,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<Vec<String>, novarocks_sql::compiler::SqlCompileError> {
     novarocks_sql::compiler::compile_imv_refresh_explain_lines(
         novarocks_sql::compiler::SqlImvRefreshExplainContext {
@@ -62,7 +62,7 @@ pub(crate) struct MvExplainPreparationInput {
     pub(crate) current_database: String,
     pub(crate) statement: MvRefreshRequest,
     pub(crate) level: novarocks_sql::compiler::ExplainLevel,
-    pub(crate) context: novarocks_spi::connector::ConnectorRequestContext,
+    pub(crate) context: novarocks_connector_api::connector::ConnectorRequestContext,
 }
 
 /// Suspends only at the existing named I/O gate. The original reader executes
@@ -112,7 +112,7 @@ async fn explain_original_inner(
     {
         return Err("EXPLAIN REFRESH observed a different MV generation".into());
     }
-    let provider = novarocks_spi::connector::ConnectorProviderBindingKey {
+    let provider = novarocks_connector_types::ConnectorProviderBindingKey {
         instance_id: binding
             .planning_pin()
             .binding()

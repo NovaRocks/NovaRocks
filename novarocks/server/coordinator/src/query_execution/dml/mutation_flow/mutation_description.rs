@@ -15,10 +15,8 @@ use crate::query_execution::dml::{
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_query::session_error::QueryServiceError;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorRowMutationIntent,
-    ConnectorRowMutationPreparation, ConnectorRowMutationStrategy, ConnectorWriteOperationId,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorWriteOperationId};
+use novarocks_connector_api::connector::{ConnectorRowMutationIntent, ConnectorRowMutationPreparation, ConnectorRowMutationStrategy};
 use novarocks_sql::analyze_error::AnalyzeError;
 
 pub(super) struct DescribedMutationTarget {

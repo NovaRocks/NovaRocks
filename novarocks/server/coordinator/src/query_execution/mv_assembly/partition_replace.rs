@@ -22,12 +22,12 @@ use std::sync::Arc;
 
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_mv::persistence::schema::MvPartitionContract;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorExactPartitionSliceVolume, ConnectorExactSourcePartitionSlice,
     ConnectorMvTargetPartitionSelection, ConnectorPreparedSourceRead,
     ConnectorReadSourcePreparationRequest,
 };
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorChangePartitionValue, ConnectorChangeWindowFacts, ConnectorRequestContext,
 };
 use novarocks_sql::planning::mv::{
@@ -74,7 +74,7 @@ pub(crate) async fn prepare_aggregate_partition_replace(
     context: &ConnectorRequestContext,
 ) -> Result<Option<PreparedAggregatePartitionReplace>, PreparationError> {
     use crate::mv::domain::refresh::planning::RefreshStateBaseline;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorChangePartitionTransform::Identity, ConnectorChangeWindowPartitionImpact,
         read_stack::ConnectorExactSourcePartitionField,
     };
@@ -241,7 +241,7 @@ impl PreparedPartitionReplacementReads {
                         pin.clone(),
                     )?;
                     materialization.read_selector =
-                        novarocks_spi::connector::ConnectorReadSelector::SnapshotId(snapshot);
+                        novarocks_connector_types::ConnectorReadSelector::SnapshotId(snapshot);
                     let mut binding = connector_query_binding_from_materialization(
                         materialization,
                         &table.catalog,
@@ -251,7 +251,7 @@ impl PreparedPartitionReplacementReads {
                     )?;
                     binding.install_prepared_source_read(
                         read.receipt.clone(),
-                        novarocks_spi::connector::read_stack::ConnectorReadSourceProjection::To,
+                        novarocks_connector_api::connector::read_stack::ConnectorReadSourceProjection::To,
                         pin.clone(),
                     )?;
                     Ok(binding)

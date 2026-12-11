@@ -460,7 +460,7 @@ mod tests {
             physical_package_v2::PackageDecodeError, physical_read_scan_v2::ReadScanCodecError,
             physical_schema_v2::SchemaCodecError,
         };
-        use novarocks_connector_contract::{
+        use novarocks_connector_types::{
             MAX_STATIC_SCAN_RETAINED_BYTES, StaticConnectorScanError,
         };
         let package = PackageDecodeError::Scan(ReadScanCodecError::Scan(

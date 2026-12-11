@@ -20,11 +20,9 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use novarocks_functions::{KernelFailure, json_value::JsonWork};
-use novarocks_spi::connector::read_stack::Cooperate;
-use novarocks_spi::connector::{
-    ConnectorErrorKind, ConnectorExecutionResources, ConnectorResourceClass,
-    ConnectorResourceReservation, ENGINE_OUTPUT_POLICY,
-};
+use novarocks_connector_api::connector::read_stack::Cooperate;
+use novarocks_connector_types::ConnectorErrorKind;
+use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorResourceClass, ConnectorResourceReservation, ENGINE_OUTPUT_POLICY};
 
 use super::entry_columns::{EntryColumns, row_bytes};
 use super::entry_view::{EntryPosition, EntryPositionFact};

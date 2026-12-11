@@ -99,7 +99,7 @@ impl Governed {
             .into_owned();
         let mut binding = scope.begin_control_binding().unwrap();
         binding
-            .push_dependency(&novarocks_resource_contract::SharedDependency::Network(
+            .push_dependency(&novarocks_resource_api::SharedDependency::Network(
                 origin,
             ))
             .unwrap();

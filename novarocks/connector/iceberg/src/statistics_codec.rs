@@ -21,7 +21,8 @@
 //! deliberately no second NovaRocks-private statistics payload codec.
 
 use bytes::Bytes;
-use novarocks_spi::connector::{ConnectorError, StatisticsDataVersion, StatisticsMetric};
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_api::connector::{StatisticsDataVersion, StatisticsMetric};
 
 pub fn statistics_data_version(
     table_uuid: &str,

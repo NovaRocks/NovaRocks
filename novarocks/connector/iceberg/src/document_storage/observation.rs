@@ -16,13 +16,8 @@
 // under the License.
 
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    ConnectorCommittedVersion, ConnectorDocumentDiscoveryPage, ConnectorDocumentDiscoveryRequest,
-    ConnectorDocumentStorageObservation, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceDescriptor, ConnectorTableObjectBindingFailure, ConnectorTableObjectId,
-    KeyedDocumentDefinition, KeyedDocumentDefinitionRequest, KeyedDocumentObservationRequest,
-    KeyedDocumentReadError, ProviderBindingEpoch,
-};
+use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorDocumentDiscoveryPage, ConnectorDocumentDiscoveryRequest, ConnectorDocumentStorageObservation, KeyedDocumentDefinition, KeyedDocumentDefinitionRequest, KeyedDocumentObservationRequest, KeyedDocumentReadError};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ProviderBindingEpoch};
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CommittedVersionV1 {
@@ -104,10 +99,10 @@ fn aggregate_state_load_error(error: ConnectorError) -> ConnectorError {
 impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStorage {
     fn mv_purge_ownership_property(
         &self,
-        condition: novarocks_spi::connector::ConnectorMvTablePurgeCondition,
+        condition: novarocks_connector_api::connector::ConnectorMvTablePurgeCondition,
     ) -> Result<(std::sync::Arc<str>, Option<std::sync::Arc<str>>), ConnectorError> {
         use super::keyed::{envelope, keys};
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT,
             ConnectorMvTablePurgeCondition, ConnectorSlotName, MV_RESULT_DOCUMENT_OWNER,
             aggregate_state_storage_owner,
@@ -139,11 +134,11 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn prepare_mv_storage_reset(
         &self,
-        base: &novarocks_spi::connector::ConnectorMvStorageResetBase,
-        table: &novarocks_spi::connector::ConnectorTableMetadata,
-        definition: &novarocks_spi::connector::ConnectorMvStorageResetDefinition,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Result<novarocks_spi::connector::ConnectorPreparedMvStorageReset, ConnectorError> {
+        base: &novarocks_connector_api::connector::ConnectorMvStorageResetBase,
+        table: &novarocks_connector_api::connector::ConnectorTableMetadata,
+        definition: &novarocks_connector_api::connector::ConnectorMvStorageResetDefinition,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<novarocks_connector_api::connector::ConnectorPreparedMvStorageReset, ConnectorError> {
         let observed = original_layout_observation(self, &base.admission, table, context)?;
         crate::catalog_control::staged_create::prepare_mv_storage_reset(
             base,
@@ -156,11 +151,11 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn prepare_aggregate_state_replacement_layout(
         &self,
-        declaration: &novarocks_spi::connector::ConnectorDocumentPublicationDeclaration,
-        table: &novarocks_spi::connector::ConnectorTableMetadata,
-        definition: &novarocks_spi::connector::ConnectorAggregateStateLayoutDefinition,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Result<novarocks_spi::connector::ConnectorPreparedAggregateStateLayout, ConnectorError>
+        declaration: &novarocks_connector_api::connector::ConnectorDocumentPublicationDeclaration,
+        table: &novarocks_connector_api::connector::ConnectorTableMetadata,
+        definition: &novarocks_connector_api::connector::ConnectorAggregateStateLayoutDefinition,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<novarocks_connector_api::connector::ConnectorPreparedAggregateStateLayout, ConnectorError>
     {
         let observed = original_layout_observation(self, declaration.admission(), table, context)?;
         crate::commit::write_stack::aggregate_state_layout::prepare_replacement(
@@ -173,12 +168,12 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn prepare_aggregate_state_layout(
         &self,
-        declaration: &novarocks_spi::connector::ConnectorDocumentPublicationDeclaration,
-        table: &novarocks_spi::connector::ConnectorTableMetadata,
-        fields: &[novarocks_spi::connector::ConnectorAggregateStateFieldReplacement],
-        partitioning: Option<&novarocks_spi::connector::ConnectorManagedPartitionSpecReplacement>,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Result<novarocks_spi::connector::ConnectorPreparedAggregateStateLayout, ConnectorError>
+        declaration: &novarocks_connector_api::connector::ConnectorDocumentPublicationDeclaration,
+        table: &novarocks_connector_api::connector::ConnectorTableMetadata,
+        fields: &[novarocks_connector_api::connector::ConnectorAggregateStateFieldReplacement],
+        partitioning: Option<&novarocks_connector_api::connector::ConnectorManagedPartitionSpecReplacement>,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<novarocks_connector_api::connector::ConnectorPreparedAggregateStateLayout, ConnectorError>
     {
         let observed = original_layout_observation(self, declaration.admission(), table, context)?;
         crate::commit::write_stack::aggregate_state_layout::prepare(
@@ -198,7 +193,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
     ) -> futures::future::BoxFuture<
         'a,
         Result<
-            novarocks_spi::connector::ConnectorAggregateStateObservation,
+            novarocks_connector_api::connector::ConnectorAggregateStateObservation,
             KeyedDocumentReadError,
         >,
     > {
@@ -220,10 +215,10 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn observe_keyed_documents(
         &self,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> Result<
-        novarocks_spi::connector::KeyedDocumentView,
-        novarocks_spi::connector::KeyedDocumentReadError,
+        novarocks_connector_api::connector::KeyedDocumentView,
+        novarocks_connector_api::connector::KeyedDocumentReadError,
     > {
         let table = load_keyed_table(self, &request, crate::catalog::SnapshotLoading::Refs)?;
         super::keyed::project_view(table.metadata(), &request, committed_version(&table)?)
@@ -231,13 +226,13 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn observe_keyed_documents_async(
         &self,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
                     Output = Result<
-                        novarocks_spi::connector::KeyedDocumentView,
-                        novarocks_spi::connector::KeyedDocumentReadError,
+                        novarocks_connector_api::connector::KeyedDocumentView,
+                        novarocks_connector_api::connector::KeyedDocumentReadError,
                     >,
                 > + Send
                 + '_,
@@ -253,15 +248,15 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn observe_mv_publication_async(
         &self,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> futures::future::BoxFuture<
         '_,
         Result<
-            novarocks_spi::connector::KeyedMvPublicationObservation,
-            novarocks_spi::connector::KeyedDocumentReadError,
+            novarocks_connector_api::connector::KeyedMvPublicationObservation,
+            novarocks_connector_api::connector::KeyedDocumentReadError,
         >,
     > {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorSnapshotOperation, KeyedMvPublicationObservation, MV_RESULT_DOCUMENT_OWNER,
             MV_STORAGE_RESET_RECORD_NAME,
         };
@@ -346,17 +341,16 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn prepare_mv_partition_removal<'a>(
         &'a self,
-        table: &'a novarocks_spi::connector::ConnectorTableMetadata,
-        selection: &'a novarocks_spi::connector::read_stack::ConnectorMvTargetPartitionSelection,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        table: &'a novarocks_connector_api::connector::ConnectorTableMetadata,
+        selection: &'a novarocks_connector_api::connector::read_stack::ConnectorMvTargetPartitionSelection,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> futures::future::BoxFuture<
         'a,
-        Result<novarocks_spi::connector::ConnectorMvPartitionRemoval, ConnectorError>,
+        Result<novarocks_connector_api::connector::ConnectorMvPartitionRemoval, ConnectorError>,
     > {
         use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
-        use novarocks_spi::connector::{
-            ConnectorMvPartitionRemoval, ConnectorProcessLocalPayload, ConnectorProviderBindingKey,
-        };
+        use novarocks_connector_api::connector::{ConnectorMvPartitionRemoval, ConnectorProcessLocalPayload};
+        use novarocks_connector_types::ConnectorProviderBindingKey;
 
         Box::pin(async move {
             super::context::check_context(&context)?;
@@ -407,14 +401,14 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn project_keyed_snapshot(
         &self,
-        table: &novarocks_spi::connector::ConnectorTableMetadata,
+        table: &novarocks_connector_api::connector::ConnectorTableMetadata,
         snapshot_id: i64,
         include_private_records: bool,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Result<Option<novarocks_spi::connector::KeyedSnapshotObservation>, KeyedDocumentReadError>
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<Option<novarocks_connector_api::connector::KeyedSnapshotObservation>, KeyedDocumentReadError>
     {
         use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
-        use novarocks_spi::connector::ConnectorProviderBindingKey;
+        use novarocks_connector_types::ConnectorProviderBindingKey;
 
         super::context::check_context(context)?;
         let owner = ConnectorProviderBindingKey {
@@ -476,16 +470,16 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
     fn project_keyed_documents_from_observed(
         &self,
         request: &KeyedDocumentDefinitionRequest,
-        table: &novarocks_spi::connector::ConnectorTableMetadata,
-    ) -> Result<novarocks_spi::connector::KeyedDocumentView, KeyedDocumentReadError> {
+        table: &novarocks_connector_api::connector::ConnectorTableMetadata,
+    ) -> Result<novarocks_connector_api::connector::KeyedDocumentView, KeyedDocumentReadError> {
         project_keyed_original(self, request, table, false)
     }
 
     fn project_keyed_rebuild_documents_from_observed(
         &self,
         request: &KeyedDocumentDefinitionRequest,
-        table: &novarocks_spi::connector::ConnectorTableMetadata,
-    ) -> Result<novarocks_spi::connector::KeyedDocumentView, KeyedDocumentReadError> {
+        table: &novarocks_connector_api::connector::ConnectorTableMetadata,
+    ) -> Result<novarocks_connector_api::connector::KeyedDocumentView, KeyedDocumentReadError> {
         project_keyed_original(self, request, table, true)
     }
 
@@ -572,10 +566,10 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn observe_full_keyed_documents(
         &self,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> Result<
-        novarocks_spi::connector::FullKeyedDocumentView,
-        novarocks_spi::connector::KeyedDocumentReadError,
+        novarocks_connector_api::connector::FullKeyedDocumentView,
+        novarocks_connector_api::connector::KeyedDocumentReadError,
     > {
         let table = load_keyed_table(self, &request, crate::catalog::SnapshotLoading::All)?;
         super::keyed::project_full_view(table.metadata(), &request, committed_version(&table)?)
@@ -583,13 +577,13 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn observe_full_keyed_documents_async(
         &self,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
                     Output = Result<
-                        novarocks_spi::connector::FullKeyedDocumentView,
-                        novarocks_spi::connector::KeyedDocumentReadError,
+                        novarocks_connector_api::connector::FullKeyedDocumentView,
+                        novarocks_connector_api::connector::KeyedDocumentReadError,
                     >,
                 > + Send
                 + '_,
@@ -605,19 +599,19 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn decode_keyed_slot_change_evidence(
         &self,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-        evidence: novarocks_spi::connector::ExternalMutationEvidence,
-    ) -> Result<novarocks_spi::connector::UnknownCommitEvidence, ConnectorError> {
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
+        evidence: novarocks_connector_api::connector::ExternalMutationEvidence,
+    ) -> Result<novarocks_connector_api::connector::UnknownCommitEvidence, ConnectorError> {
         decode_keyed_slot_evidence(self, &request, &evidence)
     }
 
     fn decode_keyed_retirement_evidence(
         &self,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-        evidence: novarocks_spi::connector::ExternalMutationEvidence,
-    ) -> Result<novarocks_spi::connector::UnknownCommitEvidence, ConnectorError> {
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
+        evidence: novarocks_connector_api::connector::ExternalMutationEvidence,
+    ) -> Result<novarocks_connector_api::connector::UnknownCommitEvidence, ConnectorError> {
         use crate::reconcile_payload::{IcebergMutationEvidenceTarget, decode_mutation_evidence};
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             KeyedDispatchRecord, KeyedSnapshotDispatch, UnknownCommitEvidence,
             UnknownCommitIdentity,
         };
@@ -691,11 +685,11 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn decode_mv_storage_reset_evidence(
         &self,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-        evidence: novarocks_spi::connector::ExternalMutationEvidence,
-    ) -> Result<novarocks_spi::connector::UnknownCommitEvidence, ConnectorError> {
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
+        evidence: novarocks_connector_api::connector::ExternalMutationEvidence,
+    ) -> Result<novarocks_connector_api::connector::UnknownCommitEvidence, ConnectorError> {
         use crate::reconcile_payload::{IcebergMutationEvidenceTarget, decode_mutation_evidence};
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             KeyedDispatchRecord, KeyedSnapshotDispatch, MV_RESULT_DOCUMENT_OWNER,
             MV_STORAGE_RESET_RECORD_NAME, UnknownCommitEvidence, UnknownCommitIdentity,
         };
@@ -766,9 +760,9 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn resolve_keyed_commit(
         &self,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-        evidence: novarocks_spi::connector::UnknownCommitEvidence,
-    ) -> Result<novarocks_spi::connector::CommitConclusion, ConnectorError> {
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
+        evidence: novarocks_connector_api::connector::UnknownCommitEvidence,
+    ) -> Result<novarocks_connector_api::connector::CommitConclusion, ConnectorError> {
         use super::keyed::resolution::{self, Resolution};
         let refs = self
             .observe_keyed_documents(request.clone())
@@ -792,12 +786,12 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
     fn resolve_keyed_commit_async(
         &self,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-        evidence: novarocks_spi::connector::UnknownCommitEvidence,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
+        evidence: novarocks_connector_api::connector::UnknownCommitEvidence,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
-                    Output = Result<novarocks_spi::connector::CommitConclusion, ConnectorError>,
+                    Output = Result<novarocks_connector_api::connector::CommitConclusion, ConnectorError>,
                 > + Send
                 + '_,
         >,
@@ -846,9 +840,9 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 fn project_keyed_original(
     storage: &super::create::IcebergDocumentStorage,
     request: &KeyedDocumentDefinitionRequest,
-    table: &novarocks_spi::connector::ConnectorTableMetadata,
+    table: &novarocks_connector_api::connector::ConnectorTableMetadata,
     rebuild_only: bool,
-) -> Result<novarocks_spi::connector::KeyedDocumentView, KeyedDocumentReadError> {
+) -> Result<novarocks_connector_api::connector::KeyedDocumentView, KeyedDocumentReadError> {
     use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
 
     request.validate()?;
@@ -897,9 +891,9 @@ fn project_keyed_original(
 
 fn original_layout_observation<'a>(
     storage: &super::create::IcebergDocumentStorage,
-    admission: &novarocks_spi::connector::ConnectorDocumentManagementAdmission,
-    table: &'a novarocks_spi::connector::ConnectorTableMetadata,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    admission: &novarocks_connector_api::connector::ConnectorDocumentManagementAdmission,
+    table: &'a novarocks_connector_api::connector::ConnectorTableMetadata,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<&'a crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts, ConnectorError>{
     use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
 
@@ -929,10 +923,10 @@ fn original_layout_observation<'a>(
 
 fn decode_keyed_slot_evidence(
     storage: &super::create::IcebergDocumentStorage,
-    request: &novarocks_spi::connector::KeyedDocumentObservationRequest,
-    evidence: &novarocks_spi::connector::ExternalMutationEvidence,
-) -> Result<novarocks_spi::connector::UnknownCommitEvidence, ConnectorError> {
-    use novarocks_spi::connector::{
+    request: &novarocks_connector_api::connector::KeyedDocumentObservationRequest,
+    evidence: &novarocks_connector_api::connector::ExternalMutationEvidence,
+) -> Result<novarocks_connector_api::connector::UnknownCommitEvidence, ConnectorError> {
+    use novarocks_connector_api::connector::{
         ConnectorSlotName, UnknownCommitEvidence, UnknownCommitIdentity,
     };
     request.validate()?;
@@ -1056,11 +1050,11 @@ pub(crate) fn metadata_location(
 }
 
 pub(crate) fn keyed_read_error(
-    error: novarocks_spi::connector::KeyedDocumentReadError,
+    error: novarocks_connector_api::connector::KeyedDocumentReadError,
 ) -> ConnectorError {
     match error {
-        novarocks_spi::connector::KeyedDocumentReadError::Invalid(error) => error,
-        legacy @ novarocks_spi::connector::KeyedDocumentReadError::LegacyFormat { .. } => {
+        novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error) => error,
+        legacy @ novarocks_connector_api::connector::KeyedDocumentReadError::LegacyFormat { .. } => {
             ConnectorError::new(ConnectorErrorKind::Unsupported, legacy.to_string())
         }
     }
@@ -1068,7 +1062,7 @@ pub(crate) fn keyed_read_error(
 
 fn load_keyed_table(
     storage: &super::create::IcebergDocumentStorage,
-    request: &novarocks_spi::connector::KeyedDocumentObservationRequest,
+    request: &novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     mode: crate::catalog::SnapshotLoading,
 ) -> Result<crate::iceberg::table::Table, ConnectorError> {
     request.validate()?;
@@ -1099,7 +1093,7 @@ fn load_keyed_table(
 
 async fn load_keyed_table_async(
     storage: &super::create::IcebergDocumentStorage,
-    request: &novarocks_spi::connector::KeyedDocumentObservationRequest,
+    request: &novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     mode: crate::catalog::SnapshotLoading,
 ) -> Result<crate::iceberg::table::Table, ConnectorError> {
     request.validate()?;

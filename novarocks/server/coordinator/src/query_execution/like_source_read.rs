@@ -34,11 +34,8 @@ use novarocks_query::{
     session_error::QueryServiceError,
     session_outcome::governed_cancellation_error,
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorTableMetadata, ConnectorTableObjectBinding,
-    ConnectorTableObjectCaptureRequest, ConnectorTableObjectSelector, ConnectorTableResolution,
-    ProviderMetadataCpuPort,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorTableObjectSelector};
+use novarocks_connector_api::connector::{ConnectorTableMetadata, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest, ConnectorTableResolution, ProviderMetadataCpuPort};
 use novarocks_workload_control::{ResultWindowAlias, WorkError};
 use std::{
     future::Future,

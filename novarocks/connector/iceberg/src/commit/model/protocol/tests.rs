@@ -22,7 +22,7 @@ use crate::commit::conflict::{CandidateFile, MayMatch, RowDeltaValidationFacts};
 use crate::commit::model::{
     Dependency, OperationIntent, OperationIntentParts, RequestShape, TableTarget,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorWriteOperationId};
+use novarocks_connector_types::{ConnectorError, ConnectorWriteOperationId};
 
 #[derive(Debug)]
 struct AllFiles;

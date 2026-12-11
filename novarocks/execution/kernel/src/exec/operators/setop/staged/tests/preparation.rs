@@ -30,7 +30,7 @@ use arrow::{array::Int32Array, datatypes::DataType};
 use novarocks_functions::KernelFailure;
 use novarocks_local_program::SetOpKind;
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use std::{num::NonZeroU32, sync::Arc};
 
 const SINGLE_VISIT: WorkPages = WorkPages::new(ScanOutputPolicy {

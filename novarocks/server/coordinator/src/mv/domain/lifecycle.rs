@@ -52,7 +52,7 @@ pub struct RefreshOutcome {
     pub target: MvTarget,
     pub rows: Option<i64>,
     pub base_snapshots: BTreeMap<String, i64>,
-    pub base_table_object_ids: BTreeMap<String, novarocks_spi::connector::ConnectorTableObjectId>,
+    pub base_table_object_ids: BTreeMap<String, novarocks_connector_types::ConnectorTableObjectId>,
     pub target_snapshot_id: Option<i64>,
     pub backend_outcome: BackendRefreshOutcome,
 }
@@ -94,7 +94,7 @@ pub struct RefreshCtx {
     pub refresh_id: Option<i64>,
     pub expected_target_snapshot_id: Option<i64>,
     pub recovery_required: bool,
-    pub connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    pub connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 }
 
 impl RefreshCtx {
@@ -102,7 +102,7 @@ impl RefreshCtx {
         dead_code,
         reason = "Retained for staged materialized-view integration and recovery wiring."
     )]
-    pub fn new(connector_context: novarocks_spi::connector::ConnectorRequestContext) -> Self {
+    pub fn new(connector_context: novarocks_connector_api::connector::ConnectorRequestContext) -> Self {
         Self {
             refresh_id: None,
             expected_target_snapshot_id: None,

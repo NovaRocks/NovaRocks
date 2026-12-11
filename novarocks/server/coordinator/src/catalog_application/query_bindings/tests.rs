@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 #[test]
 fn object_failure_is_memoized_without_publishing_a_token() {

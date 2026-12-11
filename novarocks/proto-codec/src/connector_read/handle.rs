@@ -22,7 +22,7 @@
 //! private codec.
 
 use novarocks_proto::connector_read as dto;
-use novarocks_spi::connector::{CatalogHandle, ConnectorCodecCategory, ConnectorEncodedPayload};
+use novarocks_connector_types::{CatalogHandle, ConnectorCodecCategory, ConnectorEncodedPayload};
 
 use crate::catalog::decode_catalog_handle;
 use crate::{FieldPath, ProtocolError};

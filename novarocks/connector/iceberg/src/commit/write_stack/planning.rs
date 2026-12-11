@@ -22,13 +22,12 @@
 //! the cohort and route vocabulary the provider uses internally never crosses
 //! that boundary.
 
-use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
-use novarocks_spi::connector::write_stack::session::{
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_api::connector::write_stack::session::{
     ConnectorMutationContributionGroup, ConnectorWriteRouteFacts,
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorWriteAdmissionPurpose, ConnectorWriteInputShape,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorWriteInputShape};
+use novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose;
 
 use crate::commit::write_stack::domain::{
     IcebergDataBranchRecipe, IcebergDocumentPublicationFacts, IcebergEqualityDeleteRecipe,

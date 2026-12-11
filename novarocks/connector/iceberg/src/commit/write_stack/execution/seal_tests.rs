@@ -29,11 +29,9 @@ use crate::commit::write_stack::test_support::{
 use arrow::array::{BinaryArray, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
-use novarocks_spi::connector::{
-    CatalogVersion, ConnectorInstanceId, ConnectorProviderId, ConnectorReservationBackend,
-    ConnectorResourceCheckpoint, ConnectorResourceLedger, ConnectorStopOwner,
-};
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
+use novarocks_connector_api::connector::{ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceLedger, ConnectorStopOwner};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -175,12 +173,12 @@ impl Fixture {
             IcebergWriteBranch::Data | IcebergWriteBranch::EqualityDelete => {
                 let handle = if branch == IcebergWriteBranch::Data {
                     if let Some(batch) = data_batch.as_ref() {
-                        data.input = novarocks_spi::connector::ConnectorWriteInputShape::Data {
+                        data.input = novarocks_connector_types::ConnectorWriteInputShape::Data {
                             fields: batch.schema().fields().iter().enumerate().map(|(ordinal, field)| {
                                 let mut token = [0; 32];
                                 token[..8].copy_from_slice(&(ordinal as u64).to_be_bytes());
-                                novarocks_spi::connector::ConnectorWriteFieldBinding::try_new_typed(
-                                    novarocks_spi::connector::ConnectorWriteFieldToken::from_bytes(token),
+                                novarocks_connector_types::ConnectorWriteFieldBinding::try_new_typed(
+                                    novarocks_connector_types::ConnectorWriteFieldToken::from_bytes(token),
                                     field.as_ref().clone(),
                                     novarocks_scalar_types::FunctionValueType::new(field.data_type().clone(), field.is_nullable()),
                                 ).unwrap()

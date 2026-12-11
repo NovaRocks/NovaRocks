@@ -30,8 +30,8 @@ use novarocks_query::{
     preparation::{ExecutionFinishBoundary, FrozenExecutionDescription},
 };
 use novarocks_result_types::{DeleteVerificationCounts, InternalResultDomain, RootOutputKind};
-use novarocks_spi::connector::ConnectorTableObjectId;
-use novarocks_spi::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
+use novarocks_connector_types::ConnectorTableObjectId;
+use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
 use std::sync::{Arc, Mutex};
 
 use super::{

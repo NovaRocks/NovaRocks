@@ -28,11 +28,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use novarocks_fs::{AcquisitionFailure, AuthorityMaterial, AuthorityMaterialSource};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorVendedS3CredentialLeaseRefresher,
-    StorageCredentialScopePrefix, VendedS3CredentialRefreshCallPolicy,
-    VendedS3CredentialRefreshDispatch, VendedS3CredentialRefreshDispatchGuard,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScopePrefix};
+use novarocks_connector_api::connector::{ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch, VendedS3CredentialRefreshDispatchGuard};
 
 /// The consumer-side authority needs no attempt fence.
 ///
@@ -166,7 +163,7 @@ impl AuthorityMaterialSource for IcebergAuthorityMaterialSource {
     fn acquire_async<'a>(
         &'a self,
         deadline: Instant,
-        request: novarocks_spi::connector::ConnectorRequestContext,
+        request: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> futures::future::BoxFuture<'a, Result<AuthorityMaterial, AcquisitionFailure>> {
         Box::pin(async move {
             let policy = VendedS3CredentialRefreshCallPolicy::try_new(
@@ -190,7 +187,7 @@ impl AuthorityMaterialSource for IcebergAuthorityMaterialSource {
 impl IcebergAuthorityMaterialSource {
     fn project_material(
         &self,
-        refreshed: novarocks_spi::connector::VendedS3CredentialLeaseRefresh,
+        refreshed: novarocks_connector_api::connector::VendedS3CredentialLeaseRefresh,
     ) -> Result<AuthorityMaterial, AcquisitionFailure> {
         // The refresh may legitimately cover several prefixes. This authority
         // owns exactly one, and taking "some entry" instead of "this scope's
@@ -230,7 +227,7 @@ mod tests {
         fn refresh_vended_s3_credentials(
             &self,
             _policy: VendedS3CredentialRefreshCallPolicy,
-        ) -> Result<novarocks_spi::connector::VendedS3CredentialLeaseRefresh, ConnectorError>
+        ) -> Result<novarocks_connector_api::connector::VendedS3CredentialLeaseRefresh, ConnectorError>
         {
             Err(self
                 .0

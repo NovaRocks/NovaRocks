@@ -17,7 +17,7 @@
 
 // Functional tests for the private existing-serializer projection.
 use super::*;
-use novarocks_spi::connector::ConnectorErrorKind;
+use novarocks_connector_types::ConnectorErrorKind;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},

@@ -42,16 +42,16 @@ use arrow::array::{
 use arrow::datatypes::Fields;
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, SchemaRef, TimeUnit};
 use bytes::Bytes;
-use novarocks_connector_contract::PureProviderCompileError;
+use novarocks_connector_types::PureProviderCompileError;
 use novarocks_fs::{FileReadContext, FileReadRange};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, FunctionValueType, ValueLogicalType, ValueTypeError,
 };
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadSchemaCreation, ConnectorTurn, OwnedConnectorPageStream, PageSourceMetrics,
     SourcePage,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::iceberg::spec::{
@@ -350,7 +350,7 @@ fn metadata_relation_row(schema: &SchemaRef) -> Result<Type, ConnectorError> {
 /// schema author. Other Arrow schemas do not authorize this projection.
 pub(crate) fn metadata_temporal_declaration(
     layout: &DataType,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Option<Type>, PureProviderCompileError<ConnectorError>> {
     if !metadata_has_temporal_storage(layout, creation)? {
         return Ok(None);
@@ -364,7 +364,7 @@ pub(crate) fn metadata_temporal_declaration(
 
 fn metadata_has_temporal_storage(
     layout: &DataType,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<bool, PureProviderCompileError<ConnectorError>> {
     creation.work(1)?;
     match layout {
@@ -1626,13 +1626,13 @@ pub struct IcebergSystemPageSource {
     emitted: usize,
     bytes_read: u64,
     retained_bytes: u64,
-    _staging: Option<novarocks_spi::connector::ConnectorResourceReservation>,
+    _staging: Option<novarocks_connector_api::connector::ConnectorResourceReservation>,
 }
 
 impl IcebergSystemPageSource {
     fn with_staging_reservation(
         mut self,
-        staging: Option<novarocks_spi::connector::ConnectorResourceReservation>,
+        staging: Option<novarocks_connector_api::connector::ConnectorResourceReservation>,
     ) -> Self {
         self._staging = staging;
         self
@@ -1699,7 +1699,7 @@ impl IcebergSystemPageSource {
         max_page_rows: NonZeroUsize,
         bytes_read: u64,
         context: &FileReadContext,
-        resources: Option<novarocks_spi::connector::ConnectorExecutionResources>,
+        resources: Option<novarocks_connector_api::connector::ConnectorExecutionResources>,
     ) -> Result<Self, ConnectorError> {
         if columns.len() != projection.len()
             || columns.iter().zip(projection).any(|(column, index)| {
@@ -1744,9 +1744,9 @@ impl IcebergSystemPageSource {
             &specs,
             OutputRows::Contiguous(0..row_count),
             context,
-            novarocks_spi::connector::ScanOutputPolicy {
+            novarocks_connector_api::connector::ScanOutputPolicy {
                 max_rows,
-                ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+                ..novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
             },
         )?
         .with_temporal(&temporal, &specs)?
@@ -1814,7 +1814,7 @@ pub struct IcebergSystemTableProvider {
     binding: IcebergReadBinding,
     context: FileReadContext,
     max_page_rows: NonZeroUsize,
-    resources: Option<novarocks_spi::connector::ConnectorExecutionResources>,
+    resources: Option<novarocks_connector_api::connector::ConnectorExecutionResources>,
 }
 
 impl std::fmt::Debug for IcebergSystemTableProvider {
@@ -1842,7 +1842,7 @@ impl IcebergSystemTableProvider {
 
     pub(super) fn with_execution_resources(
         mut self,
-        resources: Option<novarocks_spi::connector::ConnectorExecutionResources>,
+        resources: Option<novarocks_connector_api::connector::ConnectorExecutionResources>,
     ) -> Self {
         self.resources = resources;
         self
@@ -2044,7 +2044,7 @@ struct SingletonPages {
     bytes_read: u64,
     emitted: u64,
     output: Option<IcebergSystemPageSource>,
-    resources: Option<novarocks_spi::connector::ConnectorExecutionResources>,
+    resources: Option<novarocks_connector_api::connector::ConnectorExecutionResources>,
 }
 
 enum SingletonRows {
@@ -2161,7 +2161,7 @@ impl SingletonPages {
         let mut end = self.position;
         let mut bytes = 0_u128;
         let target =
-            u128::from(novarocks_spi::connector::ENGINE_OUTPUT_POLICY.soft_target_new_column_bytes);
+            u128::from(novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY.soft_target_new_column_bytes);
         while end < self.len() && end - self.position < self.max_page_rows.get() {
             self.context
                 .check_active()
@@ -2178,7 +2178,7 @@ impl SingletonPages {
             .resources
             .as_ref()
             .map(|resources| {
-                use novarocks_spi::connector::ConnectorResourceClass;
+                use novarocks_connector_api::connector::ConnectorResourceClass;
                 let bytes = u64::try_from(bytes).map_err(|_| {
                     ConnectorError::new(
                         ConnectorErrorKind::ResourceExhausted,
@@ -2246,7 +2246,7 @@ async fn read_single_backend(
     scan: SystemTableScan,
     selected: Vec<usize>,
     max_page_rows: NonZeroUsize,
-    resources: Option<novarocks_spi::connector::ConnectorExecutionResources>,
+    resources: Option<novarocks_connector_api::connector::ConnectorExecutionResources>,
 ) -> Result<SingletonPages, ConnectorError> {
     let reference = scan.reference();
     let metadata = reader.load_metadata(reference).await?;

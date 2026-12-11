@@ -25,9 +25,8 @@
 use std::sync::Arc;
 
 use novarocks_catalog_types::naming::normalize_identifier;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorListingCollector, ConnectorListingPageSize,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{ConnectorListingCollector, ConnectorListingPageSize};
 
 use crate::iceberg::{Catalog, NamespaceIdent, TableIdent};
 

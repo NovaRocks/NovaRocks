@@ -1012,7 +1012,7 @@ impl crate::task_protocol::TaskExecutionIngress for UnusedIngress {
 impl crate::catalog_prune_rpc::CatalogReachabilityAuthority for UnusedIngress {
     fn prune_unreachable_catalogs(
         &self,
-        _: BTreeSet<novarocks_spi::connector::CatalogHandle>,
+        _: BTreeSet<novarocks_connector_types::CatalogHandle>,
     ) -> novarocks_worker::CatalogPruneResult {
         unreachable!()
     }

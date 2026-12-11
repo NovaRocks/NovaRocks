@@ -384,9 +384,7 @@ async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
         CatalogPropertyDeclarationFactory, CatalogPropertyIdentity, CatalogPropertyMetadata,
         PropertyDeclaration, SessionPropertyError,
     };
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch,
-    };
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch};
 
     struct IcebergDeclarations(ConnectorProviderId);
     impl CatalogPropertyDeclarationFactory for IcebergDeclarations {
@@ -427,7 +425,7 @@ async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
     };
     let identity = CatalogPropertyIdentity {
         attachment_id: uuid::Uuid::from_u128(1),
-        control_runtime_id: novarocks_spi::connector::ConnectorControlRuntimeId::from_bytes(
+        control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
             [1; 16],
         ),
         instance_id,
@@ -692,7 +690,7 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
     use novarocks_query::session_error::QueryServiceErrorKind;
     use novarocks_query::sql::catalog::{SessionCatalogPort, SessionCatalogService};
     use novarocks_query::sql::trino_admission::UseAdmitError;
-    use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
 
     #[derive(Default)]
     struct NamespaceCatalog(Mutex<Vec<String>>);

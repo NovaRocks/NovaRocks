@@ -22,7 +22,7 @@ use novarocks_query::{
     api::{CatalogTableReadBinding, LocalResultProducer, OwnedLocalResult},
     session_error::QueryServiceError,
 };
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorObjectKind, ConnectorRequestContext, ConnectorViewIdentity,
 };
 use novarocks_sql::analyze_error::AnalyzeError;
@@ -76,9 +76,8 @@ pub(crate) async fn execute(
         Some(view) if matches!(view.kind, ConnectorObjectKind::MaterializedView { .. }) => view,
         Some(_) => return Err(wrong_kind("view")),
         None => {
-            use novarocks_spi::connector::{
-                ConnectorErrorKind, ConnectorTableRequest, ConnectorTableResolution,
-            };
+            use novarocks_connector_types::ConnectorErrorKind;
+            use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution};
             match crate::connector::schema_creation::load_coordinator_table_async(
                 planning.binding().metadata().as_ref(),
                 ConnectorTableRequest {

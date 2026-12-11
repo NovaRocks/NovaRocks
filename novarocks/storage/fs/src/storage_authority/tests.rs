@@ -25,7 +25,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use novarocks_spi::connector::{CatalogVersion, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId};
 
 use super::*;
 
@@ -131,8 +131,8 @@ fn principal(generation: &str) -> StaticCredentialReference {
     StaticCredentialReference::try_new("vending", generation).expect("credential reference")
 }
 
-fn credential_table() -> novarocks_spi::connector::CredentialTableIdentity {
-    novarocks_spi::connector::CredentialTableIdentity::try_new(
+fn credential_table() -> novarocks_connector_api::connector::CredentialTableIdentity {
+    novarocks_connector_api::connector::CredentialTableIdentity::try_new(
         vec![std::sync::Arc::from("sales")],
         std::sync::Arc::from("orders"),
         std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
@@ -282,10 +282,10 @@ fn a_coordinator_and_an_execution_node_never_share_one_authority() {
         owner.clone(),
         scope.clone(),
         AuthorityCapabilityPath::InProcessProvider(
-            novarocks_spi::connector::VendedS3InProcessAcquisitionIdentity::try_new(
-                novarocks_spi::connector::CredentialAcquisitionOwnerId::new(),
+            novarocks_connector_api::connector::VendedS3InProcessAcquisitionIdentity::try_new(
+                novarocks_connector_types::CredentialAcquisitionOwnerId::new(),
                 Some(
-                    novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint {
+                    novarocks_connector_api::connector::CredentialRenewalPath::CredentialsEndpoint {
                         routing: routing("https://catalog/credentials", &[]),
                         table: credential_table(),
                     },
@@ -1830,7 +1830,7 @@ fn acquisition_reasons_survive_borrowed_and_owned_file_conversion() {
     use novarocks_failure_types::{
         FailureClass, FailureEvidence, FailureProjection, SharedFailureCause,
     };
-    use novarocks_spi::connector::ConnectorError;
+    use novarocks_connector_types::ConnectorError;
     use std::error::Error;
 
     fn originating_cause(error: &ConnectorError) -> &SharedFailureCause {
@@ -1887,7 +1887,7 @@ fn acquisition_reasons_survive_borrowed_and_owned_file_conversion() {
 #[test]
 fn ordinary_file_failures_do_not_acquire_an_authority_reason() {
     use novarocks_failure_types::FailureProjection;
-    use novarocks_spi::connector::ConnectorError;
+    use novarocks_connector_types::ConnectorError;
 
     for (kind, code) in [
         (FileErrorKind::Permission, 3),
@@ -1948,7 +1948,7 @@ fn registry_hit_preserves_material_acquired_after_original_seed() {
 fn seed_grant_copies_reuse_but_new_authorization_does_not_reuse_expired_authority() {
     let now = Instant::now();
     let (registry, executor) = registry();
-    let original_grant = novarocks_spi::connector::VendedS3SeedGrantId::new();
+    let original_grant = novarocks_connector_types::VendedS3SeedGrantId::new();
     let key = |grant| {
         StorageAuthorityId::new(
             catalog("lake"),
@@ -1970,7 +1970,7 @@ fn seed_grant_copies_reuse_but_new_authorization_does_not_reuse_expired_authorit
         .block_on(same.material_for_request(later, later + Duration::from_secs(1)))
         .expect_err("the original unrenewable grant is expired");
     assert_eq!(expired.kind(), FileErrorKind::Permission);
-    let new_grant = novarocks_spi::connector::VendedS3SeedGrantId::new();
+    let new_grant = novarocks_connector_types::VendedS3SeedGrantId::new();
     assert_ne!(new_grant, original_grant);
     let next = registry.authority(&key(new_grant), later, || {
         let (source, _) = empty_source();
@@ -1993,9 +1993,8 @@ fn seed_grant_copies_reuse_but_new_authorization_does_not_reuse_expired_authorit
 
 #[test]
 fn original_acquisition_owner_path_and_full_scope_are_all_registry_key_facts() {
-    use novarocks_spi::connector::{
-        CredentialAcquisitionOwnerId, CredentialRenewalPath, VendedS3InProcessAcquisitionIdentity,
-    };
+    use novarocks_connector_types::CredentialAcquisitionOwnerId;
+    use novarocks_connector_api::connector::{CredentialRenewalPath, VendedS3InProcessAcquisitionIdentity};
     let owner = CredentialAcquisitionOwnerId::new();
     let other_owner = CredentialAcquisitionOwnerId::new();
     let a = prefix("s3://warehouse/a/");

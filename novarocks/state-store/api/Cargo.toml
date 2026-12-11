@@ -12,7 +12,7 @@ doctest = false
 
 [dependencies]
 novarocks-failure-types.workspace = true
-novarocks-resource-contract.workspace = true
+novarocks-resource-api.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 sha2.workspace = true

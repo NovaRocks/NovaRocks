@@ -21,7 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_spi::connector::{ConnectorError, ConnectorMutationFailure};
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_api::connector::ConnectorMutationFailure;
 
 use super::history::{HistoryGap, history_window};
 use super::window::{

@@ -1330,7 +1330,7 @@ impl FailureProjection for PhysicalFailure {
 #[derive(Clone)]
 pub(crate) struct StateStoreOriginalBinding {
     pub(crate) transaction_deadline: std::time::Duration,
-    pub(crate) dependencies: Vec<novarocks_resource_contract::SharedDependency>,
+    pub(crate) dependencies: Vec<novarocks_resource_api::SharedDependency>,
     pub(crate) vocabulary: Vocabulary,
     pub(crate) instance: InstanceScope,
     pub(crate) executor: StateStoreJobSubmitter,
@@ -1339,7 +1339,7 @@ pub(crate) struct StateStoreOriginalBinding {
 impl StateStoreOriginalBinding {
     pub(crate) fn blocking_dependency_facts(
         &self,
-    ) -> &[novarocks_resource_contract::SharedDependency] {
+    ) -> &[novarocks_resource_api::SharedDependency] {
         &self.dependencies
     }
     pub(crate) fn for_root(&self, root: WorkScope) -> Result<StateStoreOriginalOwner, Failure> {

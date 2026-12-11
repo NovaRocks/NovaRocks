@@ -22,8 +22,8 @@ use crate::catalog_control::statistics::scoped_cpu::{
     scoped_snapshot::{ScopedReadSnapshot, SnapshotReadKind, drive_read_snapshot},
 };
 use crate::read_snapshot::scoped_capture::{CaptureScope, ReadFailure};
-use novarocks_spi::connector::ProviderMetadataCpuPort;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::ProviderMetadataCpuPort;
+use novarocks_connector_api::connector::{
     ConnectorMetadata, ConnectorOriginalResultScope, ConnectorRewritePlanSource,
     ConnectorRewriteSelection, ConnectorRewriteSourceRequest, ConnectorTableRequest,
     ConnectorTableResolution, RewriteCpuInput, RewriteCpuPort, RewritePlanCpuSource,
@@ -31,14 +31,14 @@ use novarocks_spi::connector::{
 use std::sync::Mutex;
 
 pub(super) fn validate_expected_rewrite_object(
-    expected: Option<&novarocks_spi::connector::ConnectorTableObjectId>,
+    expected: Option<&novarocks_connector_types::ConnectorTableObjectId>,
     actual: uuid::Uuid,
 ) -> Result<(), ConnectorError> {
     if expected
         .is_some_and(|expected| expected.as_bytes().as_ref() != actual.to_string().as_bytes())
     {
         return Err(ConnectorError::table_object_binding(
-            novarocks_spi::connector::ConnectorTableObjectBindingFailure::Replaced,
+            novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced,
             "TARGET_REPLACED: Iceberg optimize target changed before rewrite planning",
         )
         .with_public_failure_detail());
@@ -56,7 +56,7 @@ struct PlanBody {
     source_request: ConnectorRewriteSourceRequest,
     request: Option<ConnectorDistributedRewritePlanningRequest>,
     facts: Option<crate::metadata::IcebergPreparedTableFacts>,
-    metadata: Option<novarocks_spi::connector::ConnectorTableMetadata>,
+    metadata: Option<novarocks_connector_api::connector::ConnectorTableMetadata>,
     table: Option<crate::iceberg::table::Table>,
     capture: Option<ConnectorOriginalResultScope>,
     snapshot_result: Option<ScopedReadSnapshot>,
@@ -89,9 +89,9 @@ impl Drop for BodyLoan<'_> {
     }
 }
 pub(crate) fn formation_failure(
-    cause: novarocks_spi::connector::ConnectorScopedBeginCause,
+    cause: novarocks_connector_api::connector::ConnectorScopedBeginCause,
 ) -> ConnectorError {
-    use novarocks_spi::connector::{ConnectorScopedBeginCause, OriginalResultCheckClass};
+    use novarocks_connector_api::connector::{ConnectorScopedBeginCause, OriginalResultCheckClass};
     let kind = match &cause {
         ConnectorScopedBeginCause::Provider(error) => error.kind(),
         ConnectorScopedBeginCause::OriginalResult(error) => match error.class() {
@@ -110,10 +110,10 @@ pub(crate) fn capture_failure(error: ReadFailure) -> ConnectorError {
 fn with_original_creation<T>(
     body: &PlanBody,
     operation: impl FnOnce(
-        &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         T,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     >,
 ) -> Result<T, ConnectorError> {
     let capture = body.capture.as_ref().expect("original Rewrite capture");
@@ -428,7 +428,7 @@ impl ConnectorRewritePlanSource for RewritePlanSource {
     }
     fn take_preparation_in(
         &mut self,
-        receiving: &mut Option<novarocks_spi::connector::ConnectorRewritePrepared>,
+        receiving: &mut Option<novarocks_connector_api::connector::ConnectorRewritePrepared>,
     ) -> Result<(), ConnectorError> {
         if receiving.is_some() || !self.prepared {
             return Err(invalid("Rewrite plan is not transferable"));
@@ -462,7 +462,7 @@ impl ConnectorRewritePlanSource for RewritePlanSource {
             .unwrap()
             .check_active()
             .map_err(|e| formation_failure(e.into()))?;
-        *receiving = Some(novarocks_spi::connector::ConnectorRewritePrepared {
+        *receiving = Some(novarocks_connector_api::connector::ConnectorRewritePrepared {
             plan: body
                 .result
                 .take()

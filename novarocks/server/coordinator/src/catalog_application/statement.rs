@@ -30,14 +30,9 @@ use novarocks_catalog_types::schema::SqlType;
 use novarocks_query::{
     api::CommandError, protocol_delivery::QuerySessionOutput as StatementResult,
 };
-use novarocks_spi::connector::ConnectorControlRegistry;
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorColumnDefinition, ConnectorColumnPath,
-    ConnectorColumnPosition, ConnectorDataType, ConnectorDefaultValue,
-    ConnectorDropTableDataDisposition, ConnectorErrorKind, ConnectorInstanceId,
-    ConnectorNamespaceIdentity, ConnectorObjectKind, ConnectorTableIdentity, ConnectorViewIdentity,
-    ConnectorViewRequest, CreatePolicy, DropPolicy,
-};
+use novarocks_connector_api::connector::ConnectorControlRegistry;
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorColumnDefinition, ConnectorColumnPath, ConnectorColumnPosition, ConnectorDataType, ConnectorDefaultValue, ConnectorDropTableDataDisposition, ConnectorObjectKind, ConnectorViewIdentity, ConnectorViewRequest, CreatePolicy, DropPolicy};
+use novarocks_connector_types::{ConnectorErrorKind, ConnectorInstanceId, ConnectorNamespaceIdentity, ConnectorTableIdentity};
 use novarocks_sql::literal::{parse_date_string_to_days, parse_datetime_string_to_micros};
 use novarocks_sql::semantic::command::{
     ColumnPositionSql, CommandLiteral, IcebergColumnSqlAction, IcebergSchemaSqlChange,
@@ -72,9 +67,9 @@ pub(crate) fn execute_create_database_statement(
     context: &impl CatalogMutationContext,
     name: &ObjectName,
     if_not_exists: bool,
-    properties: &[(String, novarocks_spi::connector::DdlPropertyValue)],
+    properties: &[(String, novarocks_connector_types::DdlPropertyValue)],
     current_catalog: Option<&str>,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<StatementResult, CommandError> {
     let target = crate::catalog_application::resolver::resolve_namespace_target(
         context,
@@ -216,7 +211,7 @@ pub(crate) fn connector_data_type(data_type: &SqlType) -> Result<ConnectorDataTy
             fields
                 .iter()
                 .map(|(name, data_type)| {
-                    Ok(novarocks_spi::connector::ConnectorStructField {
+                    Ok(novarocks_connector_api::connector::ConnectorStructField {
                         name: Arc::from(name.as_str()),
                         data_type: connector_data_type(data_type)?,
                         // SQL's current struct AST has no child-nullability bit.
@@ -314,7 +309,7 @@ pub(crate) fn execute_drop_database_statement(
     current_catalog: Option<&str>,
     if_exists: bool,
     force: bool,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<StatementResult, CommandError> {
     let target = crate::catalog_application::resolver::resolve_namespace_target(
         context,
@@ -400,10 +395,10 @@ pub(crate) fn execute_drop_database_statement(
 type AdmittedForceDropChildren = (Vec<String>, Vec<String>);
 
 fn enumerate_admitted_force_drop_children(
-    lease: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    lease: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     namespace_identity: ConnectorNamespaceIdentity,
     if_exists: bool,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<Option<AdmittedForceDropChildren>, String> {
     // FORCE is one namespace mutation. Ask the exact owner before its
     // decomposition can encounter a weaker read or child-operation error.
@@ -411,7 +406,7 @@ fn enumerate_admitted_force_drop_children(
         .derive_mutation_lease()
         .and_then(|mutation| {
             mutation.admit_operation(
-                novarocks_spi::connector::ConnectorMutationOperationId::new(),
+                novarocks_connector_types::ConnectorMutationOperationId::new(),
                 ConnectorCatalogMutationOperation::DropNamespace {
                     namespace: namespace_identity.clone(),
                     policy: if if_exists {
@@ -427,7 +422,7 @@ fn enumerate_admitted_force_drop_children(
     let namespace_exists = lease
         .binding()
         .metadata()
-        .namespace_exists(novarocks_spi::connector::ConnectorNamespaceRequest {
+        .namespace_exists(novarocks_connector_api::connector::ConnectorNamespaceRequest {
             namespace: namespace_identity.clone(),
             context: connector_context.clone(),
         })
@@ -444,9 +439,9 @@ fn enumerate_admitted_force_drop_children(
     let mut tables = lease
         .binding()
         .metadata()
-        .list_tables(novarocks_spi::connector::ConnectorListTablesRequest {
+        .list_tables(novarocks_connector_api::connector::ConnectorListTablesRequest {
             namespace: namespace_identity.clone(),
-            page_size: novarocks_spi::connector::ConnectorListingPageSize::DEFAULT,
+            page_size: novarocks_connector_api::connector::ConnectorListingPageSize::DEFAULT,
             context: connector_context.clone(),
         })
         .map_err(|error| error.to_string())?
@@ -461,9 +456,9 @@ fn enumerate_admitted_force_drop_children(
         .view_metadata()
         .ok_or_else(|| "view enumeration is not supported by this catalog".to_string())?;
     let classified_views = view_metadata
-        .list_classified_views(novarocks_spi::connector::ConnectorListViewsRequest {
+        .list_classified_views(novarocks_connector_api::connector::ConnectorListViewsRequest {
             namespace: namespace_identity.clone(),
-            page_size: novarocks_spi::connector::ConnectorListingPageSize::DEFAULT,
+            page_size: novarocks_connector_api::connector::ConnectorListingPageSize::DEFAULT,
             context: connector_context.clone(),
         })
         .map_err(|error| error.to_string())?;
@@ -497,7 +492,7 @@ pub(crate) fn execute_drop_table_statement(
     current_catalog: Option<&str>,
     current_database: &str,
     if_exists: bool,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<StatementResult, CommandError> {
     let target = match crate::catalog_application::resolver::resolve_existing_table_target(
         context,
@@ -552,7 +547,7 @@ pub(crate) fn execute_drop_table_statement(
         connector_context.clone(),
         &target.namespace,
         &target.table,
-        novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
+        novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
     ) {
         Ok(_) => {}
         Err(error)
@@ -572,7 +567,7 @@ pub(crate) fn execute_drop_table_statement(
     let instance_id = exact_lease.binding().descriptor().instance_id.clone();
     match crate::connector::mutation::resolve_catalog_mutation_with_lease(
         &lease,
-        novarocks_spi::connector::ConnectorMutationOperationId::new(),
+        novarocks_connector_types::ConnectorMutationOperationId::new(),
         ConnectorCatalogMutationOperation::DropTable {
             table: ConnectorTableIdentity {
                 instance_id: instance_id.clone(),
@@ -590,7 +585,7 @@ pub(crate) fn execute_drop_table_statement(
         connector_context.clone(),
     ) {
         crate::connector::mutation::ResolvedCatalogMutation::KnownCommitted(completed) => {
-            if let novarocks_spi::connector::ExternalMutationFinalization::Failed(failure) =
+            if let novarocks_connector_api::connector::ExternalMutationFinalization::Failed(failure) =
                 completed.finalization
             {
                 return Err((novarocks_query::engine_error::EngineError::commit_known_committed_finalize_failed(failure.to_string()).to_string()).into());
@@ -616,8 +611,8 @@ pub(crate) fn execute_drop_table_statement(
 }
 
 fn drop_table_failure_with_view_check(
-    failure: novarocks_spi::connector::ConnectorMutationFailure,
-    cleanup: &novarocks_spi::connector::ExternalMutationFinalization,
+    failure: novarocks_connector_api::connector::ConnectorMutationFailure,
+    cleanup: &novarocks_connector_api::connector::ExternalMutationFinalization,
     missing_table: impl FnOnce(CommandError) -> Result<StatementResult, CommandError>,
 ) -> Result<StatementResult, CommandError> {
     let error: CommandError = novarocks_query::engine_error::EngineError::commit_known_uncommitted(
@@ -625,10 +620,10 @@ fn drop_table_failure_with_view_check(
     )
     .to_string()
     .into();
-    if failure.kind() == novarocks_spi::connector::ConnectorMutationFailureKind::NotFound
+    if failure.kind() == novarocks_connector_api::connector::ConnectorMutationFailureKind::NotFound
         && matches!(
             cleanup,
-            novarocks_spi::connector::ExternalMutationFinalization::Complete
+            novarocks_connector_api::connector::ExternalMutationFinalization::Complete
         )
     {
         return missing_table(error);
@@ -663,9 +658,9 @@ fn drop_local_catalog_table(
 }
 
 fn external_view_kind(
-    lease: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    lease: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     target: &crate::catalog_application::resolver::TargetBackend,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<Option<ConnectorObjectKind>, String> {
     let binding = lease.binding();
     let Some(view_metadata) = binding.view_metadata() else {
@@ -1192,8 +1187,8 @@ fn default_out_of_range(type_name: &str, value: i64) -> String {
 #[cfg(test)]
 mod force_drop_admission_tests {
     use super::*;
-    use novarocks_spi::connector::ConnectorObjectKind;
-    use novarocks_spi::connector::*;
+    use novarocks_connector_api::connector::ConnectorObjectKind;
+    use novarocks_connector_api::connector::*;
     use std::sync::Mutex;
 
     struct Capability {
@@ -1237,10 +1232,10 @@ mod force_drop_admission_tests {
         fn load_table(
             &self,
             _: ConnectorTableRequest,
-            _creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+            _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
         > {
             panic!("unexpected table lookup")
         }
@@ -1340,10 +1335,10 @@ mod force_drop_admission_tests {
         fn load_view(
             &self,
             _: ConnectorViewRequest,
-            _: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+            _: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorViewMetadataValue,
-            novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
         > {
             panic!("unexpected view lookup")
         }
@@ -1474,7 +1469,7 @@ mod drop_table_if_exists_tests {
         }
     }
     impl super::CatalogDropContext for RefuseBeforeExternalAdmission {
-        fn connector_control(&self) -> &dyn novarocks_spi::connector::ConnectorControlRegistry {
+        fn connector_control(&self) -> &dyn novarocks_connector_api::connector::ConnectorControlRegistry {
             panic!("virtual DROP must not enter a connector")
         }
     }
@@ -1518,7 +1513,7 @@ mod drop_table_if_exists_tests {
 
     #[test]
     fn non_missing_mutation_failures_preserve_the_error_without_view_io() {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationFinalization,
         };
         for kind in [
@@ -1538,7 +1533,7 @@ mod drop_table_if_exists_tests {
 
     #[test]
     fn missing_table_mutation_with_incomplete_cleanup_preserves_the_failure() {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationFinalization,
         };
         let error = super::drop_table_failure_with_view_check(
@@ -1557,10 +1552,8 @@ mod drop_table_if_exists_tests {
 
     #[test]
     fn missing_table_mutation_uses_classified_view_hints() {
-        use novarocks_spi::connector::{
-            ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorObjectKind,
-            ConnectorProviderId, ConnectorStorageTableIdentifier, ExternalMutationFinalization,
-        };
+        use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorObjectKind, ConnectorStorageTableIdentifier, ExternalMutationFinalization};
+        use novarocks_connector_types::ConnectorProviderId;
         let target = crate::catalog_application::resolver::TargetBackend {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
             catalog: "ice".into(),
@@ -1610,7 +1603,7 @@ mod drop_table_if_exists_tests {
     #[test]
     fn only_exact_table_binding_absence_is_a_missing_drop_target() {
         use crate::mv::domain::iceberg_guard::IcebergMvMutationGuardError;
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         assert!(
             IcebergMvMutationGuardError::TableBinding(ConnectorError::new(
                 ConnectorErrorKind::NotFound,
@@ -1718,7 +1711,7 @@ mod tests {
     #[test]
     fn json_create_and_alter_defaults_leave_the_provider_declaration_intact() {
         use super::{IcebergSchemaChange, SqlType};
-        use novarocks_spi::connector::ConnectorDataType;
+        use novarocks_connector_api::connector::ConnectorDataType;
         use novarocks_sql::semantic::command::{
             ColumnPositionSql, CommandLiteral, IcebergSchemaSqlChange, TableColumnSqlCommand,
         };
@@ -1911,7 +1904,7 @@ pub(crate) mod external_listing_tests {
         CatalogAdmission, CatalogApplicationError, CatalogApplicationPort, CatalogCreateCommand,
         CatalogDropCommand, CatalogRuntimeObservation,
     };
-    use novarocks_spi::connector::*;
+    use novarocks_connector_api::connector::*;
 
     use super::{CatalogDropContext, execute_drop_database_statement};
     use crate::catalog_application::query_catalog::{
@@ -2189,10 +2182,10 @@ pub(crate) mod external_listing_tests {
         fn load_table(
             &self,
             _: ConnectorTableRequest,
-            _creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+            _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
         > {
             unreachable!("listing must not load a table")
         }
@@ -2344,10 +2337,10 @@ pub(crate) mod external_listing_tests {
         fn load_view(
             &self,
             _: ConnectorViewRequest,
-            _: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+            _: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorViewMetadataValue,
-            novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
         > {
             unreachable!("listing must not load a view")
         }

@@ -23,7 +23,7 @@
 
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_catalog_types::naming::{resolve_catalog_namespace_name, resolve_catalog_table_name};
-use novarocks_spi::connector::ConnectorProviderId;
+use novarocks_connector_types::ConnectorProviderId;
 use novarocks_sql::semantic::ObjectName;
 
 /// Preserve typed virtual-target refusal before any external catalog lookup.
@@ -31,7 +31,7 @@ use novarocks_sql::semantic::ObjectName;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TargetResolutionError {
     Message(String),
-    Unsupported(novarocks_spi::connector::ConnectorError),
+    Unsupported(novarocks_connector_types::ConnectorError),
 }
 impl From<String> for TargetResolutionError {
     fn from(message: String) -> Self {
@@ -91,8 +91,8 @@ pub(crate) fn require_external_target(
 ) -> Result<(), TargetResolutionError> {
     if novarocks_sql::system_table::is_system_table_name(catalog, namespace) {
         return Err(TargetResolutionError::Unsupported(
-            novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+            novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "system catalogs and information_schema have no mutable external table target",
             ),
         ));
@@ -247,7 +247,7 @@ fn require_catalog_admission(
             "catalog `{catalog}` cannot be resolved without the coordinator catalog application"
         ));
     };
-    let instance_id = novarocks_spi::connector::ConnectorInstanceId::parse(catalog)
+    let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(catalog)
         .map_err(|error| format!("invalid catalog connector instance ID: {error}"))?;
     application
         .admit_catalog(&instance_id)
@@ -258,7 +258,7 @@ fn require_catalog_admission(
 
 #[cfg(test)]
 mod tests {
-    use novarocks_spi::connector::ConnectorInstanceId;
+    use novarocks_connector_types::ConnectorInstanceId;
     use std::sync::Arc;
 
     use super::*;
@@ -293,7 +293,7 @@ mod tests {
 
         fn admit_catalog(
             &self,
-            _instance_id: &novarocks_spi::connector::ConnectorInstanceId,
+            _instance_id: &novarocks_connector_types::ConnectorInstanceId,
         ) -> CatalogAdmission {
             CatalogAdmission::Absent
         }
@@ -353,7 +353,7 @@ mod tests {
 
     #[test]
     fn virtual_write_targets_are_typed_refusals_before_catalog_admission() {
-        use novarocks_spi::connector::ConnectorErrorKind;
+        use novarocks_connector_types::ConnectorErrorKind;
         for (parts, catalog, database) in [
             (vec!["system", "metadata", "materialized_views"], None, "db"),
             (vec!["metadata", "materialized_views"], Some("system"), "db"),

@@ -28,10 +28,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, CredentialRoutingContext, CredentialTableIdentity,
-    MAX_CREDENTIALS_ENDPOINT_BYTES,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::{CredentialRoutingContext, CredentialTableIdentity, MAX_CREDENTIALS_ENDPOINT_BYTES};
 
 use crate::catalog_config::{IcebergRestDeploymentAccess, REST_SERVER_ROUTING_HEADERS_PROPERTY};
 use crate::iceberg::TableIdent;

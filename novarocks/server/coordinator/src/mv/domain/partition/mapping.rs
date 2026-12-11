@@ -21,18 +21,16 @@ use crate::mv::domain::storage_observation::MvSourceSchemaObservation;
 use novarocks_mv::persistence::codec::TargetPartitionTransform;
 use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
 use novarocks_mv::persistence::schema::{MvPartitionContract, MvPartitionTransformContract};
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorChangePartition, ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
 };
 
 use crate::mv::domain::model::AffectedTargetPartitions;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorExactSourcePartitionField, ConnectorPreparedSourceRead,
 };
-use novarocks_spi::connector::{
-    ConnectorChangeWindowFacts, ConnectorChangeWindowPartitionImpact, ConnectorControlPlanningPin,
-    ConnectorError, ConnectorErrorKind,
-};
+use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorChangeWindowPartitionImpact, ConnectorControlPlanningPin};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 #[derive(Debug)]
 enum PartitionMappingFailure {
@@ -75,7 +73,7 @@ pub(crate) fn plan_prepared_source_partitions(
     direct: Option<&MvDirectOutputSources>,
 ) -> Result<AffectedTargetPartitions, ConnectorError> {
     prepared.request().observed_source_facts().validate_owner(
-        &novarocks_spi::connector::ConnectorProviderBindingKey {
+        &novarocks_connector_types::ConnectorProviderBindingKey {
             instance_id: planning.binding().descriptor().instance_id.clone(),
             incarnation: planning.binding().incarnation(),
         },
@@ -419,17 +417,14 @@ mod tests {
         fixture_mapping, fixture_type, source_object_identity,
     };
     use novarocks_mv::product::MvTarget;
-    use novarocks_spi::connector::{
-        ConnectorChangePartition, ConnectorChangePartitionField, ConnectorChangePartitionTransform,
-        ConnectorChangePartitionValue, ConnectorInstanceId, ConnectorRequestContext,
-        ConnectorTableIdentity, MvObservedSourceField,
-    };
+    use novarocks_connector_api::connector::{ConnectorChangePartition, ConnectorChangePartitionField, ConnectorChangePartitionTransform, ConnectorChangePartitionValue, ConnectorRequestContext, MvObservedSourceField};
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
     use std::sync::Arc;
 
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             16 * 1024,
         )
@@ -455,7 +450,7 @@ mod tests {
         )
         .unwrap();
         crate::mv::domain::storage_observation::source_schema_from_spi(
-            novarocks_spi::connector::MvSourceSchemaObservation::try_new(
+            novarocks_connector_api::connector::MvSourceSchemaObservation::try_new(
                 ConnectorTableIdentity {
                     instance_id: ConnectorInstanceId::parse("ice").unwrap(),
                     namespace: Arc::from("sales"),
@@ -463,7 +458,7 @@ mod tests {
                 },
                 object,
                 Bytes::from_static(&[1]),
-                novarocks_spi::connector::MvSourceFormatVersion::V3,
+                novarocks_connector_api::connector::MvSourceFormatVersion::V3,
                 Some(1),
                 true,
                 vec![
@@ -700,7 +695,7 @@ mod tests {
             target_spec_id: 0,
             fields: vec![],
         };
-        let impact = novarocks_spi::connector::ConnectorChangeWindowPartitionImpactBuilder::new(
+        let impact = novarocks_connector_api::connector::ConnectorChangeWindowPartitionImpactBuilder::new(
             true,
             &context(),
         )

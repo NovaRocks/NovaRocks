@@ -31,9 +31,10 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use novarocks_fs::{FsAccessHandle, FsAccessResolver, FsScheme};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorOperationControl};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::ConnectorOperationControl;
 
-use novarocks_spi::connector::ConnectorIoBytesRecorder;
+use novarocks_connector_api::connector::ConnectorIoBytesRecorder;
 
 use crate::access_binding::IcebergReadBinding;
 
@@ -313,7 +314,7 @@ impl IcebergFsStorage {
     async fn non_http_phase(
         &self,
         path: &str,
-    ) -> Result<Option<novarocks_spi::connector::ConnectorIoPermit>> {
+    ) -> Result<Option<novarocks_connector_api::connector::ConnectorIoPermit>> {
         match self.binding.as_ref() {
             Some(binding) => binding.admit_non_http_io(path).await.map_err(|e| {
                 Error::new(
@@ -547,7 +548,7 @@ impl Storage for IcebergFsStorage {
         }
         let stream = phase
             .as_ref()
-            .map(novarocks_spi::connector::ConnectorIoPermit::begin_stream)
+            .map(novarocks_connector_api::connector::ConnectorIoPermit::begin_stream)
             .transpose()
             .map_err(|error| {
                 Error::new(ErrorKind::Unexpected, "original stream custody refused")
@@ -751,8 +752,8 @@ impl FileRead for IcebergFsFileRead {
 struct IcebergFsFileWrite {
     writer: Option<crate::opendal::Writer>,
     permit: Option<WritePermit>,
-    _phase: Option<novarocks_spi::connector::ConnectorIoPermit>,
-    stream: Option<novarocks_spi::connector::ConnectorIoStreamCustody>,
+    _phase: Option<novarocks_connector_api::connector::ConnectorIoPermit>,
+    stream: Option<novarocks_connector_api::connector::ConnectorIoStreamCustody>,
     local_closed: bool,
     // Only writes returned successfully to the SDK contribute to stored size.
     accepted_bytes: u64,
@@ -859,7 +860,7 @@ fn statistics_storage_failure_retains_typed_classification_and_raw_source() {
     let failure = crate::commit::attempt::before_dispatch_failure(&error);
     assert_eq!(
         failure.kind(),
-        novarocks_spi::connector::ConnectorMutationFailureKind::PermissionDenied
+        novarocks_connector_api::connector::ConnectorMutationFailureKind::PermissionDenied
     );
     use std::error::Error as _;
     let classified = error
@@ -917,7 +918,7 @@ impl Drop for IcebergFsFileWrite {
         if self.stream.is_some() {
             if let Some(writer) = self.writer.take() {
                 let permit = self.permit.take();
-                let mut cleanup: Option<novarocks_spi::connector::ConnectorIoCleanupFuture> =
+                let mut cleanup: Option<novarocks_connector_api::connector::ConnectorIoCleanupFuture> =
                     Some(Box::pin(governed_writer_abort(
                         writer,
                         permit,
@@ -1147,7 +1148,7 @@ pub(crate) fn build_managed_file_io(
     location: &str,
     binding: IcebergReadBinding,
     scope: crate::commit::write_stack::domain::IcebergCreationScope,
-    physical: novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext,
+    physical: novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext,
     format: crate::delete_file::IcebergFileFormat,
     journal: crate::commit::data_writer::StagedPathJournal,
     written_bytes: Option<ConnectorIoBytesRecorder>,
@@ -1307,10 +1308,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorErrorKind, ConnectorRequestContext,
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
 
     use super::{
         build_file_io_for_location, format_resolved_location, resolve_access_for_location,
@@ -1590,7 +1589,7 @@ mod tests {
     async fn cancelled_stream_waits_for_retry_writer_exit_then_aborts_before_permit_release() {
         use crate::iceberg::io::FileWrite;
         let (mut writer, admission, events) = governed_mock_writer(false, false).await;
-        let written = novarocks_spi::connector::ConnectorIoBytes::default();
+        let written = novarocks_connector_api::connector::ConnectorIoBytes::default();
         writer.written_bytes = Some(written.recorder());
         let task = tokio::spawn(async move { writer.write(Bytes::from_static(b"part")).await });
         events.started.notified().await;
@@ -1617,7 +1616,7 @@ mod tests {
     async fn failed_stream_aborts_with_restored_retry_owner() {
         use crate::iceberg::io::FileWrite;
         let (mut writer, admission, events) = governed_mock_writer(false, true).await;
-        let written = novarocks_spi::connector::ConnectorIoBytes::default();
+        let written = novarocks_connector_api::connector::ConnectorIoBytes::default();
         writer.written_bytes = Some(written.recorder());
         assert!(writer.write(Bytes::from_static(b"part")).await.is_err());
         assert_eq!(written.snapshot(), Some(0));
@@ -1668,8 +1667,8 @@ mod tests {
             let (mut writer, admission, events) = governed_mock_writer(true, false).await;
             events.reported_size.store(reported, Ordering::SeqCst);
             let source = Arc::new(AbortErrorReceiver::default());
-            let request = novarocks_spi::connector::ConnectorIoRequest::from_original(
-                source.clone() as Arc<dyn novarocks_spi::connector::ConnectorIoRequestSource>,
+            let request = novarocks_connector_api::connector::ConnectorIoRequest::from_original(
+                source.clone() as Arc<dyn novarocks_connector_api::connector::ConnectorIoRequestSource>,
             );
             let phase = request.admitted().await.unwrap();
             writer.stream = Some(phase.begin_stream().unwrap());
@@ -1741,7 +1740,7 @@ mod tests {
         stream_closed: std::sync::atomic::AtomicUsize,
         stream_lost: std::sync::atomic::AtomicUsize,
     }
-    impl novarocks_spi::connector::ConnectorIoRequestSource for AbortErrorReceiver {
+    impl novarocks_connector_api::connector::ConnectorIoRequestSource for AbortErrorReceiver {
         fn exit_waker(&self) -> std::task::Waker {
             std::task::Waker::noop().clone()
         }
@@ -1754,7 +1753,7 @@ mod tests {
         }
         fn install_stream_cleanup_in(
             &self,
-            _: &mut Option<novarocks_spi::connector::ConnectorIoCleanupFuture>,
+            _: &mut Option<novarocks_connector_api::connector::ConnectorIoCleanupFuture>,
         ) -> Result<(), ConnectorError> {
             Err(ConnectorError::new(
                 ConnectorErrorKind::Internal,
@@ -1778,7 +1777,7 @@ mod tests {
         }
         fn attach_original_progress(
             &self,
-            _: Arc<dyn novarocks_spi::connector::ConnectorIoProgressSource>,
+            _: Arc<dyn novarocks_connector_api::connector::ConnectorIoProgressSource>,
         ) -> Result<(), ConnectorError> {
             Ok(())
         }
@@ -1790,7 +1789,7 @@ mod tests {
         }
         fn poll_include_dependency(
             &self,
-            _: &novarocks_spi::connector::SharedDependency,
+            _: &novarocks_resource_api::SharedDependency,
             _: &mut std::task::Context<'_>,
         ) -> std::task::Poll<Result<(), ConnectorError>> {
             std::task::Poll::Ready(Ok(()))
@@ -1808,8 +1807,8 @@ mod tests {
             let permit = wrapper.permit.take();
             drop(wrapper);
             let request =
-                novarocks_spi::connector::ConnectorIoRequest::from_original(Arc::clone(&source)
-                    as Arc<dyn novarocks_spi::connector::ConnectorIoRequestSource>);
+                novarocks_connector_api::connector::ConnectorIoRequest::from_original(Arc::clone(&source)
+                    as Arc<dyn novarocks_connector_api::connector::ConnectorIoRequestSource>);
             let phase = request.admitted().await.unwrap();
             let result = super::governed_writer_abort(writer, permit, phase.weak_phase()).await;
             assert!(result.is_err());
@@ -1888,7 +1887,7 @@ mod tests {
 
     fn request(
         deadline: Instant,
-        cancellation: Arc<novarocks_spi::connector::ConnectorStopOwner>,
+        cancellation: Arc<novarocks_connector_api::connector::ConnectorStopOwner>,
     ) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             deadline,
@@ -1913,7 +1912,7 @@ mod tests {
         std::fs::write(&file, b"manifest").expect("file");
         let location = format!("file://{}", file.display());
         let binding = local_test_binding(None, tokio::runtime::Handle::current());
-        let cancelled = Arc::new(novarocks_spi::connector::ConnectorStopOwner::new());
+        let cancelled = Arc::new(novarocks_connector_api::connector::ConnectorStopOwner::new());
         let first = build_file_io_for_location(
             &location,
             binding.for_request(request(
@@ -1954,7 +1953,7 @@ mod tests {
             &location,
             binding.for_request(request(
                 Instant::now() + Duration::from_secs(30),
-                Arc::new(novarocks_spi::connector::ConnectorStopOwner::new()),
+                Arc::new(novarocks_connector_api::connector::ConnectorStopOwner::new()),
             )),
         );
         assert_eq!(
@@ -1978,7 +1977,7 @@ mod tests {
             &location,
             local_test_binding(None, tokio::runtime::Handle::current()).for_request(request(
                 Instant::now() - Duration::from_millis(1),
-                Arc::new(novarocks_spi::connector::ConnectorStopOwner::new()),
+                Arc::new(novarocks_connector_api::connector::ConnectorStopOwner::new()),
             )),
         );
         let input = file_io.new_input(&location).expect("input");
@@ -2092,7 +2091,7 @@ mod tests {
         let data = format!("file://{}/data.parquet", dir.path().display());
         let metadata = format!("file://{}/manifest.avro", dir.path().display());
         let binding = local_test_binding(None, tokio::runtime::Handle::current());
-        let written = novarocks_spi::connector::ConnectorIoBytes::default();
+        let written = novarocks_connector_api::connector::ConnectorIoBytes::default();
         let task_io =
             super::build_task_writer_file_io(binding.clone(), None, Some(written.recorder()));
         let mut writer = task_io.new_output(&data).unwrap().writer().await.unwrap();
@@ -2788,15 +2787,15 @@ pub(crate) mod manifest_stream_tests {
 
 // The panic packet owns these originals until its receiving owner disposes it.
 struct GovernedCleanupRefusal {
-    _cleanup: Option<novarocks_spi::connector::ConnectorIoCleanupFuture>,
-    _stream: novarocks_spi::connector::ConnectorIoStreamCustody,
+    _cleanup: Option<novarocks_connector_api::connector::ConnectorIoCleanupFuture>,
+    _stream: novarocks_connector_api::connector::ConnectorIoStreamCustody,
     _error: ConnectorError,
-    _phase: Option<novarocks_spi::connector::ConnectorIoPermit>,
+    _phase: Option<novarocks_connector_api::connector::ConnectorIoPermit>,
 }
 async fn governed_writer_abort(
     mut writer: crate::opendal::Writer,
     permit: Option<WritePermit>,
-    phase: novarocks_spi::connector::ConnectorIoWeakPhase,
+    phase: novarocks_connector_api::connector::ConnectorIoWeakPhase,
 ) -> std::result::Result<(), ConnectorError> {
     let result = match writer.abort().await {
         Ok(()) => Ok(()),
@@ -2860,5 +2859,5 @@ struct GovernedAbortErrorRefusal {
     _cause: Box<dyn std::any::Any + Send>,
     _writer: crate::opendal::Writer,
     _permit: Option<WritePermit>,
-    _phase: novarocks_spi::connector::ConnectorIoWeakPhase,
+    _phase: novarocks_connector_api::connector::ConnectorIoWeakPhase,
 }

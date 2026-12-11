@@ -28,8 +28,10 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-connector-types.workspace = true
 novarocks-failpoint = { workspace = true }
 novarocks-failure-types.workspace = true
+novarocks-resource-api.workspace = true
 novarocks-scalar-types.workspace = true
 anyhow.workspace = true
 arrow.workspace = true
@@ -57,7 +59,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "rt-multi-thread", "sync", "time"] }
 url.workspace = true
 novarocks-secret.workspace = true
-novarocks-spi.workspace = true
+novarocks-connector-api.workspace = true
 
 [dev-dependencies]
 novarocks-test-support.workspace = true

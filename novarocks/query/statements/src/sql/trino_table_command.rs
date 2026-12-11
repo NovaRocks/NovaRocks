@@ -18,9 +18,7 @@
 //! Lower typed table statements to the existing command and binding owners.
 
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
-use novarocks_spi::connector::{
-    ConnectorProviderId, DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyValue,
-};
+use novarocks_connector_types::{ConnectorProviderId, DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyValue};
 use novarocks_sql::semantic::{
     CatalogSqlCommand, ObjectName, StatisticsSqlCommand,
     command::{

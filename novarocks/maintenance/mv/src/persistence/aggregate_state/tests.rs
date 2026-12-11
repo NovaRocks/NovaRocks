@@ -4,12 +4,8 @@
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
 use arrow_schema::{DataType, Field};
-use novarocks_spi::connector::{
-    ConnectorCommittedVersion, ConnectorExactSemanticRevision, ConnectorProviderId,
-    FullKeyedDocumentView, FullObservationToken, IcebergSourcePrimitive, IcebergSourceType,
-    IcebergSourceTypeNode, KeyedDocumentRoot, KeyedSnapshotObservation, SnapshotFileTotals,
-    aggregate_state_table_name,
-};
+use novarocks_connector_api::connector::{ConnectorCommittedVersion, FullKeyedDocumentView, FullObservationToken, KeyedDocumentRoot, KeyedSnapshotObservation, SnapshotFileTotals, aggregate_state_table_name};
+use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorProviderId, IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode};
 use std::sync::Arc;
 
 use super::*;
@@ -600,7 +596,7 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
             snapshots: vec![KeyedSnapshotObservation {
                 snapshot_id: 17,
                 parent: None,
-                operation: novarocks_spi::connector::ConnectorSnapshotOperation::Append,
+                operation: novarocks_connector_api::connector::ConnectorSnapshotOperation::Append,
                 refresh_state: Ok(Some(old_refresh_state)),
                 refresh_state_digest: None,
                 records: old_records,

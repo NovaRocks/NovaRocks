@@ -22,9 +22,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    ConnectorRequestContext, NetworkServiceOrigin, SharedDependency, StorageCredentialScopePrefix,
-};
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_resource_api::{NetworkServiceOrigin, SharedDependency};
+use novarocks_connector_types::StorageCredentialScopePrefix;
 use reqsign_aliyun_oss::EcsRamRoleCredentialProvider;
 use reqsign_core::{Context, HttpSend, ProvideCredential};
 

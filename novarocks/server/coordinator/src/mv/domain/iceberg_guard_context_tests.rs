@@ -20,7 +20,7 @@
 //! port must also carry this exact retained catalog's execution properties.
 use super::{IcebergMvUserMutation, reject_if_iceberg_mv_table_with_planning_pin_and_context};
 use crate::catalog_application::resolver::TargetBackend;
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -60,7 +60,7 @@ impl ConnectorMetadata for RecordingMetadata {
         _: &mut read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         Err(missing_table().into())
     }

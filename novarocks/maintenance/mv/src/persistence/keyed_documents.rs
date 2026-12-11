@@ -23,7 +23,7 @@ use super::{
 };
 use crate::management::{DeploymentOwner, ManagedMvTarget, ProcessIncarnation};
 use bytes::Bytes;
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MV_DOCUMENT_OWNER: &str = "novarocks.mv";
@@ -701,7 +701,7 @@ impl MvKeyedObservedCurrentDocuments {
             && self.view.current_snapshot_file_totals.is_empty()
             && self.view.current_records.iter().any(|record| {
                 record.owner == MV_DOCUMENT_OWNER
-                    && record.name == novarocks_spi::connector::MV_STORAGE_RESET_RECORD_NAME
+                    && record.name == novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME
                     && record.binding == Some(public.root_binding)
                     && record.payload.is_empty()
             })
@@ -796,7 +796,7 @@ pub fn pending_release_for_publication(
     intent: &crate::publication::MvRefreshPublicationIntent,
     previous: &crate::persistence::identity::PublicationIdentity,
     original: &LakePublicationTerminal,
-) -> Result<Option<novarocks_spi::connector::KeyedMarkerWrite>, MvDocumentError> {
+) -> Result<Option<novarocks_connector_api::connector::KeyedMarkerWrite>, MvDocumentError> {
     pending_release_under_refusal(current, intent, previous, original, None)
 }
 
@@ -808,7 +808,7 @@ pub fn pending_release_after_recovery_refusal(
     previous: &crate::persistence::identity::PublicationIdentity,
     original: &LakePublicationTerminal,
     pending: &crate::persistence::codec::PendingEvidence,
-) -> Result<Option<novarocks_spi::connector::KeyedMarkerWrite>, MvDocumentError> {
+) -> Result<Option<novarocks_connector_api::connector::KeyedMarkerWrite>, MvDocumentError> {
     pending_release_under_refusal(current, intent, previous, original, Some(pending))
 }
 
@@ -818,7 +818,7 @@ fn pending_release_under_refusal(
     previous: &crate::persistence::identity::PublicationIdentity,
     original: &LakePublicationTerminal,
     recovering: Option<&crate::persistence::codec::PendingEvidence>,
-) -> Result<Option<novarocks_spi::connector::KeyedMarkerWrite>, MvDocumentError> {
+) -> Result<Option<novarocks_connector_api::connector::KeyedMarkerWrite>, MvDocumentError> {
     use crate::publication::MvRefreshPublicationTechnique;
     if original.disposition() != LakePublicationDisposition::KnownUncommitted
         || original.header().family() != LakePublicationFamily::MaterializedViewRefresh
@@ -890,7 +890,7 @@ fn pending_release_under_refusal(
     if current.markers.get(&key) == Some(&value) {
         return Ok(None);
     }
-    Ok(Some(novarocks_spi::connector::KeyedMarkerWrite {
+    Ok(Some(novarocks_connector_api::connector::KeyedMarkerWrite {
         markers: BTreeMap::from([(key, value)]),
     }))
 }
@@ -1060,7 +1060,7 @@ pub struct MvHistoricalPublication {
     pub interpretation: InterpretationDocument,
     pub versions: MvKeyedVersions,
     pub publication: KeyedPublicationDocument,
-    pub record: novarocks_spi::connector::ConnectorSnapshotRecord,
+    pub record: novarocks_connector_api::connector::ConnectorSnapshotRecord,
     pub carrier_snapshot: i64,
     pub visited_snapshots: Vec<i64>,
     snapshot_id: i64,
@@ -1182,7 +1182,7 @@ impl MvHistoricalPublication {
 }
 
 pub fn resolve_historical_keyed_publication(
-    full: &novarocks_spi::connector::FullKeyedDocumentView,
+    full: &novarocks_connector_api::connector::FullKeyedDocumentView,
     snapshot: i64,
 ) -> Result<MvHistoricalPublication, MvDocumentError> {
     resolve_historical_view_publication(&full.current, snapshot, |requested| {

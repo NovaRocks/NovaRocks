@@ -10,9 +10,8 @@ use crate::persistence::documents::MvDocumentError;
 use crate::persistence::exact_revision::{decode_fact, encode_fact_parts};
 use crate::persistence::identity::{NativeDataVersion, PublicationIdentity};
 use crate::persistence::publication_facts::MvPublicationInputs;
-use novarocks_spi::connector::{
-    ConnectorMvRefreshState, ConnectorProviderId, ConnectorSemanticFact,
-};
+use novarocks_connector_api::connector::ConnectorMvRefreshState;
+use novarocks_connector_types::{ConnectorProviderId, ConnectorSemanticFact};
 
 pub const KEYED_INTERPRETATION_FORMAT_VERSION: u32 = 3;
 pub const VIEW_INTERPRETATION_FORMAT_VERSION: u32 = 5;
@@ -504,7 +503,7 @@ pub fn preflight_keyed_document_set(
 mod tests {
     use super::*;
     use crate::persistence::test_support::MvDocumentFixture;
-    use novarocks_spi::connector::ConnectorExactSemanticRevision;
+    use novarocks_connector_types::ConnectorExactSemanticRevision;
     fn fixture() -> (BindingDocument, KeyedPublicationDocument) {
         let f = MvDocumentFixture::new();
         let mut inputs = Vec::new();

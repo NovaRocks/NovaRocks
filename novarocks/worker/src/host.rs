@@ -193,8 +193,8 @@ impl<'a> TaskPreparationContext<'a> {
         &self,
         node_id: i32,
     ) -> Result<
-        novarocks_spi::connector::ConnectorScanBinding,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorScanBinding,
+        novarocks_connector_types::ConnectorError,
     > {
         self.scan_sources().issue(node_id)
     }
@@ -228,9 +228,9 @@ pub struct TaskScanSourceIssuer {
 pub(crate) fn run_connector_memory_step(
     scope: &novarocks_memory::MemoryScope,
     step: &mut dyn FnMut() -> bool,
-) -> Result<(), novarocks_spi::connector::ConnectorError> {
+) -> Result<(), novarocks_connector_types::ConnectorError> {
     use novarocks_execution::runtime::task::ExecutionFailure;
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
     if scope.run(step).map_err(|cause| {
         ConnectorError::from_domain(
@@ -273,13 +273,12 @@ impl TaskScanSourceIssuer {
         &self,
         node_id: i32,
     ) -> Result<
-        novarocks_spi::connector::ConnectorScanBinding,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorScanBinding,
+        novarocks_connector_types::ConnectorError,
     > {
-        use novarocks_spi::connector::{
-            ConnectorRangeScope, ConnectorScanBinding,
-            read_stack::{ConnectorWorkDelivery, ConnectorWorkObservation},
-        };
+        use novarocks_connector_types::ConnectorRangeScope;
+        use novarocks_connector_api::connector::ConnectorScanBinding;
+        use novarocks_connector_api::connector::read_stack::{ConnectorWorkDelivery, ConnectorWorkObservation};
 
         let range = ConnectorRangeScope::admitted(
             self.execution.query_id().high(),

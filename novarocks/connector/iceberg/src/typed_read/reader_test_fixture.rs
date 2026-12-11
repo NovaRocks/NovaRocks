@@ -30,10 +30,8 @@ use novarocks_fs::{
     ParquetInterpretationPolicy, ReaderSizing, TokioFileIoRuntime, TokioFileIoSpawner,
     TokioRefreshExecutor,
 };
-use novarocks_spi::connector::read_stack::{
-    CompleteAllDynamicFilter, ConnectorTurn, OwnedConnectorPageStream, SchemaTableName,
-    SplitWeight, TupleDomain,
-};
+use novarocks_connector_api::connector::read_stack::{CompleteAllDynamicFilter, ConnectorTurn, OwnedConnectorPageStream, SchemaTableName, SplitWeight};
+use novarocks_connector_types::TupleDomain;
 use parquet::arrow::{ArrowWriter, PARQUET_FIELD_ID_META_KEY};
 use parquet::file::properties::WriterProperties;
 

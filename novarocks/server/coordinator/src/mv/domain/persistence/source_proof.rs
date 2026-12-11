@@ -11,7 +11,7 @@ use novarocks_mv::persistence::{
     },
     identity::FieldIdentity,
 };
-use novarocks_spi::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_sql::planning::mv::{
     SqlMvFieldPath, SqlMvFieldSources, SqlMvFieldUse, SqlMvQueryPathStep, SqlMvUseLocation,
 };

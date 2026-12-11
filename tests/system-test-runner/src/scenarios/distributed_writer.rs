@@ -4862,7 +4862,7 @@ fn exact_uncommitted_write_publication_message(message: &str, public_message: &s
             rest.strip_suffix(" family=write disposition=KnownUncommitted) (external effect disposition=KnownUncommitted)")
         })
         .and_then(|id| {
-            id.parse::<novarocks_spi::connector::LakePublicationId>()
+            id.parse::<novarocks_connector_types::LakePublicationId>()
                 .ok()
         })
     else {

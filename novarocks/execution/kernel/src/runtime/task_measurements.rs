@@ -31,7 +31,7 @@ use novarocks_execution_types::{
     PlanNodeId, SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskExecutionCounters, TaskResourceFacts,
     result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
 };
-use novarocks_spi::connector::ConnectorIoBytes;
+use novarocks_connector_api::connector::ConnectorIoBytes;
 
 pub struct TaskExecutionMeasurements {
     counters: Mutex<TaskExecutionCounters>,

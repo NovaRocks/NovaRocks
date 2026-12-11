@@ -18,11 +18,8 @@
 //! Evidence classification never cleans, reissues or aborts external work.
 
 use super::record::encode_record;
-use novarocks_spi::connector::{
-    CommitConclusion, CommitProof, ConnectorError, ConnectorErrorKind, FullKeyedDocumentView,
-    KeyedDocumentView, KeyedSnapshotDispatch, KeyedSnapshotObservation, UnknownCommitEvidence,
-    UnknownCommitIdentity,
-};
+use novarocks_connector_api::connector::{CommitConclusion, CommitProof, FullKeyedDocumentView, KeyedDocumentView, KeyedSnapshotDispatch, KeyedSnapshotObservation, UnknownCommitEvidence, UnknownCommitIdentity};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Eq, PartialEq)]

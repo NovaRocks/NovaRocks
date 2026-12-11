@@ -25,9 +25,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_spi::connector::{
-    ConnectorProviderBindingKey, ConnectorTableHandle, ConnectorWriteOperationId,
-};
+use novarocks_connector_types::{ConnectorProviderBindingKey, ConnectorTableHandle, ConnectorWriteOperationId};
 
 use crate::mv::domain::rewrite::context::{MvRewriteAnalysisFacts, MvRewriteSourceSnapshot};
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
@@ -129,7 +127,7 @@ pub(crate) struct MvFirstRefreshWriteRequest {
     current_database: String,
     expected_target_snapshot_id: Option<i64>,
     target_table: ConnectorTableHandle,
-    write_input_fields: Arc<[novarocks_spi::connector::ConnectorWriteFieldRequest]>,
+    write_input_fields: Arc<[novarocks_connector_types::ConnectorWriteFieldRequest]>,
     observed_binding: ConnectorProviderBindingKey,
     operation_id: ConnectorWriteOperationId,
 }
@@ -148,7 +146,7 @@ impl MvFirstRefreshWriteRequest {
         current_database: String,
         expected_target_snapshot_id: Option<i64>,
         target_table: ConnectorTableHandle,
-        write_input_fields: Arc<[novarocks_spi::connector::ConnectorWriteFieldRequest]>,
+        write_input_fields: Arc<[novarocks_connector_types::ConnectorWriteFieldRequest]>,
         observed_binding: ConnectorProviderBindingKey,
         operation_id: ConnectorWriteOperationId,
     ) -> Result<Self, String> {
@@ -213,7 +211,7 @@ impl MvFirstRefreshWriteRequest {
     /// target before admission, without a SQL planner or provider handle.
     pub(crate) fn write_input_fields(
         &self,
-    ) -> &[novarocks_spi::connector::ConnectorWriteFieldRequest] {
+    ) -> &[novarocks_connector_types::ConnectorWriteFieldRequest] {
         &self.write_input_fields
     }
 
@@ -249,7 +247,7 @@ impl PreparedMvFirstRefreshWrite {
 
     pub(crate) fn write_input_fields(
         &self,
-    ) -> &[novarocks_spi::connector::ConnectorWriteFieldRequest] {
+    ) -> &[novarocks_connector_types::ConnectorWriteFieldRequest] {
         self.request.write_input_fields()
     }
 
@@ -402,11 +400,11 @@ pub(crate) struct MvIncrementalWriteRequest {
     pub(crate) operation_id: ConnectorWriteOperationId,
     /// The opaque target handle frozen with this request, so the publication
     /// base is asked of the same object the preparation admitted.
-    target_table: novarocks_spi::connector::ConnectorTableHandle,
+    target_table: novarocks_connector_types::ConnectorTableHandle,
 }
 
 impl MvIncrementalWriteRequest {
-    pub(crate) const fn target_table(&self) -> &novarocks_spi::connector::ConnectorTableHandle {
+    pub(crate) const fn target_table(&self) -> &novarocks_connector_types::ConnectorTableHandle {
         &self.target_table
     }
 
@@ -419,7 +417,7 @@ impl MvIncrementalWriteRequest {
         expected_target_snapshot_id: Option<i64>,
         observed_binding: ConnectorProviderBindingKey,
         operation_id: ConnectorWriteOperationId,
-        target_table: novarocks_spi::connector::ConnectorTableHandle,
+        target_table: novarocks_connector_types::ConnectorTableHandle,
     ) -> Result<Self, String> {
         if target_catalog.is_empty()
             || target_namespace.is_empty()
@@ -538,7 +536,7 @@ impl MvIncrementalWritePreparer {
 pub struct PreparedMvMetadataOnlyWrite {
     intent: MvRefreshPublicationIntent,
     target_table: ConnectorTableHandle,
-    write_input_fields: Arc<[novarocks_spi::connector::ConnectorWriteFieldRequest]>,
+    write_input_fields: Arc<[novarocks_connector_types::ConnectorWriteFieldRequest]>,
     observed_binding: ConnectorProviderBindingKey,
 }
 
@@ -546,7 +544,7 @@ impl PreparedMvMetadataOnlyWrite {
     pub(crate) fn try_new(
         intent: MvRefreshPublicationIntent,
         target_table: ConnectorTableHandle,
-        write_input_fields: Arc<[novarocks_spi::connector::ConnectorWriteFieldRequest]>,
+        write_input_fields: Arc<[novarocks_connector_types::ConnectorWriteFieldRequest]>,
         observed_binding: ConnectorProviderBindingKey,
     ) -> Result<Self, String> {
         if write_input_fields.is_empty() || target_table.owner() != &observed_binding.instance_id {
@@ -570,7 +568,7 @@ impl PreparedMvMetadataOnlyWrite {
 
     pub(crate) fn write_input_fields(
         &self,
-    ) -> &[novarocks_spi::connector::ConnectorWriteFieldRequest] {
+    ) -> &[novarocks_connector_types::ConnectorWriteFieldRequest] {
         &self.write_input_fields
     }
 
@@ -593,13 +591,13 @@ mod incremental_tests {
             "db".to_string(),
             Some(7),
             ConnectorProviderBindingKey {
-                instance_id: novarocks_spi::connector::ConnectorInstanceId::parse("ice")
+                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice")
                     .expect("instance"),
-                incarnation: novarocks_spi::connector::ProviderBindingEpoch::from_bytes([1; 16]),
+                incarnation: novarocks_connector_types::ProviderBindingEpoch::from_bytes([1; 16]),
             },
             ConnectorWriteOperationId::from_bytes([2; 16]),
-            novarocks_spi::connector::ConnectorTableHandle::try_new(
-                novarocks_spi::connector::ConnectorInstanceId::parse("ice").expect("instance"),
+            novarocks_connector_types::ConnectorTableHandle::try_new(
+                novarocks_connector_types::ConnectorInstanceId::parse("ice").expect("instance"),
                 bytes::Bytes::from_static(b"mv-target"),
             )
             .expect("target handle"),

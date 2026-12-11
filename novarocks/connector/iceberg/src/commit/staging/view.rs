@@ -65,7 +65,7 @@ impl<'a> StagedView<'a> {
 
     pub(crate) fn partition_replace(
         &self,
-    ) -> Option<&novarocks_spi::connector::read_stack::ConnectorMvTargetPartitionSelection> {
+    ) -> Option<&novarocks_connector_api::connector::read_stack::ConnectorMvTargetPartitionSelection> {
         self.intent.partition_replace()
     }
     pub(crate) fn metadata_ref(&self) -> Arc<TableMetadata> {

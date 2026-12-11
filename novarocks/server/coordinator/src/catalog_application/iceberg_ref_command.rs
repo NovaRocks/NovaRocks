@@ -19,10 +19,10 @@
 
 use std::sync::Arc;
 
-use novarocks_spi::connector::ConnectorControlRegistry;
+use novarocks_connector_api::connector::ConnectorControlRegistry;
 
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
-use novarocks_spi::connector::MvStorageObservationPort;
+use novarocks_connector_api::connector::MvStorageObservationPort;
 
 #[derive(Clone)]
 pub struct IcebergRefCommandExecutor {
@@ -49,7 +49,7 @@ impl IcebergRefCommandExecutor {
         source: &str,
         node: &novarocks_sql_parser::ast::TrinoCreateBranch,
         context: &novarocks_query::admitted_query_context::RequestContext,
-        connector: &novarocks_spi::connector::ConnectorRequestContext,
+        connector: &novarocks_connector_api::connector::ConnectorRequestContext,
         constants: &mut dyn novarocks_query::sql::property_evaluation::DdlPropertyConstantPort,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
@@ -106,7 +106,7 @@ impl IcebergRefCommandExecutor {
         &self,
         statement: &novarocks_sql::semantic::command::AlterIcebergTableSqlCommand,
         current_database: &str,
-        connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+        connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<StatementResult, novarocks_query::api::CommandError> {
         crate::mv::domain::ref_flow::execute_with_ports(
             self.connector_control.as_ref(),

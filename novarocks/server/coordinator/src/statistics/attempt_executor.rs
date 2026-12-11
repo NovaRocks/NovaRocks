@@ -33,11 +33,8 @@ use super::publication::{
 use crate::statistics::application::{
     StatisticsApplicationError, StatisticsAttemptRequest, StatisticsColumnIntent,
 };
-use novarocks_spi::connector::{
-    ConnectorMutationOperationId, ConnectorOperationControl, ConnectorRequestContext,
-    ExternalMutationFinalization, ExternalMutationOutcome, StatisticsCollectionStartRequest,
-    StatisticsColumnSelection,
-};
+use novarocks_connector_types::ConnectorMutationOperationId;
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext, ExternalMutationFinalization, ExternalMutationOutcome, StatisticsCollectionStartRequest, StatisticsColumnSelection};
 
 /// Exact Coordinator composition leaves retained by the original ANALYZE action.
 /// The same capture supplies the binding, data version and schema to collection.
@@ -154,11 +151,8 @@ use novarocks_query::{
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_spi::connector::{
-    AsyncStatisticsCollectionSession, ConnectorControlPlanningPin, ConnectorStatisticsSession,
-    LakePublicationDisposition, StatisticsArtifactDraft, StatisticsCpuPort,
-    StatisticsPublicationClose, StatisticsPublicationReady,
-};
+use novarocks_connector_api::connector::{AsyncStatisticsCollectionSession, ConnectorControlPlanningPin, ConnectorStatisticsSession, StatisticsArtifactDraft, StatisticsCpuPort, StatisticsPublicationClose, StatisticsPublicationReady};
+use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     future::Future,
@@ -184,9 +178,9 @@ struct SessionSlot {
     ready: Option<ReadyStatisticsComputation>,
     publication: Option<StatisticsPublicationReady>,
     close: Option<StatisticsPublicationClose>,
-    close_failure: Option<novarocks_spi::connector::ConnectorError>,
+    close_failure: Option<novarocks_connector_types::ConnectorError>,
     binding_failure: Option<StatisticsApplicationError>,
-    provider_failure: Option<novarocks_spi::connector::ConnectorError>,
+    provider_failure: Option<novarocks_connector_types::ConnectorError>,
 }
 #[derive(Default)]
 struct PlanSlot {
@@ -663,12 +657,12 @@ impl CoordinatorStatisticsAttemptExecutor {
 
     #[cfg(test)]
     fn publication_outcome(
-        outcome: ExternalMutationOutcome<novarocks_spi::connector::StatisticsReceipt>,
+        outcome: ExternalMutationOutcome<novarocks_connector_api::connector::StatisticsReceipt>,
     ) -> StatisticsPublicationOutcome {
         Self::publication_outcome_ref(&outcome)
     }
     fn publication_failure(
-        error: &novarocks_spi::connector::ConnectorMutationFailure,
+        error: &novarocks_connector_api::connector::ConnectorMutationFailure,
     ) -> super::publication::StatisticsPublicationFailure {
         use novarocks_failure_types::FailureProjection;
         let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
@@ -719,20 +713,20 @@ impl CoordinatorStatisticsAttemptExecutor {
         }
     }
     fn completed_publication(
-        effect: novarocks_spi::connector::ExternalMutationEffect,
+        effect: novarocks_connector_api::connector::ExternalMutationEffect,
         finalization: &ExternalMutationFinalization,
         cleanup: Option<&ExternalMutationFinalization>,
     ) -> StatisticsPublicationOutcome {
         let finalization_failure = Self::finalization_failure(finalization);
         let cleanup_failure = cleanup.and_then(Self::finalization_failure);
         match effect {
-            novarocks_spi::connector::ExternalMutationEffect::Applied => {
+            novarocks_connector_api::connector::ExternalMutationEffect::Applied => {
                 StatisticsPublicationOutcome::KnownCommitted {
                     finalization_failure,
                     cleanup_failure,
                 }
             }
-            novarocks_spi::connector::ExternalMutationEffect::NoOp => {
+            novarocks_connector_api::connector::ExternalMutationEffect::NoOp => {
                 StatisticsPublicationOutcome::NoOp {
                     finalization_failure,
                     cleanup_failure,
@@ -741,7 +735,7 @@ impl CoordinatorStatisticsAttemptExecutor {
         }
     }
     fn publication_outcome_ref(
-        outcome: &ExternalMutationOutcome<novarocks_spi::connector::StatisticsReceipt>,
+        outcome: &ExternalMutationOutcome<novarocks_connector_api::connector::StatisticsReceipt>,
     ) -> StatisticsPublicationOutcome {
         match outcome {
             ExternalMutationOutcome::KnownCommitted {
@@ -988,18 +982,14 @@ pub(super) mod tests {
     use super::*;
     use bytes::Bytes;
     use novarocks_failure_types::FailureProjection;
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        ExternalMutationEffect, ProviderBindingEpoch, StatisticsArtifactIdentity,
-        StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt,
-        StatisticsSessionFuture,
-    };
+    use novarocks_connector_types::{ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
+    use novarocks_connector_api::connector::{ExternalMutationEffect, StatisticsArtifactIdentity, StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt, StatisticsSessionFuture};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn uncommitted_statistics_keeps_original_publication_and_cleanup_causes() {
         use novarocks_failure_types::FailureProjection;
-        use novarocks_spi::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
+        use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
         let cause = ConnectorMutationFailure::from_connector(ConnectorError::compile_interruption(
             novarocks_scalar_types::CompileControlError::ResourceExhausted,
         ));
@@ -1035,7 +1025,7 @@ pub(super) mod tests {
     #[test]
     fn unknown_statistics_preserves_original_cause_and_never_claims_finalization() {
         use novarocks_failure_types::FailureProjection;
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationEvidence,
         };
         let cause = ConnectorMutationFailure::new(
@@ -1079,7 +1069,7 @@ pub(super) mod tests {
         settled: bool,
         prepared: bool,
         published: bool,
-        stop_on_prepare: Option<novarocks_spi::connector::ConnectorStopOwner>,
+        stop_on_prepare: Option<novarocks_connector_api::connector::ConnectorStopOwner>,
         close_gate: Option<Arc<tokio::sync::Notify>>,
         phase_gates: Option<PublicationPhaseGates>,
     }
@@ -1176,8 +1166,8 @@ pub(super) mod tests {
                     }
                 } else {
                     ExternalMutationOutcome::KnownUncommitted {
-                        failure: novarocks_spi::connector::ConnectorMutationFailure::new(
-                            novarocks_spi::connector::ConnectorMutationFailureKind::Conflict,
+                        failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                            novarocks_connector_api::connector::ConnectorMutationFailureKind::Conflict,
                             "collection cancelled",
                         ),
                         cleanup: ExternalMutationFinalization::Complete,
@@ -1417,7 +1407,7 @@ pub(super) mod tests {
     impl StatisticsCpuPort for CloseOnlyCpu {
         fn submit_in(
             &self,
-            _: &mut Option<novarocks_spi::connector::StatisticsCpuInput>,
+            _: &mut Option<novarocks_connector_api::connector::StatisticsCpuInput>,
         ) -> Result<(), ConnectorError> {
             panic!("close does not dispatch new CPU work")
         }
@@ -1539,7 +1529,7 @@ pub(super) mod tests {
             };
             assert_eq!(cause.downcast_ref::<WorkError>(), Some(&work));
             let error = StatisticsApplicationError::from_statistics_attempt(
-                novarocks_spi::connector::LakePublicationId::new_v7(),
+                novarocks_connector_types::LakePublicationId::new_v7(),
                 &super::super::application::StatisticsTableTarget {
                     catalog: "ice".into(),
                     namespace: "db".into(),
@@ -1560,7 +1550,7 @@ pub(super) mod tests {
     async fn cancellation_before_finish_never_dispatches_publication() {
         for during_prepare in [false, true] {
             let finishes = Arc::new(AtomicUsize::new(0));
-            let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
             let context = crate::connector::connector_request_context(stop.view()).unwrap();
             let slot = Arc::new(tokio::sync::Mutex::new(SessionSlot {
                 session: Some(Box::new(EmptyCollectionSession {
@@ -1602,7 +1592,7 @@ pub(super) mod tests {
     fn explicit_statistics_columns_keep_missing_duplicate_and_ambiguous_rejections() {
         use arrow::datatypes::{DataType, Field};
         let request = |names: Vec<&str>| StatisticsAttemptRequest {
-            operation_id: novarocks_spi::connector::LakePublicationId::try_from_uuid(
+            operation_id: novarocks_connector_types::LakePublicationId::try_from_uuid(
                 uuid::Uuid::now_v7(),
             )
             .unwrap(),

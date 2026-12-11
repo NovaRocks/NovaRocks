@@ -17,10 +17,8 @@
 
 use crate::management::ManagementDependencySet;
 use crate::persistence::identity::DocumentRevision;
-use novarocks_spi::connector::{
-    ConnectorCommittedVersion, ConnectorControlRuntimeId, ConnectorTableIdentity,
-    ConnectorTableObjectId,
-};
+use novarocks_connector_api::connector::ConnectorCommittedVersion;
+use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorTableIdentity, ConnectorTableObjectId};
 
 use novarocks_query::persisted_query_definition::PersistedQueryDefinition;
 
@@ -128,7 +126,7 @@ pub fn test_source_revision(
 
     MvAcceleratorSourceRevision {
         target: ConnectorTableIdentity {
-            instance_id: novarocks_spi::connector::ConnectorInstanceId::parse(target_catalog)
+            instance_id: novarocks_connector_types::ConnectorInstanceId::parse(target_catalog)
                 .expect("test target catalog"),
             namespace: Arc::from(target_namespace),
             table: Arc::from(target_table),
