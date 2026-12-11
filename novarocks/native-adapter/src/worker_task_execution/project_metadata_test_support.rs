@@ -86,13 +86,7 @@ pub fn prepare_project_metadata_for_test<'a>(
         tracker, error,
     )?;
     operator.set_construction_factory(construction);
-    binding
-        .run_attributed(|| prepare_operator_schema_for_test(operator.as_mut(), &mut host))
-        .map_err(|cause| {
-            novarocks_execution::runtime::task::ExecutionFailure::from_domain(
-                novarocks_memory_failure::WorkPublicationFailure(cause),
-            )
-        })??;
+    binding.run_attributed(|| prepare_operator_schema_for_test(operator.as_mut(), &mut host))??;
     let schema = operator
         .prepared_schema_for_test()
         .expect("actual Project schema prepared");

@@ -172,14 +172,13 @@ impl SinkKernel for UnionAllSinkOperator {
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         if !chunk.is_empty() {
             self.state
-                .publish_chunk(memory.tracker.as_ref(), chunk, ctx.delivery_account())?;
+                .publish_chunk(memory.tracker.as_ref(), chunk, Some(ctx))?;
         }
         Ok(SinkStep::new(NextStep::NeedInput, rows))
     }
     fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
         if !self.producer_finished {
-            self.state
-                .producer_finished_with_work(ctx.delivery_account())?;
+            self.state.publish_producer_finished(Some(ctx))?;
             self.producer_finished = true;
         }
         Ok(SinkStep::new(NextStep::Finished, 0))

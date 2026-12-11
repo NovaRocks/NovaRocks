@@ -516,12 +516,12 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "query.max-length", Fe, Supported(Text), Trino("1000000"),
         "Maximum SQL text length in UTF-16 code units";
     Server, "query.max-memory-per-node", Both, Resource(ProtectionKey::NodeQueryMemory.request()), Unavailable,
-        "Logical-query memory protection per backend" => "Provide a process-local query memory ledger for this role";
+        "Logical-query memory protection per backend" => "Enforce the per-node query limit in the Worker memory pool";
     Server, "query.max-memory", Fe, Resource(ProtectionKey::QueryUserMemory.request()), Unavailable,
         "Whole-query user memory" => "Enforce query memory across execution processes";
     Server, "query.max-total-memory", Fe, Resource(ProtectionKey::QueryTotalMemory.request()), Unavailable,
         "Whole-query user and revocable memory" => "Enforce combined query and revocable memory across execution processes";
-    Server, "memory.heap-headroom-per-node", Both, Resource(ProtectionKey::HeapHeadroom.request()), Unavailable,
+    Server, "memory.heap-headroom-per-node", Be, Resource(ProtectionKey::HeapHeadroom.request()), Unavailable,
         "Reserve for untracked allocations" => "Reserve process headroom outside governed capacity";
     Server, "exchange.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),
         "Outstanding wire payload bytes per exchange receive instance";
@@ -755,10 +755,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.mem-limit", Both, Supported(Text), Unavailable,
         "Process memory bound";
-    Sidecar, "novarocks.runtime.memory.capacity-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
-    Sidecar, "novarocks.runtime.memory.control-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
     Sidecar, "novarocks.runtime.operator-buffer-chunks", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.optimizer-query-mem-limit-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),

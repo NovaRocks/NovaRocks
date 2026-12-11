@@ -65,7 +65,7 @@ pub struct LocalTaskPrepareContext {
     root_sink_dop: Option<i32>,
     execution_runtime: Option<Arc<ExecutionRuntime>>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
-    query_task: Option<crate::runtime::query_context::QueryTaskGuard>,
+    query_task: Option<crate::runtime::participation_resources::ParticipationTaskGuard>,
     exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
     receiver_construction_lifetime: ReceiverConstructionLifetime,
     /// The per-edge send permission this task's push sinks are bound by.
@@ -2019,7 +2019,7 @@ mod owner_tests {
 
     fn original_query_resources(
         execution: novarocks_types::QueryExecutionId,
-    ) -> Arc<crate::runtime::query_context::QueryContext> {
+    ) -> Arc<crate::runtime::participation_resources::ParticipationResources> {
         let authority = crate::runtime::execution_runtime::test_memory_authority();
         let query = execution.query_id();
         let account = authority
@@ -2033,7 +2033,7 @@ mod owner_tests {
         )
         .unwrap();
         Arc::new(
-            crate::runtime::query_context::QueryContext::try_new(
+            crate::runtime::participation_resources::ParticipationResources::try_new(
                 execution,
                 crate::runtime::mem_tracker::MemTracker::new_root(
                     "actual Task resource guard fixture",
@@ -2079,7 +2079,7 @@ mod owner_tests {
         assert_eq!(query.active_tasks(), 0);
         assert!(alias.stopped_fact().is_some());
         // The extra Running handle retains neither an active Task guard nor
-        // this QueryContext owner after actual resource retirement.
+        // this ParticipationResources owner after actual resource retirement.
         drop(query);
         assert!(weak.upgrade().is_none());
         assert!(matches!(
@@ -2550,7 +2550,7 @@ impl LocalTaskPrepareContext {
     /// resource retirement path, before CompletionExited can be published.
     pub fn with_query_task_guard(
         mut self,
-        guard: crate::runtime::query_context::QueryTaskGuard,
+        guard: crate::runtime::participation_resources::ParticipationTaskGuard,
     ) -> Self {
         assert!(
             self.query_task.is_none(),
@@ -2639,15 +2639,11 @@ impl LocalTaskPrepareContext {
             ConstructionFailure, try_task_input_construction_factory,
             try_task_receiver_input_construction_factory,
         };
-        let tracker = if runtime_state.query_delivery_account().is_some() {
-            None
-        } else {
-            Some(
-                runtime_state
-                    .mem_tracker()
-                    .ok_or(ConstructionFailure::MissingOwner)?,
-            )
-        };
+        let tracker = Some(
+            runtime_state
+                .mem_tracker()
+                .ok_or(ConstructionFailure::MissingOwner)?,
+        );
         let profile = crate::exec::pipeline::pipeline::representation_construction_profile()?;
         match self.receiver_construction_lifetime {
             ReceiverConstructionLifetime::KernelBound => {

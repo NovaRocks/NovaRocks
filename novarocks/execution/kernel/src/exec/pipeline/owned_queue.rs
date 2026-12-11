@@ -16,7 +16,6 @@
 // under the License.
 //! Original bounded single-consumer mailbox. Positions and payload storage are
 //! independent, so publishing an admitted value never allocates a new block.
-use super::driver_step::{check_work, run_work};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use futures::task::AtomicWaker;
 use std::collections::VecDeque;
@@ -79,7 +78,7 @@ impl<T> Drop for Sender<T> {
 impl<T> Sender<T> {
     pub(crate) fn prepare(
         &self,
-        account: Option<&novarocks_memory::Account>,
+        memory: Option<&novarocks_memory::MemoryScope>,
     ) -> ExecutionResult<()> {
         if self.0.state.lock().unwrap().ready {
             return Ok(());
@@ -87,15 +86,24 @@ impl<T> Sender<T> {
         let mut state = self.0.state.lock().unwrap();
         if !state.ready {
             let mut values = VecDeque::new();
-            run_work(account, || {
+            let mut allocate = || {
                 values.try_reserve_exact(self.0.capacity).map_err(|source| {
                     ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
                         requested: self.0.capacity.saturating_mul(size_of::<T>()),
                         source,
                     })
                 })
-            })?;
-            check_work(account)?;
+            };
+            if let Some(scope) = memory {
+                scope.run(allocate).map_err(|cause| {
+                    ExecutionFailure::pooled_memory_refusal(scope, cause.into())
+                })??;
+                scope
+                    .check_limit()
+                    .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause))?;
+            } else {
+                allocate()?;
+            }
             state.values = values;
             state.ready = true;
         }
@@ -240,12 +248,11 @@ mod tests {
     }
 
     #[test]
-    fn guarded_work_handoff_wakes_readers_and_preserves_earlier_publication_on_refusal() {
+    fn guarded_task_handoff_wakes_readers_and_preserves_earlier_publication_on_refusal() {
+        use crate::runtime::query_memory::test_task_memory_scope;
         use futures::task::{ArcWake, waker};
         use novarocks_memory::attribution::AttributingAllocator;
-        use novarocks_memory::{CapacityError, ExternalRef};
         use std::alloc::{GlobalAlloc, Layout, System};
-        use std::num::NonZeroU64;
         use std::sync::mpsc::{Receiver as Signal, Sender as SendSignal, channel as signal};
         use std::time::Duration;
 
@@ -265,12 +272,9 @@ mod tests {
             }
         }
 
-        let authority = crate::runtime::execution_runtime::test_memory_authority();
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(1024).unwrap())
-            .unwrap();
+        let memory = test_task_memory_scope(1024);
         let (sender, mut receiver) = channel(2);
-        sender.prepare(Some(&work)).unwrap();
+        sender.prepare(Some(&memory)).unwrap();
         let (available, observed) = signal();
         let (release, read) = signal();
         let waker = waker(Arc::new(PublicationObserver {
@@ -284,8 +288,8 @@ mod tests {
         );
         std::thread::scope(|scope| {
             let permit = sender.clone().try_reserve_owned().ok().unwrap();
-            let work = &work;
-            let publish = scope.spawn(move || permit.publish(7, || check_work(Some(work))));
+            let memory = &memory;
+            let publish = scope.spawn(move || permit.publish(7, || memory.check_limit()));
             observed.recv_timeout(Duration::from_secs(5)).unwrap();
             assert_eq!(receiver.try_recv(), Ok(7));
             release.send(()).unwrap();
@@ -294,27 +298,27 @@ mod tests {
 
         let accepted = sender.clone().try_reserve_owned().ok().unwrap();
         assert!(matches!(
-            accepted.publish(9, || check_work(Some(&work))),
+            accepted.publish(9, || memory.check_limit()),
             Ok(true)
         ));
         let refused = sender.clone().try_reserve_owned().ok().unwrap();
         let allocator = AttributingAllocator::new(System);
         let layout = Layout::from_size_align(1024, 8).unwrap();
         // SAFETY: the test owns this exact backing until its matching deallocation.
-        let backing = work
-            .run_work_scope(|| unsafe { allocator.alloc(layout) })
-            .unwrap();
+        let backing = memory.run(|| unsafe { allocator.alloc(layout) }).unwrap();
         assert!(!backing.is_null());
-        assert!(refused.publish(11, || check_work(Some(&work))).is_err());
-        assert!(matches!(
-            work.work_terminal_failure(),
-            Some(CapacityError::QueryLimit(_))
-        ));
+        assert!(refused.publish(11, || memory.check_limit()).is_err());
+        let observed = memory.check_limit().unwrap_err();
+        assert_eq!(observed.allocated_bytes, 0);
+        assert_eq!(
+            observed.delta_bytes,
+            (layout.size() + novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES) as u64
+        );
         assert_eq!(receiver.try_recv(), Ok(9));
         assert_eq!(receiver.try_recv(), Err(error::TryRecvError::Empty));
         assert_eq!(sender.capacity(), 2);
         unsafe { allocator.dealloc(backing, layout) };
-        assert_eq!(work.work_committed_bytes(), Some(0));
+        assert_eq!(memory.query().accounted_bytes(), 0);
     }
 
     #[test]

@@ -237,7 +237,9 @@ fn a_growing_reallocation_records_only_the_delta() {
 fn concurrent_allocation_returns_to_the_baseline_and_counts_every_request() {
     let _serialised = serialise();
     const THREADS: usize = 8;
-    const OPERATIONS: usize = 100_000;
+    // Keep every thread and the same accounting checks under Miri. The native
+    // run retains the full repetition count for the atomic accounting stress.
+    const OPERATIONS: usize = if cfg!(miri) { 128 } else { 100_000 };
     const BLOCK: usize = 128;
 
     let baseline = ALLOCATOR.snapshot();

@@ -2275,7 +2275,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             pending_chunks_mem_tracker: None,
             pending_payload_mem_tracker: None,
             retained_payload_mem_tracker: None,
-            delivery_account: None,
+            memory_scope: None,
             send_buffer: self.send_buffer.clone(),
             edge_gates: self.edge_gates.clone(),
             compiled_partition: self.compiled_partition.clone().map(|keys| {
@@ -2374,7 +2374,7 @@ struct DataStreamSinkOperator {
     pending_chunks_mem_tracker: Option<Arc<MemTracker>>,
     pending_payload_mem_tracker: Option<Arc<MemTracker>>,
     retained_payload_mem_tracker: Option<Arc<MemTracker>>,
-    delivery_account: Option<novarocks_memory::Account>,
+    memory_scope: Option<novarocks_memory::MemoryScope>,
     send_buffer: Arc<ExchangeSendBuffer>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     compiled_partition: Option<CompiledPartitionState>,
@@ -2443,7 +2443,10 @@ impl OperatorLifecycle for DataStreamSinkOperator {
                 .execution_measurements()
                 .and_then(|task| task.multicast_measurement());
         }
-        self.delivery_account = state.query_delivery_account().cloned();
+        self.memory_scope = state
+            .query_memory()
+            .and_then(|memory| memory.memory_scope())
+            .cloned();
         #[cfg(novarocks_dev_controls)]
         {
             self.writer_diagnostics =
@@ -2488,14 +2491,14 @@ impl OperatorLifecycle for DataStreamSinkOperator {
                 })
             })
             .collect::<ExecutionResult<Vec<_>>>()?;
-        self.send_group.bind_with_work(
+        self.send_group.bind_with_memory(
             state.error_state(),
             configs,
             self.transmitter.clone(),
             runtime.exchange_unit_scheduler(),
             gates,
             state.memory_observation(),
-            self.delivery_account.as_ref(),
+            self.memory_scope.as_ref(),
             Some(&self.send_buffer),
         )?;
         Ok(())
@@ -3371,21 +3374,15 @@ impl DataStreamSinkOperator {
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         let control = RuntimeKernelControl::new(error_state.clone());
-        let delivery_account = self.delivery_account.clone();
-        let payload =
-            crate::exec::pipeline::driver_step::run_work(delivery_account.as_ref(), || {
-                crate::runtime::exchange::online_unit::encode(
-                    self.recipe.as_deref().ok_or_else(|| {
-                        stream_contract(
-                            "exchange sender recipe was not installed during preparation",
-                        )
-                    })?,
-                    chunk,
-                    factory.as_ref(),
-                    &control,
-                )
-                .map_err(|error| error.into_execution())
-            })?;
+        let payload = crate::runtime::exchange::online_unit::encode(
+            self.recipe.as_deref().ok_or_else(|| {
+                stream_contract("exchange sender recipe was not installed during preparation")
+            })?,
+            chunk,
+            factory.as_ref(),
+            &control,
+        )
+        .map_err(|error| error.into_execution())?;
         let encode_ns = encode_start.elapsed().as_nanos();
         let payload_bytes = payload.len();
         #[cfg(novarocks_dev_controls)]
@@ -3478,7 +3475,11 @@ impl DataStreamSinkOperator {
             PayloadEnqueue::NoCapacity(payload) => {
                 // Parking this unit ends the current production step. The
                 // original stream will check again if it later publishes it.
-                crate::exec::pipeline::driver_step::check_work(delivery_account.as_ref())?;
+                if let Some(scope) = self.memory_scope.as_ref() {
+                    scope.check_limit().map_err(|cause| {
+                        crate::runtime::task::ExecutionFailure::task_memory_limit(scope, cause)
+                    })?;
+                }
                 Ok(PayloadEnqueue::NoCapacity(payload))
             }
             PayloadEnqueue::Oversized { .. } => Err(stream_contract(

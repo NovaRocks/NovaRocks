@@ -185,15 +185,13 @@ fn full_observation_region_isolates_funding_and_recovers_after_all_retention_kin
     }
     assert!(store.faults.snapshot().record_exhaustions > before_exhaustion);
     // Observation pressure neither consumes a funding record nor changes its
-    // availability. Exercise both direct and maintenance-mediated admission.
+    // availability.
     let domain = account.create_domain(1).unwrap();
     assert_eq!(
         domain.lane().responsibility_class(),
         lane::ResponsibilityClass::Query
     );
-    let RequestOutcome::Granted(granted) = a.request_domain(&account, 1, 1) else {
-        panic!("observation exhaustion must not refuse funding")
-    };
+    let granted = account.create_domain(1).unwrap();
     assert_eq!(
         store.region_snapshot(RecordRegion::Funding).active,
         initial_funding.active + 2

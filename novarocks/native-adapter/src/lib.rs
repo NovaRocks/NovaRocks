@@ -320,7 +320,6 @@ impl WorkerDataRuntime {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let future = crate::rpc_server::observe_rpc_work(work.observation().cloned(), || future);
         let (obligation, panic, wake) = work.into_parts();
         let future = novarocks_control_runtime::exit_work::run_future(obligation, future, panic);
         self.handle.spawn(ParticipationExitWakeFuture {

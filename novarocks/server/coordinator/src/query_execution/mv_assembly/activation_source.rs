@@ -71,6 +71,7 @@ pub struct MvWritePreparationCustody {
     requests: Arc<dyn novarocks_state_store::StateStoreExecutionRequests>,
     kernel: QueryPreparationKernel,
     execution: QueryExecutionContext,
+    options: novarocks_proto_codec::lifecycle::QueryOptions,
     context: ConnectorRequestContext,
     session: Arc<ConnectorWriteSession>,
     bindings: Option<Arc<QueryTableBindingStore>>,
@@ -99,6 +100,7 @@ impl MvWritePreparationCustody {
         owners: CompletionFactOwners,
         capacity: QueryResultCapacityBinding,
         requests: Arc<dyn novarocks_state_store::StateStoreExecutionRequests>,
+        options: novarocks_proto_codec::lifecycle::QueryOptions,
     ) -> Self {
         let kernel = input.kernel.clone();
         let execution = input.execution.clone();
@@ -118,6 +120,7 @@ impl MvWritePreparationCustody {
             requests,
             kernel,
             execution,
+            options,
             context,
             session,
             bindings: None,
@@ -314,7 +317,7 @@ impl MvWritePreparationCustody {
             access,
             session: self.session.clone(),
             carrier: self.kernel.static_plan_carrier().clone(),
-            options: crate::query_execution::contract::synthetic_query_options(),
+            options: self.options.clone(),
             control,
         }));
         self.drive().await?;

@@ -18,7 +18,7 @@
 //! Refusals preserve request and constraint identities; only completed
 //! settlement can produce actionable shared shortage.
 use crate::{
-    ids::{AccountId, ExternalRef, PolicyVersion},
+    ids::{AccountId, PolicyVersion},
     policy::LimitDimension,
 };
 use std::{error::Error, fmt};
@@ -58,21 +58,9 @@ pub struct Refusal {
     pub capacity_revision: u64,
     pub(crate) constraint_slot: usize,
 }
-/// The node-local constraint over the original logical query's Works.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NodeQueryRefusal {
-    pub query: ExternalRef,
-    pub account: AccountId,
-    pub requested: u64,
-    pub required_growth: u64,
-    /// The aggregate already committed when the positive growth was judged.
-    pub committed: u64,
-    pub limit: u64,
-}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CapacityError {
     QueryLimit(Refusal),
-    NodeQueryLimit(NodeQueryRefusal),
     ImpossibleRequest(Refusal),
     ShortageCandidate(Refusal),
     Closed {
@@ -106,13 +94,6 @@ impl FundingAdmissionError {
     pub(crate) fn into_cause(self) -> CapacityError {
         match self {
             Self::Declined(cause) | Self::Failed(cause) => cause,
-        }
-    }
-
-    pub(crate) fn with_requested(self, requested: u64) -> Self {
-        match self {
-            Self::Declined(cause) => Self::Declined(cause.with_requested(requested)),
-            Self::Failed(cause) => Self::Failed(cause),
         }
     }
 }
@@ -212,7 +193,6 @@ impl CapacityError {
             Self::QueryLimit(r) | Self::ImpossibleRequest(r) | Self::ShortageCandidate(r) => {
                 r.requested = requested
             }
-            Self::NodeQueryLimit(r) => r.requested = requested,
             _ => {}
         }
         self

@@ -32,7 +32,7 @@ use crate::{
         hash_table::key_index::{
             BulkBuildGraph, BulkBuildPreparation, BulkDomain, BulkWork, IndexPurpose, IndexView,
         },
-        pipeline::driver_step::{StepWork, WorkPages},
+        pipeline::driver_step::{PublicationMemory, StepWork, WorkPages},
         shared_stage::key_build_worker::{KeyBuildWorker, KeyWorkerStep},
     },
     runtime::{
@@ -41,7 +41,6 @@ use crate::{
     },
 };
 use novarocks_functions::KernelFailure;
-use novarocks_memory::Account;
 use novarocks_type_contract::ValueTypeStorageLifetime;
 use std::{
     num::NonZeroUsize,
@@ -414,7 +413,13 @@ impl ProjectionWorker {
         turn: &mut DriverTurn,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<ProjectionStep> {
-        self.step_with_delivery(build, turn.pages(), &mut StepWork::default(), work, None)
+        self.step_with_delivery(
+            build,
+            turn.pages(),
+            &mut StepWork::default(),
+            work,
+            Default::default(),
+        )
     }
 
     pub(crate) fn step_with_delivery(
@@ -423,9 +428,9 @@ impl ProjectionWorker {
         pages: WorkPages,
         step: &mut StepWork,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<ProjectionStep> {
-        let result = self.step_inner(build, pages, step, work, account);
+        let result = self.step_inner(build, pages, step, work, publication);
         if let Err(cause) = &result
             && matches!(
                 cause.cause(),
@@ -454,7 +459,7 @@ impl ProjectionWorker {
         pages: WorkPages,
         step: &mut StepWork,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<ProjectionStep> {
         work.control.checkpoint(0)?;
         let (graph, csr) = {
@@ -486,7 +491,7 @@ impl ProjectionWorker {
                 pages,
                 step,
                 work,
-                account,
+                publication,
             )? {
                 KeyWorkerStep::Finished => build.keys_ready(&graph, work),
                 KeyWorkerStep::Progressed => Ok(ProjectionStep::Progressed),

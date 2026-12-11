@@ -5,7 +5,7 @@ domain: [memory-governance, pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0313]
+partially-superseded-by: [ADR-0313, ADR-0318]
 partially-superseded-by-scope:
   ADR-0313: "Rules 1, 2 and 5 on the scope exit, settlement allowance and intake gate timing."
 partially-supersedes: [ADR-0239]

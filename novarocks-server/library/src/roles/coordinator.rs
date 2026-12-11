@@ -31,11 +31,6 @@ use tokio::runtime::Handle;
 #[derive(Clone)]
 pub struct CoordinatorRoleConfig {
     pub application: CoordinatorApplicationOpenConfig,
-    /// The one memory capacity authority this OS process was given.
-    ///
-    /// Under `all-in-one` this is the very same handle the backend role holds:
-    /// two roles in one address space share one bound.
-    pub memory_authority: Arc<novarocks_memory::MemoryAuthority>,
     pub management: CoordinatorManagementConfig,
     pub serving: CoordinatorServingConfig,
     pub mv_storage_observation: Arc<dyn novarocks_spi::connector::MvStorageObservationPort>,

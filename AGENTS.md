@@ -424,8 +424,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   见 [ADR-0242](docs/adr/ADR-0242-constant-folding-compiles-expression-units.md)。
 
 - `novarocks/execution/kernel/src/exec/operators/compiled_expression.rs` 与 `novarocks/execution/kernel/src/runtime/scalar_memory.rs`
-  Execution 在此绑定输入、控制、原来源和失败投影。标量调用体沿当前 Work 记普通内存，
-  SQL/JSON 临时结构和 BE 准备期同样按原 Work 归属。发布检查和查询自身上限仍由原安全点裁决。`novarocks/execution/kernel/src/exec/expr/**` 承接存量测试与 fixture。
+  Execution 在此绑定输入、控制、原来源和失败投影。标量调用体、SQL/JSON 临时结构和 BE 准备期
+  的普通分配沿原 Task 内存作用域归属。原安全点比较已计与线程增量，交付本次尝试的越限首因。`novarocks/execution/kernel/src/exec/expr/**` 承接存量测试与 fixture。
   原 admitted CV 与 canonical runtime 参数分开保留。
   同形常量规范化保留原 pool/ordinal 与实际 creator；source custody 按真实 Arrow 子树的
   geometry/validity 预检并续接。根无 Buffer 不代表后代无 Buffer；来源持有不授予容量。
@@ -463,13 +463,14 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 ### 4.5 Pipeline Execution Framework
 
 - `novarocks/execution/kernel/src/runtime/node_memory.rs` 和
-  `novarocks/execution/kernel/src/exec/pipeline/driver_step/funding.rs` 保管原 Work 的资金等待。
-  原申请在步界退出 Work，按 Memory 界定的页继续结清，节点余额与原约束分别订阅。算子持有自己的输入、续算与授权。
-  driver 在步界读原 Work 的关闭状态和段净增长，有效闸门与正增长同时成立后在本轮拦新摄取。
-  源头仍推进已开始的读取、原范围和已确认的 EOF。同线程对同一 Work 的嵌套普通入口沿用外层活动。
-  `novarocks/execution/kernel/src/exec/pipeline/memory_wait.rs` 是停放、结清和排空的验证入口。
-  生产强制保持关闭。压力证据、真实同域扩额和集群仲裁分别在各自接入阶段验证。
-  见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0307](docs/adr/ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md)。
+  `novarocks/execution/kernel/src/exec/pipeline/driver_step/funding.rs` 保管原 Task 的预付等待。
+  原申请在步界退出内存作用域，订阅同一节点池的余额下降后再试。算子仍持有自己的输入、续算与授权。
+  driver 每轮绑定一次原 Task。步界先读本次尝试的首因槽，再按需要比较 Query 已计与本线程增量。
+  处于发布中时结束本轮并保持就绪。真实源退出与已有输入、范围、EOF 的排空继续沿原调度协议完成。
+  `novarocks/execution/kernel/src/exec/pipeline/memory_wait.rs` 是停放和排空的验证入口。
+  S1 的池容量只约束预付，普通分配按原 Task 归属并检查冻结的查询上限。
+  见 [ADR-0318](docs/adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md) 与
+  [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)。
 
 - `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs`
   从 `LocalProgram` 和本 Task 准确绑定的能力建立 pipeline；`builder.rs` 拥有共享图值。
@@ -577,13 +578,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/worker/src/result_buffer.rs`
   BE-local result buffering, retained budget and fetch behavior.
 
-- `novarocks/execution/kernel/src/runtime/query_context.rs` 与
-  `novarocks/native-adapter/src/{rpc_query_context.rs,backend_task_execution/participation_host.rs}`
-  原 `RpcParticipationInstance` 拥有本次尝试的 `QueryContext`；Task 只取得原资源引用，
-  不按键重建、不由全局管理器或过期线程回收。`QueryTaskGuard` 随 Execution
-  `runtime/task/resources.rs` 的真实资源退出，在 `CompletionExited` 前放下原上下文引用；
-  active_tasks 只作诊断，不决定参与寿命。参与工作由原 registry 退休/reap，
-  `ExecutionCustodyRetired` 仍以实际 Scope 移除为前提。见 ADR-0218。
+- `novarocks/native-adapter/src/{rpc_query_context.rs,worker_task_execution/participation_host.rs}`
+  `InstalledParticipation` 持同节点按 QueryId 共享的 `QueryContext` 和本次尝试的首因槽。
+  Task 准备打开原 `MemoryScope`，沿 Execution `runtime/task/resources.rs` 的真实资源退出
+  释放 Task 引用。结果别名按实际寿命持原 scope。`active_tasks` 只作诊断，
+  `ExecutionCustodyRetired` 仍以原执行 Scope 实际移除为前提。见 ADR-0218、ADR-0318。
 
 - `novarocks/native-adapter/src/{exchange_transmitter.rs,runtime_filter_transport.rs}` 与
   `novarocks/execution/kernel/src/runtime/execution_services.rs`
@@ -596,30 +595,28 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 ### 4.7 Memory attribution and funding
 
+- `novarocks/resource/memory/src/query_pool/**` owns the Worker pool, QueryId
+  registry, Task scopes, residual transfer and per-attempt first failure.
+  Ordinary allocations report from one 1 MiB thread slot. Drivers bind their
+  original Task per turn. Query futures bind it per poll and actual destruction.
+  Preparation and execution deliver the original failure at their safety points.
 - `novarocks/resource/memory/src/lane/**` owns stable 64 B records, pointer-free 8 B
-  `RecordRef`/`FactToken`, signed allocation count + unique slot pin lifetime,
-  exact reclamation. Identity alone grants no access right.
-- `novarocks/resource/memory/src/membership.rs` owns direct account members used by
-  lifecycle/control traversal; membership is not stored in allocation tails.
-- `novarocks/resource/memory/src/attribution/**` owns the 512 B size band, 8 B tail,
-  destructor-free one-slot TLS (Q=1 MiB), synchronous `Lane::run`,
-  per-poll `AttributedFuture` and R1 `ExplicitOwner` helpers. Observation grants
-  no capacity; publish one fact per actual block, never both manually and through
-  wrapper/helper. R1 zero-sized requests publish no physical fact.
+  `RecordRef`/ `FactToken`, allocation count and slot pin lifetime.
+  `attribution/**` owns the size bands, thread bindings and explicit owner helpers.
+  Scope closure transfers live bytes to residual. Final free uses the exact tail.
+- `FundingDomain` and `WorkBackingCredit` retain the original prepayment and
+  backing owners. Pool decrease signals wake original waiters outside the
+  allocation hook. Root ACK advances the protocol. Outstanding send aliases
+  continue to retain their prepaid bytes until physical exit.
 - `novarocks-server/library/src/memory_observation.rs` installs
-  `AttributingAllocator<Jemalloc>` (System without default features). Process
-  request counts, responsibility, allocator/cgroup/RSS and metadata estimates
-  remain separate. Q×sampled pins excludes in-flight work and is not a physical
-  upper bound. S1 production query/R1 integration remains follow-up work.
-- `stop_producing` does not reclassify executing Work. U=ΣC_query; genuine Work
-  teardown transfers residual responsibility without lowering root C or N by
-  reclassification. Timeout/terminal never substitutes for actual exit.
-- Read ADR-0167 and `docs/guides/development/memory-boundary.md` before changing
-  these contracts. `tools/ci/memory-model-checks.sh` runs local Loom/Miri only;
-  Miri uses Tree Borrows because Stacked Borrows rejects any in-band allocator
-  tail read through the narrowed pointers std Box/Arc pass to `dealloc`. The
-  当前阶段仅维护功能与数据正确性，内存测量载体已退出；保留 Loom/Miri
-  和 unsafe 地址/生命周期要求。smoke 不证明性能或所有生产调用面已接线。
+  `AttributingAllocator<Jemalloc>` (System without default features).
+  Pool balances, attribution facts, allocator/cgroup/RSS and metadata estimates
+  are independent observations. Coordinator exports process observations.
+- See [ADR-0318](docs/adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md),
+  [ADR-0167](docs/adr/ADR-0167-size-banded-allocation-attribution.md) and
+  [memory boundary](docs/guides/development/memory-boundary.md). Use
+  `tools/ci/memory-model-checks.sh` for bounded Loom interleavings and Miri
+  Tree Borrows checks of the actual allocation tail and final free.
 
 ### 4.8 Connectors / Catalog Backends / Filesystem
 
@@ -843,6 +840,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `QueryExecutionId`: `novarocks/types/src/identity.rs`
   Immutable query-attempt identity, shared across the process boundary.
+
+- `QueryContext` / `MemoryScope`:
+  `novarocks/resource/memory/src/query_pool/**` aggregates one exact QueryId
+  on one Worker, with Task and named child owners. `InstalledParticipation`
+  holds the current attempt's first-failure slot and RuntimeFilter scope.
 
 - `TaskIdentity` / `ParticipationRef`:
   `novarocks/execution-contract/src/identity.rs`
@@ -1393,7 +1395,7 @@ the guide differ.
   `novarocks/control-runtime/src/{exit_work.rs,exit_custody.rs,obligation.rs}`、
   `novarocks/worker/src/host.rs`、
   `novarocks/worker/src/control_runtime/participation_host/work_issuer.rs` 与
-  `novarocks/native-adapter/src/backend_task_execution/participation_host.rs`。
+  `novarocks/native-adapter/src/worker_task_execution/participation_host.rs`。
   Task 实际资源退出见 Execution `runtime/task/resources.rs`；
   sink、RF、exchange 与 scan 分别沿自身受控入口和原 join owner。
   裸启动禁令查根 `clippy.toml`，近邻配置不合并；先确认实际 owner 与生命周期，

@@ -23,7 +23,7 @@ use super::{
     AdditionalBufferLedger, Chunk, OutputColumnMetadata, record_batch_additional_bytes_observed,
     retain_column_capacity,
 };
-use crate::exec::arrow_work::{ArrowWorkBudget, ArrowWorkShape};
+use crate::exec::arrow_operation_budget::{ArrowOperationBudget, ArrowOperationShape};
 use crate::exec::pipeline::operator::InputConstructionOwner;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use arrow::array::{
@@ -108,7 +108,7 @@ struct FilterTransaction {
     mask: Option<NormalizedMask>,
     input: Option<Chunk>,
     ledger: Option<AdditionalBufferLedger>,
-    _work: ArrowWorkBudget,
+    _work: ArrowOperationBudget,
 }
 
 struct FilteredBatchBacking<R, C> {
@@ -139,7 +139,7 @@ struct SliceTransaction {
     raw: Option<Chunk>,
     input: Option<Chunk>,
     ledger: Option<AdditionalBufferLedger>,
-    _work: ArrowWorkBudget,
+    _work: ArrowOperationBudget,
 }
 
 fn adopt_ordered_output<R: OrderedRawBatch + Send + Sync + 'static, C: Send + Sync + 'static>(
@@ -201,7 +201,7 @@ fn adopt_ordered_output<R: OrderedRawBatch + Send + Sync + 'static, C: Send + Sy
     Ok(output)
 }
 
-fn shape(input: &Chunk) -> Result<ArrowWorkShape, KernelFailure> {
+fn shape(input: &Chunk) -> Result<ArrowOperationShape, KernelFailure> {
     let rows = input.len();
     let fields = input.columns().len();
     let cells = rows
@@ -218,7 +218,7 @@ fn shape(input: &Chunk) -> Result<ArrowWorkShape, KernelFailure> {
         .checked_mul(3)
         .and_then(|n| n.checked_add(1))
         .ok_or(KernelFailure::ResourceExhausted)?;
-    Ok(ArrowWorkShape {
+    Ok(ArrowOperationShape {
         rows,
         cells,
         payload_bytes,
@@ -286,7 +286,7 @@ impl Chunk {
             authority.reserve_operation(source_custody_prefix_facts().requests().bytes())?;
         let mut work = EvaluationCheckpoints::new(control);
         work.flush()?;
-        let public_work = ArrowWorkBudget::admit(Arc::clone(&host), shape(&self)?)?;
+        let public_work = ArrowOperationBudget::admit(Arc::clone(&host), shape(&self)?)?;
         let ledger = AdditionalBufferLedger::prepare(&self, Arc::clone(&host), control)?;
         let mut transaction = SliceTransaction {
             raw: None,
@@ -389,7 +389,7 @@ impl Chunk {
             work.finish()?;
             return Ok(Some(self));
         }
-        let public_work = ArrowWorkBudget::admit(Arc::clone(&host), shape(&self)?)?;
+        let public_work = ArrowOperationBudget::admit(Arc::clone(&host), shape(&self)?)?;
         // Only mixed output needs these cold holders. Admit them before Arrow
         // creates any raw output, while preserving the direct shortcut above.
         let ledger = AdditionalBufferLedger::prepare(&self, Arc::clone(&host), control)?;

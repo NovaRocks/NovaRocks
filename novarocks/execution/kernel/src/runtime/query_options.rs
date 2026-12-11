@@ -32,7 +32,6 @@ pub struct QueryOptions {
     pub enable_profile: bool,
     pub runtime_profile_report_interval: Option<i64>,
     pub pipeline_dop: Option<i32>,
-    pub exec_mem_limit: Option<i64>,
     pub node_query_memory_limit_bytes: Option<i64>,
     pub orc_use_column_names: bool,
     pub enable_file_metacache: bool,
@@ -56,7 +55,6 @@ pub struct QueryOptionsParts {
     pub enable_profile: bool,
     pub runtime_profile_report_interval: Option<i64>,
     pub pipeline_dop: Option<i32>,
-    pub exec_mem_limit: Option<i64>,
     pub node_query_memory_limit_bytes: Option<i64>,
     pub orc_use_column_names: bool,
     pub enable_file_metacache: bool,
@@ -78,7 +76,6 @@ impl QueryOptions {
             enable_profile: parts.enable_profile,
             runtime_profile_report_interval: parts.runtime_profile_report_interval,
             pipeline_dop: parts.pipeline_dop,
-            exec_mem_limit: parts.exec_mem_limit,
             node_query_memory_limit_bytes: parts.node_query_memory_limit_bytes,
             orc_use_column_names: parts.orc_use_column_names,
             enable_file_metacache: parts.enable_file_metacache,
@@ -136,10 +133,6 @@ impl QueryOptions {
                 "configured query run time has no installed deadline",
             )),
         }
-    }
-
-    pub const fn exec_mem_limit(&self) -> Option<i64> {
-        self.exec_mem_limit
     }
 
     pub const fn orc_use_column_names(&self) -> bool {

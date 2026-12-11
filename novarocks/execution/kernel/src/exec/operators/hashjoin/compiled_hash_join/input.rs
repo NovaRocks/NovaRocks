@@ -174,21 +174,18 @@ impl JoinInputSink {
         {
             return None;
         }
-        let work = self.control.query_memory()?.delivery_account()?;
-        let work_limit = work.work_limit_bytes()?;
+        let memory = self.control.query_memory()?;
+        let query = memory.memory_scope()?.query();
         let task = self.error.task_identity()?;
         let slot = self.slot?;
         scope.emit("join_build_keys_retained", || {
-            let node_query_limit = work.node_query_memory_limit().map_or_else(
-                || "none".to_owned(),
-                |limit| limit.effective_bytes().to_string(),
-            );
             format!(
-                "attempt={} node={} slot={slot} input_slots={} retained_rows={rows} closing={closing} work_account={} work_limit={work_limit} node_query_limit={node_query_limit}",
+                "attempt={} node={} slot={slot} input_slots={} retained_rows={rows} closing={closing} query_generation={} node_query_limit={}",
                 task.query_execution_id().attempt_id().get(),
                 self.declaration.node().index(),
                 self.declaration.participants.inputs,
-                work.id().get(),
+                query.generation(),
+                query.limit_bytes(),
             )
         });
         Some(rows)
@@ -691,11 +688,11 @@ impl SinkKernel for JoinInputSink {
                 ctx.check_publication()?;
                 producers.finish()?;
             }
-            frame.inputs.normal_input_with_work(
+            frame.inputs.normal_input_checked(
                 self.slot
                     .ok_or_else(|| build_contract("join input finish has no installed E slot"))?,
                 receipt,
-                ctx.delivery_account(),
+                ctx.publication_memory(),
             )?;
             if presence_required && let Some(producers) = &mut self.producers {
                 ctx.check_publication()?;

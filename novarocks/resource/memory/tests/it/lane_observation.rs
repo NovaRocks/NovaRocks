@@ -16,7 +16,6 @@
 // under the License.
 
 #![cfg(not(loom))]
-use novarocks_memory::RequestOutcome;
 use novarocks_memory::attribution::scope::{
     AmbientEntryObservation, AmbientExitObservation, AmbientStepObservation,
 };
@@ -66,9 +65,7 @@ fn observed_ready_domain_has_one_real_tagged_fact_and_preserves_return() {
     let account = work(&authority);
     // This is the actual layout-derived fact size of this one test block,
     // not an envelope for an Arrow operation or a kernel's hidden scratch.
-    let RequestOutcome::Granted(domain) = authority.request_domain(&account, 608, 128) else {
-        panic!("the real known block request must be granted");
-    };
+    let domain = account.create_domain(608).unwrap();
     let lease = domain.activate(608).unwrap();
     let allocator = AttributingAllocator::new(System);
     let mut facts = AmbientStepObservation::default();
@@ -175,9 +172,7 @@ fn observed_reuse_resets_prior_unbound_fact_without_process_sampling() {
 fn observed_granted_scope_does_not_mint_a_second_writer_for_domain_clone() {
     let authority = authority(65_536);
     let account = work(&authority);
-    let RequestOutcome::Granted(domain) = authority.request_domain(&account, 608, 128) else {
-        panic!("the real request must be granted");
-    };
+    let domain = account.create_domain(608).unwrap();
     let alias = domain.clone();
     let lease = domain.activate(608).unwrap();
     let refusal = alias

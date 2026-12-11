@@ -25,17 +25,14 @@ use crate::exec::pipeline::{
     step::{NextStep, StepResult},
 };
 use crate::runtime::{
-    execution_runtime::test_execution_runtime,
-    query_memory::QueryMemoryBinding,
-    runtime_state::RuntimeState,
-    task::{ExecutionFailureCause, ExecutionResult},
+    execution_runtime::test_execution_runtime, query_memory::QueryMemoryBinding,
+    runtime_state::RuntimeState, task::ExecutionResult,
 };
+use novarocks_failure_types::FailureProjection;
 use novarocks_memory::attribution::AttributingAllocator;
-use novarocks_memory::{CapacityError, ExternalRef, NodeQueryMemoryLimit, WorkPublicationError};
-use novarocks_memory_failure::WorkPublicationFailure;
+use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::num::NonZeroU64;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -59,7 +56,7 @@ impl SourceKernel for LimitSource {
         }
         self.control_calls.fetch_add(1, Ordering::Relaxed);
         let allocator = AttributingAllocator::new(System);
-        let layout = Layout::new::<[u8; 128 * 1024]>();
+        let layout = Layout::new::<[u8; 1024 * 1024]>();
         // SAFETY: The test owns this temporary ordinary allocation and uses
         // the same allocator and layout for exactly one deallocation.
         unsafe {
@@ -67,7 +64,7 @@ impl SourceKernel for LimitSource {
             assert!(!pointer.is_null());
             allocator.dealloc(pointer, layout);
         }
-        // Refunding the actual allocation cannot clear a Work limit refusal.
+        // This allocation reached the reporting threshold before its refund.
         Ok(ControlStep::Runnable)
     }
 
@@ -79,71 +76,59 @@ impl SourceKernel for LimitSource {
 
 #[test]
 fn control_page_limit_failure_stops_before_the_next_data_action() {
-    for (work_limit, node_limit) in [(256 * 1024, 64 * 1024), (64 * 1024, 256 * 1024)] {
-        let runtime = test_execution_runtime();
-        let authority = runtime.memory_authority();
-        let work = authority
-            .create_node_query_work(
-                ExternalRef::new(31, 2),
-                NonZeroU64::new(work_limit).unwrap(),
-                NodeQueryMemoryLimit::new(node_limit, None),
-            )
-            .unwrap();
-        let query_id = QueryId::new(31, 2);
-        let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
-        let binding =
-            QueryMemoryBinding::try_new(execution, authority.clone(), work.clone()).unwrap();
-        let state = RuntimeState::for_local_execution(
-            None,
-            None,
-            Some(query_id),
-            None,
-            None,
-            None,
-            Some(runtime.clone()),
+    let limit = 64 * 1024;
+    let runtime = test_execution_runtime();
+    let memory_id = ExternalRef::new(31, 2);
+    let manager = LocalMemoryManager::for_worker(8 << 20, 0, limit).unwrap();
+    let query = manager.open_query(memory_id, None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
         )
-        .with_query_memory(Some(binding));
-        let control_calls = Arc::new(AtomicUsize::new(0));
-        let data_calls = Arc::new(AtomicUsize::new(0));
-        let mut driver = PipelineDriver::new(
-            0,
-            vec![
-                Box::new(Source::new(LimitSource {
-                    control_calls: control_calls.clone(),
-                    data_calls: data_calls.clone(),
-                })),
-                crate::exec::operators::NoopSinkFactory::new().create(1, 0),
-            ],
-            None,
-            Vec::new(),
-            Arc::new(state),
-            None,
-        );
-        let DriverState::Failed(failure) = driver.process(TURN) else {
-            panic!("the control page's ordinary allocation must stop the original Work");
-        };
-        let ExecutionFailureCause::Domain(cause) = failure.cause() else {
-            panic!("expected the typed Work publication failure");
-        };
-        let WorkPublicationFailure(WorkPublicationError::Capacity(refusal)) = cause
-            .downcast_ref::<WorkPublicationFailure>()
-            .expect("original Work limit")
-        else {
-            panic!("expected a capacity refusal");
-        };
-        if node_limit < work_limit {
-            assert!(
-                matches!(refusal, CapacityError::NodeQueryLimit(facts) if facts.limit == node_limit)
-            );
-        } else {
-            assert!(
-                matches!(refusal, CapacityError::QueryLimit(facts) if facts.limit == work_limit)
-            );
-        }
-        assert_eq!(control_calls.load(Ordering::Relaxed), 1);
-        assert_eq!(data_calls.load(Ordering::Relaxed), 0);
-        assert_eq!(work.work_committed_bytes(), Some(0));
-        drop(driver);
-        runtime.shutdown_driver_execution().unwrap();
-    }
+        .unwrap();
+    let query_id = QueryId::new(31, 2);
+    let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
+    let state = RuntimeState::for_local_execution(
+        None,
+        None,
+        Some(query_id),
+        None,
+        None,
+        None,
+        Some(runtime.clone()),
+    )
+    .with_query_memory(Some(binding));
+    let control_calls = Arc::new(AtomicUsize::new(0));
+    let data_calls = Arc::new(AtomicUsize::new(0));
+    let mut driver = PipelineDriver::new(
+        0,
+        vec![
+            Box::new(Source::new(LimitSource {
+                control_calls: control_calls.clone(),
+                data_calls: data_calls.clone(),
+            })),
+            crate::exec::operators::NoopSinkFactory::new().create(1, 0),
+        ],
+        None,
+        Vec::new(),
+        Arc::new(state),
+        None,
+    );
+    let DriverState::Failed(failure) = driver.process(TURN) else {
+        panic!("the control page's ordinary allocation must stop the original attempt");
+    };
+    let first = scope.check_limit().unwrap_err();
+    let projected = failure.failure_fact();
+    assert_eq!(
+        projected,
+        novarocks_memory_failure::ExceededMemoryLimitFailure(first).failure_fact()
+    );
+    assert_eq!(first.limit_bytes, limit);
+    assert_eq!(control_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(data_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(query.accounted_bytes(), 0);
+    drop(driver);
+    runtime.shutdown_driver_execution().unwrap();
 }

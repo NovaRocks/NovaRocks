@@ -46,7 +46,7 @@ novarocks-value-arrays.workspace = true
 once_cell.workspace = true
 sha2.workspace = true
 prometheus.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
 

@@ -522,7 +522,9 @@ pub fn decode_task_status(
     };
 
     let status = match src.resources.as_ref() {
-        Some(resources) => status.with_resources(decode_resources(resources)),
+        Some(resources) => {
+            status.with_resources(decode_resources(resources, path.field("resources"))?)
+        }
         None => status,
     };
     let status = match src.writer.as_ref() {
@@ -565,7 +567,10 @@ pub(crate) fn encode_execution_counters(
     }
 }
 
-fn decode_resources(src: &novarocks::TaskResourceFacts) -> TaskResourceFacts {
+fn decode_resources(
+    src: &novarocks::TaskResourceFacts,
+    path: FieldPath,
+) -> Result<TaskResourceFacts, ProtocolError> {
     let mut facts = TaskResourceFacts::empty();
     if let Some(value) = src.queued_splits {
         facts = facts.with_queued_splits(value);
@@ -579,7 +584,20 @@ fn decode_resources(src: &novarocks::TaskResourceFacts) -> TaskResourceFacts {
     if let Some(value) = src.cpu_time_millis {
         facts = facts.with_cpu_time(Duration::from_millis(value));
     }
-    facts
+    if let Some(value) = src.peak_memory_reservation_bytes {
+        facts = facts.with_peak_memory_reservation_bytes(value);
+    }
+    if let Some(value) = src.cumulative_user_memory_byte_millis {
+        facts = facts
+            .try_with_cumulative_user_memory_byte_millis(value)
+            .map_err(|error| {
+                invalid(
+                    path.field("cumulative_user_memory_byte_millis"),
+                    error.to_string(),
+                )
+            })?;
+    }
+    Ok(facts)
 }
 
 fn decode_writer(
@@ -625,6 +643,8 @@ pub fn encode_task_status(value: &TaskStatus) -> novarocks::TaskStatus {
             running_drivers: resources.running_drivers(),
             memory_reservation_bytes: resources.memory_reservation_bytes(),
             cpu_time_millis: resources.cpu_time().map(|value| value.as_millis() as u64),
+            peak_memory_reservation_bytes: resources.peak_memory_reservation_bytes(),
+            cumulative_user_memory_byte_millis: resources.cumulative_user_memory_byte_millis(),
         }),
         writer: value.writer().map(|writer| novarocks::TaskWriterFacts {
             written_rows: writer.written_rows(),

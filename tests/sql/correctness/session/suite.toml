@@ -22,6 +22,9 @@ default_catalog = "default_catalog"
 [case_conditions.iceberg_read_block_session_properties]
 catalogs = ["ice_rest_parquet_session"]
 
+[case_conditions.query_memory_per_node]
+catalogs = ["ice_rest"]
+
 [case_conditions.session_retired_syntax]
 sequential_reason = { kind = "none" }
 
@@ -30,3 +33,7 @@ catalogs = ["ice_rest"]
 
 [functional]
 primary = "sql.session"
+
+[case_functions.query_memory_per_node]
+primary = "query.memory"
+secondary = ["sql.session"]

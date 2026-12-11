@@ -24,13 +24,15 @@ use crate::api::AttemptTopologyRequirement;
 use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_execution_contract::{
     TaskFailurePhase,
-    failure::{FailureClass, FailureProjection},
+    failure::{FailureClass, FailureProjection, memory_reason},
+    local_memory::{LocalMemoryConsumer, LocalMemoryConsumers, LocalMemoryLimitFacts},
 };
 #[cfg(test)]
 use novarocks_execution_contract::{
     TaskIdentity,
     failure::{FailureFact, FailureReason, domain},
 };
+use novarocks_types::{QueryExecutionId, StageId};
 use novarocks_user_error::{
     ErrorCodeDescriptor, ErrorCodeId, ErrorCodeStatus, ErrorPhase, RetryClass, UserError,
 };
@@ -210,7 +212,7 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         {
             K::RecursionDepthExceeded
         } else if self.fact().class() == FailureClass::Resource
-            && self.fact().reason() == novarocks_failure_types::memory_reason::NODE_QUERY_LIMIT
+            && self.fact().reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
         {
             K::ExceededLocalMemoryLimit
         } else if self.fact().class() == FailureClass::Control
@@ -236,10 +238,16 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         SqlExecutionErrorDescriptor::for_kind(kind)
     }
     fn user_error(&self) -> UserError {
+        let message = if is_local_memory_limit_failure(self) {
+            // Stage names are attached by the statement's exact observation owner.
+            "Query exceeded per-node memory limit"
+        } else {
+            self.row_match_violation_message()
+                .unwrap_or(self.detail().as_str())
+        };
         UserError::from_descriptor(
             self.descriptor().descriptor,
-            self.row_match_violation_message()
-                .unwrap_or(self.detail().as_str()),
+            message,
             None,
             RetryClass::Never,
         )
@@ -266,6 +274,86 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
             }
             _ => None,
         }
+    }
+}
+
+pub fn is_local_memory_limit_failure(input: &ExecutionFailureInput) -> bool {
+    input.fact().reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+}
+
+pub fn local_memory_limit_message(
+    input: &ExecutionFailureInput,
+    mut stage_number: impl FnMut(QueryExecutionId, StageId) -> Option<u32>,
+) -> Result<String, &'static str> {
+    use std::fmt::Write as _;
+
+    let limit = LocalMemoryLimitFacts::from_failure(input.fact(), input.detail().as_str())
+        .ok_or("Local memory failure has invalid resource facts")?;
+    let consumers = LocalMemoryConsumers::decode(input.detail().as_str())
+        .ok_or("Local memory failure has invalid consumer facts")?;
+    let execution = match input.site() {
+        ExecutionFailureSite::Task { identity, .. }
+        | ExecutionFailureSite::TaskControl { identity }
+        | ExecutionFailureSite::RootRead { root: identity } => Some(identity.query_execution_id()),
+        ExecutionFailureSite::Operation { participation, .. } => {
+            Some(participation.query_execution_id())
+        }
+        ExecutionFailureSite::Backend { .. } | ExecutionFailureSite::Coordinator => None,
+    };
+    let mut message = format!(
+        "Query exceeded per-node memory limit of {} [Allocated: {}{}, Delta: {}",
+        SuccinctBytes(limit.limit_bytes),
+        if limit.allocated_bytes < 0 { "-" } else { "" },
+        SuccinctBytes(limit.allocated_bytes.unsigned_abs()),
+        SuccinctBytes(limit.delta_bytes),
+    );
+    if !consumers.is_empty() {
+        message.push_str(", Top Consumers: {");
+        for (index, entry) in consumers.into_iter().enumerate() {
+            if index != 0 {
+                message.push_str(", ");
+            }
+            match entry.consumer {
+                LocalMemoryConsumer::Stage(stage) => {
+                    let number = execution
+                        .and_then(|execution| stage_number(execution, stage))
+                        .ok_or(
+                            "Local memory consumer stage is absent from its original query attempt",
+                        )?;
+                    write!(&mut message, "Stage {number}").expect("writing to String");
+                }
+                LocalMemoryConsumer::Named(name) => message.push_str(name),
+            }
+            write!(&mut message, "={}", SuccinctBytes(entry.bytes)).expect("writing to String");
+        }
+        message.push('}');
+    }
+    message.push(']');
+    Ok(message)
+}
+
+struct SuccinctBytes(u64);
+
+impl std::fmt::Display for SuccinctBytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const UNITS: [&str; 7] = ["B", "kB", "MB", "GB", "TB", "PB", "EB"];
+        let unit = self.0.checked_ilog2().unwrap_or_default() / 10;
+        if unit == 0 {
+            return write!(formatter, "{}B", self.0);
+        }
+        // Airlift DataSize's display rounds its binary unit value to hundredths.
+        let value = self.0 as f64 / (1_u64 << (unit * 10)) as f64;
+        let suffix = UNITS[unit as usize];
+        if value.fract() == 0.0 {
+            return write!(formatter, "{}{suffix}", value as u64);
+        }
+        let hundredths = (value * 100.0).round() as u64;
+        write!(
+            formatter,
+            "{}.{:02}{suffix}",
+            hundredths / 100,
+            hundredths % 100
+        )
     }
 }
 

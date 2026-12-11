@@ -300,7 +300,8 @@ impl CoordinatorQuerySession {
                     semantics.with_statement_time(statement_time),
                     presentation,
                 )
-                .with_session_property_inputs(properties),
+                .with_session_property_inputs(properties)
+                .with_session_memory_limit(&settings),
             )
             .with_prepared_parameters(parameters)
             .with_result_capacity(capacity)

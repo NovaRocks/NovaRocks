@@ -13,7 +13,9 @@ use crate::runtime::mem_tracker::{MemTracker, process_mem_tracker};
 use crate::runtime::node_memory::NodeMemory;
 use crate::runtime::task::io::exchange_retained_payload::ExchangeSendBuffer;
 use crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSendScheduler;
+#[cfg(test)]
 use novarocks_memory::MemoryAuthority;
+use novarocks_memory::{LocalMemoryManager, lane::LaneShards};
 
 /// Production driver turn duration, shared by every execution worker.
 pub const DEFAULT_DRIVER_TIME_SLICE: Duration = Duration::from_millis(10);
@@ -146,13 +148,7 @@ pub struct ExecutionRuntime {
     config: ExecutionRuntimeConfig,
     exchange_flow_limits: ExchangeFlowLimits,
     function_set: Arc<SealedExecutionFunctionSet>,
-    /// The one memory capacity authority this OS process was given.
-    ///
-    /// The execution runtime is where a charge is actually made, so it must
-    /// be able to reach the authority; it receives a handle rather than
-    /// creating one, because a second authority over the same address space
-    /// would govern a budget nobody else can see.
-    memory_authority: Arc<MemoryAuthority>,
+    memory: ExecutionMemory,
     node_memory: Arc<NodeMemory>,
     services: Arc<ExecutionServices>,
     mem_root: Arc<MemTracker>,
@@ -162,12 +158,29 @@ pub struct ExecutionRuntime {
     exchange_send_buffer_total: Arc<AtomicUsize>,
 }
 
+#[derive(Clone)]
+enum ExecutionMemory {
+    Worker(Arc<LocalMemoryManager>),
+    #[cfg(test)]
+    Fixture(Arc<MemoryAuthority>),
+}
+
+impl ExecutionMemory {
+    fn create_service_observation(&self) -> LaneShards {
+        match self {
+            Self::Worker(manager) => manager.create_service_observation(),
+            #[cfg(test)]
+            Self::Fixture(authority) => authority.root().create_lane_shards(),
+        }
+    }
+}
+
 /// A real, small memory authority for tests that need to build an
 /// [`ExecutionRuntime`].
 ///
 /// Tests get the production type rather than a stub: the authority is the
 /// thing under test in W2A, and a stub would let a wiring mistake pass.
-#[cfg(any(test, novarocks_dev_controls))]
+#[cfg(test)]
 pub(crate) fn test_memory_authority() -> Arc<MemoryAuthority> {
     const BOUND: u64 = 64 * 1024 * 1024;
     Arc::new(
@@ -181,6 +194,7 @@ pub(crate) fn test_memory_authority() -> Arc<MemoryAuthority> {
 }
 
 impl ExecutionRuntime {
+    #[cfg(test)]
     pub fn new(
         config: ExecutionRuntimeConfig,
         function_set: Arc<SealedExecutionFunctionSet>,
@@ -194,10 +208,39 @@ impl ExecutionRuntime {
         )
     }
 
+    #[cfg(test)]
     pub fn new_with_exchange_flow_limits(
         config: ExecutionRuntimeConfig,
         function_set: Arc<SealedExecutionFunctionSet>,
         memory_authority: Arc<MemoryAuthority>,
+        exchange_flow_limits: ExchangeFlowLimits,
+    ) -> Result<Self, ExecutionRuntimeConfigError> {
+        Self::assemble(
+            config,
+            function_set,
+            ExecutionMemory::Fixture(memory_authority),
+            exchange_flow_limits,
+        )
+    }
+
+    pub fn new_worker(
+        config: ExecutionRuntimeConfig,
+        function_set: Arc<SealedExecutionFunctionSet>,
+        memory: Arc<LocalMemoryManager>,
+        exchange_flow_limits: ExchangeFlowLimits,
+    ) -> Result<Self, ExecutionRuntimeConfigError> {
+        Self::assemble(
+            config,
+            function_set,
+            ExecutionMemory::Worker(memory),
+            exchange_flow_limits,
+        )
+    }
+
+    fn assemble(
+        config: ExecutionRuntimeConfig,
+        function_set: Arc<SealedExecutionFunctionSet>,
+        memory: ExecutionMemory,
         exchange_flow_limits: ExchangeFlowLimits,
     ) -> Result<Self, ExecutionRuntimeConfigError> {
         config.validate()?;
@@ -205,14 +248,14 @@ impl ExecutionRuntime {
             ExecutionServices::new(&config).map_err(ExecutionRuntimeConfigError::runtime)?;
         let driver_executor = Arc::new(GlobalDriverExecutor::with_queue_observation(
             config.driver_threads,
-            Some(memory_authority.root().create_lane_shards()),
+            Some(memory.create_service_observation()),
         ));
         let peer_calls = usize::try_from(
             novarocks_execution_contract::result_support::ResultSupportGeometry::V1
                 .transport_exchange_inflight_per_peer,
         )
         .map_err(|error| ExecutionRuntimeConfigError::runtime(error.to_string()))?;
-        let exchange_scheduler_observation = memory_authority.root().create_lane_shards();
+        let exchange_scheduler_observation = memory.create_service_observation();
         let exchange_unit_scheduler = exchange_scheduler_observation
             .run(|| {
                 ExchangeUnitSendScheduler::try_new(
@@ -222,14 +265,14 @@ impl ExecutionRuntime {
                 )
             })
             .map_err(|error| ExecutionRuntimeConfigError::runtime(error.to_string()))?;
-        let exchange_directory_observation = memory_authority.root().create_lane_shards();
+        let exchange_directory_observation = memory.create_service_observation();
         Ok(Self {
             execution_health: Arc::new(crate::runtime::execution_health::ExecutionHealth::default()),
             config,
             exchange_flow_limits,
             function_set,
-            node_memory: Arc::new(NodeMemory::new(Arc::clone(&memory_authority))),
-            memory_authority,
+            node_memory: Arc::new(NodeMemory::new()),
+            memory,
             services: Arc::new(services),
             // The execution runtime owns a named branch of the process
             // hierarchy, never a second root: a disconnected root makes every
@@ -273,9 +316,24 @@ impl ExecutionRuntime {
         Arc::clone(&self.mem_root)
     }
 
-    /// Returns this process's memory capacity authority.
+    /// Returns the legacy funding authority installed by this fixture.
+    #[cfg(test)]
     pub fn memory_authority(&self) -> &Arc<MemoryAuthority> {
-        &self.memory_authority
+        self.fixture_authority()
+            .expect("only fixture runtimes own the legacy funding authority")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_authority(&self) -> Option<&Arc<MemoryAuthority>> {
+        match &self.memory {
+            #[cfg(test)]
+            ExecutionMemory::Fixture(authority) => Some(authority),
+            ExecutionMemory::Worker(_) => None,
+        }
+    }
+
+    pub fn create_service_observation(&self) -> LaneShards {
+        self.memory.create_service_observation()
     }
 
     pub fn driver_activity(&self) -> DriverActivitySnapshot {
@@ -345,7 +403,7 @@ pub(crate) fn test_execution_runtime() -> Arc<ExecutionRuntime> {
     test_execution_runtime_with_functions(test_execution_function_set())
 }
 
-#[cfg(any(test, novarocks_dev_controls))]
+#[cfg(test)]
 pub(crate) fn test_execution_runtime_with_functions(
     functions: Arc<SealedExecutionFunctionSet>,
 ) -> Arc<ExecutionRuntime> {
@@ -357,31 +415,67 @@ pub(crate) fn test_execution_runtime_with_slice(slice: Duration) -> Arc<Executio
     test_runtime_with_functions_and_slice(test_execution_function_set(), slice)
 }
 
-#[cfg(any(test, novarocks_dev_controls))]
+#[cfg(test)]
 fn test_runtime_with_functions_and_slice(
     functions: Arc<SealedExecutionFunctionSet>,
     driver_time_slice: Duration,
 ) -> Arc<ExecutionRuntime> {
     Arc::new(
         ExecutionRuntime::new(
-            ExecutionRuntimeConfig {
-                driver_threads: 1,
-                driver_time_slice,
-                exchange_send_buffer_bytes: DEFAULT_EXCHANGE_SEND_BUFFER_BYTES,
-                exchange_max_transmit_batched_bytes: 1024,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 1024,
-                local_exchange_max_buffered_rows: 1024,
-                runtime_filter_scan_wait_time_ms_override: None,
-                runtime_filter_wait_timeout_ms_override: None,
-                sink_io_worker_threads: 1,
-                sink_io_max_blocking_threads: 1,
-            },
+            test_execution_config(driver_time_slice),
             functions,
             test_memory_authority(),
         )
         .expect("test execution runtime"),
     )
+}
+
+#[cfg(any(test, novarocks_dev_controls))]
+fn test_execution_config(driver_time_slice: Duration) -> ExecutionRuntimeConfig {
+    ExecutionRuntimeConfig {
+        driver_threads: 1,
+        driver_time_slice,
+        exchange_send_buffer_bytes: DEFAULT_EXCHANGE_SEND_BUFFER_BYTES,
+        exchange_max_transmit_batched_bytes: 1024,
+        operator_buffer_chunks: 1,
+        local_exchange_buffer_mem_limit_per_driver: 1024,
+        local_exchange_max_buffered_rows: 1024,
+        runtime_filter_scan_wait_time_ms_override: None,
+        runtime_filter_wait_timeout_ms_override: None,
+        sink_io_worker_threads: 1,
+        sink_io_max_blocking_threads: 1,
+    }
+}
+
+/// Construct the ordinary Worker memory owner for provider-free components.
+#[cfg(any(test, novarocks_dev_controls))]
+pub(crate) fn component_worker_runtime(
+    functions: Arc<SealedExecutionFunctionSet>,
+) -> (
+    Arc<ExecutionRuntime>,
+    Arc<LocalMemoryManager>,
+    crate::runtime::node_memory::PoolNotificationPump,
+) {
+    const PROCESS_BOUND: u64 = 64 * 1024 * 1024;
+    let memory = Arc::new(
+        LocalMemoryManager::for_worker(PROCESS_BOUND, PROCESS_BOUND / 4, PROCESS_BOUND / 4)
+            .expect("component Worker memory layout"),
+    );
+    let pool = memory.pool_handle().expect("component Worker memory pool");
+    let runtime = Arc::new(
+        ExecutionRuntime::new_worker(
+            test_execution_config(DEFAULT_DRIVER_TIME_SLICE),
+            functions,
+            Arc::clone(&memory),
+            ExchangeFlowLimits::default(),
+        )
+        .expect("component execution runtime"),
+    );
+    let pump = runtime
+        .node_memory()
+        .attach_pool(pool)
+        .expect("component memory notification");
+    (runtime, memory, pump)
 }
 
 impl fmt::Debug for ExecutionRuntime {

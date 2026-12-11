@@ -1840,6 +1840,29 @@ fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> Q
     })
 }
 
+fn mv_write_query_options(
+    session_limit: Option<i64>,
+    content_verification_budget: Option<u64>,
+) -> Result<QueryOptions, &'static str> {
+    let node_query_memory_limit_bytes = match content_verification_budget {
+        Some(bytes) => {
+            let budget = i64::try_from(bytes)
+                .ok()
+                .filter(|value| *value > 0)
+                .ok_or("MV content verification budget has no representation")?;
+            Some(session_limit.map_or(budget, |session| session.min(budget)))
+        }
+        None => session_limit,
+    };
+    let options = novarocks_execution::runtime::query_options::QueryOptions {
+        node_query_memory_limit_bytes,
+        ..Default::default()
+    };
+    Ok(QueryOptions::from_proto(
+        crate::rpc::fragment_encoder::instance::encode_query_options(&options),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2027,6 +2050,30 @@ mod tests {
         assert_eq!(proto.runtime_filter_wait_timeout_ms, Some(3));
         assert!(proto.enable_scan_datacache);
         assert!(proto.enable_populate_datacache);
+    }
+
+    #[test]
+    fn mv_write_freezes_the_smaller_node_limit_for_each_attempt() {
+        use crate::query_execution::contract::ResolvedQueryOptions;
+        use crate::rpc::fragment_encoder::instance::encode_query_options;
+
+        for (session, budget, expected) in [
+            (None, None, None),
+            (Some(7), None, Some(7)),
+            (None, Some(10), Some(10)),
+            (Some(12), Some(10), Some(10)),
+            (Some(7), Some(10), Some(7)),
+            (Some(0), Some(10), Some(0)),
+        ] {
+            let frozen = mv_write_query_options(session, budget).unwrap();
+            let prepared = ResolvedQueryOptions::from_upstream(Some(frozen.clone()));
+            assert_eq!(frozen.as_proto().node_query_memory_limit_bytes, expected);
+            for _ in 0..2 {
+                let wire = encode_query_options(prepared.runtime_options());
+                let backend = novarocks_native_adapter::query_options::decode_query_options(&wire);
+                assert_eq!(backend.node_query_memory_limit_bytes, expected);
+            }
+        }
     }
 
     struct ChangingTopology {

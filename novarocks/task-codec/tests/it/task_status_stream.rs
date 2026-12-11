@@ -26,7 +26,7 @@ use novarocks_execution_contract::task_execution::task_convergence::{
 use novarocks_execution_contract::task_execution::transition::ParticipationState;
 use novarocks_execution_contract::{
     FinalTaskInfo, OperatorCounter, OperatorStatistics, SafeDetail, TaskExecutionCounters,
-    TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
+    TaskOutputFacts, TaskResourceFacts, TaskState, TaskStatus, TaskStatusVersion,
 };
 use novarocks_proto::novarocks::task_status_stream_event::Event;
 use novarocks_proto_codec::FieldPath;
@@ -36,7 +36,9 @@ use novarocks_task_codec::operation::{
     decode_revision_status_subscription, encode_revision_status_event,
     encode_revision_status_subscription,
 };
-use novarocks_task_codec::status::{decode_final_task_info, encode_final_task_info};
+use novarocks_task_codec::status::{
+    decode_final_task_info, decode_task_status, encode_final_task_info, encode_task_status,
+};
 use novarocks_types::identity::{
     AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
@@ -56,6 +58,67 @@ fn participation_and_task() -> (ParticipationRef, TaskIdentity) {
             backend,
         ),
     )
+}
+
+#[test]
+fn task_resource_memory_round_trip_preserves_presence_and_other_metrics() {
+    let (_, task) = participation_and_task();
+    let status = TaskStatus::try_new(
+        task,
+        TaskStatusVersion::new(15).unwrap(),
+        TaskState::Finished,
+        None,
+        TaskOutputFacts::new(true),
+    )
+    .unwrap();
+    let original = TaskResourceFacts::empty()
+        .with_queued_splits(2)
+        .with_running_drivers(3)
+        .with_cpu_time(std::time::Duration::from_millis(4));
+    for (current, peak, cumulative) in [
+        (None, None, None),
+        (Some(0), Some(0), Some(0.0)),
+        (Some(9), Some(27), Some(57.5)),
+        (None, Some(27), Some(57.5)),
+    ] {
+        let mut facts = original;
+        if let Some(value) = current {
+            facts = facts.with_memory_reservation_bytes(value);
+        }
+        if let Some(value) = peak {
+            facts = facts.with_peak_memory_reservation_bytes(value);
+        }
+        if let Some(value) = cumulative {
+            facts = facts
+                .try_with_cumulative_user_memory_byte_millis(value)
+                .unwrap();
+        }
+        let expected = status.clone().with_resources(facts);
+        let wire = encode_task_status(&expected);
+        let encoded = wire.encode_to_vec();
+        let decoded = novarocks_proto::novarocks::TaskStatus::decode(encoded.as_slice()).unwrap();
+        let resources = decoded.resources.as_ref().unwrap();
+        assert_eq!(resources.memory_reservation_bytes, current);
+        assert_eq!(resources.peak_memory_reservation_bytes, peak);
+        assert_eq!(resources.cumulative_user_memory_byte_millis, cumulative);
+        assert_eq!(
+            decode_task_status(&decoded, FieldPath::root("task")).unwrap(),
+            expected
+        );
+    }
+    for invalid in [-1.0, f64::INFINITY, f64::NAN] {
+        let mut wire = encode_task_status(&status);
+        wire.resources
+            .as_mut()
+            .unwrap()
+            .cumulative_user_memory_byte_millis = Some(invalid);
+        let error = decode_task_status(&wire, FieldPath::root("task")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cumulative_user_memory_byte_millis")
+        );
+    }
 }
 
 #[test]

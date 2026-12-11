@@ -335,7 +335,52 @@ impl PreparedRuntimeFilterTransport {
         runtime: WorkerDataRuntime,
         work: novarocks_worker::RuntimeFilterSenderWork,
     ) -> Arc<GrpcRuntimeFilterEnvelopeSink> {
-        let worker = runtime.spawn_with_obligation(work, self.sender);
+        self.start_with_memory(runtime, work, None)
+    }
+
+    pub(crate) fn start_with_memory(
+        self,
+        runtime: WorkerDataRuntime,
+        work: novarocks_worker::RuntimeFilterSenderWork,
+        delivery: Option<
+            novarocks_worker::runtime_filter::participant::RuntimeFilterMemoryDelivery,
+        >,
+    ) -> Arc<GrpcRuntimeFilterEnvelopeSink> {
+        let memory = work.memory_scope().cloned().zip(delivery);
+        let sender = self.sender;
+        let worker = runtime.spawn_with_obligation(work, async move {
+            let Some((scope, delivery)) = memory else {
+                sender.await;
+                return;
+            };
+            use std::task::Poll;
+            let future = match novarocks_memory::attribution::future::TaskAttributedFuture::try_new(
+                scope,
+                || sender,
+            ) {
+                Ok(future) => future,
+                Err(cause) => return delivery.report_scope_failure(cause),
+            };
+            let mut future = std::pin::pin!(future);
+            std::future::poll_fn(|cx| {
+                if delivery.check_publication().is_err() {
+                    return Poll::Ready(());
+                }
+                let outcome = future.as_mut().poll(cx);
+                if delivery.check_publication().is_err() {
+                    return Poll::Ready(());
+                }
+                match outcome {
+                    Poll::Ready(Err(cause)) => {
+                        delivery.report_scope_failure(cause);
+                        Poll::Ready(())
+                    }
+                    Poll::Ready(Ok(())) => Poll::Ready(()),
+                    Poll::Pending => Poll::Pending,
+                }
+            })
+            .await;
+        });
         *self
             .sink
             .worker

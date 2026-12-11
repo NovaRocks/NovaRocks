@@ -26,7 +26,6 @@ use crate::session_control::{
 use novarocks_workload_control::WorkError;
 use std::collections::BTreeMap;
 use std::ops::Bound;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -36,19 +35,19 @@ mod execution_info;
 use execution_info::StatementExecutionInfo;
 pub use execution_info::{
     StatementExecutionError, StatementExecutionSnapshot, StatementExecutionWriter,
-    StatementOutputStageGraph, StatementStagePlan, StatementStageSnapshot, StatementStageState,
-    StatementTaskAcceptance, StatementTaskObservation,
+    StatementMemoryStatistics, StatementOutputStageGraph, StatementStagePlan,
+    StatementStageSnapshot, StatementStageState, StatementTaskAcceptance, StatementTaskObservation,
 };
 mod history;
-use history::{HistoryCharge, RecentClientQueries};
+use history::RecentClientQueries;
 
 /// The original UTF-8 text allocation, shared by the protocol request and any
 /// authorized observer. Retention follows the backing through its last alias.
+#[derive(Clone)]
 pub struct ClientQueryText(Arc<TextBacking>);
 
 struct TextBacking {
     value: String,
-    history_charge: OnceLock<HistoryCharge>,
     original_observation: OnceLock<OriginalTextObservation>,
 }
 
@@ -56,7 +55,6 @@ impl ClientQueryText {
     pub fn new(value: String) -> Self {
         Self(Arc::new(TextBacking {
             value,
-            history_charge: OnceLock::new(),
             original_observation: OnceLock::new(),
         }))
     }
@@ -79,24 +77,6 @@ impl ClientQueryText {
         use novarocks_type_contract::owned_resources::layout::arc_layout;
         let header = arc_layout(std::alloc::Layout::new::<TextBacking>()).ok()?;
         header.size().checked_add(self.0.value.capacity())
-    }
-}
-
-impl Clone for ClientQueryText {
-    fn clone(&self) -> Self {
-        let clone = Self(Arc::clone(&self.0));
-        if let Some(charge) = self.0.history_charge.get() {
-            charge.backing_changed();
-        }
-        clone
-    }
-}
-
-impl Drop for ClientQueryText {
-    fn drop(&mut self) {
-        if let Some(charge) = self.0.history_charge.get() {
-            charge.backing_changed();
-        }
     }
 }
 
@@ -320,6 +300,18 @@ impl ClientQueryRegistration {
             })
     }
 
+    /// Reuse the display number assigned to this stage by its original attempt.
+    pub fn stage_output_number(
+        &self,
+        execution: novarocks_types::QueryExecutionId,
+        stage: novarocks_types::StageId,
+    ) -> Option<u32> {
+        self.0
+            .execution
+            .upgrade()?
+            .stage_output_number(execution, stage)
+    }
+
     /// Read the latest exact observation without revising any exposed page.
     pub fn observed_task_convergence(
         &self,
@@ -440,28 +432,17 @@ pub struct ClientQueryDetail {
     pub pruned_output_stage: Option<StatementDetailStage>,
     pub pruned: bool,
     pub storage_unavailable: bool,
-    _history_summary: Option<history::HistorySummaryPin>,
 }
 
 #[derive(Debug)]
 #[allow(
     clippy::large_enum_variant,
-    reason = "the fixed-size lookup stays on the stack before the response reservation"
+    reason = "return the owned detail directly to the caller for serialization"
 )]
 pub enum ClientQueryDetailLookup {
     Found(ClientQueryDetail),
     Forbidden,
     Missing,
-}
-
-/// Original process capacity for one GET response through its last output alias.
-#[must_use = "the response backing retains its charge through output completion"]
-pub struct ClientQueryDetailResponseCharge(history::HistoryCharge);
-
-impl ClientQueryDetailResponseCharge {
-    pub fn try_grow(&mut self, additional_bytes: usize) -> bool {
-        self.0.try_grow(additional_bytes)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -491,21 +472,9 @@ impl Default for ClientQueryHistoryConfig {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClientQueryHistoryStatus {
-    pub retained_bytes: usize,
-    pub evictable_bytes: usize,
-    pub classification_version: u64,
-    pub not_retained: u64,
-    pub pressure_evictions: u64,
     pub rows: usize,
     pub oldest_finished: Option<Instant>,
     pub next_expiry: Option<Instant>,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ClientQueryHistoryReclaim {
-    pub released_bytes: u64,
-    pub visited: usize,
-    pub pressure_evictions: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -586,10 +555,6 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
         pruned: bool,
         now: ClientQueryTime,
     ) -> ClientQueryDetailLookup;
-    fn reserve_client_query_detail_response(
-        &self,
-        bytes: usize,
-    ) -> Option<ClientQueryDetailResponseCharge>;
     fn next_client_query(
         &self,
         principal: &str,
@@ -600,11 +565,6 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
     fn subscribe_client_query_history(&self) -> tokio::sync::watch::Receiver<Option<Instant>>;
     fn client_query_history_status(&self) -> ClientQueryHistoryStatus;
     fn evict_client_query_history(&self, now: Instant) -> ClientQueryHistoryStatus;
-    fn shrink_client_query_history(
-        &self,
-        target_bytes: u64,
-        work_budget: usize,
-    ) -> ClientQueryHistoryReclaim;
 }
 
 #[derive(Default)]
@@ -759,9 +719,7 @@ impl Default for ClientQueries {
 }
 
 impl ClientQueries {
-    pub(super) fn new(
-        config: Option<(ClientQueryHistoryConfig, Option<novarocks_memory::Account>)>,
-    ) -> Self {
+    pub(super) fn new(config: Option<ClientQueryHistoryConfig>) -> Self {
         Self {
             brand: Arc::new(()),
             active: BTreeMap::new(),
@@ -1229,7 +1187,6 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 pruned_output_stage: None,
                 pruned,
                 storage_unavailable,
-                _history_summary: None,
             });
         }
         let Some(row) = queries.history.get_live(id, now.monotonic) else {
@@ -1239,14 +1196,6 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             return ClientQueryDetailLookup::Forbidden;
         }
         ClientQueryDetailLookup::Found(row.detail(COLUMNS, pruned))
-    }
-
-    fn reserve_client_query_detail_response(
-        &self,
-        bytes: usize,
-    ) -> Option<ClientQueryDetailResponseCharge> {
-        let budget = self.lock().client_queries.history.response_budget();
-        budget.reserve(bytes).map(ClientQueryDetailResponseCharge)
     }
 
     fn subscribe_client_query_history(&self) -> tokio::sync::watch::Receiver<Option<Instant>> {
@@ -1261,34 +1210,6 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         let released = self.lock().client_queries.history.evict_expired(now);
         drop(released);
         self.client_query_history_status()
-    }
-
-    fn shrink_client_query_history(
-        &self,
-        target_bytes: u64,
-        work_budget: usize,
-    ) -> ClientQueryHistoryReclaim {
-        let tally = Arc::new(AtomicU64::new(0));
-        let mut receipt = ClientQueryHistoryReclaim::default();
-        while receipt.visited < work_budget && tally.load(Ordering::Acquire) < target_bytes {
-            let released = {
-                let mut state = self.lock();
-                let history = &mut state.client_queries.history;
-                history
-                    .reclaim_oldest_optional(&tally)
-                    .or_else(|| history.reclaim_oldest(&tally))
-            };
-            let Some(released) = released else {
-                break;
-            };
-            receipt.visited += 1;
-            if matches!(released, history::HistoryRelease::Row { .. }) {
-                receipt.pressure_evictions += 1;
-            }
-            drop(released);
-        }
-        receipt.released_bytes = tally.load(Ordering::Acquire);
-        receipt
     }
 }
 

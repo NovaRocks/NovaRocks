@@ -17,7 +17,8 @@
 
 use super::*;
 use novarocks_execution_contract::{
-    TaskExecutionCounters, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
+    TaskExecutionCounters, TaskOutputFacts, TaskResourceFacts, TaskState, TaskStatus,
+    TaskStatusVersion,
     identity::TaskIdentity,
     task_execution::task_convergence::{TaskConvergenceReceipt, TaskConvergenceVersion},
 };
@@ -40,27 +41,35 @@ fn accept_observed_task(
     window: ResultWindowAlias,
     state: TaskState,
 ) -> (StatementExecutionWriter, TaskIdentity) {
+    let execution =
+        QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap();
+    let task = TaskIdentity::new(
+        execution,
+        StageId::new(1).unwrap(),
+        TaskId::new(1).unwrap(),
+        WorkerProcessId::new_v7(),
+    );
+    (observe_task(fixture, window, state, task), task)
+}
+
+fn observe_task(
+    fixture: &Fixture,
+    window: ResultWindowAlias,
+    state: TaskState,
+    task: TaskIdentity,
+) -> StatementExecutionWriter {
     let writer = fixture
         .state
         .control
         .statement_execution_writer(fixture.captured().statement)
         .expect("original session owns its execution observation");
-    let execution =
-        QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap();
-    let stage = StageId::new(1).unwrap();
-    let task = TaskIdentity::new(
-        execution,
-        stage,
-        TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
-    );
     let retention_bytes = StatementExecutionWriter::attempt_retention_bytes(1, [(1, 0)]).unwrap();
     let charge = window.reserve_payload_bytes(retention_bytes).unwrap();
     writer
         .register_retained_attempt(
             task,
             vec![StatementStagePlan {
-                stage,
+                stage: task.stage_id(),
                 tasks: Box::new([task]),
                 upstream: Box::new([]),
                 table_scan: true,
@@ -78,6 +87,13 @@ fn accept_observed_task(
         TaskOutputFacts::new(state == TaskState::Finished),
     )
     .unwrap()
+    .with_resources(
+        TaskResourceFacts::empty()
+            .with_memory_reservation_bytes(1_537)
+            .with_peak_memory_reservation_bytes(2_049)
+            .try_with_cumulative_user_memory_byte_millis(12.5)
+            .unwrap(),
+    )
     .with_execution_counters(TaskExecutionCounters {
         total_drivers: Some(2),
         completed_drivers: Some(1),
@@ -95,7 +111,53 @@ fn accept_observed_task(
             convergence: None,
         }])
         .unwrap();
-    (writer, task)
+    writer
+}
+
+pub(super) fn local_memory_limit_error(task: TaskIdentity) -> QueryServiceError {
+    use novarocks_execution_contract::{
+        TaskFailurePhase,
+        failure::{
+            FailureClass, FailureFact, ResourceDimension, ResourceFacts, ResourceScope,
+            memory_reason,
+        },
+        local_memory::{LocalMemoryConsumer, LocalMemoryConsumerBytes, LocalMemoryConsumers},
+    };
+    use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
+
+    let failure = FailureFact::new(
+        FailureClass::Resource,
+        memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+    )
+    .with_resource(ResourceFacts {
+        request_scope: Some(ResourceScope::Request),
+        constraint_scope: Some(ResourceScope::Query),
+        dimension: ResourceDimension::Bytes,
+        requested: Some(512),
+        required_growth: None,
+        limit: Some(1_024),
+        live: None,
+        committed: Some(1_536),
+    });
+    let consumers = LocalMemoryConsumers::encode(&[
+        LocalMemoryConsumerBytes {
+            consumer: LocalMemoryConsumer::Stage(task.stage_id()),
+            bytes: 1_280,
+        },
+        LocalMemoryConsumerBytes {
+            consumer: LocalMemoryConsumer::Named("RuntimeFilter"),
+            bytes: 256,
+        },
+    ])
+    .unwrap();
+    QueryServiceError::from_execution_failure(ExecutionFailureInput::new(
+        failure,
+        consumers,
+        ExecutionFailureSite::Task {
+            identity: task,
+            phase: TaskFailurePhase::Execution,
+        },
+    ))
 }
 
 fn observe_complete_receipt(writer: &StatementExecutionWriter, task: TaskIdentity) {
@@ -138,6 +200,7 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
     assert_eq!(progress["stats"]["nodes"], 1);
     assert_eq!(progress["stats"]["completedSplits"], 1);
     assert_eq!(progress["stats"]["physicalWrittenBytes"], 4);
+    assert_eq!(progress["stats"]["peakMemoryBytes"], 1_537);
     assert_eq!(progress["stats"]["rootStage"]["processedRows"], 3);
     assert!(progress["stats"].get("cpuTimeMillis").is_none());
     let terminal_token = next(&data);
@@ -202,11 +265,98 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
     );
     assert!(wire.get("nextUri").is_none());
     assert!(wire.get("error").is_none());
+    assert_eq!(wire["stats"]["peakMemoryBytes"], 1_537);
+    for pruned in [false, true] {
+        let detail = crate::query_detail::response(
+            &fixture.state.control,
+            "root",
+            entry.id.as_str(),
+            pruned,
+        );
+        assert_eq!(detail.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(detail.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let detail: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let memory = &detail["queryStats"];
+        assert_eq!(memory["userMemoryReservation"], "1537B");
+        assert_eq!(memory["totalMemoryReservation"], "1537B");
+        assert_eq!(memory["revocableMemoryReservation"], "0B");
+        assert_eq!(memory["peakUserMemoryReservation"], "1537B");
+        assert_eq!(memory["peakTotalMemoryReservation"], "1537B");
+        assert_eq!(memory["peakTaskUserMemory"], "2049B");
+        assert_eq!(memory["cumulativeUserMemory"], 12.5);
+        assert_eq!(memory["failedCumulativeUserMemory"], 0.0);
+    }
+    assert_eq!(
+        crate::query_detail::response(
+            &fixture.state.control,
+            "other-user",
+            entry.id.as_str(),
+            false,
+        )
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    let replay = get(&fixture.registry, &entry, terminal_token).await;
+    assert!(Arc::ptr_eq(&replay, &terminal));
+    drop(replay);
     drop(writer);
     // Replay still owns paid tree bytes when the original Root and its
     // complete result position exit.
     fixture.assert_released().await;
     drop((terminal, duplicate));
+    fixture.registry.finalize().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn local_memory_limit_uses_the_original_query_detail_stage_number() {
+    let task = TaskIdentity::new(
+        QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap(),
+        StageId::new(u32::MAX).unwrap(),
+        TaskId::new(1).unwrap(),
+        WorkerProcessId::new_v7(),
+    );
+    let fixture = Fixture::configured(
+        true,
+        false,
+        OutputMode::LocalMemoryLimit(task),
+        Duration::from_secs(60),
+        None,
+    );
+    let window = capture_observation_window(&fixture);
+    let (entry, _) = fixture.register();
+    let pending = get(&fixture.registry, &entry, 0).await;
+    let writer = observe_task(&fixture, window.await.unwrap(), TaskState::Running, task);
+    let terminal_token = next(&pending);
+    drop(pending);
+    fixture.release_execute();
+
+    let terminal = get(&fixture.registry, &entry, terminal_token).await;
+    let wire = json(&terminal);
+    assert_eq!(wire["error"]["errorCode"], 131_079);
+    assert_eq!(wire["error"]["errorName"], "EXCEEDED_LOCAL_MEMORY_LIMIT");
+    assert_eq!(wire["error"]["errorType"], "INSUFFICIENT_RESOURCES");
+    assert_eq!(
+        wire["error"]["message"],
+        "Query exceeded per-node memory limit of 1kB [Allocated: 1.50kB, Delta: 512B, Top Consumers: {Stage 0=1.25kB, RuntimeFilter=256B}]"
+    );
+    let detail =
+        crate::query_detail::response(&fixture.state.control, "root", entry.id.as_str(), false);
+    let detail = axum::body::to_bytes(detail.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let detail: serde_json::Value = serde_json::from_slice(&detail).unwrap();
+    assert_eq!(detail["stages"]["outputStageId"], format!("{}.0", entry.id));
+    assert_eq!(
+        detail["stages"]["stages"][0]["stageId"],
+        wire["id"].as_str().unwrap().to_owned() + ".0"
+    );
+    assert_eq!(detail["errorCode"]["code"], 131_079);
+    let replay = get(&fixture.registry, &entry, terminal_token).await;
+    assert!(Arc::ptr_eq(&replay, &terminal));
+    drop((writer, terminal, replay));
+    fixture.assert_released().await;
     fixture.registry.finalize().await;
 }
 

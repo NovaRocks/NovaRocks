@@ -702,6 +702,7 @@ impl PreparationCustody {
     }
 }
 impl PreparationJob {
+    #[cfg(test)]
     pub(crate) fn set_memory_observation(
         &mut self,
         observation: Option<novarocks_memory::lane::LaneShards>,

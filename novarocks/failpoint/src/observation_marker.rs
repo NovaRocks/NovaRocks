@@ -106,8 +106,8 @@ use ObservationAction::{
 pub const EXCHANGE_CUSTODY_COMMITTED: &str = "unit_custody_committed";
 pub const EXCHANGE_DECODE_BEGIN: &str = "unit_decode_begin";
 pub const EXCHANGE_DECODE_EXITED: &str = "unit_decode_exited";
-pub const EXCHANGE_WORK_PUBLISH_REFUSED: &str = "unit_work_publish_refused";
 pub const EXCHANGE_NODE_QUERY_PUBLISH_REFUSED: &str = "unit_node_query_publish_refused";
+pub const EXCHANGE_QUERY_MEMORY_REFUSED: &str = "unit_query_memory_refused";
 pub const EXCHANGE_SOURCE_HANDOFF: &str = "source_data_handoff";
 pub const EXCHANGE_SOURCE_BATCH: &str = "source_batch_published";
 
@@ -122,8 +122,8 @@ marker_registry! {
     TST_G9B3_WORKER_UNKNOWN_AFTER_AP_EXIT => ("NOVAROCKS_TST_G9B3_WORKER_UNKNOWN_AFTER_AP_EXIT", Fixture, FaultInjection, ["activation", "fault"]),
     MEM_1_M07_HELD_LIVE_FENCE => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_FENCE", Fixture, Unconditional, ["phase", "sequence", "sizes"]),
     MEM_1_M07_HELD_LIVE_LOG_OWNER => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_LOG_OWNER", Fixture, Unconditional, ["role", "dev", "ino"]),
-    QUERY_WORK_RETIREMENT => ("NOVAROCKS_QUERY_WORK_RETIREMENT", Participation, Unconditional, ["account", "attempt", "backend", "committed_bytes", "limit_bytes", "peak_committed_bytes", "query"]),
-    REPLACEMENT_QUERY_BACKING => ("NOVAROCKS_REPLACEMENT_QUERY_BACKING", Participation, FaultInjection, ["account", "attempt", "backend", "bytes", "event", "query_high", "query_low", "token"]),
+    QUERY_MEMORY_RELEASED => ("NOVAROCKS_QUERY_MEMORY_RELEASED", Participation, Unconditional, ["accounted_bytes", "attempt", "backend", "limit_bytes", "peak_bytes", "query", "query_generation"]),
+    REPLACEMENT_QUERY_BACKING => ("NOVAROCKS_REPLACEMENT_QUERY_BACKING", Participation, FaultInjection, ["attempt", "backend", "bytes", "event", "ownership", "query_high", "query_low", "scope", "token"]),
     CATALOG_INSTALL_FAILED => ("NOVAROCKS_CATALOG_INSTALL_FAILED", Catalog, Observation(CatalogLifecycle), ["execution_id"]),
     CATALOG_INSTALL_STARTED => ("NOVAROCKS_CATALOG_INSTALL_STARTED", Catalog, Observation(CatalogLifecycle), ["catalog_count", "execution_id"]),
     CATALOG_RUNTIME_MATERIALIZED => ("NOVAROCKS_CATALOG_RUNTIME_MATERIALIZED", Catalog, Observation(CatalogMaterialization), ["catalog"]),
@@ -139,7 +139,7 @@ marker_registry! {
     WRITER_RESULTS_UNIT => ("NOVAROCKS_WRITER_RESULTS_UNIT", Exchange, Observation(ExchangeSnapshot), ["backend", "destination", "digest", "encoded_bytes", "execution_id", "fragment_bytes", "limit", "status", "task"]),
     COORDINATOR_WRITE_ROOT_SEGMENT => ("NOVAROCKS_COORDINATOR_WRITE_ROOT_SEGMENT", Coordinator, Unconditional, ["backend", "bytes", "client_query_id", "execution_id", "sequence"]),
     COORDINATOR_WRITE_FRAGMENT_ARRIVED => ("NOVAROCKS_COORDINATOR_WRITE_FRAGMENT_ARRIVED", Coordinator, Unconditional, ["backend", "client_query_id", "digest", "execution_id", "fragment_bytes", "record_bytes", "start"]),
-    EXCHANGE_SNAPSHOT => ("NOVAROCKS_EXCHANGE_SNAPSHOT", Exchange, Observation(ExchangeSnapshot), ["attempt", "block_epoch", "blocked_generation", "builder_logical_bytes", "close", "codec_body_copied_bytes", "copied_value_bytes", "current_generation", "credit_end_offset", "custody_through", "decode_ns", "destination", "destination_stage", "destination_task", "destination_task_key", "driver_id", "edge", "empty_polls", "event", "execution_id", "expected_senders", "frozen_generation", "materialized_backing_upper_bytes", "node_id", "node_query_committed", "node_query_limit", "outcome", "path", "prepare_and_commit_ns", "reason", "requested", "required_growth", "rows", "sender_count", "sender_ordinal", "sender_task_key", "sequence", "snapshot", "source", "source_fragment", "source_generation", "source_name", "source_stage", "source_task", "source_task_key", "task_key", "units", "wire_bytes", "wire_copied_bytes", "work_account", "work_committed", "work_limit"]),
+    EXCHANGE_SNAPSHOT => ("NOVAROCKS_EXCHANGE_SNAPSHOT", Exchange, Observation(ExchangeSnapshot), ["allocated", "attempt", "block_epoch", "blocked_generation", "builder_logical_bytes", "close", "codec_body_copied_bytes", "copied_value_bytes", "current_generation", "credit_end_offset", "custody_through", "decode_ns", "destination", "destination_stage", "destination_task", "destination_task_key", "driver_id", "edge", "empty_polls", "event", "execution_id", "expected_senders", "frozen_generation", "materialized_backing_upper_bytes", "node_id", "node_query_committed", "node_query_limit", "outcome", "path", "prepare_and_commit_ns", "reason", "query_generation", "requested", "required_growth", "rows", "sender_count", "sender_ordinal", "sender_task_key", "sequence", "snapshot", "source", "source_fragment", "source_generation", "source_name", "source_stage", "source_task", "source_task_key", "task_key", "units", "wire_bytes", "wire_copied_bytes", "work_account", "work_committed", "work_limit"]),
     EXCHANGE_DELIVERY_RPC => ("NOVAROCKS_EXCHANGE_DELIVERY_RPC", Exchange, Unconditional, ["destination_task_key", "node_id", "queue_ns", "sender_ordinal", "sequence", "service_ns", "source_task_key"]),
     EXCHANGE_CTE_RETAINED => ("NOVAROCKS_EXCHANGE_CTE_RETAINED", Exchange, Observation(ExchangeSnapshot), ["cursor_capacity", "directory_capacity", "edge_id", "event", "execution_id", "lane", "published_rows", "queued_batches", "queued_rows", "reader_lag", "removed_batches", "retained_columns", "segment_slots", "source_stage", "source_task"]),
     EXCHANGE_MULTICAST_DRIVER_ENQUEUED => ("NOVAROCKS_EXCHANGE_MULTICAST_DRIVER_ENQUEUED", Exchange, Observation(ExchangeSnapshot), ["backend", "destination_task", "destination_task_key", "driver_id", "edge_id", "execution_id", "node_id", "rows", "stage", "task", "task_key"]),
@@ -170,7 +170,7 @@ marker_registry! {
     MV_RECOVERY_PHASE => ("NOVAROCKS_MV_RECOVERY_PHASE", MaterializedView, FaultInjection, ["phase", "token"]),
     PREPARED_FAILURE_EXIT_RELEASED => ("NOVAROCKS_PREPARED_FAILURE_EXIT_RELEASED", Task, FaultInjection, ["backend", "execution_id", "reason", "stage", "task", "token"]),
     ROOT_ACK_ACCEPTED => ("NOVAROCKS_ROOT_ACK_ACCEPTED", Task, Observation(RootAcknowledgement), ["accepted_consumed", "attempt", "requested", "root"]),
-    ROOT_ASYNC_WORK_COMPLETED => ("NOVAROCKS_ROOT_ASYNC_WORK_COMPLETED", Task, Observation(TaskProtocol), ["account", "after_committed", "after_consumed", "after_positions", "after_produced", "backend", "before_committed", "before_consumed", "before_offered", "before_positions", "before_produced", "end_sequence", "execution_id", "input_sealed", "limit", "stage", "task"]),
+    ROOT_ASYNC_MEMORY_COMPLETED => ("NOVAROCKS_ROOT_ASYNC_MEMORY_COMPLETED", Task, Observation(TaskProtocol), ["after_accounted", "after_consumed", "after_positions", "after_produced", "backend", "before_accounted", "before_consumed", "before_offered", "before_positions", "before_produced", "end_sequence", "execution_id", "input_sealed", "limit", "query_generation", "stage", "task"]),
     POSITION_SHARD_DRIVER_FINISHED => ("NOVAROCKS_POSITION_SHARD_DRIVER_FINISHED", Task, Observation(TaskProtocol), ["driver_id", "emitted_rows", "execution_id", "task_key"]),
     POSITION_SHARD_DRIVER_OPENED => ("NOVAROCKS_POSITION_SHARD_DRIVER_OPENED", Task, Observation(TaskProtocol), ["driver_id", "execution_id", "task_key"]),
     REGEXP_SEARCH_PROGRESS => ("NOVAROCKS_REGEXP_SEARCH_PROGRESS", Task, Observation(TaskProtocol), ["execution_id", "offset", "task_key"]),
@@ -222,7 +222,7 @@ marker_registry! {
     TASK_STATUS_SUBSCRIPTION_DROPPED => ("NOVAROCKS_TASK_STATUS_SUBSCRIPTION_DROPPED", Task, FaultInjection, ["backend_index", "execution_id", "token"]),
     TASK_TERMINAL_RETAINED => ("NOVAROCKS_TASK_TERMINAL_RETAINED", Task, Observation(TaskProtocol), ["backend", "execution_id", "stage", "state", "task"]),
     TASK_UPDATE_TERMINAL_ACK_DROPPED => ("NOVAROCKS_TASK_UPDATE_TERMINAL_ACK_DROPPED", Task, FaultInjection, ["backend_index", "execution_id", "token"]),
-    WRITER_DIAGNOSTIC => ("NOVAROCKS_WRITER_DIAGNOSTIC", Writer, Observation(ExchangeSnapshot), ["aborting", "attempt", "block_epoch", "contributors", "core_next", "counts", "current_generation", "cursor", "dest_node", "driver_id", "emitted", "end_sent", "event", "exiting", "expected", "failed", "finish_counted", "finished", "finishing", "frozen_generation", "generation", "generations", "input_slots", "last_driver", "node_query_limit", "output_claimed", "pending_chunks", "pending_payloads", "reason", "receiver_occupied", "reduction", "remaining", "remaining_drivers", "retained_rows", "sender_state", "service", "sink", "source", "summary_end", "summary_wait", "task", "task_key", "work_account", "work_limit", "writer_end", "writer_pending"]),
+    WRITER_DIAGNOSTIC => ("NOVAROCKS_WRITER_DIAGNOSTIC", Writer, Observation(ExchangeSnapshot), ["aborting", "attempt", "block_epoch", "contributors", "core_next", "counts", "current_generation", "cursor", "dest_node", "driver_id", "emitted", "end_sent", "event", "exiting", "expected", "failed", "finish_counted", "finished", "finishing", "frozen_generation", "generation", "generations", "input_slots", "last_driver", "node_query_limit", "output_claimed", "pending_chunks", "pending_payloads", "query_generation", "reason", "receiver_occupied", "reduction", "remaining", "remaining_drivers", "retained_rows", "sender_state", "service", "sink", "source", "summary_end", "summary_wait", "task", "task_key", "work_account", "work_limit", "writer_end", "writer_pending"]),
 }
 
 pub fn markers() -> &'static [ObservationMarker] {

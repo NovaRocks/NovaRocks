@@ -61,22 +61,21 @@ impl SourceKernel for FinishedSource {
 }
 
 #[test]
-fn retained_driver_outputs_share_their_original_work_record_until_final_release() {
+fn retained_driver_outputs_follow_the_task_scope_until_final_release() {
     use crate::exec::chunk::{Chunk, typed_fixture};
     use crate::runtime::query_memory::QueryMemoryBinding;
     use arrow::array::Int32Array;
     use arrow::buffer::{Buffer, ScalarBuffer};
     use arrow::datatypes::DataType;
     use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
-    use novarocks_memory::{Account, AuthorityConfig, ExternalRef, MemoryAuthority};
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
     use novarocks_type_contract::FunctionValueType;
     use novarocks_types::{AttemptId, QueryExecutionId, QueryId, SlotId};
     use std::alloc::{GlobalAlloc, Layout, System};
-    use std::num::NonZeroU64;
     use std::ptr::NonNull;
 
     const ROWS: usize = 256;
-    const BYTES: u64 = (ROWS * size_of::<i32>() + ATTRIBUTION_TOKEN_BYTES) as u64;
+    const BYTES: i64 = (ROWS * size_of::<i32>() + ATTRIBUTION_TOKEN_BYTES) as i64;
 
     struct Backing {
         allocator: Arc<AttributingAllocator<System>>,
@@ -164,21 +163,30 @@ fn retained_driver_outputs_share_their_original_work_record_until_final_release(
         }
     }
 
-    let authority =
-        Arc::new(MemoryAuthority::new(AuthorityConfig::new(1 << 28, 1 << 27, 1 << 27)).unwrap());
-    let governed = || {
-        authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(1 << 24).unwrap())
-            .unwrap()
-    };
-    let first = governed();
-    let second = governed();
+    let manager = LocalMemoryManager::for_worker(1 << 28, 1 << 27, 1 << 24).unwrap();
+    let pool = manager.pool().unwrap();
+    let first = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+    let second = manager.open_query(ExternalRef::new(2, 2), None).unwrap();
+    let first_task = first
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let second_task = second
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(2),
+        )
+        .unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
-    let hold = |account: &Account, id: i64, outputs: i32, retained: &Arc<Mutex<Vec<Chunk>>>| {
+    let hold = |scope: novarocks_memory::MemoryScope,
+                id: i64,
+                outputs: i32,
+                retained: &Arc<Mutex<Vec<Chunk>>>| {
         let execution =
             QueryExecutionId::new(QueryId::new(id, id), AttemptId::new(1).unwrap()).unwrap();
-        let binding =
-            QueryMemoryBinding::try_new(execution, authority.clone(), account.clone()).unwrap();
+        let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
         let state = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
         let mut driver = PipelineDriver::new(
             1,
@@ -205,22 +213,18 @@ fn retained_driver_outputs_share_their_original_work_record_until_final_release(
         panic!("the original driver did not publish all retained outputs");
     };
     let retained = Arc::new(Mutex::new(Vec::new()));
-    hold(&first, 1, 8, &retained);
-    let initial = authority.work_memory_sample();
-    assert_eq!(initial.active_records, 2);
-    assert_eq!(initial.query_ordinary, i128::from(8 * BYTES));
-
-    hold(&first, 1, 64, &retained);
-    let expanded = authority.work_memory_sample();
-    assert_eq!(expanded.active_records, initial.active_records);
-    assert_eq!(expanded.query_ordinary, i128::from(72 * BYTES));
+    hold(first_task.clone(), 1, 8, &retained);
+    assert_eq!(first_task.accounted_bytes(), 8 * BYTES);
+    assert_eq!(first.accounted_bytes(), 8 * BYTES);
+    hold(first_task.clone(), 1, 64, &retained);
+    assert_eq!(first_task.accounted_bytes(), 72 * BYTES);
     let sibling = Arc::new(Mutex::new(Vec::new()));
-    hold(&second, 2, 1, &sibling);
-    assert_eq!(second.work_committed_bytes(), Some(BYTES));
-    first.retire_after_owner_exit().unwrap();
-    let retired = authority.work_memory_sample();
-    assert_eq!((retired.active_records, retired.residual_records), (1, 1));
-    assert_eq!(retired.residual_ordinary, i128::from(72 * BYTES));
+    hold(second_task.clone(), 2, 1, &sibling);
+    assert_eq!(second.accounted_bytes(), BYTES);
+    drop(first_task);
+    assert_eq!(first.accounted_bytes(), 0);
+    assert_eq!(pool.residual_bytes(), 72 * BYTES);
+    assert_eq!(pool.accounted_bytes(), 73 * BYTES);
     for (index, chunk) in retained.lock().unwrap().iter().enumerate() {
         let expected = if index < 8 { 7 - index } else { 71 - index };
         let values = chunk.columns()[0]
@@ -235,14 +239,12 @@ fn retained_driver_outputs_share_their_original_work_record_until_final_release(
         );
     }
     std::thread::spawn(move || drop(retained)).join().unwrap();
-    assert_eq!(first.work_committed_bytes(), Some(0));
-    let released = authority.work_memory_sample();
-    assert_eq!(
-        (released.residual_records, released.residual_ordinary),
-        (0, 0)
-    );
-    assert_eq!(released.query_ordinary, i128::from(BYTES));
+    assert_eq!(pool.residual_bytes(), 0);
+    assert_eq!(pool.accounted_bytes(), BYTES);
+    assert_eq!(second.accounted_bytes(), BYTES);
     drop(sibling);
+    assert_eq!(second.accounted_bytes(), 0);
+    assert_eq!(pool.accounted_bytes(), 0);
     assert_eq!(allocator.snapshot().live_bytes, 0);
 }
 

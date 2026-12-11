@@ -30,7 +30,6 @@ use novarocks_execution::runtime::scalar_memory::test_support::{
     RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest,
 };
 use novarocks_functions::{ConstantPool, EvaluatedArgument, SelectedValues, Selection};
-use novarocks_memory::lane::global_store;
 use novarocks_type_contract::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
@@ -134,8 +133,8 @@ fn original_bitwise_frames_and_nullable_wrappers_keep_each_backing_in_both_drop_
     for name in BITWISE {
         for nullable_wrapper in [false, true] {
             for reverse in [false, true] {
-                let binding = binding();
-                let runtime = runtime_for_names(&binding, &BITWISE);
+                let (memory, binding) = binding();
+                let (runtime, _pump) = pooled_runtime_for_names(memory, &BITWISE);
                 let program = program(name, &binding);
                 let input = batch_for_arguments(&program, columns(name, 4096, nullable_wrapper));
                 let (output, frame, wrapper) = if nullable_wrapper {
@@ -209,10 +208,7 @@ fn original_bitwise_frames_and_nullable_wrappers_keep_each_backing_in_both_drop_
                     // SAFETY: fixture inputs are standard Vec producers under
                     // the same GLOBAL, created outside any query grant.
                     let tag = unsafe { original_primitive_tag(&source_values) };
-                    assert_ne!(
-                        global_store().snapshot_ref(tag).unwrap().origin,
-                        binding.account().id().get()
-                    );
+                    assert_ne!(tag, binding.memory_scope().unwrap().record_ref());
                 }
                 let slice = output.slice(11, 3000);
                 let (slice_values, slice_bitmap) = backings(&slice);
@@ -241,10 +237,10 @@ fn original_bitwise_frames_and_nullable_wrappers_keep_each_backing_in_both_drop_
                     tags.reverse();
                 }
                 eprintln!(
-                    "Bitwise original source={name} nullable_wrapper={nullable_wrapper} reverse={reverse} account={}",
-                    binding.account().id().get()
+                    "Bitwise original source={name} nullable_wrapper={nullable_wrapper} reverse={reverse} scope={:?}",
+                    binding.memory_scope().unwrap().record_ref()
                 );
-                last_free(&binding, aliases, tags);
+                last_free(binding, aliases, tags);
             }
         }
     }
@@ -254,8 +250,8 @@ fn original_bitwise_small_empty_and_rounding_wrappers_need_no_binding() {
     let _ = novarocks_server_application::memory_observation::snapshot();
     for name in BITWISE {
         for n in [0, 3, 63, 64, 65, 127, 128, 129, 511, 512, 513] {
-            let binding = binding();
-            let runtime = runtime_for_names(&binding, &BITWISE);
+            let (memory, binding) = binding();
+            let (runtime, _pump) = pooled_runtime_for_names(memory, &BITWISE);
             let program = program(name, &binding);
             let input = batch_for_arguments(&program, columns(name, n, false));
             let args = input
@@ -320,8 +316,8 @@ fn original_bitwise_sparse_scalar_and_compact_wrappers_keep_actual_arity_and_sel
     let selection = Selection::try_sparse(8192, &selected_rows).unwrap();
     for name in BITWISE {
         for mode in [0, 1, 2, 3, 4] {
-            let binding = binding();
-            let runtime = runtime_for_names(&binding, &BITWISE);
+            let (memory, binding) = binding();
+            let (runtime, _pump) = pooled_runtime_for_names(memory, &BITWISE);
             let program = program(name, &binding);
             let input = batch_for_arguments(&program, columns(name, 8192, mode != 1));
             let scalars = columns(name, 1, false);
@@ -420,7 +416,7 @@ fn original_bitwise_sparse_scalar_and_compact_wrappers_keep_actual_arity_and_sel
             drop(program);
             runtime.shutdown_driver_execution().unwrap();
             drop(runtime);
-            last_free(&binding, aliases, tags);
+            last_free(binding, aliases, tags);
         }
     }
 }
@@ -428,8 +424,8 @@ fn original_bitwise_sparse_scalar_and_compact_wrappers_keep_actual_arity_and_sel
 #[test]
 fn shared_original_shift_wrappers_keep_their_exact_fixture_contract() {
     let _ = novarocks_server_application::memory_observation::snapshot();
-    let binding = binding();
-    let runtime = runtime(&binding);
+    let (memory, binding) = binding();
+    let (runtime, _pump) = runtime(memory);
     let program = program_typed("bitwise_left_shift", &DataType::Int64, &binding);
     let input = batch(&program, false, 4096);
     let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
@@ -452,5 +448,5 @@ fn shared_original_shift_wrappers_keep_their_exact_fixture_contract() {
     drop(input);
     runtime.shutdown_driver_execution().unwrap();
     drop(runtime);
-    last_free(&binding, vec![values], vec![tag]);
+    last_free(binding, vec![values], vec![tag]);
 }

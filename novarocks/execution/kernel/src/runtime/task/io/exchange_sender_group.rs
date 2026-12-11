@@ -23,7 +23,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
-use novarocks_memory::{Account, AccountId};
 
 use crate::runtime::observable::{Observable, ObserverSubscription};
 use crate::runtime::profile::{OperatorProfiles, ProfileUnit, clamp_u128_to_i64};
@@ -83,9 +82,7 @@ pub(crate) enum GroupPublication {
 
 fn sender_error(error: ExchangeUnitSenderError) -> ExecutionFailure {
     match error {
-        ExchangeUnitSenderError::Publication(refusal) => {
-            ExecutionFailure::from_domain(refusal.into_failure())
-        }
+        ExchangeUnitSenderError::TaskMemory(error) => error,
         other => ExecutionFailure::from_domain(other),
     }
 }
@@ -105,7 +102,7 @@ struct Binding {
     scheduler: Arc<ExchangeUnitSendScheduler>,
     gates: Arc<ExchangeEdgeGates>,
     entries: BTreeMap<ExchangeStreamIdentity, Arc<Entry>>,
-    work: Option<AccountId>,
+    memory_record: Option<novarocks_memory::lane::RecordRef>,
     send_buffer: Option<(Arc<ExchangeSendBuffer>, ObserverSubscription)>,
 }
 #[derive(Default)]
@@ -186,7 +183,7 @@ impl ExchangeSenderGroup {
         gates: Arc<ExchangeEdgeGates>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
     ) -> ExecutionResult<()> {
-        self.bind_with_work(
+        self.bind_with_memory(
             control,
             configs,
             transmitter,
@@ -198,7 +195,7 @@ impl ExchangeSenderGroup {
         )
     }
 
-    pub(crate) fn bind_with_work(
+    pub(crate) fn bind_with_memory(
         self: &Arc<Self>,
         control: Arc<RuntimeErrorState>,
         configs: Vec<ExchangeStreamSenderConfig>,
@@ -206,7 +203,7 @@ impl ExchangeSenderGroup {
         scheduler: Arc<ExchangeUnitSendScheduler>,
         gates: Arc<ExchangeEdgeGates>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
-        work: Option<&Account>,
+        task_memory: Option<&novarocks_memory::MemoryScope>,
         send_buffer: Option<&Arc<ExchangeSendBuffer>>,
     ) -> ExecutionResult<()> {
         let task = control
@@ -218,7 +215,7 @@ impl ExchangeSenderGroup {
                 || !Arc::ptr_eq(&bound.transmitter, &transmitter)
                 || !Arc::ptr_eq(&bound.scheduler, &scheduler)
                 || !Arc::ptr_eq(&bound.gates, &gates)
-                || bound.work != work.map(Account::id)
+                || bound.memory_record != task_memory.map(novarocks_memory::MemoryScope::record_ref)
                 || bound
                     .send_buffer
                     .as_ref()
@@ -258,13 +255,18 @@ impl ExchangeSenderGroup {
                 .cloned()
                 .ok_or_else(|| contract("exchange stream has no exact frozen destination gate"))?;
             let sender_observable = Arc::new(Observable::new());
-            let sender = ExchangeStreamSender::try_new_with_work(
+            let sender = ExchangeStreamSender::try_new_with_memory(
                 config.clone(),
                 measured.clone(),
                 scheduler.clone(),
                 sender_observable.clone(),
                 observation.cloned(),
-                work,
+                task_memory
+                    .cloned()
+                    .map(|scope| super::exchange_unit::ExchangeCallMemory {
+                        scope,
+                        control: control.clone(),
+                    }),
             )
             .map_err(sender_error)?;
             let failure = Arc::new(OnceLock::new());
@@ -321,7 +323,7 @@ impl ExchangeSenderGroup {
             scheduler,
             gates,
             entries,
-            work: work.map(Account::id),
+            memory_record: task_memory.map(novarocks_memory::MemoryScope::record_ref),
             send_buffer,
         });
         drop(state);

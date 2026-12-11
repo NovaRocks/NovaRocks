@@ -40,7 +40,6 @@ fn retire_preserves_payload_metadata_but_ends_query_pressure() {
     drop(q);
     drop(d);
     free(o, 1_024);
-    a.request_maintenance(novarocks_memory::MaintenanceReason::ExplicitLocalReclaim);
-    while !a.maintain(64).complete {}
+    a.reclaim_idle_funding();
     assert_eq!(a.pressure_projection().residual_committed, 0);
 }

@@ -35,7 +35,7 @@ use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel, PureEngineFunctionCatalog,
 };
 use novarocks_memory::{
-    AuthorityConfig, ExternalRef, MemoryAuthority,
+    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
     lane::{RecordRef, global_store},
 };
 use novarocks_native_adapter::worker_task_execution::node_test_support::RpcNodePreparation;
@@ -64,24 +64,19 @@ impl PureCompileControl for Control {
     }
 }
 fn binding(bytes: u64) -> QueryMemoryBinding {
-    binding_with_limit(bytes, bytes / 2)
-}
-
-fn binding_with_limit(bytes: u64, limit: u64) -> QueryMemoryBinding {
-    let mut cfg = AuthorityConfig::new(bytes, bytes * 3 / 4, bytes / 4);
-    cfg.max_accounts = 8;
-    cfg.max_active_owners = 16;
-    cfg.metadata_budget_bytes = 1 << 20;
-    let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
-    let account = authority
-        .create_governed_work(ExternalRef::NONE, std::num::NonZeroU64::new(limit).unwrap())
+    let process_bytes = bytes;
+    let manager =
+        LocalMemoryManager::for_worker(process_bytes, process_bytes / 4, bytes / 2).unwrap();
+    let query_id = QueryId::new(37, 5);
+    let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
+    let query = manager.open_query(ExternalRef::new(37, 5), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
         .unwrap();
-    QueryMemoryBinding::try_new(
-        QueryExecutionId::new(QueryId::new(37, 5), AttemptId::new(1).unwrap()).unwrap(),
-        authority,
-        account,
-    )
-    .unwrap()
+    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
 }
 fn interpreter() -> CompiledPackageInterpreter<std::convert::Infallible> {
     let providers = novarocks_connector_contract::PureProviderProgramCatalog::<
@@ -297,7 +292,6 @@ fn compile(
     let mut type_host = TypeMaterializationHost::new(preparation, &mut types);
     let mut project_host = ProjectMetadataHost::new(preparation, journal);
     let interpreter = interpreter();
-    let before = binding.authority().funding_domains_created();
     let program = binding.run_attributed(|| {
         novarocks_native_adapter::worker_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
             &interpreter,
@@ -313,7 +307,6 @@ fn compile(
         .unwrap()
     }).unwrap();
     binding.check_publication().unwrap();
-    assert_eq!(binding.authority().funding_domains_created(), before);
     program
 }
 fn token(value: &String) -> RecordRef {
@@ -386,7 +379,7 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         assert_eq!(first.as_ref(), last.as_ref());
         for reference in [first_token, last_token] {
             let snapshot = global_store().snapshot_ref(reference).unwrap();
-            assert_eq!(snapshot.origin, binding.account().id().get());
+            assert_eq!(reference, binding.memory_scope().unwrap().record_ref());
             assert!(snapshot.outstanding > 0 && snapshot.tagged_bytes > 0);
         }
         let array = StructArray::new(
@@ -403,12 +396,18 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         for reference in [first_token, last_token] {
             assert!(global_store().snapshot_ref(reference).unwrap().outstanding > 0);
         }
-        binding.account().retire_after_owner_exit().unwrap();
-        assert!(binding.account().work_committed_bytes().unwrap() > 0);
+        let expected_origin = binding.memory_scope().unwrap().record_ref();
+        let query = binding.memory_scope().unwrap().query().clone();
+        let retained_bytes = query.accounted_bytes();
+        assert!(retained_bytes > 0);
+        assert_eq!(query.pool().residual_bytes(), 0);
+        drop(binding);
+        assert_eq!(query.accounted_bytes(), 0);
+        assert_eq!(query.pool().residual_bytes(), retained_bytes);
         for reference in [first_token, last_token] {
             let retained = global_store().snapshot_ref(reference).unwrap();
             assert!(retained.outstanding > 0 && retained.tagged_bytes > 0);
-            assert_eq!(retained.origin, binding.account().id().get());
+            assert_eq!(reference, expected_origin);
         }
         std::thread::spawn(move || {
             drop(first);
@@ -420,18 +419,19 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         })
         .join()
         .unwrap();
-        assert_eq!(binding.account().work_committed_bytes(), Some(0));
+        assert_eq!(query.pool().residual_bytes(), 0);
+        assert_eq!(query.pool().accounted_bytes(), 0);
         let remaining = global_store().snapshot_ref(last_token);
         assert!(
             remaining.is_none_or(|record| record.outstanding == 0 && record.tagged_bytes == 0),
-            "the Work record still has live backing after the last alias: {remaining:?}"
+            "the Task record still has live backing after the last alias: {remaining:?}"
         );
     }
 }
 #[test]
-fn native_install_refuses_retained_projection_metadata_at_work_publication() {
+fn native_install_refuses_retained_projection_metadata_at_the_original_task_limit() {
     use novarocks_execution::runtime::execution_runtime::{
-        DEFAULT_DRIVER_TIME_SLICE, ExecutionRuntime, ExecutionRuntimeConfig,
+        DEFAULT_DRIVER_TIME_SLICE, ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig,
     };
     use novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder;
     use novarocks_execution_contract::task_execution::descriptor::{
@@ -446,7 +446,17 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
     };
     let _allocator = novarocks_server_application::memory_observation::snapshot();
     const LIMIT: u64 = 8 << 10;
-    let binding = binding_with_limit(64 << 20, LIMIT);
+    use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
+    let manager = Arc::new(LocalMemoryManager::for_worker(64 << 20, 0, LIMIT).unwrap());
+    let query = manager.open_query(ExternalRef::new(37, 5), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Named("RuntimeFilter"),
+        )
+        .unwrap();
+    let execution = QueryExecutionId::new(QueryId::new(37, 5), AttemptId::new(1).unwrap()).unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
     let mut runtime_functions = ExecutionFunctionSetBuilder::new();
     let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
     let rand = actual.definition("rand", FunctionKind::Scalar).unwrap();
@@ -455,7 +465,7 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
         .register(rand.clone())
         .unwrap();
     let runtime = Arc::new(
-        ExecutionRuntime::new(
+        ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
                 driver_time_slice: DEFAULT_DRIVER_TIME_SLICE,
@@ -470,7 +480,8 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
                 sink_io_max_blocking_threads: 1,
             },
             Arc::new(runtime_functions.seal().unwrap()),
-            binding.authority().clone(),
+            manager.clone(),
+            ExchangeFlowLimits::default(),
         )
         .unwrap(),
     );
@@ -498,9 +509,13 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
         std::num::NonZeroU32::MIN,
     )
     .unwrap();
-    let domains = binding.authority().funding_domains_created();
+    let _pump = runtime
+        .node_memory()
+        .attach_pool(manager.pool_handle().unwrap())
+        .unwrap();
     let result = observe_original_native_preparation(
         &binding,
+        manager.clone(),
         runtime.clone(),
         Arc::new(interpreter()),
         source(
@@ -515,25 +530,23 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
     );
     assert!(!result.installed);
     assert!(result.program.is_none());
-    let Some(novarocks_memory::WorkPublicationError::Capacity(
-        novarocks_memory::CapacityError::QueryLimit(refusal),
-    )) = result.refusal
-    else {
-        panic!(
-            "expected the original Work publication limit: {:?}",
-            result.refusal
-        );
-    };
-    let work = binding.account();
-    assert_eq!(refusal.constraint_account, work.id());
-    assert_eq!(refusal.limit, LIMIT);
-    assert!(refusal.committed > LIMIT);
+    use novarocks_execution_contract::failure::memory_reason;
+    let refusal = result
+        .refusal
+        .expect("the original Task preparation reported its memory limit");
+    assert_eq!(refusal.reason(), memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT);
+    let bytes = refusal.resource().unwrap();
+    assert_eq!(bytes.limit, Some(LIMIT));
+    assert!(bytes.committed.unwrap() + bytes.requested.unwrap() > LIMIT);
+    let reported = scope.check_limit().unwrap_err();
+    assert_eq!(bytes.limit, Some(reported.limit_bytes));
     assert_eq!(
-        work.work_terminal_failure(),
-        Some(novarocks_memory::CapacityError::QueryLimit(refusal))
+        bytes.committed,
+        u64::try_from(reported.allocated_bytes).ok()
     );
-    assert_eq!(work.work_committed_bytes(), Some(0));
-    assert_eq!(binding.authority().funding_domains_created(), domains);
+    assert_eq!(bytes.requested, Some(reported.delta_bytes));
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(manager.pool().unwrap().accounted_bytes(), 0);
     runtime.shutdown_driver_execution().unwrap();
 }
 

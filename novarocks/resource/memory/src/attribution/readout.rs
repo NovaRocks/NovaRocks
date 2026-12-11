@@ -26,7 +26,7 @@ use crate::lane::record::{CLASS_MASK, CLASS_SHIFT, PRODUCTION_MASK};
 use crate::lane::store::SEGMENT_RECORDS;
 use crate::lane::{
     LaneRecord, RecordRef, RecordRegion, RecordSnapshot, RecordStore, RegionSnapshot,
-    SLOT_QUANTUM_BYTES, THREAD_ROLE_CAPACITY, UNATTRIBUTED_SHARDS,
+    THREAD_ROLE_CAPACITY, UNATTRIBUTED_SHARDS,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -62,19 +62,12 @@ pub struct AttributionSnapshot {
     /// Requested backing of published record segments; excludes inline
     /// records/control storage and is not resident size.
     pub record_segment_requested_bytes: u64,
-    /// Versioned Work usage from the process's original memory authority.
-    pub work_memory: Option<crate::lane::store::WorkMemorySample>,
     /// The reporting authority's observation-control storage estimate. None
     /// means no authority supplied it. S1 never adds this diagnostic to C.
     pub observation_metadata_bytes: Option<u64>,
-    pub settlement: Option<crate::maintenance::SettlementSnapshot>,
     pub faults: FaultSnapshot,
     pub attribution_threshold_bytes: usize,
     pub token_bytes: usize,
-    pub batch_threshold_bytes: u64,
-    /// Q times independently sampled pins, excluding in-flight allocations.
-    /// This is neither an instantaneous nor a concurrent mathematical bound.
-    pub slot_balance_estimate_excluding_in_flight_bytes: u64,
     pub sampled_at_unix_millis: Option<u64>,
     pub sequence_sum: u64,
 }
@@ -96,14 +89,10 @@ impl Default for AttributionSnapshot {
             record_high_water: 0,
             draining_records: 0,
             record_segment_requested_bytes: 0,
-            work_memory: None,
             observation_metadata_bytes: None,
-            settlement: None,
             faults: FaultSnapshot::default(),
             attribution_threshold_bytes: ATTRIBUTION_THRESHOLD_BYTES,
             token_bytes: ATTRIBUTION_TOKEN_BYTES,
-            batch_threshold_bytes: SLOT_QUANTUM_BYTES,
-            slot_balance_estimate_excluding_in_flight_bytes: 0,
             sampled_at_unix_millis: None,
             sequence_sum: 0,
         }
@@ -147,10 +136,6 @@ impl AttributionSnapshot {
             .sum::<i128>();
         result.tagged_reconciliation_bytes = i128::from(process.tagged.live_bytes) - tagged_sum;
         result.ledger_blind_spot_bytes = i128::from(process.small.live_bytes) - small_sum;
-        result.slot_balance_estimate_excluding_in_flight_bytes = result
-            .faults
-            .pinned_slots
-            .saturating_mul(SLOT_QUANTUM_BYTES);
         let segments = store.published_segment_count();
         result.record_segment_requested_bytes =
             (segments * SEGMENT_RECORDS * std::mem::size_of::<LaneRecord>()) as u64;
@@ -174,18 +159,6 @@ impl AttributionSnapshot {
     #[must_use]
     pub fn with_observation_metadata_bytes(mut self, bytes: u64) -> Self {
         self.observation_metadata_bytes = Some(bytes);
-        self
-    }
-
-    #[must_use]
-    pub fn with_settlement(mut self, sample: crate::maintenance::SettlementSnapshot) -> Self {
-        self.settlement = Some(sample);
-        self
-    }
-
-    #[must_use]
-    pub fn with_work_memory(mut self, sample: crate::lane::store::WorkMemorySample) -> Self {
-        self.work_memory = Some(sample);
         self
     }
 }
@@ -304,10 +277,7 @@ mod tests {
         assert_eq!(sample.faults.binding_failures, 1);
         assert_eq!(sample.faults.scope_refusals, 1);
         assert_eq!(sample.faults.orphan_events, 1);
-        assert_eq!(
-            sample.slot_balance_estimate_excluding_in_flight_bytes,
-            SLOT_QUANTUM_BYTES
-        );
+        assert_eq!(sample.faults.pinned_slots, 1);
         assert_eq!(sample.observation_metadata_bytes, None);
         query.record().tagged.store(0, Ordering::Release);
         query.record().r1_small.store(0, Ordering::Release);

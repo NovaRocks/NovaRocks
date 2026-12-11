@@ -16,7 +16,7 @@
 // under the License.
 
 //! Shipping GLOBAL: original narrow Frame and complete wrapper allocations.
-//! Explicit account retirement is a test protocol, not production exit evidence.
+//! The original Task scope is dropped before its surviving aliases.
 #[path = "support/shift_runtime_funding_helpers.rs"]
 mod shift_helpers;
 #[path = "support/shift_runtime_funding.rs"]
@@ -30,7 +30,6 @@ use novarocks_execution::runtime::scalar_memory::test_support::{
     RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest,
 };
 use novarocks_functions::{EvaluatedArgument, Selection};
-use novarocks_memory::lane::global_store;
 use shift_helpers::*;
 use shift_support::*;
 
@@ -53,8 +52,8 @@ fn original_nine_frames_keep_fresh_values_and_always_bitmap_through_alias_last_f
     let _ = novarocks_server_application::memory_observation::snapshot();
     for ty in [DataType::Int8, DataType::Int16, DataType::Int32] {
         for name in NAMES {
-            let binding = binding();
-            let runtime = runtime(&binding);
+            let (memory, binding) = binding();
+            let (runtime, _pump) = runtime(memory);
             let program = program_typed(name, &ty, &binding);
             let input = batch(&program, false, 4096);
             let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
@@ -79,10 +78,10 @@ fn original_nine_frames_keep_fresh_values_and_always_bitmap_through_alias_last_f
             assert_origin(value_tag, &binding);
             assert_origin(bitmap_tag, &binding);
             eprintln!(
-                "Frame source={name} width={ty:?} rows=4096 values_capacity={} bitmap_capacity={} values_record={value_tag:?} bitmap_record={bitmap_tag:?} account={}",
+                "Frame source={name} width={ty:?} rows=4096 values_capacity={} bitmap_capacity={} values_record={value_tag:?} bitmap_record={bitmap_tag:?} scope={:?}",
                 values.capacity(),
                 bitmap.capacity(),
-                binding.account().id().get()
+                binding.memory_scope().unwrap().record_ref()
             );
             for argument in input.columns() {
                 let (source, _) = result_backings(argument);
@@ -91,10 +90,7 @@ fn original_nine_frames_keep_fresh_values_and_always_bitmap_through_alias_last_f
                 // SAFETY: input came from the shared fixture's standard Vec
                 // producer outside any query grant, under the same GLOBAL.
                 let input_tag = unsafe { original_shift_tag(&source) };
-                assert_ne!(
-                    global_store().snapshot_ref(input_tag).unwrap().origin,
-                    binding.account().id().get()
-                );
+                assert_ne!(input_tag, binding.memory_scope().unwrap().record_ref());
             }
             let slice = output.slice(11, 3000);
             let (sliced_values, sliced_bitmap) = result_backings(&slice);
@@ -119,9 +115,9 @@ fn original_nine_frames_keep_fresh_values_and_always_bitmap_through_alias_last_f
             runtime.shutdown_driver_execution().unwrap();
             drop(runtime);
             if ty == DataType::Int16 {
-                last_free(&binding, vec![bitmap, values], vec![bitmap_tag, value_tag]);
+                last_free(binding, vec![bitmap, values], vec![bitmap_tag, value_tag]);
             } else {
-                last_free(&binding, vec![values, bitmap], vec![value_tag, bitmap_tag]);
+                last_free(binding, vec![values, bitmap], vec![value_tag, bitmap_tag]);
             }
         }
     }
@@ -132,8 +128,8 @@ fn original_nine_complete_nullable_wrappers_keep_both_backings_and_ordinary_attr
     let _ = novarocks_server_application::memory_observation::snapshot();
     for ty in [DataType::Int8, DataType::Int16, DataType::Int32] {
         for name in NAMES {
-            let binding = binding();
-            let runtime = runtime(&binding);
+            let (memory, binding) = binding();
+            let (runtime, _pump) = runtime(memory);
             let program = program_typed(name, &ty, &binding);
             let input = batch(&program, true, 4096);
             let mut wrapper = RuntimeScalarWrapperForTest::try_new(
@@ -185,7 +181,7 @@ fn original_nine_complete_nullable_wrappers_keep_both_backings_and_ordinary_attr
             drop(slice_bitmap);
             runtime.shutdown_driver_execution().unwrap();
             drop(runtime);
-            last_free(&binding, vec![bitmap, values], vec![bitmap_tag, value_tag]);
+            last_free(binding, vec![bitmap, values], vec![bitmap_tag, value_tag]);
         }
     }
 }
@@ -196,8 +192,8 @@ fn original_narrow_empty_small_and_rounding_bands_keep_ordinary_attribution() {
     for ty in [DataType::Int8, DataType::Int16, DataType::Int32] {
         for name in NAMES {
             for rows in [0, 3, 63, 64, 65, 127, 128, 129, 511, 512, 513] {
-                let binding = binding();
-                let runtime = runtime(&binding);
+                let (memory, binding) = binding();
+                let (runtime, _pump) = runtime(memory);
                 let program = program_typed(name, &ty, &binding);
                 let input = batch(&program, false, rows);
                 let mut wrapper = RuntimeScalarWrapperForTest::try_new(
@@ -265,8 +261,8 @@ fn original_sparse_and_broadcast_wrappers_keep_selected_rows_with_original_argum
     for ty in [DataType::Int8, DataType::Int16, DataType::Int32] {
         for name in NAMES {
             for scalar_source in [false, true] {
-                let binding = binding();
-                let runtime = runtime(&binding);
+                let (memory, binding) = binding();
+                let (runtime, _pump) = runtime(memory);
                 let program = program_typed(name, &ty, &binding);
                 let input = batch(&program, !scalar_source, 8192);
                 let source_scalar = input.columns()[0].slice(0, 1);
@@ -319,7 +315,7 @@ fn original_sparse_and_broadcast_wrappers_keep_selected_rows_with_original_argum
                 drop(program);
                 runtime.shutdown_driver_execution().unwrap();
                 drop(runtime);
-                last_free(&binding, vec![values, bitmap], vec![value_tag, bitmap_tag]);
+                last_free(binding, vec![values, bitmap], vec![value_tag, bitmap_tag]);
             }
         }
     }

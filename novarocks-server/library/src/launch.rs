@@ -581,23 +581,14 @@ pub(crate) fn role_name(role: ClusterRole) -> &'static str {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ProcessCompatibilityProjection {
     process_bound_bytes: u64,
-    governed_capacity_bytes: u64,
-    headroom_bytes: u64,
-    control_bytes: u64,
-    work_reservation_slots: usize,
     data_runtime_worker_threads: usize,
     data_runtime_max_blocking_threads: usize,
 }
 
 impl ProcessCompatibilityProjection {
     fn from_config(config: &NovaRocksConfig) -> Result<Self> {
-        let authority = config.runtime.effective_authority_config()?;
         Ok(Self {
-            process_bound_bytes: authority.process_bound_bytes,
-            governed_capacity_bytes: authority.capacity_bytes,
-            headroom_bytes: authority.headroom_budget_bytes,
-            control_bytes: config.runtime.memory.control_bytes,
-            work_reservation_slots: authority.work_reservation_slots.get(),
+            process_bound_bytes: config.runtime.effective_process_mem_limit_bytes()?,
             data_runtime_worker_threads: config.runtime.actual_data_runtime_threads().max(1),
             data_runtime_max_blocking_threads: config
                 .runtime
@@ -1224,88 +1215,71 @@ mod tests {
     }
 
     #[test]
-    fn backend_reports_separate_work_and_logical_query_limits() {
+    fn backend_reports_pool_capacity_and_one_node_query_limit() {
         use crate::deployment_config::{ProtectionStatus, RuntimeState};
         let fixture = tempfile::tempdir().unwrap();
-        write_config(
-            fixture.path(),
-            false,
-            "127.0.0.1",
-            (19081, 18041, 19082),
-            "",
-            "novarocks.runtime.memory.capacity-bytes=1073741824\n",
-        );
-        let role = single(ClusterRole::Worker, fixture.path()).unwrap();
-        let authority = role.config.runtime.effective_authority_config().unwrap();
-        let work = role
-            .config
-            .runtime
-            .memory
-            .query_work_limit(authority.capacity_bytes)
-            .unwrap();
-        assert_eq!(work.get(), 268_435_456);
-        assert_eq!(
-            role.config.runtime.memory.prepared_node_query_limit,
-            Some(work)
-        );
-        assert_eq!(role.config.runtime.memory.control_bytes, 64 << 20);
-        let report = &role.report.properties;
-        assert!(report.iter().any(|row| {
-            row.property == "query.max-memory-per-node"
-                && row.protection.as_ref().is_some_and(|value| {
-                    value.status == ProtectionStatus::Satisfied
-                        && value
-                            .actual
-                            .is_some_and(|constraint| constraint.bytes == work.get())
-                })
-        }));
-        assert!(report.iter().any(|row| row.property
-            == "novarocks.effective.memory.query-work-bytes"
-            && row.runtime == RuntimeState::Effective(work.to_string())));
-
-        write_config(
-            fixture.path(),
-            false,
-            "127.0.0.1",
-            (19081, 18041, 19082),
-            "query.max-memory-per-node=100MB\n",
-            "novarocks.runtime.memory.capacity-bytes=1073741824\n",
-        );
-        let role = single(ClusterRole::Worker, fixture.path()).unwrap();
-        assert_eq!(
-            role.config
+        for (settings, expected_limit) in [
+            ("", 324_000_000),
+            ("query.max-memory-per-node=100MB\n", 100 << 20),
+        ] {
+            write_config(
+                fixture.path(),
+                false,
+                "127.0.0.1",
+                (19081, 18041, 19082),
+                settings,
+                "novarocks.runtime.mem-limit=1200000000B\n",
+            );
+            let role = single(ClusterRole::Worker, fixture.path()).unwrap();
+            let layout = role
+                .config
                 .runtime
-                .memory
-                .prepared_node_query_limit
-                .map(|bytes| bytes.get()),
-            Some(100 << 20)
-        );
-        assert!(role.report.properties.iter().any(|row| row.property
-            == "novarocks.effective.memory.query-work-bytes"
-            && row.runtime == RuntimeState::Effective(work.to_string())));
+                .effective_worker_memory_layout()
+                .unwrap();
+            assert_eq!(layout.node_query_limit_bytes().get(), expected_limit);
+            assert_eq!(layout.headroom_bytes(), 324_000_000);
+            assert_eq!(layout.pool_capacity_bytes(), 756_000_000);
+            assert!(role.report.properties.iter().any(|row| {
+                row.property == "query.max-memory-per-node"
+                    && row.protection.as_ref().is_some_and(|value| {
+                        value.status == ProtectionStatus::Satisfied
+                            && value
+                                .actual
+                                .is_some_and(|constraint| constraint.bytes == expected_limit)
+                    })
+            }));
+            assert!(role.report.properties.iter().any(|row| {
+                row.property == "novarocks.effective.memory.pool-capacity-bytes"
+                    && row.runtime == RuntimeState::Effective("756000000".into())
+            }));
+        }
     }
 
     #[test]
-    fn separate_memory_percentages_use_their_explicit_basis() {
+    fn both_memory_percentages_use_the_process_bound() {
         use crate::deployment_config::ProtectionStatus;
-
         let fixture = tempfile::tempdir().unwrap();
         write_config(
             fixture.path(),
             false,
             "127.0.0.1",
             (19081, 18041, 19082),
-            "memory.heap-headroom-per-node=25%\nquery.max-memory-per-node=25%\n",
-            "novarocks.runtime.mem-limit=1G\nnovarocks.runtime.memory.capacity-bytes=536870912\n",
+            "memory.heap-headroom-per-node=25%\nquery.max-memory-per-node=75%\n",
+            "novarocks.runtime.mem-limit=1200000000B\n",
         );
         let role = single(ClusterRole::Worker, fixture.path()).unwrap();
-        let authority = role.config.runtime.effective_authority_config().unwrap();
-        for (name, basis) in [
-            (
-                "memory.heap-headroom-per-node",
-                authority.process_bound_bytes,
-            ),
-            ("query.max-memory-per-node", authority.capacity_bytes),
+        let layout = role
+            .config
+            .runtime
+            .effective_worker_memory_layout()
+            .unwrap();
+        assert_eq!(
+            layout.pool_capacity_bytes(),
+            layout.node_query_limit_bytes().get()
+        );
+        for (name, bytes) in [
+            ("memory.heap-headroom-per-node", 270_000_000),
+            ("query.max-memory-per-node", 810_000_000),
         ] {
             let protection = role
                 .report
@@ -1315,9 +1289,53 @@ mod tests {
                 .and_then(|row| row.protection.as_ref())
                 .expect("the role must report the percentage protection");
             assert_eq!(protection.status, ProtectionStatus::Satisfied);
-            assert_eq!(protection.percentage_basis.unwrap().bytes, basis);
-            assert_eq!(protection.requested.unwrap().bytes, basis / 4);
-            assert_eq!(protection.actual.unwrap().bytes, basis / 4);
+            assert_eq!(protection.percentage_basis.unwrap().bytes, 1_080_000_000);
+            assert_eq!(protection.requested.unwrap().bytes, bytes);
+            assert_eq!(protection.actual.unwrap().bytes, bytes);
+        }
+    }
+
+    #[test]
+    fn worker_rejects_overcommitted_or_empty_memory_layouts() {
+        let fixture = tempfile::tempdir().unwrap();
+        for value in ["75%", "100%"] {
+            write_config(
+                fixture.path(),
+                false,
+                "127.0.0.1",
+                (19081, 18041, 19082),
+                &format!("memory.heap-headroom-per-node={value}\n"),
+                "novarocks.runtime.mem-limit=1200000000B\n",
+            );
+            let message = launch_error(single(ClusterRole::Worker, fixture.path()));
+            assert!(
+                message.contains("cannot be larger than the available memory"),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn worker_directory_rejects_retired_memory_keys() {
+        let fixture = tempfile::tempdir().unwrap();
+        for key in [
+            "novarocks.runtime.memory.capacity-bytes",
+            "novarocks.runtime.memory.control-bytes",
+            "novarocks.runtime.memory.query-max-memory-per-node-bytes",
+        ] {
+            write_config(
+                fixture.path(),
+                false,
+                "127.0.0.1",
+                (19081, 18041, 19082),
+                "",
+                &format!("{key}=100\n"),
+            );
+            let message = launch_error(single(ClusterRole::Worker, fixture.path()));
+            assert!(
+                message.contains("Unknown") && message.contains(key),
+                "{message}"
+            );
         }
     }
 

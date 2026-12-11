@@ -388,7 +388,7 @@ impl KeyIndex {
         binding: Option<&crate::runtime::query_memory::QueryMemoryBinding>,
         owner: &dyn InputConstructionOwner,
     ) -> ExecutionResult<Self> {
-        let Some(binding) = binding.filter(|binding| binding.delivery_account().is_some()) else {
+        let Some(binding) = binding.filter(|binding| binding.memory_scope().is_some()) else {
             return Self::new(spec, purpose, tracker, owner);
         };
         let policy = LocalHashPolicy::new(&spec, owner)?;

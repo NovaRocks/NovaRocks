@@ -74,7 +74,7 @@ pub(crate) fn build_runtime_state(
             .execution_runtime
             .as_ref()
             .ok_or(QueryMemoryBindingError::MissingExecutionRuntime)?;
-        memory.validate_task(identity, runtime.memory_authority())?;
+        memory.validate_task_runtime(identity, runtime)?;
     }
     let error_state = match (inputs.task_identity, inputs.task_control) {
         (Some(identity), Some(control)) if identity == control.identity() => {

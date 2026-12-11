@@ -377,8 +377,8 @@ fn tagged_allocation_origin() -> novarocks_memory::lane::RecordRef {
 }
 
 #[test]
-fn feed_publication_uses_the_service_origin_inside_query_work() {
-    use novarocks_memory::{AccountKind, ExternalRef, lane::RecordRef};
+fn feed_publication_uses_the_service_origin_inside_task_memory() {
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, MemoryConsumer, lane::RecordRef};
     use std::sync::OnceLock;
     use std::task::{Wake, Waker};
     use tokio_stream::Stream;
@@ -391,14 +391,15 @@ fn feed_publication_uses_the_service_origin_inside_query_work() {
         }
     }
 
-    let authority = crate::worker_test_support::test_memory_authority();
-    let service = authority
-        .create_account(AccountKind::Service, ExternalRef::NONE)
-        .unwrap();
-    let owner = service.create_lane_shards();
+    let manager = crate::worker_test_support::test_local_memory();
+    let owner = manager.create_service_observation();
     let expected = owner.explicit_owner().reference().unwrap();
-    let work = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(32_768).unwrap())
+    let query = manager.open_query(ExternalRef::new(33, 54), None).unwrap();
+    let task = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
         .unwrap();
     let base = base_stream();
     let port = Arc::new(TestPort::default());
@@ -413,7 +414,7 @@ fn feed_publication_uses_the_service_origin_inside_query_work() {
     ));
     assert!(Pin::new(&mut stream).poll_next(&mut cx).is_pending());
 
-    work.run_work_scope(|| {
+    task.run(|| {
         let caller = tagged_allocation_origin();
         assert_ne!(caller, expected);
         port.observe(base, facts(1, 1));
@@ -421,6 +422,7 @@ fn feed_publication_uses_the_service_origin_inside_query_work() {
         assert_eq!(tagged_allocation_origin(), caller);
     })
     .unwrap();
+    assert_eq!(query.accounted_bytes(), 0);
     let Poll::Ready(Some(Ok(delta))) = Pin::new(&mut stream).poll_next(&mut cx) else {
         panic!("the original peer feed did not receive the update");
     };
@@ -1032,14 +1034,8 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
     use novarocks_proto_codec::rpc::RpcEndpointDomain;
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
 
-    let authority = crate::worker_test_support::test_memory_authority();
-    let peer_service = authority
-        .create_account(
-            novarocks_memory::AccountKind::Service,
-            novarocks_memory::ExternalRef::NONE,
-        )
-        .unwrap();
-    let peer_observation = peer_service.create_lane_shards();
+    let peer_observation =
+        crate::worker_test_support::test_local_memory().create_service_observation();
     let expected_origin = peer_observation.explicit_owner().reference().unwrap();
     let base = base_stream();
     let stream = ExchangeStreamIdentity::try_new(
@@ -1461,7 +1457,7 @@ fn real_unit_receiver_fixture(
         novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
     novarocks_sql::compiler::contribute_builtin_functions(functions.catalog_builder_mut()).unwrap();
     let execution = Arc::new(
-        ExecutionRuntime::new(
+        ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
                 driver_time_slice:
@@ -1477,7 +1473,8 @@ fn real_unit_receiver_fixture(
                 sink_io_max_blocking_threads: 1,
             },
             Arc::new(functions.seal().unwrap()),
-            crate::worker_test_support::test_memory_authority(),
+            crate::worker_test_support::test_local_memory(),
+            novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits::default(),
         )
         .unwrap(),
     );

@@ -76,11 +76,7 @@ fn turn_exits_steps_and_call_duration_are_exposed_separately() {
     assert_eq!(turns.get_sample_count(), 1);
     assert_eq!(turns.get_bucket()[0].get_cumulative_count(), 1);
     assert_eq!(
-        hist(
-            DRIVER_STEP_DURATION_SECONDS,
-            Some(("kind", "settlement_page"))
-        )
-        .get_sample_count(),
+        hist(DRIVER_STEP_DURATION_SECONDS, Some(("kind", "operator"))).get_sample_count(),
         0,
     );
     assert_eq!(
@@ -100,24 +96,15 @@ fn turn_exits_steps_and_call_duration_are_exposed_separately() {
         let _ = hist(DRIVER_TURN_DURATION_SECONDS, Some(("end", end.label())));
     }
 
-    metrics.record_step(DriverStepKind::Operator, elapsed);
-    metrics.record_step(DriverStepKind::SettlementPage, elapsed);
-    metrics.record_step(DriverStepKind::InlineSettlement, elapsed);
-    metrics.record_step(DriverStepKind::SettlementPage, elapsed);
+    metrics.record_step(elapsed);
     metrics.record_turn(DriverTurnEnd::Slice, elapsed, 4);
     assert_eq!(metrics.steps.get_sample_count(), 2);
     assert_eq!(metrics.steps.get_sample_sum(), 4.0);
-    for (kind, count) in [
-        ("operator", 1),
-        ("inline_settlement", 1),
-        ("settlement_page", 2),
-    ] {
-        assert_eq!(
-            metrics
-                .step_duration
-                .with_label_values(&[kind])
-                .get_sample_count(),
-            count,
-        );
-    }
+    assert_eq!(
+        metrics
+            .step_duration
+            .with_label_values(&["operator"])
+            .get_sample_count(),
+        1,
+    );
 }

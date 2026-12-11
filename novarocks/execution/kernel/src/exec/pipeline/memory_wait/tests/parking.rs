@@ -31,12 +31,9 @@ use crate::runtime::{
     runtime_state::RuntimeState,
     task::{ExecutionFailure, TaskCancelDetail},
 };
-use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
+use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
-use std::{
-    num::NonZeroU64,
-    sync::{Arc, atomic::Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
 
 // Observe the frozen decision before the scheduler borrows the driver's own
 // endpoint. An owner event in that interval must invalidate the park.
@@ -88,17 +85,21 @@ fn memory_park_releases_worker_and_accepts_control_or_owner_wakeup() {
     let executor = GlobalDriverExecutor::new(1);
     for cancel in [false, true] {
         let key = (2, if cancel { 2 } else { 1 });
-        let authority = Arc::new(
-            MemoryAuthority::new(AuthorityConfig::new(1 << 28, 1 << 27, 1 << 27)).unwrap(),
-        );
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(1 << 24).unwrap())
+        let manager = LocalMemoryManager::for_worker(1 << 28, 1 << 27, 1 << 24).unwrap();
+        let query = manager
+            .open_query(ExternalRef::new(key.0 as u64, key.1 as u64), None)
             .unwrap();
-        let query =
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        let execution =
             QueryExecutionId::new(QueryId::new(key.0, key.1), AttemptId::new(1).unwrap()).unwrap();
-        let binding = QueryMemoryBinding::try_new(query, authority, work.clone()).unwrap();
+        let binding =
+            QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
         let state = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
-        let before = work.work_committed_bytes().unwrap();
         let profile = Profiler::new("driver");
         let source = WaitSource::new(false);
         let driver = memory_driver(1, state.clone(), key, source.clone(), Some(&profile));
@@ -120,8 +121,9 @@ fn memory_park_releases_worker_and_accepts_control_or_owner_wakeup() {
         )]));
         wait_until(|| schedule.is_in_blocked());
         assert_eq!(source.polls.load(Ordering::Acquire), 1);
-        assert!(work.work_peak_committed_bytes().unwrap() > before);
-        assert_eq!(work.work_committed_bytes(), Some(before));
+        assert!(scope.peak_bytes() >= 1 << 20);
+        assert_eq!(scope.accounted_bytes(), 0);
+        assert_eq!(manager.pool().unwrap().accounted_bytes(), 0);
 
         let next_key = (key.0 + 1, key.1);
         let next_state = Arc::new(RuntimeState::default());

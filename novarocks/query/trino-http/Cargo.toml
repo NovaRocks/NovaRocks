@@ -36,7 +36,6 @@ zstd-safe = "8.2"
 [dev-dependencies]
 async-trait.workspace = true
 novarocks-failure-types.workspace = true
-novarocks-memory.workspace = true
 novarocks-spi.workspace = true
 novarocks-sql.workspace = true
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "io-util"] }

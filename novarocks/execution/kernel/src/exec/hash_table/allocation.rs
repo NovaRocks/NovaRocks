@@ -127,10 +127,7 @@ impl AggregateAllocator {
         tracker: Arc<MemTracker>,
         binding: Option<&QueryMemoryBinding>,
     ) -> Result<Self, KernelFailure> {
-        if binding
-            .and_then(QueryMemoryBinding::delivery_account)
-            .is_some()
-        {
+        if binding.and_then(QueryMemoryBinding::memory_scope).is_some() {
             let host = TrackedStateAllocator::for_aggregate(tracker, binding)?;
             return Ok(Self::Funded(Arc::new(host)));
         }
@@ -444,104 +441,113 @@ fn bytes_to_i64(bytes: usize) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_failure_types::{FailureProjection, ResourceScope, domain};
-    use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority, OWNER_METADATA_BYTES};
+    use novarocks_failure_types::{FailureProjection, ResourceScope, domain, memory_reason};
+    use novarocks_memory::{
+        AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, QueryContext,
+    };
     use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
-    use std::num::NonZeroU64;
 
-    fn funded_fixture(limit: u64) -> (QueryMemoryBinding, AggregateAllocator) {
-        let mut config = AuthorityConfig::new(1 << 20, 1 << 20, 0);
-        config.max_accounts = 16;
-        config.max_active_owners = 16;
-        config.event_capacity = 32;
-        config.metadata_budget_bytes = 64 << 10;
-        let authority = Arc::new(MemoryAuthority::new(config).unwrap());
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
+    const POOL: u64 = 1 << 20;
+
+    fn funded_fixture(limit: u64) -> (LocalMemoryManager, QueryContext, AggregateAllocator) {
+        let manager = LocalMemoryManager::for_worker(POOL, 0, POOL).unwrap();
+        let query = manager
+            .open_query(ExternalRef::new(1, 2), Some(limit))
+            .unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
             .unwrap();
         let id = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
-        let binding = QueryMemoryBinding::try_new(id, authority, work).unwrap();
+        let binding = QueryMemoryBinding::for_worker_scope(id, &manager, scope).unwrap();
         let allocator = AggregateAllocator::for_aggregate(
             MemTracker::new_root("actual aggregate reserve"),
             Some(&binding),
         )
         .unwrap();
-        (binding, allocator)
+        (manager, query, allocator)
     }
 
     #[test]
-    fn funded_aggregate_reserve_preserves_work_shared_and_allocator_refusals() {
+    fn funded_aggregate_reserve_preserves_query_pool_and_allocator_refusals() {
         const ORIGINAL: u64 = 8;
         const REPLACEMENT: u64 = 24;
-        const POOL: u64 = 1 << 20;
-        for (reason_domain, reason_code, constraint) in [
-            (domain::MEMORY, 1, Some(ResourceScope::Query)),
-            (domain::MEMORY, 3, Some(ResourceScope::Process)),
-            (domain::KERNEL, 169, None),
-        ] {
-            let limit = if reason_code == 1 {
-                OWNER_METADATA_BYTES + ORIGINAL + REPLACEMENT - 1
+        let query_limit = memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT;
+        let pool_full = memory_reason::PREPAID_POOL_FULL;
+        let underlying = novarocks_failure_types::FailureReason::new(
+            domain::KERNEL,
+            std::num::NonZeroU16::new(169).unwrap(),
+        );
+        for reason in [query_limit, pool_full, underlying] {
+            let limit = if reason == query_limit {
+                ORIGINAL + REPLACEMENT - 1
             } else {
                 POOL
             };
-            let (binding, allocator) = funded_fixture(limit);
-            let authority = binding.authority();
-            let work = binding.account();
+            let (manager, query, allocator) = funded_fixture(limit);
+            let pool = manager.pool().unwrap();
             let mut values = AggregateVec::<u64>::new_in(allocator.clone());
             allocator
                 .reserve_operation("initial state", || values.try_reserve_exact(1))
                 .unwrap();
             values.push(42);
-            let blocker = if reason_code == 3 {
-                let blocker = authority
-                    .create_governed_work(ExternalRef::NONE, NonZeroU64::new(POOL).unwrap())
+            let blocker = if reason == pool_full {
+                let other = manager.open_query(ExternalRef::new(1, 3), None).unwrap();
+                let scope = other
+                    .open_memory_scope(
+                        &Arc::new(AttemptMemoryLimit::new()),
+                        MemoryConsumer::Stage(1),
+                    )
                     .unwrap();
-                blocker
-                    .prefund(POOL - authority.root().committed_bytes() - REPLACEMENT + 1)
+                let credit = scope
+                    .try_prepaid(POOL - ORIGINAL - REPLACEMENT + 1)
                     .unwrap();
-                Some(blocker)
+                Some((scope, credit))
             } else {
                 None
             };
-            if reason_code == 169 {
+            if reason == underlying {
                 let AggregateAllocator::Funded(host) = &allocator else {
                     unreachable!()
                 };
                 host.refuse_next_funded_layout();
             }
-            let before = work.work_committed_bytes();
-            assert_eq!(before, Some(OWNER_METADATA_BYTES + ORIGINAL));
-            let process_before = authority.root().committed_bytes();
+            assert_eq!(query.accounted_bytes(), ORIGINAL as i64);
+            let process_before = pool.accounted_bytes();
             let error = allocator
                 .reserve_operation("reserve actual replacement", || values.try_reserve_exact(2))
                 .unwrap_err();
             let fact = error.failure_fact();
-            assert_eq!(fact.reason().domain(), reason_domain.get());
-            assert_eq!(fact.reason().code(), reason_code);
-            let resource = fact.resource().unwrap();
-            assert_eq!(resource.requested, Some(REPLACEMENT));
-            assert_eq!(resource.constraint_scope, constraint);
+            assert_eq!(fact.reason(), reason);
+            if reason != pool_full {
+                let resource = fact.resource().unwrap();
+                assert_eq!(resource.requested, Some(REPLACEMENT));
+                assert_eq!(
+                    resource.constraint_scope,
+                    (reason == query_limit).then_some(ResourceScope::Query)
+                );
+            }
             assert_eq!(values.capacity(), 1);
             assert_eq!(values.as_slice(), &[42]);
-            assert_eq!(work.work_committed_bytes(), before);
-            assert_eq!(authority.root().committed_bytes(), process_before);
-            assert!(work.work_terminal_failure().is_none());
-            if let Some(blocker) = blocker {
-                blocker.return_slack(POOL);
-            }
+            assert_eq!(query.accounted_bytes(), ORIGINAL as i64);
+            assert_eq!(pool.accounted_bytes(), process_before);
+            drop(blocker);
             allocator
                 .reserve_operation("retry actual replacement", || values.try_reserve_exact(1))
                 .unwrap();
             assert_eq!(values.as_slice(), &[42]);
-            assert_eq!(work.work_committed_bytes(), Some(OWNER_METADATA_BYTES + 16));
+            assert_eq!(query.accounted_bytes(), 16);
             drop(values);
-            assert_eq!(work.work_committed_bytes(), Some(OWNER_METADATA_BYTES));
+            assert_eq!(query.accounted_bytes(), 0);
+            assert_eq!(pool.accounted_bytes(), 0);
         }
     }
 
     #[test]
     fn concurrent_reserves_on_one_funded_host_consume_their_own_failure() {
-        let (binding, allocator) = funded_fixture(OWNER_METADATA_BYTES + 16 + 16);
+        let (manager, query, allocator) = funded_fixture(32);
         let mut first = AggregateVec::<u64>::new_in(allocator.clone());
         let mut second = AggregateVec::<u64>::new_in(allocator.clone());
         allocator
@@ -576,18 +582,18 @@ mod tests {
             });
             (larger.join().unwrap(), smaller.join().unwrap())
         });
-        let query = larger.failure_fact();
+        let limit = larger.failure_fact();
         let actual = smaller.failure_fact();
-        assert_eq!(query.reason().domain(), domain::MEMORY.get());
-        assert_eq!(query.resource().unwrap().requested, Some(32));
+        assert_eq!(limit.reason(), memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT);
+        assert_eq!(limit.resource().unwrap().requested, Some(32));
         assert_eq!(actual.reason().domain(), domain::KERNEL.get());
         assert_eq!(actual.resource().unwrap().requested, Some(16));
         assert_eq!(first.as_slice(), &[7]);
         assert_eq!(second.as_slice(), &[9]);
-        assert_eq!(
-            binding.account().work_committed_bytes(),
-            Some(OWNER_METADATA_BYTES + 16)
-        );
+        assert_eq!(query.accounted_bytes(), 16);
+        drop(first);
+        drop(second);
+        assert_eq!(manager.pool().unwrap().accounted_bytes(), 0);
     }
 
     #[test]

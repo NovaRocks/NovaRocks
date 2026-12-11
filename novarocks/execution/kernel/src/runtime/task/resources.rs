@@ -421,7 +421,7 @@ pub(crate) struct LocalTaskResources {
     root_result: Option<RootResultRegistration>,
     exchange: Option<ExchangeRegistration>,
     cleanup_faults: ResourceCleanupFaults,
-    query_task: Option<crate::runtime::query_context::QueryTaskGuard>,
+    query_task: Option<crate::runtime::participation_resources::ParticipationTaskGuard>,
 }
 
 impl LocalTaskResources {
@@ -441,7 +441,7 @@ impl LocalTaskResources {
 
     pub(crate) fn hold_query_task(
         &mut self,
-        guard: Option<crate::runtime::query_context::QueryTaskGuard>,
+        guard: Option<crate::runtime::participation_resources::ParticipationTaskGuard>,
     ) {
         assert!(
             self.query_task.is_none(),
@@ -781,7 +781,8 @@ pub(crate) struct RuntimeTaskResources {
     result: Option<ResourceCell<ResultRegistration>>,
     exchange: Option<RuntimeExchange>,
     exchange_port: Option<ResourceCell<Arc<dyn ExchangeReceiverPort>>>,
-    query_task: Option<ResourceCell<crate::runtime::query_context::QueryTaskGuard>>,
+    query_task:
+        Option<ResourceCell<crate::runtime::participation_resources::ParticipationTaskGuard>>,
 }
 impl RuntimeTaskResources {
     pub(crate) fn interrupt(&mut self, reason: &str, control: &RuntimeErrorState) {

@@ -25,7 +25,7 @@ pub enum ResultAbort {
 pub struct ResultWriteCredit {
     bytes: usize,
     release: Option<Box<dyn Fn(usize) + Send + Sync + 'static>>,
-    work_backing: Option<novarocks_memory::WorkBackingCredit>,
+    memory_backing: Option<novarocks_memory::WorkBackingCredit>,
 }
 
 impl ResultWriteCredit {
@@ -33,20 +33,20 @@ impl ResultWriteCredit {
         Self {
             bytes,
             release: Some(Box::new(release)),
-            work_backing: None,
+            memory_backing: None,
         }
     }
 
-    /// Installs the already admitted Work side of the same physical credit.
+    /// Adds the original memory scope credit for the same physical backing.
     /// The result owner must obtain both constraints before exposing this credit.
-    pub fn with_work_backing(
+    pub fn with_memory_backing(
         mut self,
         backing: Option<novarocks_memory::WorkBackingCredit>,
     ) -> Self {
         if let Some(backing) = &backing {
             assert_eq!(self.bytes as u64, backing.bytes());
         }
-        self.work_backing = backing;
+        self.memory_backing = backing;
         self
     }
 
@@ -67,7 +67,7 @@ impl ResultWriteCredit {
             // Commit the smaller ownership before invoking host code so an
             // unwinding release callback cannot make Drop return the original
             // reservation a second time.
-            if let Some(backing) = self.work_backing.as_mut() {
+            if let Some(backing) = self.memory_backing.as_mut() {
                 backing.shrink_to(retained_bytes as u64);
             }
             self.bytes = retained_bytes;
@@ -90,9 +90,9 @@ impl std::fmt::Debug for ResultWriteCredit {
 
 impl Drop for ResultWriteCredit {
     fn drop(&mut self) {
-        // The backing itself is already gone. Publish the Work refund before
+        // The backing itself is already gone. Publish the memory refund before
         // the retained-budget wake makes the original credit reusable.
-        drop(self.work_backing.take());
+        drop(self.memory_backing.take());
         if let Some(release) = self.release.take() {
             release(self.bytes);
         }
@@ -244,7 +244,7 @@ pub struct ResultWriteSpec {
     presentation: ResultPresentation,
     projections: Option<Vec<ResultProjection>>,
     typed: bool,
-    work: Option<(QueryExecutionId, novarocks_memory::Account)>,
+    memory: Option<(QueryExecutionId, novarocks_memory::MemoryScope)>,
 }
 
 impl ResultWriteSpec {
@@ -260,7 +260,7 @@ impl ResultWriteSpec {
             presentation,
             projections,
             typed,
-            work: None,
+            memory: None,
         }
     }
 
@@ -282,16 +282,16 @@ impl ResultWriteSpec {
         mut self,
         binding: &crate::runtime::query_memory::QueryMemoryBinding,
     ) -> Self {
-        self.work = binding
-            .delivery_account()
-            .map(|account| (binding.execution(), account.clone()));
+        self.memory = binding
+            .memory_scope()
+            .map(|scope| (binding.execution(), scope.clone()));
         self
     }
 
-    pub fn governed_work(&self) -> Option<(QueryExecutionId, &novarocks_memory::Account)> {
-        self.work
+    pub fn memory_scope(&self) -> Option<(QueryExecutionId, &novarocks_memory::MemoryScope)> {
+        self.memory
             .as_ref()
-            .map(|(execution, work)| (*execution, work))
+            .map(|(execution, scope)| (*execution, scope))
     }
 
     pub const fn task_key(&self) -> UniqueId {

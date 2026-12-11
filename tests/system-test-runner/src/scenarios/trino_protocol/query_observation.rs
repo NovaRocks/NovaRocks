@@ -536,6 +536,97 @@ fn finishing_delivery(context: &mut ScenarioContext, actor: &TrinoClient) -> Res
     )
 }
 
+fn memory_statistics(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
+    const TABLE: &str = "trc1_catalog.first.query_observation_memory";
+    let bytes = |stats: &Value, name: &str| -> Result<u64> {
+        Ok(stats[name]
+            .as_str()
+            .and_then(|value| value.strip_suffix('B'))
+            .with_context(|| format!("expected exact byte count for {name}: {stats}"))?
+            .parse()?)
+    };
+
+    success(actor, &format!("CREATE TABLE {TABLE} (n BIGINT)"))?;
+    let primary = (|| -> Result<()> {
+        success(
+            actor,
+            &format!("INSERT INTO {TABLE} VALUES (1), (2), (3), (4)"),
+        )?;
+        let sql = format!(
+            "SELECT sum(length(rpad('x', n * 8192, 'x'))) FROM {TABLE} \
+             WHERE CASE WHEN n = 1 THEN sleep(4) ELSE true END",
+        );
+        with_original_query(actor, &sql, |query| {
+            let mut running = None;
+            let mut rows = Vec::new();
+            let terminal = loop {
+                context.remaining("collect original Query memory statistics")?;
+                let page = query.get(actor)?.assert_success()?;
+                if let Some(data) = page["data"].as_array() {
+                    rows.extend(data.iter().cloned());
+                }
+                if !query.open {
+                    break page;
+                }
+                let detail = query.details.read(None)?.assert_success()?;
+                let stats = &detail["queryStats"];
+                if detail["state"] == "RUNNING"
+                    && bytes(stats, "userMemoryReservation").is_ok_and(|value| value > 0)
+                {
+                    running.get_or_insert(detail);
+                }
+            };
+            let running =
+                running.context("distributed query never reported nonzero running memory")?;
+            ensure!(
+                rows == [json!([81920])],
+                "wrong distributed memory probe result: {rows:?}"
+            );
+            let detail = super::require_detail_state(&query.details, "FINISHED")?;
+            let pruned = query.details.read(Some(true))?.assert_success()?;
+            let stats = &detail["queryStats"];
+            let query_peak = bytes(stats, "peakUserMemoryReservation")?;
+            let task_peak = bytes(stats, "peakTaskUserMemory")?;
+            ensure!(
+                query_peak > 0
+                    && task_peak > 0
+                    && stats["cumulativeUserMemory"]
+                        .as_f64()
+                        .is_some_and(|value| value > 0.0)
+                    && terminal["stats"]["peakMemoryBytes"].as_u64() == Some(query_peak),
+                "terminal page and original history disagree about memory: {terminal}, {stats}"
+            );
+            for metric in [
+                "userMemoryReservation",
+                "peakUserMemoryReservation",
+                "peakTaskUserMemory",
+                "cumulativeUserMemory",
+            ] {
+                ensure!(
+                    stats[metric] == pruned["queryStats"][metric],
+                    "pruned query history changed {metric}"
+                );
+            }
+            std::fs::write(
+                context.scenario_root().join("query-memory-statistics.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "query_id": query.id,
+                    "rows": rows,
+                    "running": running["queryStats"],
+                    "terminal": terminal["stats"],
+                    "history": stats,
+                    "pruned": pruned["queryStats"],
+                }))?,
+            )?;
+            Ok(())
+        })
+    })();
+    crate::scenarios::paimon::scan_statement_actor::combine(
+        primary,
+        success(actor, &format!("DROP TABLE IF EXISTS {TABLE}")).map(|_| ()),
+    )
+}
+
 pub(super) fn run(
     context: &mut ScenarioContext,
     client: &TrinoClient,
@@ -554,6 +645,7 @@ pub(super) fn run(
         epoch,
     )?;
     finishing_delivery(context, &actor)?;
+    memory_statistics(context, &actor)?;
     with_original_query(
         &actor,
         "DROP CATALOG IF EXISTS trc7_absent_timing_probe",

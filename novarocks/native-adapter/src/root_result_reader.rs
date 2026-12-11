@@ -518,7 +518,12 @@ fn root_reply_marker(reply: &RootResultReply) -> Option<String> {
 
 fn refusal(request: &RootResultRead, cause: RootChannelError) -> RpcRootReadResponse {
     let fact = cause.failure_fact();
-    let detail = SafeDetail::truncating("root read was refused by its owning channel");
+    let detail = match cause {
+        RootChannelError::Execution(cause)
+            if fact.reason() == novarocks_execution_contract::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT =>
+            cause.safe_detail_for_fact(fact),
+        _ => SafeDetail::truncating("root read was refused by its owning channel"),
+    };
     RpcRootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
         request, fact, detail,
     )))
@@ -535,6 +540,12 @@ fn worker_refusal(
         return deferred(request, reason);
     }
     let fact = cause.failure_fact();
+    if fact.reason()
+        == novarocks_execution_contract::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+        && let Some(error) = cause.channel_error()
+    {
+        return refusal(request, error);
+    }
     // Worker Display contains its neutral error kind, never retained payloads.
     tracing::info!(
         pid = std::process::id(),

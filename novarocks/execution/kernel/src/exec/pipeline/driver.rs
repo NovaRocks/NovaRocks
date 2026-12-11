@@ -57,9 +57,7 @@ use super::{
     step::{AdmissionNext, InputResult, NextStep, RootPending, UpstreamPull, WaitFact},
 };
 use crate::exec::pipeline::schedule::observer::Observable;
-use crate::runtime::dispatch_metrics::{
-    DriverStepKind, DriverTurnEnd, observe_driver_step, observe_driver_turn,
-};
+use crate::runtime::dispatch_metrics::{DriverTurnEnd, observe_driver_step, observe_driver_turn};
 use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::node_memory::{
     MemoryActivityObservation, MemoryActivityState, MemoryDrainProgress, MemoryWaitHolder,
@@ -232,6 +230,7 @@ struct ControlPass {
 
 enum DataflowRound {
     Complete,
+    MemoryPublicationPending,
     ControlChanged,
     SliceExpired,
     NeedsFunding,
@@ -244,6 +243,7 @@ enum ScopedTurn {
 
 enum ControlProgress {
     Complete,
+    MemoryPublicationPending,
     SliceExpired,
     NeedsFunding,
 }
@@ -325,6 +325,17 @@ impl DataflowPosition {
     }
 }
 
+#[derive(Clone)]
+struct DriverCleanupMemory(novarocks_memory::MemoryScope);
+
+impl DriverCleanupMemory {
+    fn run<T>(&self, cleanup: impl FnOnce() -> T) -> ExecutionResult<T> {
+        self.0
+            .run(cleanup)
+            .map_err(|cause| ExecutionFailure::pooled_memory_refusal(&self.0, cause.into()))
+    }
+}
+
 /// Cooperative execution driver that runs source/processor/sink operators for one pipeline instance.
 pub struct PipelineDriver {
     driver_id: i32,
@@ -341,7 +352,7 @@ pub struct PipelineDriver {
     operator_counters: Vec<OperatorCounters>,
     runtime_state: Arc<RuntimeState>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
-    cleanup_memory: Option<novarocks_memory::WorkCleanupBinding>,
+    cleanup_memory: Option<DriverCleanupMemory>,
     task_key: Option<(i64, i64)>,
     event_sink: Option<std::mem::ManuallyDrop<Arc<dyn TaskEventSink>>>,
     progress: ProgressEndpoint,
@@ -481,7 +492,6 @@ impl PipelineDriverBindings {
 struct OperatorCounters {
     operator_total_time: CounterRef,
     max_step_time: CounterRef,
-    max_inline_settlement_step_time: CounterRef,
     push_total_time: CounterRef,
     pull_total_time: CounterRef,
     set_finishing_time: CounterRef,
@@ -496,21 +506,12 @@ struct OperatorCounters {
     network_time: Option<CounterRef>,
 }
 
-fn record_operator_step(
-    counters: Option<&OperatorCounters>,
-    elapsed: Duration,
-    kind: DriverStepKind,
-) {
-    observe_driver_step(kind, elapsed);
+fn record_operator_step(counters: Option<&OperatorCounters>, elapsed: Duration) {
+    observe_driver_step(elapsed);
     if let Some(counters) = counters {
         let elapsed_ns = clamp_u128_to_i64(elapsed.as_nanos());
-        let counter = match kind {
-            DriverStepKind::Operator => &counters.max_step_time,
-            DriverStepKind::InlineSettlement => &counters.max_inline_settlement_step_time,
-            DriverStepKind::SettlementPage => unreachable!("settlement pages belong to the driver"),
-        };
-        if elapsed_ns > counter.value() {
-            counter.set(elapsed_ns);
+        if elapsed_ns > counters.max_step_time.value() {
+            counters.max_step_time.set(elapsed_ns);
         }
     }
 }
@@ -593,8 +594,9 @@ impl PipelineDriver {
         } = bindings;
         let cleanup_memory = query_memory
             .as_ref()
-            .and_then(|binding| binding.delivery_account())
-            .and_then(|work| work.work_cleanup_binding().ok());
+            .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope)
+            .cloned()
+            .map(DriverCleanupMemory);
         let mut operators = operators;
         let operator_count = operators.len();
         let edge_count = operator_count.saturating_sub(1);
@@ -648,9 +650,6 @@ impl PipelineDriver {
                     OperatorCounters {
                         operator_total_time: p.common.add_timer("OperatorTotalTime"),
                         max_step_time: p.common.add_timer("OperatorMaxStepTime"),
-                        max_inline_settlement_step_time: p
-                            .common
-                            .add_timer("OperatorMaxInlineSettlementStepTime"),
                         push_total_time: p.common.add_timer("PushTotalTime"),
                         pull_total_time: p.common.add_timer("PullTotalTime"),
                         set_finishing_time: p.common.add_timer("SetFinishingTime"),
@@ -691,15 +690,21 @@ impl PipelineDriver {
         };
         let progress = ProgressEndpoint::new(runtime_state.error_state());
         let mut turn_work = DriverTurn::with_pages(NonZeroU64::MIN, work_pages);
-        let memory_activity = runtime_state
-            .query_delivery_account()
-            .zip(runtime_state.execution_runtime())
-            .map(|(work, runtime)| {
-                let node = runtime.node_memory();
-                let (instance, observation) = node.observe_driver(work.clone(), driver_id);
-                turn_work.funding.bind(instance, driver_id, node.clone());
-                observation
-            });
+        let memory_activity = runtime_state.execution_runtime().and_then(|runtime| {
+            let node = runtime.node_memory();
+            let scope = runtime_state.query_memory()?.memory_scope()?;
+            let owner = crate::runtime::node_memory::MemoryWaitOwner::Query(scope.query().id());
+            let observed = node
+                .gate()
+                .enforcement_enabled
+                .then(|| node.observe_driver(owner, driver_id));
+            let (instance, observation) = match observed {
+                Some((instance, observation)) => (instance, Some(observation)),
+                None => (node.allocate_identity(), None),
+            };
+            turn_work.funding.bind(instance, driver_id, node.clone());
+            observation
+        });
         for op in &mut operators {
             let (turn, observation) = turn_work.connector_binding();
             op.bind_connector_turn(turn, observation);
@@ -1109,44 +1114,34 @@ impl PipelineDriver {
             if let Some(error) = self.active_failure() {
                 return self.finish_with_state(DriverState::Failed(error));
             }
-            if let Some(node) = self.turn_work.funding.node() {
-                node.publish();
-            }
-            if let Err(error) = self.turn_work.funding.advance_first_pages() {
-                return self.finish_with_state(DriverState::Failed(error));
-            }
-            match self.settle_at_frontier() {
+            self.turn_work.funding.prune();
+            match self.advance_funding_at_frontier() {
                 Ok(Some(state)) => return state,
                 Ok(None) => {}
                 Err(error) => return self.finish_with_state(DriverState::Failed(error)),
             }
 
             let outcome = match &memory {
-                Some(binding) => {
+                Some(binding) if self.memory_activity.is_some() => {
                     binding.run_attributed_with_boundaries(|scope| self.process_in_scope(scope))
                 }
+                Some(binding) => binding.run_attributed(|| self.process_in_scope(None)),
                 None => Ok(self.process_in_scope(None)),
             };
-            if let Some(node) = self.turn_work.funding.node() {
-                node.publish();
-            }
             match outcome {
                 Ok(ScopedTurn::End(state)) => return state,
                 Ok(ScopedTurn::NeedsFunding) => {}
                 Err(cause) => {
-                    let error = self
-                        .runtime_state
-                        .error()
-                        .unwrap_or_else(|| super::driver_step::work_failure(cause));
+                    let error = self.runtime_state.error().unwrap_or(cause);
                     return self.finish_with_state(DriverState::Failed(error));
                 }
             }
         }
     }
 
-    /// Advance settlement at the original traversal position. After
-    /// leaving for funding, do not reopen Work just to yield or to park.
-    fn settle_at_frontier(&mut self) -> ExecutionResult<Option<DriverState>> {
+    /// Retry funding at the original traversal position. A yield or park
+    /// can finish without reopening the Task memory scope.
+    fn advance_funding_at_frontier(&mut self) -> ExecutionResult<Option<DriverState>> {
         let has_funding = self.turn_work.funding.has_pending();
         loop {
             if let Some(error) = self.active_failure() {
@@ -1186,10 +1181,7 @@ impl PipelineDriver {
                     return Ok(None);
                 };
                 self.turn_work.record_step();
-                let start = Instant::now();
-                let result = self.turn_work.funding.advance_page(ordinal);
-                observe_driver_step(DriverStepKind::SettlementPage, start.elapsed());
-                result?;
+                self.turn_work.funding.advance_at(ordinal);
             } else if matches!(action, DataflowAction::Pull(0)) && self.edge_chunks[0].is_none() {
                 self.source_output_refused = self.can_drive_source(0);
             }
@@ -1234,34 +1226,43 @@ impl PipelineDriver {
     // Design: ADR-0313 (docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)
     fn process_in_scope(
         &mut self,
-        mut scope: Option<&mut novarocks_memory::ActiveWorkScope<'_>>,
+        mut scope: Option<&mut novarocks_memory::ActiveMemoryScope<'_>>,
     ) -> ScopedTurn {
-        let outcome = self.process_inner(&mut scope);
-        // Each exit from the original Work also closes the publication
-        // interval, including when the next action is a funding page.
-        if let Err(error) =
-            super::driver_step::check_work(self.runtime_state.query_delivery_account())
-            && !matches!(
-                &outcome,
-                ScopedTurn::End(DriverState::Failed(_) | DriverState::Canceled)
-            )
-        {
-            return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
-        }
-        outcome
+        self.process_inner(&mut scope)
+    }
+
+    fn live_limit_pending(&self) -> ExecutionResult<bool> {
+        self.query_memory
+            .as_ref()
+            .map_or(Ok(false), |memory| memory.live_limit_pending())
+    }
+
+    fn yield_for_memory_publication(&mut self) -> ScopedTurn {
+        self.state = DriverState::Ready;
+        ScopedTurn::End(DriverState::Ready)
     }
 
     fn process_inner(
         &mut self,
-        scope: &mut Option<&mut novarocks_memory::ActiveWorkScope<'_>>,
+        scope: &mut Option<&mut novarocks_memory::ActiveMemoryScope<'_>>,
     ) -> ScopedTurn {
         if let Some(err) = self.runtime_state.error() {
             return ScopedTurn::End(self.finish_with_state(DriverState::Failed(err)));
+        }
+        match self.live_limit_pending() {
+            Ok(true) => return self.yield_for_memory_publication(),
+            Ok(false) => {}
+            Err(error) => {
+                return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
+            }
         }
         if self.activated && self.pending_finish_state.is_some() {
             let generation = self.sample_control_generation();
             match self.poll_operator_controls(generation, true, scope) {
                 Ok(ControlProgress::NeedsFunding) => return ScopedTurn::NeedsFunding,
+                Ok(ControlProgress::MemoryPublicationPending) => {
+                    return self.yield_for_memory_publication();
+                }
                 Ok(_) => {}
                 Err(error) => {
                     return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
@@ -1316,6 +1317,9 @@ impl PipelineDriver {
                     return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
                 }
             };
+            if matches!(controls, ControlProgress::MemoryPublicationPending) {
+                return self.yield_for_memory_publication();
+            }
             if matches!(controls, ControlProgress::NeedsFunding) {
                 return ScopedTurn::NeedsFunding;
             }
@@ -1323,13 +1327,14 @@ impl PipelineDriver {
                 return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
             }
             if self.is_finished() {
-                let state = match super::driver_step::check_work(
-                    self.runtime_state.query_delivery_account(),
-                ) {
-                    Ok(()) => DriverState::Finished,
-                    Err(error) => DriverState::Failed(error),
-                };
-                return ScopedTurn::End(self.finish_with_state(state));
+                match self.live_limit_pending() {
+                    Ok(true) => return self.yield_for_memory_publication(),
+                    Ok(false) => {}
+                    Err(error) => {
+                        return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
+                    }
+                }
+                return ScopedTurn::End(self.finish_with_state(DriverState::Finished));
             }
             // Observe exit failures promptly, but an outstanding physical
             // owner cannot freeze another operator's required data/EOS work.
@@ -1381,6 +1386,9 @@ impl PipelineDriver {
             self.sync_source_backpressure();
             if let Some(error) = self.runtime_state.error() {
                 return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
+            }
+            if matches!(round, DataflowRound::MemoryPublicationPending) {
+                return self.yield_for_memory_publication();
             }
             if self.is_finished() && !matches!(round, DataflowRound::NeedsFunding) {
                 continue;
@@ -1517,7 +1525,7 @@ impl PipelineDriver {
         &mut self,
         generation: u64,
         draining: bool,
-        scope: &mut Option<&mut novarocks_memory::ActiveWorkScope<'_>>,
+        scope: &mut Option<&mut novarocks_memory::ActiveMemoryScope<'_>>,
     ) -> ExecutionResult<ControlProgress> {
         let first = ControlPass {
             generation,
@@ -1533,9 +1541,12 @@ impl PipelineDriver {
             let start = Instant::now();
             let (result, visited) = {
                 let mut conversions = ValueConversionContext::default();
-                let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
-                    .with_delivery_account(self.runtime_state.query_delivery_account())
-                    .with_control_page_allowed(allow_page);
+                let mut context =
+                    DriverStep::new(&control, &mut self.turn_work, &mut conversions)
+                        .with_memory_scope(self.query_memory.as_ref().and_then(
+                            crate::runtime::query_memory::QueryMemoryBinding::memory_scope,
+                        ))
+                        .with_control_page_allowed(allow_page);
                 let result = operator.poll_control(&mut context);
                 (result, context.visited_work())
             };
@@ -1544,10 +1555,10 @@ impl PipelineDriver {
                 self.turn_work.record_step();
                 self.check_step_boundary(scope, ordinal, start.elapsed())
             } else {
-                Ok(())
+                Ok(false)
             };
             let outcome = result?;
-            boundary?;
+            let publication_pending = boundary?;
             if matches!(outcome, ControlStep::PagePending) {
                 if !allow_page {
                     self.control_pass = Some(pass);
@@ -1561,6 +1572,10 @@ impl PipelineDriver {
                 }
             } else {
                 pass.next_operator += 1;
+            }
+            if publication_pending {
+                self.control_pass = Some(pass);
+                return Ok(ControlProgress::MemoryPublicationPending);
             }
             if visited && self.turn_work.funding.has_pending() {
                 self.control_pass = Some(pass);
@@ -1662,30 +1677,18 @@ impl PipelineDriver {
 
     fn check_step_boundary(
         &mut self,
-        scope: &mut Option<&mut novarocks_memory::ActiveWorkScope<'_>>,
+        scope: &mut Option<&mut novarocks_memory::ActiveMemoryScope<'_>>,
         ordinal: usize,
         elapsed: Duration,
-    ) -> ExecutionResult<()> {
-        let boundary = scope.as_deref_mut().map(|scope| scope.boundary());
-        let kind = if boundary
-            .as_ref()
-            .is_some_and(|step| step.settlement_pages != 0)
-        {
-            DriverStepKind::InlineSettlement
-        } else {
-            DriverStepKind::Operator
-        };
-        record_operator_step(self.operator_counters.get(ordinal), elapsed, kind);
-        let Some(boundary) = boundary else {
-            return Ok(());
-        };
-        let scope = scope
+    ) -> ExecutionResult<bool> {
+        let publication_pending = self.live_limit_pending()?;
+        let growth = scope
             .as_deref_mut()
-            .expect("boundary must still have its scope");
-        if boundary.closed {
-            return Err(super::driver_step::work_failure(scope.failure()));
-        }
-        let growth = boundary.segment_growth.net_bytes();
+            .map(novarocks_memory::ActiveMemoryScope::take_step_growth);
+        record_operator_step(self.operator_counters.get(ordinal), elapsed);
+        let Some(growth) = growth else {
+            return Ok(publication_pending);
+        };
         if growth < 0 {
             self.released_ordinary_bytes = self
                 .released_ordinary_bytes
@@ -1704,7 +1707,7 @@ impl PipelineDriver {
             });
             self.refresh_source_drain(&mut false)?;
         }
-        Ok(())
+        Ok(publication_pending)
     }
 
     fn refresh_source_drain(&mut self, made_progress: &mut bool) -> ExecutionResult<()> {
@@ -1748,7 +1751,11 @@ impl PipelineDriver {
         let control = self.runtime_state.error_state();
         let mut conversions = ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
-            .with_delivery_account(self.runtime_state.query_delivery_account())
+            .with_memory_scope(
+                self.query_memory
+                    .as_ref()
+                    .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope),
+            )
             .with_source_drain(true);
         let result = self.operators[index].drive(&mut context);
         let step = result.map_err(|error| error.at_operator(index, PipelineOperation::Pull))?;
@@ -1769,11 +1776,13 @@ impl PipelineDriver {
 
     fn record_gate_wait(&mut self) {
         let progress = self.memory_drain_progress();
-        let (Some(drain), Some(activity), Some(node), Some(work)) = (
+        let (Some(drain), Some(activity), Some(node), Some(scope)) = (
             &mut self.memory_drain,
             &self.memory_activity,
             self.turn_work.funding.node(),
-            self.runtime_state.query_delivery_account(),
+            self.runtime_state
+                .query_memory()
+                .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope),
         ) else {
             return;
         };
@@ -1790,7 +1799,8 @@ impl PipelineDriver {
             instance: activity.id(),
             driver: self.driver_id,
         };
-        drain.registration = Some(node.register_wait(work.id(), holder, None, phase));
+        let owner = crate::runtime::node_memory::MemoryWaitOwner::Query(scope.query().id());
+        drain.registration = Some(node.register_memory_wait(owner, holder, None, phase));
     }
 
     /// Wait only on operations which can advance an unoccupied output edge or
@@ -1887,7 +1897,7 @@ impl PipelineDriver {
         if self.memory_drain.is_some()
             && let Some(node) = self.turn_work.funding.node()
         {
-            let gate = node.watch_availability();
+            let gate = node.watch_gate_release();
             if !node.gate().blocks_intake() {
                 return (BlockedReason::Memory, WorkerBlockDecision::Retry);
             }
@@ -2153,13 +2163,9 @@ impl PipelineDriver {
         }
     }
 
-    fn cleanup_scope_unavailable(
-        &mut self,
-        cause: novarocks_memory::WorkPublicationError,
-    ) -> DriverState {
+    fn cleanup_scope_unavailable(&mut self, cause: ExecutionFailure) -> DriverState {
         if !self.cleanup_unavailable {
             self.cleanup_unavailable = true;
-            let cause = super::driver_step::work_failure(cause);
             let control = self.runtime_state.error_state();
             control.report_cleanup(&cause);
             control.report_unresolved_exit(&cause);
@@ -2410,7 +2416,7 @@ impl PipelineDriver {
     fn drive_dataflow(
         &mut self,
         made_progress: &mut bool,
-        scope: &mut Option<&mut novarocks_memory::ActiveWorkScope<'_>>,
+        scope: &mut Option<&mut novarocks_memory::ActiveMemoryScope<'_>>,
     ) -> ExecutionResult<DataflowRound> {
         let edges = self.edge_chunks.len();
         loop {
@@ -2435,7 +2441,7 @@ impl PipelineDriver {
                 return Ok(DataflowRound::ControlChanged);
             }
             if let DataflowAction::Funding(ordinal) = action {
-                if self.turn_work.funding.page_at(ordinal) {
+                if self.turn_work.funding.can_advance(ordinal) {
                     return Ok(DataflowRound::NeedsFunding);
                 }
                 self.dataflow_position = successor;
@@ -2476,12 +2482,16 @@ impl PipelineDriver {
                 DataflowAction::Pull(edge) => self.drive_pull_edge(edge, made_progress),
             };
             let boundary = self.check_step_boundary(scope, ordinal, start.elapsed());
-            if result? {
-                boundary?;
+            let end_round = result?;
+            if !end_round {
+                self.dataflow_position = successor;
+            }
+            if boundary? {
+                return Ok(DataflowRound::MemoryPublicationPending);
+            }
+            if end_round {
                 break;
             }
-            self.dataflow_position = successor;
-            boundary?;
             if self.turn_work.funding.has_pending() {
                 return Ok(DataflowRound::NeedsFunding);
             }
@@ -2492,7 +2502,7 @@ impl PipelineDriver {
 
     fn action_is_runnable(&self, action: DataflowAction) -> bool {
         match action {
-            DataflowAction::Funding(ordinal) => self.turn_work.funding.page_at(ordinal),
+            DataflowAction::Funding(ordinal) => self.turn_work.funding.can_advance(ordinal),
             DataflowAction::Finish(ordinal) => self.can_set_operator_finishing(ordinal),
             DataflowAction::DrainSource(index) => self.can_drain_source(index),
             DataflowAction::Push(edge) => self.can_push_edge(edge),
@@ -2610,7 +2620,11 @@ impl PipelineDriver {
         let control = self.runtime_state.error_state();
         let mut conversions = ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
-            .with_delivery_account(self.runtime_state.query_delivery_account())
+            .with_memory_scope(
+                self.query_memory
+                    .as_ref()
+                    .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope),
+            )
             .with_source_drain(draining_source);
         let result = terminal.drive(&mut context);
         let step = result.map_err(|error| error.at_operator(idx, PipelineOperation::Pull))?;
@@ -2660,7 +2674,11 @@ impl PipelineDriver {
         let control = self.runtime_state.error_state();
         let mut conversions = ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
-            .with_delivery_account(self.runtime_state.query_delivery_account());
+            .with_memory_scope(
+                self.query_memory
+                    .as_ref()
+                    .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope),
+            );
         let result = self.operators[downstream_idx].try_push(&mut context, input);
         let accepted = matches!(result, InputResult::Accepted(_));
         if accepted && let Some(measurement) = &self.operators[downstream_idx].measurement {
@@ -2746,7 +2764,11 @@ impl PipelineDriver {
         let control = self.runtime_state.error_state();
         let mut conversions = ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
-            .with_delivery_account(self.runtime_state.query_delivery_account());
+            .with_memory_scope(
+                self.query_memory
+                    .as_ref()
+                    .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope),
+            );
         let admission = if retained_root_input {
             UpstreamPull::Uncovered
         } else {
@@ -2797,7 +2819,11 @@ impl PipelineDriver {
         let mut conversions = ValueConversionContext::default();
         let mut context =
             super::driver_step::DriverStep::new(&control, &mut self.turn_work, &mut conversions)
-                .with_delivery_account(self.runtime_state.query_delivery_account())
+                .with_memory_scope(
+                    self.query_memory
+                        .as_ref()
+                        .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope),
+                )
                 .with_source_drain(draining_source);
         let grant = self
             .edge_root_input
@@ -3029,7 +3055,11 @@ impl PipelineDriver {
         let control = self.runtime_state.error_state();
         let mut conversions = ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
-            .with_delivery_account(self.runtime_state.query_delivery_account());
+            .with_memory_scope(
+                self.query_memory
+                    .as_ref()
+                    .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope),
+            );
         let result = op.finish(&mut context);
         let elapsed = start.elapsed();
         if self.profiler.is_some() {
@@ -3109,6 +3139,46 @@ impl Drop for PipelineDriver {
         } else {
             self.drop_in_scope();
         }
+    }
+}
+
+#[cfg(test)]
+mod pooled_cleanup_tests {
+    use super::DriverCleanupMemory;
+    use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::Arc;
+
+    #[test]
+    fn driver_cleanup_runs_in_the_original_task_scope_after_a_limit_failure() {
+        let manager = LocalMemoryManager::for_worker(4096, 0, 128).unwrap();
+        let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        let allocator = AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(512, 8).unwrap();
+        let original = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+        assert!(!original.is_null());
+        assert!(scope.check_limit().is_err());
+        let cleanup = DriverCleanupMemory(scope);
+        let replacement = cleanup
+            .run(|| unsafe {
+                allocator.dealloc(original, layout);
+                allocator.alloc(layout)
+            })
+            .unwrap();
+        assert!(!replacement.is_null());
+        assert_eq!(
+            query.accounted_bytes(),
+            (512 + ATTRIBUTION_TOKEN_BYTES) as i64
+        );
+        unsafe { allocator.dealloc(replacement, layout) };
+        assert_eq!(query.accounted_bytes(), 0);
     }
 }
 
@@ -5578,20 +5648,26 @@ mod root_quantum_retirement_tests {
 
     fn claimed_exchange_unit(
         rows: usize,
-        work_limit: Option<NonZeroU64>,
+        query_limit: Option<NonZeroU64>,
     ) -> (
         ExchangeReceiverPin,
         ExchangeHandoffObligation,
         Arc<RuntimeState>,
+        crate::runtime::node_memory::PoolNotificationPump,
     ) {
         use crate::exec::operators::compiled_expression::RuntimeKernelControl;
         use crate::runtime::exchange::{ExchangeUnitPoll, online_unit};
+        use crate::runtime::execution_runtime::{
+            component_worker_runtime, test_execution_function_set,
+        };
         use crate::runtime::task::io::{
             ExchangeReceiverKey, ExchangeReceiverRegistration,
             exchange::test_support::Fixture,
             exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
         };
-        let fixture = Fixture::new();
+        use novarocks_memory::{AttemptMemoryLimit, ExternalRef, MemoryConsumer};
+        let (runtime, manager, pump) = component_worker_runtime(test_execution_function_set());
+        let fixture = Fixture::with_runtime(runtime);
         let source = UniqueId::new(42_101, 1);
         let task_key = UniqueId::new(42_101, 2);
         let key = ExchangeReceiverKey {
@@ -5615,15 +5691,24 @@ mod root_quantum_retirement_tests {
             .unwrap();
         let state = fixture.state(task_key);
         let stream = fixture.stream(source, task_key, key.node_id, 0);
-        let state = if let Some(work_limit) = work_limit {
-            let authority = fixture.runtime.memory_authority().clone();
-            let work = authority
-                .create_governed_work(novarocks_memory::ExternalRef::NONE, work_limit)
+        let state = if let Some(query_limit) = query_limit {
+            let task = stream.destination();
+            let execution = task.query_execution_id();
+            let query = execution.query_id();
+            let context = manager
+                .open_query(
+                    ExternalRef::new(query.high() as u64, query.low() as u64),
+                    Some(query_limit.get()),
+                )
                 .unwrap();
-            let memory = crate::runtime::query_memory::QueryMemoryBinding::try_new(
-                stream.destination().query_execution_id(),
-                authority,
-                work,
+            let scope = context
+                .open_memory_scope(
+                    &Arc::new(AttemptMemoryLimit::new()),
+                    MemoryConsumer::Stage(task.stage_id().get()),
+                )
+                .unwrap();
+            let memory = crate::runtime::query_memory::QueryMemoryBinding::for_worker_scope(
+                execution, &manager, scope,
             )
             .unwrap();
             fixture
@@ -5696,7 +5781,7 @@ mod root_quantum_retirement_tests {
         };
         assert_eq!(unit.chunk.len(), rows);
         let handoff = pin.handoff(vec![(unit.stream, unit.sequence)]).unwrap();
-        (pin, handoff, state)
+        (pin, handoff, state, pump)
     }
 
     #[test]
@@ -5705,7 +5790,8 @@ mod root_quantum_retirement_tests {
         use crate::runtime::exchange::ExchangeUnitPoll;
         for output in [true, false] {
             for workspace_fault in [false, true] {
-                let (pin, handoff, state) = claimed_exchange_unit(if output { 3 } else { 0 }, None);
+                let (pin, handoff, state, _pump) =
+                    claimed_exchange_unit(if output { 3 } else { 0 }, None);
                 let control = RuntimeKernelControl::new(state.error_state());
                 assert!(pin.complete_input_consumption(1).is_err());
                 let mut f = fixture_with_handoff(
@@ -5749,7 +5835,7 @@ mod root_quantum_retirement_tests {
 
         const LIMIT: u64 = 16 * 1024 * 1024;
         for direct_root in [false, true] {
-            let (pin, handoff, state) = claimed_exchange_unit(3, NonZeroU64::new(LIMIT));
+            let (pin, handoff, state, _pump) = claimed_exchange_unit(3, NonZeroU64::new(LIMIT));
             let mut f = fixture_with_handoff(
                 true,
                 false,
@@ -5758,22 +5844,30 @@ mod root_quantum_retirement_tests {
                 direct_root,
                 state.clone(),
             );
-            let work = state.query_delivery_account().unwrap();
+            let scope = state.query_memory().unwrap().memory_scope().unwrap();
+            let sibling = scope
+                .open_peer(novarocks_memory::MemoryConsumer::Stage(1))
+                .unwrap();
             let allocator = AttributingAllocator::new(System);
             let layout = Layout::from_size_align(512, 8).unwrap();
-            let initial = work.work_committed_bytes().unwrap();
-            work.prefund(LIMIT - initial + 1 - (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64)
-                .unwrap();
-            let sibling_backing = work
-                .run_work_scope(|| unsafe { allocator.alloc(layout) })
-                .unwrap();
-            assert!(!sibling_backing.is_null());
+            let delta = (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64;
+            let before = LIMIT + 1 - delta;
+            let used = u64::try_from(scope.query().accounted_bytes()).unwrap();
+            let _credit = sibling.try_prepaid(before - used).unwrap();
+            // SAFETY: the sibling keeps the unique allocation and its exact
+            // layout until the original driver has decided publication.
+            let backing = sibling.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+            assert!(!backing.is_null());
             let result = f.driver.drive_pull_edge(0, &mut false);
-            // SAFETY: the simulated sibling owns the exact allocation and
-            // original layout until the driver has decided its publication.
-            unsafe { allocator.dealloc(sibling_backing, layout) };
+            // SAFETY: this is the final release of the sibling's allocation.
+            unsafe { allocator.dealloc(backing, layout) };
             let failure = result.unwrap_err();
-            assert_eq!(failure.failure_fact().class(), FailureClass::Resource);
+            let facts = failure.failure_fact();
+            assert_eq!(facts.class(), FailureClass::Resource);
+            let resource = facts.resource().unwrap();
+            assert_eq!(resource.limit, Some(LIMIT));
+            assert_eq!(resource.committed, Some(before));
+            assert_eq!(resource.requested, Some(delta));
             assert!(state.error().unwrap().same_occurrence(&failure));
             assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 1);
             assert_eq!(f.counts.accepted.load(Ordering::SeqCst), 0);

@@ -345,7 +345,7 @@ pub fn log_installed() {
         blind_spots = %blind_spots,
         attribution_threshold_bytes = ATTRIBUTION_THRESHOLD_BYTES,
         token_bytes = ATTRIBUTION_TOKEN_BYTES,
-        batch_threshold_bytes = SLOT_QUANTUM_BYTES,
+        thread_delta_quantum_bytes = SLOT_QUANTUM_BYTES,
         lane_record_capacity = MAX_RECORDS,
         "process allocator observation installed"
     );
@@ -572,7 +572,7 @@ mod tests {
             "blind_spots=",
             "attribution_threshold_bytes=512",
             "token_bytes=8",
-            "batch_threshold_bytes=1048576",
+            "thread_delta_quantum_bytes=1048576",
             "lane_record_capacity=262144",
         ] {
             assert!(rendered.contains(field), "missing {field} in {rendered}");

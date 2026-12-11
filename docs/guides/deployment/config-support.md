@@ -809,7 +809,7 @@
 | `memory-manager.http.authentication.krb5.use-canonical-hostname` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `memory-revoking-target` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
 | `memory-revoking-threshold` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
-| `memory.heap-headroom-per-node` | `config.properties` | coordinator, worker | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Reserve process headroom outside governed capacity |
+| `memory.heap-headroom-per-node` | `config.properties` | worker | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Reserve process headroom outside governed capacity |
 | `metrics.jmx-object-names` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `multimapagg.implementation` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `network-cost-weight` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
@@ -1004,7 +1004,7 @@
 | `query.max-history` | `config.properties` | coordinator | supported |  | novarocks-server-application | Number of completed queries retained before age-based expiration |
 | `query.max-length` | `config.properties` | coordinator | supported |  | novarocks-server-application | Maximum SQL text length in UTF-16 code units |
 | `query.max-memory` | `config.properties` | coordinator | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Enforce query memory across execution processes |
-| `query.max-memory-per-node` | `config.properties` | coordinator, worker | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Provide a process-local query memory ledger for this role |
+| `query.max-memory-per-node` | `config.properties` | coordinator, worker | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Enforce the per-node query limit in the Worker memory pool |
 | `query.max-memory-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.max-output-data-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.max-pending-splits-per-node` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
@@ -1400,8 +1400,6 @@
 | `novarocks.runtime.local-exchange-buffer-mem-limit-per-driver` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.local-exchange-max-buffered-rows` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.mem-limit` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Process memory bound |
-| `novarocks.runtime.memory.capacity-bytes` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Bytes |
-| `novarocks.runtime.memory.control-bytes` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Bytes |
 | `novarocks.runtime.operator-buffer-chunks` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.optimizer-query-mem-limit-bytes` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Bytes |
 | `novarocks.runtime.participation-lease-max-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |

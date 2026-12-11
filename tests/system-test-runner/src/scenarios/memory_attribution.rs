@@ -105,8 +105,7 @@ impl Scenario for ObservationFamilies {
             "backend observation must come from three independent processes"
         );
         let baseline = query_lifecycle::resource_snapshot(context)?;
-        let funding_baseline = retained_funding_records(context)?;
-        let work_baseline = work_records(context)?;
+        let pool_baseline = memory_pools(context)?;
         let mut session =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         for (ordinal, (sql, expected)) in [
@@ -156,31 +155,18 @@ impl Scenario for ObservationFamilies {
             combine(primary, cleanup)?;
         }
         query_lifecycle::await_resource_convergence(context, &baseline)?;
-        let funding_after_query = loop {
-            let current = retained_funding_records(context)?;
-            if current
-                .iter()
-                .zip(&funding_baseline)
-                .all(|(now, before)| now <= before)
-            {
-                break current;
-            }
-            let remaining = context.remaining(&format!(
-                "reclaim stopped funding records {current:?} to the idle baseline {funding_baseline:?}"
-            ))?;
-            thread::sleep(remaining.min(Duration::from_millis(50)));
-        };
+        let pool_after_queries = await_pool_idle(context, &pool_baseline)?;
         let mut actor = CancellationQuery::start(session, context.deadline())?;
-        let activity = (|| -> Result<(QueryExecutionResourceSnapshot, Vec<WorkRecords>)> {
+        let activity = (|| -> Result<(QueryExecutionResourceSnapshot, Vec<MemoryPoolReading>)> {
             loop {
                 let snapshot = query_lifecycle::resource_snapshot(context)?;
-                let work = work_records(context)?;
-                let original_work_is_active = work
+                let pools = memory_pools(context)?;
+                let query_context_is_open = pools
                     .iter()
-                    .zip(&work_baseline)
-                    .any(|(now, before)| now.active > before.active);
-                if snapshot != baseline && original_work_is_active && !actor.is_finished() {
-                    return Ok((snapshot, work));
+                    .zip(&pool_baseline)
+                    .any(|(now, before)| now.query_contexts > before.query_contexts);
+                if snapshot != baseline && query_context_is_open && !actor.is_finished() {
+                    return Ok((snapshot, pools));
                 }
                 ensure!(
                     !actor.is_finished(),
@@ -240,26 +226,14 @@ impl Scenario for ObservationFamilies {
         let result = combine(activity, cleanup);
         // Resource convergence remains an independent original backend oracle.
         let convergence = query_lifecycle::await_resource_convergence(context, &baseline);
-        let (during, work_during) = combine(result, convergence)?;
+        let (during, pool_during) = combine(result, convergence)?;
         let after = query_lifecycle::resource_snapshot(context)?;
         let regexp = cancel_during_regexp(
             context,
             &self.intent.take(OBSERVATION_QUERIES.len())?,
             &baseline,
         )?;
-        let work_after =
-            loop {
-                let sample = work_records(context)?;
-                if sample.iter().zip(&work_baseline).all(|(now, before)| {
-                    now.active <= before.active && now.residual <= before.residual
-                }) {
-                    break sample;
-                }
-                let remaining = context.remaining(&format!(
-                "release original Work sources {sample:?} to the idle baseline {work_baseline:?}"
-            ))?;
-                thread::sleep(remaining.min(Duration::from_millis(50)));
-            };
+        let pool_after = await_pool_idle(context, &pool_baseline)?;
         let transport_bytes = (0..context.handle().be_count())
             .map(|backend| {
                 let sample = context.handle().worker_metrics_text(backend)?;
@@ -287,7 +261,7 @@ impl Scenario for ObservationFamilies {
         fs::write(
             context.scenario_root().join("memory-attribution.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
-                "schema_version": 6,
+                "schema_version": 7,
                 "worker_process_ids": ids.backends,
                 "functional_native_observation": true,
                 "active_cancellation_observed": true,
@@ -295,11 +269,10 @@ impl Scenario for ObservationFamilies {
                 "during_query": resource_record(&during),
                 "after_cancel": resource_record(&after),
                 "regexp_cancellation": regexp,
-                "retained_funding_records_before_queries": funding_baseline,
-                "retained_funding_records_after_queries": funding_after_query,
-                "work_sources_before_queries": work_baseline,
-                "work_sources_during_cancellation": work_during,
-                "work_sources_after_exit": work_after,
+                "pools_before_queries": pool_baseline,
+                "pools_after_queries": pool_after_queries,
+                "pools_during_cancellation": pool_during,
+                "pools_after_exit": pool_after,
                 "native_transport_tagged_bytes_after_exit": transport_bytes,
             }))?,
         )?;
@@ -309,36 +282,51 @@ impl Scenario for ObservationFamilies {
 }
 
 #[derive(Debug, serde::Serialize)]
-struct WorkRecords {
-    active: u64,
-    residual: u64,
+struct MemoryPoolReading {
+    query_contexts: i64,
+    accounted_bytes: i64,
+    residual_bytes: i64,
 }
 
-fn work_records(context: &mut ScenarioContext) -> Result<Vec<WorkRecords>> {
+fn memory_pools(context: &mut ScenarioContext) -> Result<Vec<MemoryPoolReading>> {
     (0..context.handle().be_count())
         .map(|backend| {
             let sample = context.handle().worker_metrics_text(backend)?;
-            let count = |label: &str| -> Result<u64> {
-                let prefix = format!("novarocks_memory_work_records{{state=\"{label}\"}} ");
+            let read = |metric: &str| -> Result<i64> {
                 sample
                     .lines()
-                    .find_map(|line| line.strip_prefix(&prefix))
-                    .with_context(|| format!("BE[{backend}] missing Work source count {label}"))?
+                    .find_map(|line| line.strip_prefix(metric)?.strip_prefix(' '))
+                    .with_context(|| format!("BE[{backend}] missing memory gauge {metric}"))?
                     .parse()
-                    .with_context(|| format!("BE[{backend}] invalid Work source count {label}"))
+                    .with_context(|| format!("BE[{backend}] invalid memory gauge {metric}"))
             };
-            Ok(WorkRecords {
-                active: count("active")?,
-                residual: count("residual")?,
+            Ok(MemoryPoolReading {
+                query_contexts: read("novarocks_memory_query_contexts")?,
+                accounted_bytes: read("novarocks_memory_pool_accounted_bytes")?,
+                residual_bytes: read("novarocks_memory_pool_residual_bytes")?,
             })
         })
         .collect()
 }
 
-fn retained_funding_records(context: &mut ScenarioContext) -> Result<Vec<f64>> {
-    (0..context.handle().be_count())
-        .map(|index| context.handle().backend_retained_funding_records(index))
-        .collect()
+fn await_pool_idle(
+    context: &mut ScenarioContext,
+    baseline: &[MemoryPoolReading],
+) -> Result<Vec<MemoryPoolReading>> {
+    loop {
+        let current = memory_pools(context)?;
+        if current.iter().zip(baseline).all(|(now, before)| {
+            now.query_contexts == before.query_contexts
+                && now.accounted_bytes == before.accounted_bytes
+                && now.residual_bytes == before.residual_bytes
+        }) {
+            return Ok(current);
+        }
+        let remaining = context.remaining(&format!(
+            "release actual pool backing {current:?} to the idle baseline {baseline:?}"
+        ))?;
+        thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
 }
 
 fn cancel_during_regexp(

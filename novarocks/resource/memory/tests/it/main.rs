@@ -20,25 +20,4 @@
 mod availability;
 mod lane_observation;
 mod protection;
-mod scope_growth;
-mod settlement_page;
-
-use std::num::NonZeroU64;
-
-use novarocks_memory::{Account, AuthorityConfig, ExternalRef, MemoryAuthority};
-
-const MIB: u64 = 1024 * 1024;
-
-fn authority(capacity: u64) -> MemoryAuthority {
-    let mut config = AuthorityConfig::new(capacity, capacity, 0);
-    config.max_accounts = 128;
-    config.max_active_owners = 64;
-    config.metadata_budget_bytes = 256 * 1024;
-    MemoryAuthority::new(config).unwrap()
-}
-
-fn work(authority: &MemoryAuthority, cap: u64) -> Account {
-    authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(cap).unwrap())
-        .unwrap()
-}
+mod query_context;

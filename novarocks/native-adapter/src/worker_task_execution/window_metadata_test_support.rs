@@ -85,21 +85,10 @@ impl CompiledSchemaPreparationScope for Capture<'_, '_> {
             )),
         )?;
         let mut journal = ProjectMetadataJournal::default();
-        self.binding
-            .run_attributed(|| {
-                CompiledProjectMetadataHost::new(
-                    source,
-                    self.preparation,
-                    self.control,
-                    &mut journal,
-                )
+        self.binding.run_attributed(|| {
+            CompiledProjectMetadataHost::new(source, self.preparation, self.control, &mut journal)
                 .prepare(program, site, layout, body)
-            })
-            .map_err(|cause| {
-                novarocks_execution::runtime::task::ExecutionFailure::from_domain(
-                    novarocks_memory_failure::WorkPublicationFailure(cause),
-                )
-            })??;
+        })??;
         // The schema is captured from the actual prepared operator by the caller.
         self.pending = Some((site, journal));
         Ok(())

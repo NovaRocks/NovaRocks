@@ -562,7 +562,26 @@ pub struct TaskResourceFacts {
     running_drivers: Option<u32>,
     memory_reservation_bytes: Option<u64>,
     cpu_time: Option<Duration>,
+    peak_memory_reservation_bytes: Option<u64>,
+    cumulative_user_memory_byte_millis: Option<CumulativeUserMemory>,
 }
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct CumulativeUserMemory(f64);
+
+// The constructor admits finite, nonnegative values only.
+impl Eq for CumulativeUserMemory {}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct InvalidCumulativeUserMemory;
+
+impl fmt::Display for InvalidCumulativeUserMemory {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("cumulative user memory must be finite and nonnegative")
+    }
+}
+
+impl std::error::Error for InvalidCumulativeUserMemory {}
 
 impl TaskResourceFacts {
     pub const fn empty() -> Self {
@@ -571,6 +590,8 @@ impl TaskResourceFacts {
             running_drivers: None,
             memory_reservation_bytes: None,
             cpu_time: None,
+            peak_memory_reservation_bytes: None,
+            cumulative_user_memory_byte_millis: None,
         }
     }
 
@@ -594,6 +615,36 @@ impl TaskResourceFacts {
         self
     }
 
+    pub const fn with_peak_memory_reservation_bytes(mut self, value: u64) -> Self {
+        self.peak_memory_reservation_bytes = Some(value);
+        self
+    }
+
+    pub fn try_with_cumulative_user_memory_byte_millis(
+        mut self,
+        value: f64,
+    ) -> Result<Self, InvalidCumulativeUserMemory> {
+        if !value.is_finite() || value < 0.0 {
+            return Err(InvalidCumulativeUserMemory);
+        }
+        self.cumulative_user_memory_byte_millis = Some(CumulativeUserMemory(value));
+        Ok(self)
+    }
+
+    pub const fn with_memory_report(mut self, sample: Self) -> Self {
+        self.memory_reservation_bytes = sample.memory_reservation_bytes;
+        self.peak_memory_reservation_bytes = sample.peak_memory_reservation_bytes;
+        self.cumulative_user_memory_byte_millis = sample.cumulative_user_memory_byte_millis;
+        self
+    }
+
+    pub const fn with_non_memory_report(mut self, sample: Self) -> Self {
+        self.queued_splits = sample.queued_splits;
+        self.running_drivers = sample.running_drivers;
+        self.cpu_time = sample.cpu_time;
+        self
+    }
+
     pub const fn queued_splits(self) -> Option<u64> {
         self.queued_splits
     }
@@ -608,6 +659,14 @@ impl TaskResourceFacts {
 
     pub const fn cpu_time(self) -> Option<Duration> {
         self.cpu_time
+    }
+
+    pub const fn peak_memory_reservation_bytes(self) -> Option<u64> {
+        self.peak_memory_reservation_bytes
+    }
+
+    pub fn cumulative_user_memory_byte_millis(self) -> Option<f64> {
+        self.cumulative_user_memory_byte_millis.map(|value| value.0)
     }
 }
 

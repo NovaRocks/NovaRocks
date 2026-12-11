@@ -25,7 +25,7 @@
 
 use std::sync::Arc;
 
-use novarocks_execution::runtime::{execution_health::ExecutionHealth, node_memory::NodeMemory};
+use novarocks_execution::runtime::execution_health::ExecutionHealth;
 use novarocks_execution_contract::task_execution::identity::TaskIdentity;
 
 use crate::{ParticipationLifecycleEvent, TaskProtocolEvent};
@@ -70,7 +70,6 @@ pub struct TaskExecutionPorts {
     result_lifecycle: Arc<dyn TaskResultLifecycle>,
     metrics: Arc<dyn TaskExecutionMetrics>,
     execution_health: Arc<ExecutionHealth>,
-    node_memory: Option<Arc<NodeMemory>>,
 }
 
 impl TaskExecutionPorts {
@@ -86,17 +85,7 @@ impl TaskExecutionPorts {
             result_lifecycle,
             metrics,
             execution_health,
-            node_memory: None,
         }
-    }
-
-    pub fn with_node_memory(mut self, memory: Arc<NodeMemory>) -> Self {
-        self.node_memory = Some(memory);
-        self
-    }
-
-    pub(crate) fn node_memory(&self) -> Option<&NodeMemory> {
-        self.node_memory.as_deref()
     }
 
     pub fn with_participation_observer(

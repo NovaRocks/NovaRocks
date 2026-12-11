@@ -18,7 +18,7 @@
 //! The single-reader compiled ordered Scan composition. The original
 //! conjunction, row evaluator, mask creator and source lifecycle remain owners.
 
-use crate::exec::arrow_work::{ArrowWorkBudget, ArrowWorkShape};
+use crate::exec::arrow_operation_budget::{ArrowOperationBudget, ArrowOperationShape};
 use crate::exec::chunk::Chunk;
 use crate::exec::operators::compiled_expression::chunk_evaluation_input;
 use crate::exec::operators::compiled_expression::{
@@ -86,9 +86,9 @@ impl CompiledOrderedOutputEvaluator {
             // This public operation budget encloses the original conjunction
             // and the synchronous Boolean result's stock adoption. It does not
             // certify Arrow's private allocation peak.
-            let _work = ArrowWorkBudget::admit(
+            let _work = ArrowOperationBudget::admit(
                 self.host.scalar_allocator(),
-                ArrowWorkShape {
+                ArrowOperationShape {
                     rows,
                     cells: rows,
                     payload_bytes: 0,

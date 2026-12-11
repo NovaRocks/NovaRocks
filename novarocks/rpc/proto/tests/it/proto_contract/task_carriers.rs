@@ -186,7 +186,6 @@ fn query_options() -> novarocks::QueryOptions {
         orc_use_column_names: true,
         enable_file_metacache: true,
         enable_file_pagecache: true,
-        work_memory_limit_bytes: Some(64 << 20),
     }
 }
 
@@ -208,7 +207,7 @@ fn query_options_runtime_consumed_fields_use_tags() {
 
     assert_eq!(
         fields,
-        (1..=32)
+        (1..=31)
             .filter(|tag| ![1, 2, 5, 6, 9, 10, 11, 12, 29].contains(tag))
             .collect::<Vec<_>>(),
         "QueryOptions must preserve the RPC tags and skip retired fields"
@@ -216,6 +215,12 @@ fn query_options_runtime_consumed_fields_use_tags() {
     let pool = prost_reflect::DescriptorPool::decode(novarocks_proto::FILE_DESCRIPTOR_SET).unwrap();
     let options = pool.get_message_by_name("novarocks.QueryOptions").unwrap();
     assert!(options.reserved_ranges().any(|range| range.contains(&9)));
+    assert!(options.reserved_ranges().any(|range| range.contains(&32)));
+    assert!(
+        options
+            .reserved_names()
+            .any(|name| name == "work_memory_limit_bytes")
+    );
     assert!(
         options
             .reserved_names()

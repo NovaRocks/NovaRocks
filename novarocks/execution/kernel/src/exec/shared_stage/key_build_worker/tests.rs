@@ -170,7 +170,14 @@ fn all_workers_can_hold_blocked_routes_without_starving_original_eager_merge_cla
     let mut step = StepWork::default();
     assert_eq!(
         worker
-            .step_with_delivery(&graph, &changed, policy, &mut step, &work, None)
+            .step_with_delivery(
+                &graph,
+                &changed,
+                policy,
+                &mut step,
+                &work,
+                Default::default()
+            )
             .unwrap(),
         KeyWorkerStep::Progressed
     );
@@ -182,7 +189,14 @@ fn all_workers_can_hold_blocked_routes_without_starving_original_eager_merge_cla
         let mut step = StepWork::default();
         assert_eq!(
             worker
-                .step_with_delivery(&graph, &changed, policy, &mut step, &work, None)
+                .step_with_delivery(
+                    &graph,
+                    &changed,
+                    policy,
+                    &mut step,
+                    &work,
+                    Default::default()
+                )
                 .unwrap(),
             KeyWorkerStep::Progressed
         );
@@ -268,7 +282,14 @@ fn same_generation_wait_requires_a_complete_sweep_and_does_not_rescan() {
     assert_eq!(step.take(policy.rows(), 1), 1);
     assert_eq!(
         worker
-            .step_with_delivery(&graph, &changed, policy, &mut step, &work, None)
+            .step_with_delivery(
+                &graph,
+                &changed,
+                policy,
+                &mut step,
+                &work,
+                Default::default()
+            )
             .unwrap(),
         KeyWorkerStep::Progressed
     );

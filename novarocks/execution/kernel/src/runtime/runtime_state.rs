@@ -533,10 +533,6 @@ impl RuntimeState {
         self.query_memory.as_ref()
     }
 
-    pub fn query_delivery_account(&self) -> Option<&novarocks_memory::Account> {
-        self.query_memory()?.delivery_account()
-    }
-
     /// Observation from the binding checked when the original Task was prepared.
     pub fn memory_observation(&self) -> Option<&novarocks_memory::lane::LaneShards> {
         self.query_memory().map(|binding| binding.observation())

@@ -343,38 +343,28 @@ fn nested_rows_keep_child_nulls_and_empty_lists() {
 
 #[test]
 fn refused_optional_combination_leaves_each_prepared_prefix_deliverable() {
-    for node_query_limit in [false, true] {
-        assert_refused_combination_preserves_prefixes(node_query_limit);
-    }
-}
-
-fn assert_refused_combination_preserves_prefixes(node_query_limit: bool) {
-    use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority, NodeQueryMemoryLimit};
+    use novarocks_memory::{
+        AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryLimitStatus,
+    };
     use novarocks_types::{
         QueryId,
         identity::{AttemptId, QueryExecutionId},
     };
-    use std::num::NonZeroU64;
 
-    let mut config = AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29);
-    config.max_accounts = 32;
-    config.max_active_owners = 32;
-    config.metadata_budget_bytes = 1 << 20;
-    let authority = Arc::new(MemoryAuthority::new(config).unwrap());
     let query = QueryId::new(97301, 97302);
-    let work = if node_query_limit {
-        let private_limit = NonZeroU64::new(1 << 20).unwrap();
-        authority.create_node_query_work(
+    let manager = LocalMemoryManager::for_worker(1 << 30, 1 << 29, 1 << 20).unwrap();
+    let context = manager
+        .open_query(
             ExternalRef::new(query.high() as u64, query.low() as u64),
-            private_limit,
-            NodeQueryMemoryLimit::new(private_limit.get(), Some(1)),
+            Some(1),
         )
-    } else {
-        authority.create_governed_work(ExternalRef::NONE, NonZeroU64::MIN)
-    }
-    .unwrap();
+        .unwrap();
+    let attempt = Arc::new(AttemptMemoryLimit::new());
+    let scope = context
+        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .unwrap();
     let execution = QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap();
-    let memory = QueryMemoryBinding::try_new(execution, authority, work).unwrap();
+    let memory = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
 
     let factory = factory();
     let mut builder = OutputBatchBuilder::new(policy(8, 1024));
@@ -397,7 +387,8 @@ fn assert_refused_combination_preserves_prefixes(node_query_limit: bool) {
     assert_eq!(ints(&suffix), [Some(20)]);
     assert!(Arc::ptr_eq(&second_storage, &suffix.columns()[0]));
     assert!(builder.is_empty());
-    assert!(memory.account().work_terminal_failure().is_none());
+    assert_eq!(attempt.status(), MemoryLimitStatus::Open);
+    assert_eq!(context.accounted_bytes(), 0);
 }
 
 #[test]

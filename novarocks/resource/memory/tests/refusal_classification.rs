@@ -25,17 +25,17 @@ fn query_impossible_closed_and_invalid_never_become_shared_shortage() {
     q.install_policy(2_048, LimitDimension::Work);
     let _existing = q.create_domain(1_024).unwrap();
     assert!(matches!(
-        a.request_domain(&q, 900, 0),
-        RequestOutcome::Refused(CapacityError::QueryLimit(_))
+        q.create_domain(900),
+        Err(CapacityError::QueryLimit(_))
     ));
     assert!(matches!(
-        a.request_domain(&q, 4_096, 0),
-        RequestOutcome::Refused(CapacityError::ImpossibleRequest(_))
+        q.create_domain(4_096),
+        Err(CapacityError::ImpossibleRequest(_))
     ));
     q.close_to_growth();
     assert!(matches!(
-        a.request_domain(&q, 1, 0),
-        RequestOutcome::Refused(CapacityError::Closed { .. })
+        q.create_domain(1),
+        Err(CapacityError::Closed { .. })
     ));
 }
 #[test]

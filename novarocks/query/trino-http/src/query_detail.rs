@@ -28,10 +28,10 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use novarocks_execution_contract::{OperatorStatistics, TaskExecutionCounters};
 use novarocks_query::{
     query_control::{
-        ClientQueryDetail, ClientQueryDetailLookup, ClientQueryDetailResponseCharge,
-        ClientQueryFailure, ClientQueryTime, StatementDetailAttempt, StatementDetailMissingReason,
-        StatementDetailOperators, StatementDetailPlanNode, StatementDetailStage,
-        StatementDetailTask, StatementStageState, StatementTaskAcceptance,
+        ClientQueryDetail, ClientQueryDetailLookup, ClientQueryFailure, ClientQueryTime,
+        StatementDetailAttempt, StatementDetailMissingReason, StatementDetailOperators,
+        StatementDetailPlanNode, StatementDetailStage, StatementDetailTask,
+        StatementMemoryStatistics, StatementStageState, StatementTaskAcceptance,
     },
     session_control::QueryControlService,
 };
@@ -40,11 +40,7 @@ use serde::{
     Serialize, Serializer,
     ser::{SerializeMap, SerializeSeq, SerializeStruct},
 };
-use std::{
-    io::{self, Write},
-    sync::Arc,
-    time::SystemTime,
-};
+use std::{sync::Arc, time::SystemTime};
 
 pub(crate) fn response(
     control: &QueryControlService,
@@ -53,32 +49,19 @@ pub(crate) fn response(
     pruned: bool,
 ) -> Response {
     match control.observe_client_query_detail(principal, id, pruned, ClientQueryTime::now()) {
-        ClientQueryDetailLookup::Found(detail) => encode(detail, |bytes| {
-            control.reserve_client_query_detail_response(bytes)
-        })
-        .unwrap_or_else(|| StatusCode::SERVICE_UNAVAILABLE.into_response()),
+        ClientQueryDetailLookup::Found(detail) => {
+            encode(detail).unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
+        }
         ClientQueryDetailLookup::Forbidden => StatusCode::FORBIDDEN.into_response(),
         ClientQueryDetailLookup::Missing => StatusCode::GONE.into_response(),
     }
 }
 
-fn encode(
-    detail: ClientQueryDetail,
-    reserve: impl FnOnce(usize) -> Option<ClientQueryDetailResponseCharge>,
-) -> Option<Response> {
-    let mut length = EncodedLength(0);
-    let projection = QueryInfo(&detail);
-    serde_json::to_writer(&mut length, &projection).ok()?;
-    let charge = reserve(length.0.checked_add(std::mem::size_of::<DetailBody>())?)?;
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(length.0).ok()?;
-    serde_json::to_writer(&mut bytes, &projection).ok()?;
-    debug_assert_eq!(bytes.len(), length.0);
-
+fn encode(detail: ClientQueryDetail) -> Result<Response, serde_json::Error> {
+    let bytes = serde_json::to_vec(&QueryInfo(&detail))?;
     let backing = Arc::new(DetailBody {
         bytes,
         _detail: detail,
-        _charge: charge,
     });
     let content = Bytes::from_owner(DetailBytes(Arc::clone(&backing)));
     let mut response = (
@@ -87,29 +70,12 @@ fn encode(
     )
         .into_response();
     body::retain_until_flush(&mut response, backing);
-    Some(response)
-}
-
-struct EncodedLength(usize);
-
-impl Write for EncodedLength {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_add(bytes.len())
-            .ok_or_else(|| io::Error::other("query detail size overflow"))?;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+    Ok(response)
 }
 
 struct DetailBody {
     bytes: Vec<u8>,
     _detail: ClientQueryDetail,
-    _charge: ClientQueryDetailResponseCharge,
 }
 
 struct DetailBytes(Arc<DetailBody>);
@@ -147,6 +113,53 @@ struct QueryStats {
     elapsed_time: String,
     #[serde(flatten)]
     counters: Counters,
+    #[serde(flatten)]
+    memory: QueryMemoryStats,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueryMemoryStats {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_memory_reservation: Option<DataSizeBytes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_memory_reservation: Option<DataSizeBytes>,
+    revocable_memory_reservation: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peak_user_memory_reservation: Option<DataSizeBytes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peak_total_memory_reservation: Option<DataSizeBytes>,
+    peak_revocable_memory_reservation: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peak_task_user_memory: Option<DataSizeBytes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peak_task_total_memory: Option<DataSizeBytes>,
+    peak_task_revocable_memory: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cumulative_user_memory: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed_cumulative_user_memory: Option<f64>,
+}
+
+impl From<StatementMemoryStatistics> for QueryMemoryStats {
+    fn from(memory: StatementMemoryStatistics) -> Self {
+        let user = memory.user_reservation_bytes.map(DataSizeBytes);
+        let peak = memory.peak_user_reservation_bytes.map(DataSizeBytes);
+        let task_peak = memory.peak_task_user_memory_bytes.map(DataSizeBytes);
+        Self {
+            user_memory_reservation: user,
+            total_memory_reservation: user,
+            revocable_memory_reservation: "0B",
+            peak_user_memory_reservation: peak,
+            peak_total_memory_reservation: peak,
+            peak_revocable_memory_reservation: "0B",
+            peak_task_user_memory: task_peak,
+            peak_task_total_memory: task_peak,
+            peak_task_revocable_memory: "0B",
+            cumulative_user_memory: memory.cumulative_user_memory_byte_millis,
+            failed_cumulative_user_memory: memory.failed_cumulative_user_memory_byte_millis,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -179,26 +192,35 @@ struct Counters {
     #[serde(skip_serializing_if = "Option::is_none")]
     processed_input_positions: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    physical_input_data_size: Option<String>,
+    physical_input_data_size: Option<DataSizeBytes>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    internal_network_input_data_size: Option<String>,
+    internal_network_input_data_size: Option<DataSizeBytes>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    physical_written_data_size: Option<String>,
+    physical_written_data_size: Option<DataSizeBytes>,
+}
+
+// Airlift's JSON DataSize representation preserves the exact byte count.
+#[derive(Clone, Copy)]
+struct DataSizeBytes(u64);
+
+impl Serialize for DataSizeBytes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&format_args!("{}B", self.0))
+    }
 }
 
 impl From<TaskExecutionCounters> for Counters {
     fn from(counters: TaskExecutionCounters) -> Self {
-        fn bytes(value: Option<u64>) -> Option<String> {
-            value.map(|value| format!("{value}B"))
-        }
         Self {
             total_drivers: counters.total_drivers,
             queued_drivers: counters.queued_drivers,
             completed_drivers: counters.completed_drivers,
             processed_input_positions: counters.processed_rows,
-            physical_input_data_size: bytes(counters.physical_input_bytes),
-            internal_network_input_data_size: bytes(counters.internal_network_input_bytes),
-            physical_written_data_size: bytes(counters.physical_written_bytes),
+            physical_input_data_size: counters.physical_input_bytes.map(DataSizeBytes),
+            internal_network_input_data_size: counters
+                .internal_network_input_bytes
+                .map(DataSizeBytes),
+            physical_written_data_size: counters.physical_written_bytes.map(DataSizeBytes),
         }
     }
 }
@@ -262,6 +284,7 @@ impl Serialize for QueryInfo<'_> {
             end_time: base.end.map(timestamp),
             elapsed_time: format!("{}ms", detail.elapsed.as_millis()),
             counters: detail.execution.counters.into(),
+            memory: detail.execution.memory.into(),
         };
         let mut query = serializer.serialize_map(None)?;
         query.serialize_entry("queryId", query_id)?;
@@ -833,10 +856,9 @@ impl Serialize for Metrics<'_> {
 mod tests {
     use super::*;
     use novarocks_execution_contract::{OperatorCounter, SafeDetail};
-    use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
     use novarocks_query::query_control::{
-        ClientQueryConclusion, ClientQueryHistoryConfig, ClientQueryText, QueryApplicationControl,
-        USER_CANCELED,
+        ClientQueryConclusion, ClientQueryHistoryConfig, ClientQueryText, ClientQueryTextTracker,
+        QueryApplicationControl, USER_CANCELED,
     };
 
     #[test]
@@ -881,28 +903,29 @@ mod tests {
         use hyper::body::Body as HttpBody;
         use std::{future::poll_fn, pin::Pin};
 
-        let authority = MemoryAuthority::new(AuthorityConfig::new(16 << 20, 16 << 20, 0)).unwrap();
-        let account = authority
-            .create_account(AccountKind::Service, ExternalRef::NONE)
-            .unwrap();
         let control = QueryControlService::new(Arc::new(
             QueryApplicationControl::with_client_query_history(
                 novarocks_types::CoordinatorProcessId::new_v7(),
-                ClientQueryHistoryConfig::default(),
-                Some(account),
+                ClientQueryHistoryConfig {
+                    max_history: 0,
+                    min_expire_age: std::time::Duration::from_secs(10),
+                },
             ),
         ));
         let id = control.mint_client_query_id();
         let query_id = id.as_str().to_owned();
         let text = ClientQueryText::new("SELECT 274".to_owned());
+        let tracker = ClientQueryTextTracker::default();
+        text.observe_original_backing(&tracker);
         let registration = control
             .register_client_query(id, "root".into(), None, Some(&text), ClientQueryTime::now())
             .unwrap();
+        let finished = std::time::Instant::now();
         control
             .settle_client_query(
                 &registration,
                 ClientQueryConclusion::Failed(USER_CANCELED),
-                ClientQueryTime::now(),
+                ClientQueryTime::new(finished, SystemTime::now()),
             )
             .unwrap();
         drop(text);
@@ -912,10 +935,10 @@ mod tests {
         let deadlines = body::WriteDeadlines::new(body::WRITE_TIMEOUT);
         let mut stream = deadlines.wrap(response).into_body();
 
-        control.shrink_client_query_history(u64::MAX, 2);
-        let pinned = control.client_query_history_status().unwrap();
-        assert_eq!(pinned.rows, 0);
-        assert!(pinned.retained_bytes > 0);
+        let expired =
+            control.evict_client_query_history(finished + std::time::Duration::from_secs(10));
+        assert_eq!(expired.rows, 0);
+        assert_eq!(tracker.status().backings, 1);
         let frame = poll_fn(|context| Pin::new(&mut stream).poll_frame(context))
             .await
             .unwrap()
@@ -930,21 +953,9 @@ mod tests {
         assert!(json.get("failureInfo").is_none());
         drop(stream);
         deadlines.flushed();
-        assert_eq!(
-            control
-                .client_query_history_status()
-                .unwrap()
-                .retained_bytes,
-            pinned.retained_bytes
-        );
+        assert_eq!(tracker.status().backings, 1);
         drop(frame);
-        assert_eq!(
-            control
-                .client_query_history_status()
-                .unwrap()
-                .retained_bytes,
-            0
-        );
+        assert_eq!(tracker.status().backings, 0);
         assert_eq!(
             super::response(&control, "root", &query_id, false).status(),
             StatusCode::GONE,

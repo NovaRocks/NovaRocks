@@ -129,6 +129,12 @@ impl From<IoSpawnRefused> for ExecutionFailure {
     }
 }
 
+fn task_actor_memory_failure(cause: novarocks_memory::lane::CoverageError) -> ExecutionFailure {
+    ExecutionFailure::from_domain(novarocks_memory_failure::PooledFundingFailure(
+        novarocks_memory::PooledFundingError::Coverage(cause),
+    ))
+}
+
 /// Waiting stopped at the existing shutdown deadline. The original live actor
 /// count remains unchanged, and its actual futures still own their exits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -347,6 +353,32 @@ impl IoExecutor {
             ),
             None => self.spawn(owner, make()),
         }
+    }
+
+    pub(crate) fn spawn_task_actor<F>(
+        &self,
+        owner: &TaskExecutionControl,
+        memory: Option<&novarocks_memory::MemoryScope>,
+        observation: Option<&novarocks_memory::lane::LaneShards>,
+        make: impl FnOnce() -> F,
+    ) -> Result<JoinHandle<()>, ExecutionFailure>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let Some(memory) = memory else {
+            return Ok(self.spawn_with_memory_observation(owner, observation, make)?);
+        };
+        let future = novarocks_memory::attribution::future::TaskAttributedFuture::try_new(
+            memory.clone(),
+            make,
+        )
+        .map_err(task_actor_memory_failure)?;
+        let reporter = owner.in_phase(novarocks_execution_contract::TaskFailurePhase::Execution);
+        Ok(self.spawn(owner, async move {
+            if let Err(cause) = future.await {
+                reporter.report_failure(task_actor_memory_failure(cause));
+            }
+        })?)
     }
 
     pub(crate) fn close_admission(&self) {

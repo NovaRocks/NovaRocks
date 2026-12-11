@@ -15,23 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::num::NonZeroU32;
-
 use novarocks_memory::protection::{
     EnforcedProtection, ExecutionHost, MeteredMemory, ProtectionEnforcement, ProtectionScope,
-    QueryMemoryShareError, default_node_query_limit, derive_query_work_limit, enforced_protections,
+    WorkerMemoryLayout, WorkerMemoryLayoutError, enforced_protections, unavailable_protections,
 };
-use novarocks_memory::{AuthorityConfig, NodeQueryMemoryLimit};
 
 #[test]
-fn query_execution_projects_process_reserve_and_effective_node_query_quota() {
-    let authority = AuthorityConfig::new(1_024, 768, 256);
-    let quota = NodeQueryMemoryLimit::new(192, Some(100));
-    let (protections, gaps) =
-        enforced_protections(ExecutionHost::QueryExecution, &authority, Some(quota));
+fn worker_projects_headroom_and_the_administrator_query_limit() {
+    let layout = WorkerMemoryLayout::new(1_024, Some(256), Some(192)).unwrap();
 
     assert_eq!(
-        protections,
+        enforced_protections(layout),
         [
             EnforcedProtection {
                 scope: ProtectionScope::Process,
@@ -41,92 +35,65 @@ fn query_execution_projects_process_reserve_and_effective_node_query_quota() {
             },
             EnforcedProtection {
                 scope: ProtectionScope::QueryOnProcess,
-                metered: MeteredMemory::QueryWork,
+                metered: MeteredMemory::QueryUserMemory,
                 enforcement: ProtectionEnforcement::QueryGrowthCap,
-                bytes: 100,
+                bytes: 192,
             },
         ],
     );
-    assert_eq!(gaps.len(), 2);
+    let worker = unavailable_protections(ExecutionHost::QueryExecution);
+    assert_eq!(worker.len(), 2);
     assert!(
-        gaps.iter()
+        worker
+            .iter()
             .all(|gap| gap.scope == ProtectionScope::QueryAcrossProcesses)
     );
-    assert_eq!(gaps[0].metered, MeteredMemory::QueryWork);
-    assert!(gaps[0].recovery.contains("Work memory limit"));
-    assert_eq!(gaps[1].metered, MeteredMemory::QueryWorkAndRevocable);
-    assert!(gaps[1].recovery.contains("Work and revocable memory limit"));
-    assert!(
-        gaps.iter()
-            .all(|gap| gap.recovery.contains("across execution processes"))
-    );
+    assert_eq!(worker[0].metered, MeteredMemory::QueryUserMemory);
+    assert_eq!(worker[1].metered, MeteredMemory::QueryTotalMemory);
+    let coordinator = unavailable_protections(ExecutionHost::Coordination);
+    assert_eq!(coordinator[0].scope, ProtectionScope::QueryOnProcess);
+    assert_eq!(&coordinator[1..], worker);
 }
 
 #[test]
-fn coordination_projects_process_reserve_and_cannot_claim_the_execution_quota() {
-    let authority = AuthorityConfig::new(1_024, 768, 256);
-    let quota = NodeQueryMemoryLimit::new(192, None);
-    let (protections, gaps) =
-        enforced_protections(ExecutionHost::Coordination, &authority, Some(quota));
-    let (_, execution_gaps) =
-        enforced_protections(ExecutionHost::QueryExecution, &authority, Some(quota));
-
-    assert_eq!(
-        protections,
-        [EnforcedProtection {
-            scope: ProtectionScope::Process,
-            metered: MeteredMemory::UntrackedHeadroom,
-            enforcement: ProtectionEnforcement::ReserveOutsideGovernedCapacity,
-            bytes: 256,
-        }],
-    );
-    assert_eq!(gaps.len(), 3);
-    assert_eq!(gaps[0].scope, ProtectionScope::QueryOnProcess);
-    assert_eq!(gaps[0].metered, MeteredMemory::QueryWork);
-    assert!(gaps[0].recovery.contains("coordination work"));
-    assert_eq!(&gaps[1..], execution_gaps);
-}
-
-#[test]
-fn absent_node_query_quota_is_reported_without_inventing_a_limit() {
-    let authority = AuthorityConfig::new(1_024, 768, 256);
-    let (protections, gaps) = enforced_protections(ExecutionHost::QueryExecution, &authority, None);
-
-    assert_eq!(protections.len(), 1);
-    assert_eq!(protections[0].scope, ProtectionScope::Process);
-    let node_gap = gaps
-        .iter()
-        .find(|gap| gap.scope == ProtectionScope::QueryOnProcess)
-        .expect("missing execution quota must have a recovery condition");
-    assert_eq!(node_gap.metered, MeteredMemory::QueryWork);
-    assert!(node_gap.recovery.contains("process-local query ledger"));
-}
-
-#[test]
-fn default_node_query_limit_rounds_down_one_quarter_of_governed_capacity() {
-    for (capacity, expected) in [
-        (536_870_912, 134_217_728),
-        (101, 25),
+fn defaults_round_down_against_the_process_bound() {
+    for (bound, expected) in [
+        (536_870_912, 161_061_273),
+        (101, 30),
         (4, 1),
-        (u64::MAX, 4_611_686_018_427_387_903),
+        (u64::MAX, 5_534_023_222_112_865_484),
     ] {
-        assert_eq!(default_node_query_limit(capacity).unwrap().get(), expected);
+        let layout = WorkerMemoryLayout::new(bound, None, None).unwrap();
+        assert_eq!(layout.process_bound_bytes(), bound);
+        assert_eq!(layout.headroom_bytes(), expected);
+        assert_eq!(layout.node_query_limit_bytes().get(), expected);
+        assert_eq!(layout.cache_budget_bytes(), 0);
+        assert_eq!(layout.pool_capacity_bytes(), bound - expected);
     }
     assert_eq!(
-        default_node_query_limit(3),
-        Err(QueryMemoryShareError::RoundsToZero)
+        WorkerMemoryLayout::new(3, None, None),
+        Err(WorkerMemoryLayoutError::ZeroQueryLimit)
     );
 }
 
 #[test]
-fn calibrated_query_work_share_rounds_down_without_overflow() {
-    let derive =
-        |capacity, ratio| derive_query_work_limit(capacity, NonZeroU32::new(ratio).unwrap());
-    assert_eq!(derive(101, 500_000).unwrap().get(), 50);
-    assert_eq!(derive(u64::MAX, 1_000_000).unwrap().get(), u64::MAX);
-    assert_eq!(derive(1, 500_000), Err(QueryMemoryShareError::RoundsToZero));
+fn headroom_and_positive_query_limit_must_fit_the_process() {
+    let layout = WorkerMemoryLayout::new(10, Some(8), Some(2)).unwrap();
+    assert_eq!(layout.pool_capacity_bytes(), 2);
+    let layout = WorkerMemoryLayout::new(u64::MAX, Some(0), Some(u64::MAX)).unwrap();
+    assert_eq!(layout.pool_capacity_bytes(), u64::MAX);
+    for (headroom, limit) in [(0, 11), (8, 3), (10, 1), (11, 1), (9, u64::MAX)] {
+        assert_eq!(
+            WorkerMemoryLayout::new(10, Some(headroom), Some(limit)),
+            Err(WorkerMemoryLayoutError::ExceedsProcessBound {
+                process_bound_bytes: 10,
+                headroom_bytes: headroom,
+                node_query_limit_bytes: limit,
+            })
+        );
+    }
     assert_eq!(
-        derive(101, 1_000_001),
-        Err(QueryMemoryShareError::ExceedsCapacity)
+        WorkerMemoryLayout::new(10, Some(0), Some(0)),
+        Err(WorkerMemoryLayoutError::ZeroQueryLimit)
     );
 }

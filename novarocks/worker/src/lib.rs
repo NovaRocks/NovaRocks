@@ -150,7 +150,7 @@ pub use control_runtime::node_metrics::{
     WorkerRuntimeObservationSnapshot,
 };
 pub use control_runtime::operator_statistics::{
-    StatisticsSubmission, TaskStatisticsFinalizer, TaskStatisticsProducer,
+    StatisticsSubmission, TaskMemorySampler, TaskStatisticsFinalizer, TaskStatisticsProducer,
 };
 pub use control_runtime::participation_host::observation::{
     ObservationProjection, ObservationProjectionError,
@@ -158,8 +158,8 @@ pub use control_runtime::participation_host::observation::{
 #[cfg(any(test, novarocks_dev_controls))]
 pub use control_runtime::participation_host::work_issuer::ParticipationWorkTestOwner;
 pub use control_runtime::participation_host::work_issuer::{
-    InstanceMemoryDelivery, InstanceWorkIssuer, ParticipationInstanceGrant, ParticipationWorkError,
-    ParticipationWorkWake, RuntimeFilterSenderWork,
+    InstanceWorkIssuer, ParticipationInstanceGrant, ParticipationWorkError, ParticipationWorkWake,
+    RuntimeFilterSenderWork,
 };
 /// Fixed Work labels used only for low-cardinality diagnostics.
 pub use control_runtime::work_labels::WORK_DIAGNOSTIC_LABELS;

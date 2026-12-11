@@ -32,10 +32,7 @@ use novarocks_execution_contract::ordered_retained_stream::exchange::{
 use novarocks_execution_contract::{
     ExchangeInputOrder, ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
 };
-use novarocks_memory::{
-    Account, CapacityError, CoverageReceipt, WorkPublicationError, lane::LaneShards,
-};
-use novarocks_memory_failure::WorkPublicationFailure;
+use novarocks_memory::{PoolDecreaseWait, lane::LaneShards};
 use novarocks_types::{UniqueId, WorkerProcessId};
 
 use super::exchange::ExchangeFailure;
@@ -56,44 +53,7 @@ pub enum ExchangeSlotError {
     UnknownStream(ExchangeStreamIdentity),
     ListenerAlreadyInstalled,
     Receipt(ExchangeReceiptError),
-    Publication(ExchangePublicationRefusal),
 }
-
-/// First Work outcome retained without allocating in the slot transaction.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ExchangePublicationRefusal {
-    Capacity(CapacityError),
-    BindingUnavailable,
-}
-
-impl From<WorkPublicationError> for ExchangePublicationRefusal {
-    fn from(error: WorkPublicationError) -> Self {
-        match error {
-            WorkPublicationError::Capacity(error) => Self::Capacity(error),
-            WorkPublicationError::BindingUnavailable => Self::BindingUnavailable,
-        }
-    }
-}
-
-impl ExchangePublicationRefusal {
-    pub(crate) fn into_failure(self) -> WorkPublicationFailure {
-        WorkPublicationFailure(match self {
-            Self::Capacity(error) => WorkPublicationError::Capacity(error),
-            Self::BindingUnavailable => WorkPublicationError::BindingUnavailable,
-        })
-    }
-}
-
-impl fmt::Display for ExchangePublicationRefusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Capacity(error) => error.fmt(f),
-            Self::BindingUnavailable => WorkPublicationError::BindingUnavailable.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for ExchangePublicationRefusal {}
 
 impl From<ExchangeReceiptError> for ExchangeSlotError {
     fn from(error: ExchangeReceiptError) -> Self {
@@ -118,7 +78,6 @@ impl fmt::Display for ExchangeSlotError {
                 f.write_str("exchange slot state listener is already installed")
             }
             Self::Receipt(error) => error.fmt(f),
-            Self::Publication(error) => error.fmt(f),
         }
     }
 }
@@ -126,7 +85,6 @@ impl std::error::Error for ExchangeSlotError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Receipt(source) => Some(source),
-            Self::Publication(source) => Some(source),
             _ => None,
         }
     }
@@ -136,7 +94,6 @@ impl novarocks_failure_types::FailureProjection for ExchangeSlotError {
         use novarocks_failure_types::{FailureClass, FailureFact};
         match self {
             Self::Receipt(source) => source.failure_fact(),
-            Self::Publication(source) => source.clone().into_failure().failure_fact(),
             _ => FailureFact::new(
                 FailureClass::Invariant,
                 super::task::ExecutionReason::ExchangeStreamContract.reason(),
@@ -359,46 +316,29 @@ struct Window {
     queued_bytes: u64,
     granting: bool,
     refill_continuation: Option<RefillContinuation>,
-    waiting_for_work: Option<(ExchangeStreamIdentity, GrantWait)>,
+    waiting_for_pool: Option<(ExchangeStreamIdentity, GrantWait)>,
     closed: bool,
     refused: Option<crate::runtime::task::ExecutionFailure>,
 }
 
-#[derive(Clone, Copy)]
-enum GrantWait {
-    Settlement { epoch: u64, scanned: usize },
-    Shortage([u64; 4]),
+struct GrantWait {
+    version: u64,
+    _registration: PoolDecreaseWait,
 }
 
 impl GrantWait {
-    fn capacity_revisions(receipt: &CoverageReceipt) -> [u64; 4] {
-        [
-            receipt.capacity_revision,
-            receipt.root_revision,
-            receipt.membership_revision,
-            receipt.work_revision,
-        ]
+    fn moved(&self, pool_version: Option<u64>) -> bool {
+        pool_version.is_some_and(|now| now != self.version)
     }
 
-    fn moved(self, receipt: &CoverageReceipt) -> bool {
-        match self {
-            Self::Settlement { epoch, scanned } => {
-                receipt.epoch != epoch || (receipt.complete && receipt.scanned > scanned)
-            }
-            Self::Shortage(before) => Self::capacity_revisions(receipt) != before,
-        }
-    }
-
-    fn from_unavailable(error: &ExchangeFundingUnavailable) -> Option<Self> {
+    fn from_unavailable(
+        error: &ExchangeFundingUnavailable,
+        pool_wait: Option<Self>,
+    ) -> Option<Self> {
         match error {
-            ExchangeFundingUnavailable::SettlementPending(receipt) => Some(Self::Settlement {
-                epoch: receipt.epoch,
-                scanned: receipt.scanned,
-            }),
-            ExchangeFundingUnavailable::SharedShortage(receipt) => {
-                Some(Self::Shortage(Self::capacity_revisions(&receipt.coverage)))
-            }
-            ExchangeFundingUnavailable::Refused(_) => None,
+            ExchangeFundingUnavailable::PoolPending => pool_wait,
+            ExchangeFundingUnavailable::Refused(_)
+            | ExchangeFundingUnavailable::PooledRefused(_) => None,
         }
     }
 }
@@ -803,13 +743,13 @@ impl ExchangeSlotRegistry {
         page.into_values().collect()
     }
 
-    pub(super) fn poll_waiting_refunds(&self, coverage: &CoverageReceipt) {
+    pub(super) fn poll_pool_refunds(&self) {
         let waiters = {
             let mut waiters = self
                 .core
                 .funding_waiters
                 .lock()
-                .expect("exchange Work waiters");
+                .expect("exchange pool waiters");
             waiters.retain(|_, instance| instance.strong_count() != 0);
             waiters
                 .values()
@@ -823,16 +763,17 @@ impl ExchangeSlotRegistry {
             };
             let mut state = owner.state();
             if !state
-                .waiting_for_work
-                .is_some_and(|(_, wait)| wait.moved(coverage))
+                .waiting_for_pool
+                .as_ref()
+                .is_some_and(|(_, wait)| wait.moved(owner.pool_version()))
             {
                 continue;
             }
-            state.waiting_for_work = None;
+            state.waiting_for_pool = None;
             self.core
                 .funding_waiters
                 .lock()
-                .expect("exchange Work waiters")
+                .expect("exchange pool waiters")
                 .remove(&owner.instance.key);
             drop(state);
             if owner.refill().is_err() {
@@ -902,6 +843,10 @@ impl Drop for ActiveExchangeDecode<'_> {
 }
 
 impl ExchangeSlotInstance {
+    pub(super) fn memory_scope(&self) -> Option<&novarocks_memory::MemoryScope> {
+        self.instance.binding.as_ref()?.memory_scope()
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, Window> {
         self.instance
             .state
@@ -916,20 +861,17 @@ impl ExchangeSlotInstance {
         self.instance.observable.defer_notify().arm();
     }
 
-    fn delivery_account(&self) -> Option<&Account> {
-        self.instance
-            .binding
-            .as_ref()
-            .and_then(QueryMemoryBinding::delivery_account)
-    }
-
-    fn in_work<T>(&self, step: impl FnOnce() -> T) -> Result<T, ExchangeFailure> {
-        match self.delivery_account() {
-            Some(work) => work.run_work_scope(step).map_err(|source| {
-                ExchangeFailure::from(ExchangeSlotError::Publication(source.into()))
-            }),
-            None => Ok(step()),
+    pub(super) fn in_task_memory<T>(&self, step: impl FnOnce() -> T) -> Result<T, ExchangeFailure> {
+        if let Some(binding) = &self.instance.binding
+            && binding.memory_scope().is_some()
+        {
+            let value = binding.run_attributed(step)?;
+            return binding
+                .check_live_limit()
+                .map(|()| value)
+                .map_err(Into::into);
         }
+        Ok(step())
     }
 
     fn funding(
@@ -939,9 +881,9 @@ impl ExchangeSlotInstance {
         self.instance
             .binding
             .as_ref()
-            .filter(|binding| binding.delivery_account().is_some())
-            .map(|binding| {
-                AlignedWireFunding::request(binding, &self.instance.recipe, range.wire_bytes)
+            .and_then(QueryMemoryBinding::memory_scope)
+            .map(|scope| {
+                AlignedWireFunding::request(scope, &self.instance.recipe, range.wire_bytes)
             })
             .transpose()
     }
@@ -954,22 +896,7 @@ impl ExchangeSlotInstance {
             })
         })?;
         let mut records = VecDeque::new();
-        let mut allocate = || records.try_reserve_exact(capacity).is_ok();
-        let allocated = match self.delivery_account() {
-            Some(work) => {
-                let mut allocated = false;
-                work.run_work_scope(|| {
-                    work.run_prepaid_allocation(layout, || {
-                        allocated = allocate();
-                        allocated
-                    })
-                })
-                .map_err(|error| ExchangeSlotError::Publication(error.into()))?
-                .map_err(|error| ExchangeSlotError::Publication(error.into()))?;
-                allocated
-            }
-            None => allocate(),
-        };
+        let allocated = self.in_task_memory(|| records.try_reserve_exact(capacity).is_ok())?;
         if !allocated {
             return Err(ExchangeSlotError::Receipt(
                 ExchangeReceiptError::RecordStorageAllocation {
@@ -979,6 +906,14 @@ impl ExchangeSlotInstance {
             .into());
         }
         Ok(records)
+    }
+
+    fn pool_version(&self) -> Option<u64> {
+        self.instance
+            .binding
+            .as_ref()
+            .and_then(QueryMemoryBinding::memory_scope)
+            .map(|scope| scope.query().pool().decrease_version())
     }
 
     fn refill(&self) -> Result<(), ExchangeFailure> {
@@ -1020,7 +955,7 @@ impl ExchangeSlotInstance {
             if state.closed
                 || state.granting
                 || state.refused.is_some()
-                || state.waiting_for_work.is_some()
+                || state.waiting_for_pool.is_some()
                 || match caller {
                     RefillCaller::DataContinuation => state.refill_continuation.is_none(),
                     RefillCaller::DataClaim => state.refill_continuation.is_some(),
@@ -1060,6 +995,19 @@ impl ExchangeSlotInstance {
             let Some(candidate) = candidate else {
                 return Ok(RefillProgress::Continue);
             };
+            let pool = self
+                .instance
+                .binding
+                .as_ref()
+                .and_then(QueryMemoryBinding::memory_scope)
+                .map(|scope| scope.query().pool());
+            let pool_wait = pool.map(|pool| {
+                let registration = pool.register_decrease_wait();
+                GrantWait {
+                    version: pool.decrease_version(),
+                    _registration: registration,
+                }
+            });
             let mut granted = VecDeque::new();
             let mut error = None;
             for range in candidate.ranges {
@@ -1112,13 +1060,13 @@ impl ExchangeSlotInstance {
                 }
                 state.granting = false;
                 if candidate.necessary {
-                    if let Some(wait) = GrantWait::from_unavailable(&error) {
-                        state.waiting_for_work = Some((candidate.stream, wait));
+                    if let Some(wait) = GrantWait::from_unavailable(&error, pool_wait) {
+                        state.waiting_for_pool = Some((candidate.stream, wait));
                         let watch = || {
                             self.core
                                 .funding_waiters
                                 .lock()
-                                .expect("exchange Work waiters")
+                                .expect("exchange pool waiters")
                                 .insert(self.instance.key, Arc::downgrade(&self.instance))
                         };
                         match &self.core.observation {
@@ -1128,6 +1076,29 @@ impl ExchangeSlotInstance {
                             None => {
                                 watch();
                             }
+                        }
+                        // A refund may beat waiter publication. Check the
+                        // same registered version again before parking.
+                        let moved = state
+                            .waiting_for_pool
+                            .as_ref()
+                            .is_some_and(|(_, wait)| wait.moved(self.pool_version()));
+                        if moved {
+                            state.waiting_for_pool = None;
+                            self.core
+                                .funding_waiters
+                                .lock()
+                                .expect("exchange funding waiters")
+                                .remove(&self.instance.key);
+                            if caller.ends_data_step() {
+                                return Ok(self.finish_data_refill(
+                                    state,
+                                    Some(RefillContinuation::Retry(candidate.stream, range)),
+                                ));
+                            }
+                            state.granting = true;
+                            drop(state);
+                            continue;
                         }
                         return Ok(if caller.ends_data_step() {
                             RefillProgress::EndDataStep
@@ -1290,7 +1261,7 @@ impl ExchangeSlotInstance {
         stream: ExchangeStreamIdentity,
         backlog: ExchangeBacklog,
     ) -> Result<ExchangeStreamFacts, ExchangeFailure> {
-        self.in_work(|| {
+        self.in_task_memory(|| {
             let mut state = self.state();
             if let Some(failure) = &state.refused {
                 return Err(ExchangeFailure::Execution(failure.clone()));
@@ -1357,14 +1328,15 @@ impl ExchangeSlotInstance {
         });
         state.funded_bytes -= dropped.iter().map(|(bytes, _)| *bytes).sum::<u64>();
         if state
-            .waiting_for_work
-            .is_some_and(|(candidate, _)| candidate == stream)
+            .waiting_for_pool
+            .as_ref()
+            .is_some_and(|(candidate, _)| *candidate == stream)
         {
-            state.waiting_for_work = None;
+            state.waiting_for_pool = None;
             self.core
                 .funding_waiters
                 .lock()
-                .expect("exchange Work waiters")
+                .expect("exchange pool waiters")
                 .remove(&self.instance.key);
         }
         state.refresh_stream(stream);
@@ -1441,7 +1413,11 @@ impl ExchangeSlotInstance {
             range,
             settled: false,
         };
-        let backing = AlignedExchangeUnit::copy_from(payload, &self.instance.recipe, funding);
+        let backing = self
+            .in_task_memory(|| {
+                AlignedExchangeUnit::copy_from(payload, &self.instance.recipe, funding)
+            })
+            .and_then(|result| result);
         obligation.complete(backing, measurements)
     }
 
@@ -1642,7 +1618,7 @@ impl ExchangeSlotInstance {
         }
         state.closed = true;
         state.refill_continuation = None;
-        state.waiting_for_work = None;
+        state.waiting_for_pool = None;
         let mut retired = Vec::new();
         let mut changed = Vec::new();
         let mut preparing_bytes = 0;
@@ -1668,7 +1644,7 @@ impl ExchangeSlotInstance {
         self.core
             .funding_waiters
             .lock()
-            .expect("exchange Work waiters")
+            .expect("exchange pool waiters")
             .remove(&self.instance.key);
         self.core
             .directory

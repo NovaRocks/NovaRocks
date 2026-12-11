@@ -21,7 +21,6 @@ use super::execution_detail::{
     StatementDetailAttempt, StatementDetailMissingReason, StatementDetailOperators,
     StatementDetailPlan, StatementDetailStage, StatementDetailTask,
 };
-use super::history::{HistoryBudget, HistoryCharge};
 use novarocks_coordination_types::{AttemptConvergenceClosure, AttemptParticipationConvergence};
 use novarocks_execution_contract::{
     FinalTaskInfo, TaskConvergenceReceipt, TaskExecutionCounters, TaskIdentity, TaskState,
@@ -30,7 +29,6 @@ use novarocks_execution_contract::{
 use novarocks_types::{QueryExecutionId, StageId, WorkerProcessId};
 use novarocks_workload_control::ResultPayloadBytes;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::Notify;
@@ -64,6 +62,7 @@ pub struct StatementExecutionSnapshot {
     pub scheduled: Option<bool>,
     pub nodes: Option<u64>,
     pub counters: TaskExecutionCounters,
+    pub memory: StatementMemoryStatistics,
     pub output_stage: Option<StatementOutputStageGraph>,
 }
 
@@ -74,7 +73,30 @@ impl StatementExecutionSnapshot {
             scheduled: Some(false),
             nodes: Some(0),
             counters: TaskExecutionCounters::no_work(),
+            memory: StatementMemoryStatistics::no_work(),
             output_stage: None,
+        }
+    }
+}
+
+/// Query memory observed from versioned Task resource facts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StatementMemoryStatistics {
+    pub user_reservation_bytes: Option<u64>,
+    pub peak_user_reservation_bytes: Option<u64>,
+    pub peak_task_user_memory_bytes: Option<u64>,
+    pub cumulative_user_memory_byte_millis: Option<f64>,
+    pub failed_cumulative_user_memory_byte_millis: Option<f64>,
+}
+
+impl StatementMemoryStatistics {
+    pub const fn no_work() -> Self {
+        Self {
+            user_reservation_bytes: Some(0),
+            peak_user_reservation_bytes: Some(0),
+            peak_task_user_memory_bytes: Some(0),
+            cumulative_user_memory_byte_millis: Some(0.0),
+            failed_cumulative_user_memory_byte_millis: Some(0.0),
         }
     }
 }
@@ -301,6 +323,7 @@ impl StatementExecutionWriter {
         }
         let graph_ordinal = state.attempts.len() + 1;
         let graph = AttemptObservation::new(root, stages, graph_ordinal, deadline, retention)?;
+        state.memory.unreported_tasks += graph.tasks().count();
         state.attempts.insert(attempt, graph);
         if output {
             state.output = Some(attempt);
@@ -323,11 +346,11 @@ impl StatementExecutionWriter {
         let graph = state.attempt_mut(attempt)?;
         graph.analyzed = analyzed;
         if let Some(plan) = plan {
-            let retained = detail_plan_retention_bytes(&plan).is_some_and(|bytes| {
-                graph
-                    .retention
-                    .as_ref()
-                    .is_some_and(|retention| retention.lock().unwrap().try_grow(bytes))
+            let retained = graph.retention.as_ref().is_some_and(|retention| {
+                retention
+                    .lock()
+                    .unwrap()
+                    .retain_detail(|| detail_plan_retention_bytes(&plan))
             });
             graph.detail_plan = if retained {
                 Ok(Arc::new(plan))
@@ -426,11 +449,18 @@ impl StatementExecutionWriter {
             }
         }
         let changed = !pending.is_empty();
+        let mut memory = state.memory;
         for next in pending {
             let task = next.task;
-            *state
+            let record = state
                 .attempt_mut(task.query_execution_id())?
-                .task_mut(task)? = next;
+                .task_mut(task)?;
+            memory.replace_task(record.user_memory_reservation_bytes(), &next);
+            *record = next;
+        }
+        if changed {
+            memory.observe_query_peak();
+            state.memory = memory;
         }
         drop(state);
         if changed {
@@ -448,8 +478,16 @@ impl StatementExecutionWriter {
         if !state.observes_execution() {
             return Ok(());
         }
+        let mut memory = state.memory;
         let graph = state.attempt_mut(task.query_execution_id())?;
-        let changed = update(graph.task_mut(task)?)?;
+        let record = graph.task_mut(task)?;
+        let previous = record.user_memory_reservation_bytes();
+        let changed = update(record)?;
+        if changed {
+            memory.replace_task(previous, record);
+            memory.observe_query_peak();
+            state.memory = memory;
+        }
         drop(state);
         if changed {
             self.0.changed.notify_waiters();
@@ -485,11 +523,11 @@ impl StatementExecutionWriter {
         if matches!(row.profile, TaskProfileObservation::Missing(_)) {
             return Ok(());
         }
-        let retained = info_retention_bytes(&info).is_some_and(|bytes| {
-            graph
-                .retention
-                .as_ref()
-                .is_some_and(|retention| retention.lock().unwrap().try_grow(bytes))
+        let retained = graph.retention.as_ref().is_some_and(|retention| {
+            retention
+                .lock()
+                .unwrap()
+                .retain_detail(|| info_retention_bytes(&info))
         });
         graph.task_mut(task)?.profile = if retained {
             TaskProfileObservation::Available(info)
@@ -546,6 +584,7 @@ impl StatementExecutionWriter {
         if !state.observes_execution() {
             return Ok(());
         }
+        let mut memory = state.memory;
         let graph = state.attempt_mut(attempt)?;
         if graph
             .tasks()
@@ -554,9 +593,13 @@ impl StatementExecutionWriter {
             return Err(StatementExecutionError::ConflictingClosure(attempt));
         }
         for record in graph.stages.iter_mut().flat_map(|stage| &mut stage.tasks) {
+            let previous = record.user_memory_reservation_bytes();
             record.create = CreateEvidence::Rejected;
+            memory.replace_task(previous, record);
         }
         graph.installation_refused = true;
+        memory.observe_query_peak();
+        state.memory = memory;
         drop(state);
         self.0.changed.notify_waiters();
         Ok(())
@@ -573,6 +616,7 @@ impl StatementExecutionWriter {
         if !state.observes_execution() {
             return Ok(());
         }
+        let mut memory = state.memory;
         let graph = state.attempt_mut(attempt)?;
         if let Some(original) = &graph.closure {
             return if original == &closure {
@@ -601,7 +645,9 @@ impl StatementExecutionWriter {
             }
             for record in graph.stages.iter_mut().flat_map(|stage| &mut stage.tasks) {
                 if affected(record) {
+                    let previous = record.user_memory_reservation_bytes();
                     record.create = CreateEvidence::Rejected;
+                    memory.replace_task(previous, record);
                 }
             }
             graph.replaced_processes = evidence
@@ -613,6 +659,8 @@ impl StatementExecutionWriter {
                 .collect();
         }
         graph.closure = Some(closure);
+        memory.observe_query_peak();
+        state.memory = memory;
         drop(state);
         self.0.changed.notify_waiters();
         Ok(())
@@ -630,11 +678,56 @@ struct ExecutionState {
     attempts: BTreeMap<QueryExecutionId, AttemptObservation>,
     output: Option<QueryExecutionId>,
     unobserved_attempt: bool,
+    memory: MemoryObservation,
     retained_history: bool,
-    history_declined: bool,
     details_released: bool,
     protocol_released: bool,
     finalization: Finalization,
+}
+
+#[derive(Clone, Copy, Default)]
+struct MemoryObservation {
+    // Keep the exact sum even when it cannot be projected as a byte count.
+    user_reservation_bytes: u128,
+    unreported_tasks: usize,
+    peak_user_reservation_bytes: Option<u64>,
+    peak_task_user_memory_bytes: Option<u64>,
+}
+
+impl MemoryObservation {
+    fn replace_task(&mut self, previous: Option<u64>, next: &TaskObservation) {
+        self.user_reservation_bytes -= u128::from(previous.unwrap_or_default());
+        self.unreported_tasks -= usize::from(previous.is_none());
+
+        let current = next.user_memory_reservation_bytes();
+        self.user_reservation_bytes += u128::from(current.unwrap_or_default());
+        self.unreported_tasks += usize::from(current.is_none());
+        if next.create != CreateEvidence::Rejected {
+            let peak = next
+                .status
+                .as_ref()
+                .and_then(|status| status.resources().peak_memory_reservation_bytes());
+            self.peak_task_user_memory_bytes = self.peak_task_user_memory_bytes.max(peak);
+        }
+    }
+
+    fn current(self) -> Option<u64> {
+        if self.unreported_tasks != 0 {
+            return None;
+        }
+        u64::try_from(self.user_reservation_bytes).ok()
+    }
+
+    fn observe_query_peak(&mut self) {
+        self.peak_user_reservation_bytes = self.peak_user_reservation_bytes.max(self.current());
+    }
+}
+
+fn add_cumulative(total: Option<f64>, task: Option<f64>) -> Option<f64> {
+    total
+        .zip(task)
+        .map(|(total, task)| total + task)
+        .filter(|value| value.is_finite())
 }
 
 #[derive(Default)]
@@ -642,7 +735,7 @@ enum Finalization {
     #[default]
     Open,
     FinishedPending,
-    Frozen(StatementExecutionSnapshot),
+    Frozen(Box<StatementExecutionSnapshot>),
 }
 
 impl Finalization {
@@ -660,7 +753,7 @@ impl StatementExecutionInfo {
         state.finalization = if finished {
             Finalization::FinishedPending
         } else {
-            Finalization::Frozen(state.snapshot(true))
+            Finalization::Frozen(Box::new(state.snapshot(true)))
         };
         drop(state);
         self.changed.notify_waiters();
@@ -669,42 +762,31 @@ impl StatementExecutionInfo {
     pub(super) fn snapshot(&self) -> StatementExecutionSnapshot {
         let state = self.state.lock().unwrap();
         match &state.finalization {
-            Finalization::Frozen(snapshot) => snapshot.clone(),
+            Finalization::Frozen(snapshot) => snapshot.as_ref().clone(),
             other => state.snapshot(other.is_closed()),
         }
     }
 
-    pub(super) fn retain_history(
-        &self,
-        budget: &Arc<HistoryBudget>,
-    ) -> Option<Vec<ResultPayloadBytes>> {
+    /// The history owner keeps the existing observation graph after settlement.
+    /// Return the active result-window receipts for release outside the lifecycle lock.
+    pub(super) fn retain_history(&self) -> (bool, Vec<ResultPayloadBytes>) {
         let mut state = self.state.lock().unwrap();
-        let mut transfers = Vec::with_capacity(state.attempts.len());
-        for (index, graph) in state.attempts.values().enumerate() {
-            let backing = graph.retention.as_ref()?;
-            let old = backing.lock().unwrap();
-            let StatementDetailRetention::Active(active) = &*old else {
-                return None;
-            };
-            let mut bytes = usize::try_from(active.bytes()).ok()?;
-            if index == 0 {
-                use novarocks_type_contract::owned_resources::layout::arc_layout;
-                let layout = arc_layout(std::alloc::Layout::new::<Self>()).ok()?;
-                bytes = bytes.checked_add(layout.size())?;
-            }
-            transfers.push((backing, budget.reserve(bytes)?));
-        }
-        let mut previous = Vec::with_capacity(transfers.len());
-        for (backing, charge) in transfers {
-            let mut backing = backing.lock().unwrap();
-            let old = std::mem::replace(&mut *backing, StatementDetailRetention::History(charge));
-            let StatementDetailRetention::Active(old) = old else {
-                unreachable!("original execution lock serializes the ownership transfer");
-            };
-            previous.push(old);
-        }
-        state.retained_history = !previous.is_empty();
-        Some(previous)
+        let previous = state
+            .attempts
+            .values()
+            .filter_map(|graph| graph.retention.as_ref())
+            .map(|backing| {
+                let mut retention = backing.lock().unwrap();
+                let StatementDetailRetention::Active(active) =
+                    std::mem::replace(&mut *retention, StatementDetailRetention::History)
+                else {
+                    unreachable!("settlement transfers each attempt to history once");
+                };
+                active
+            })
+            .collect();
+        state.retained_history = !state.attempts.is_empty();
+        (state.retained_history, previous)
     }
 
     pub(super) fn pruned_execution_summary(
@@ -737,10 +819,11 @@ impl StatementExecutionInfo {
 
     pub(super) fn history_detail_finalized_with_stage(&self, now: Instant) -> bool {
         let state = self.state.lock().unwrap();
-        state
-            .output
-            .and_then(|id| state.attempts.get(&id))
-            .is_some_and(|graph| !graph.installation_refused)
+        !state.protocol_waiting()
+            && state
+                .output
+                .and_then(|id| state.attempts.get(&id))
+                .is_some_and(|graph| !graph.installation_refused)
             && !state
                 .attempts
                 .values()
@@ -748,30 +831,18 @@ impl StatementExecutionInfo {
     }
 
     pub(super) fn history_detail_pending(&self, now: Instant) -> bool {
-        self.state
-            .lock()
-            .unwrap()
-            .attempts
-            .values()
-            .any(|graph| graph.detail_pending(now))
-    }
-
-    pub(super) fn history_evictable_bytes(&self) -> usize {
         let state = self.state.lock().unwrap();
-        if state.protocol_waiting() {
-            return 0;
-        }
-        ReleasedStatementDetails::evictable(state.attempts.values())
+        state.protocol_waiting()
+            || state
+                .attempts
+                .values()
+                .any(|graph| graph.detail_pending(now))
     }
 
     pub(super) fn release_history_details(&self) -> ReleasedStatementDetails {
         let mut state = self.state.lock().unwrap();
         state.details_released = true;
         state.release_unneeded_attempts()
-    }
-
-    pub(super) fn decline_history_details(&self) {
-        self.state.lock().unwrap().history_declined = true;
     }
 
     pub(super) fn release_protocol_delivery(&self) {
@@ -785,7 +856,6 @@ impl StatementExecutionInfo {
         } else {
             None
         };
-        state.changed_history_classification();
         let attempts = state.release_unneeded_attempts();
         drop(state);
         drop((protocol_graph, attempts));
@@ -826,7 +896,7 @@ impl StatementExecutionInfo {
             let next_deadline = {
                 let mut state = self.state.lock().unwrap();
                 if let Finalization::Frozen(snapshot) = &state.finalization {
-                    return snapshot.clone();
+                    return snapshot.as_ref().clone();
                 }
                 let now = tokio::time::Instant::now().into_std();
                 let mut pending = false;
@@ -844,8 +914,7 @@ impl StatementExecutionInfo {
                 }
                 if !pending {
                     let snapshot = state.snapshot(true);
-                    state.finalization = Finalization::Frozen(snapshot.clone());
-                    state.changed_history_classification();
+                    state.finalization = Finalization::Frozen(Box::new(snapshot.clone()));
                     let attempts = state.release_unneeded_attempts();
                     drop(state);
                     drop(attempts);
@@ -864,6 +933,20 @@ impl StatementExecutionInfo {
         }
     }
 
+    pub(super) fn stage_output_number(
+        &self,
+        execution: QueryExecutionId,
+        stage: StageId,
+    ) -> Option<u32> {
+        let state = self.state.lock().unwrap();
+        let graph = state.attempts.get(&execution)?;
+        let index = graph
+            .stages
+            .binary_search_by_key(&stage, |row| row.id)
+            .ok()?;
+        Some(graph.stages[index].output_number)
+    }
+
     pub(super) fn observed_task_convergence(
         &self,
         task: TaskIdentity,
@@ -880,18 +963,7 @@ impl StatementExecutionInfo {
 
 impl ExecutionState {
     fn accepts_optional_details(&self) -> bool {
-        !self.history_declined && !self.details_released
-    }
-
-    fn changed_history_classification(&self) {
-        if self.retained_history
-            && let Some(backing) = self
-                .attempts
-                .values()
-                .find_map(|attempt| attempt.retention.as_ref())
-        {
-            backing.changed();
-        }
+        !self.details_released
     }
 
     fn protocol_waiting(&self) -> bool {
@@ -908,7 +980,9 @@ impl ExecutionState {
         } else {
             BTreeMap::new()
         };
-        ReleasedStatementDetails(attempts)
+        ReleasedStatementDetails {
+            _attempts: attempts,
+        }
     }
 
     fn attempt_mut(
@@ -930,10 +1004,19 @@ impl ExecutionState {
         scan_only: bool,
         root_only: bool,
     ) -> StatementExecutionSnapshot {
+        let frozen_memory = match &self.finalization {
+            Finalization::Frozen(snapshot) => Some(snapshot.memory),
+            _ => None,
+        };
         if self.attempts.is_empty() && !self.unobserved_attempt {
-            return StatementExecutionSnapshot::no_work();
+            let mut empty = StatementExecutionSnapshot::no_work();
+            empty.memory = frozen_memory.unwrap_or(empty.memory);
+            return empty;
         }
 
+        let mut cumulative = Some(0.0);
+        let mut failed_cumulative = Some(0.0);
+        let mut may_have_tasks = false;
         let mut overall = Aggregation::default();
         let mut any_stage = false;
         let mut all_scheduled = Some(true);
@@ -952,6 +1035,13 @@ impl ExecutionState {
                     _ => None,
                 };
                 for record in &stage.tasks {
+                    if frozen_memory.is_none() && record.create != CreateEvidence::Rejected {
+                        may_have_tasks = true;
+                        let (task_cumulative, failed_task_cumulative) = record.cumulative_memory();
+                        cumulative = add_cumulative(cumulative, task_cumulative);
+                        failed_cumulative =
+                            add_cumulative(failed_cumulative, failed_task_cumulative);
+                    }
                     overall.accumulate(
                         record,
                         final_values,
@@ -961,6 +1051,21 @@ impl ExecutionState {
             }
         }
 
+        let memory = frozen_memory.unwrap_or_else(|| {
+            if self.unobserved_attempt {
+                StatementMemoryStatistics::default()
+            } else if !may_have_tasks {
+                StatementMemoryStatistics::no_work()
+            } else {
+                StatementMemoryStatistics {
+                    user_reservation_bytes: self.memory.current(),
+                    peak_user_reservation_bytes: self.memory.peak_user_reservation_bytes,
+                    peak_task_user_memory_bytes: self.memory.peak_task_user_memory_bytes,
+                    cumulative_user_memory_byte_millis: cumulative,
+                    failed_cumulative_user_memory_byte_millis: failed_cumulative,
+                }
+            }
+        });
         StatementExecutionSnapshot {
             scheduled: if self.unobserved_attempt {
                 None
@@ -979,6 +1084,7 @@ impl ExecutionState {
             } else {
                 overall.counters
             },
+            memory,
             output_stage: self
                 .output
                 .and_then(|id| self.attempts.get(&id))
@@ -995,10 +1101,10 @@ impl ExecutionState {
 
 pub(super) enum StatementDetailRetention {
     Active(ResultPayloadBytes),
-    History(HistoryCharge),
+    History,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct StatementObservationBacking(Arc<Mutex<StatementDetailRetention>>);
 
 impl StatementObservationBacking {
@@ -1011,39 +1117,13 @@ impl StatementObservationBacking {
     fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, StatementDetailRetention>> {
         self.0.lock()
     }
-
-    fn matches_exclusive_owner(&self) -> bool {
-        Arc::strong_count(&self.0) == 1
-    }
-
-    fn changed(&self) {
-        if let StatementDetailRetention::History(charge) = &*self.0.lock().unwrap() {
-            charge.backing_changed();
-        }
-    }
-}
-
-impl Clone for StatementObservationBacking {
-    fn clone(&self) -> Self {
-        let pin = Self(Arc::clone(&self.0));
-        self.changed();
-        pin
-    }
-}
-
-impl Drop for StatementObservationBacking {
-    fn drop(&mut self) {
-        self.changed();
-    }
 }
 
 impl StatementDetailRetention {
-    fn try_grow(&mut self, bytes: u64) -> bool {
+    fn retain_detail(&mut self, bytes: impl FnOnce() -> Option<u64>) -> bool {
         match self {
-            Self::Active(backing) => backing.try_grow(bytes).is_ok(),
-            Self::History(backing) => {
-                usize::try_from(bytes).is_ok_and(|bytes| backing.try_grow(bytes))
-            }
+            Self::Active(backing) => bytes().is_some_and(|bytes| backing.try_grow(bytes).is_ok()),
+            Self::History => true,
         }
     }
 }
@@ -1052,34 +1132,13 @@ impl std::fmt::Debug for StatementDetailRetention {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Active(_) => "Active",
-            Self::History(_) => "History",
+            Self::History => "History",
         })
     }
 }
 
-pub(super) struct ReleasedStatementDetails(BTreeMap<QueryExecutionId, AttemptObservation>);
-
-impl ReleasedStatementDetails {
-    fn evictable<'a>(attempts: impl Iterator<Item = &'a AttemptObservation>) -> usize {
-        attempts
-            .filter_map(|graph| graph.retention.as_ref())
-            .filter(|backing| backing.matches_exclusive_owner())
-            .filter_map(|backing| match &*backing.lock().unwrap() {
-                StatementDetailRetention::History(charge) => Some(charge.bytes()),
-                StatementDetailRetention::Active(_) => None,
-            })
-            .sum()
-    }
-
-    pub(super) fn measure_refund(&self, tally: &Arc<AtomicU64>) {
-        for backing in self.0.values().filter_map(|graph| graph.retention.as_ref()) {
-            if backing.matches_exclusive_owner()
-                && let StatementDetailRetention::History(charge) = &*backing.lock().unwrap()
-            {
-                charge.measure_refund(tally);
-            }
-        }
-    }
+pub(super) struct ReleasedStatementDetails {
+    _attempts: BTreeMap<QueryExecutionId, AttemptObservation>,
 }
 
 struct AttemptObservation {
@@ -1585,6 +1644,26 @@ impl TaskObservation {
         self.observe_create(CreateEvidence::Accepted)?;
         self.convergence = Some(receipt);
         Ok(true)
+    }
+
+    fn user_memory_reservation_bytes(&self) -> Option<u64> {
+        if self.create == CreateEvidence::Rejected {
+            return Some(0);
+        }
+        self.status.as_ref()?.resources().memory_reservation_bytes()
+    }
+
+    fn cumulative_memory(&self) -> (Option<f64>, Option<f64>) {
+        let Some(status) = &self.status else {
+            return (None, None);
+        };
+        let cumulative = status.resources().cumulative_user_memory_byte_millis();
+        let failed = if status.state().is_failure() {
+            cumulative
+        } else {
+            Some(0.0)
+        };
+        (cumulative, failed)
     }
 
     fn counters(&self, final_values: bool) -> TaskExecutionCounters {

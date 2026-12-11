@@ -99,6 +99,7 @@ enum OutputMode {
     NoCount,
     InvalidHeaders,
     Failure(QueryFailureReason),
+    LocalMemoryLimit(novarocks_execution_contract::TaskIdentity),
     FailureWithEffect(QueryFailureReason, StatementExternalEffectDisposition),
 }
 
@@ -169,7 +170,6 @@ struct FixtureState {
     host: WorkloadControl,
     capacity: ResultCapacityHandle,
     control: QueryControlService,
-    _history_memory: novarocks_memory::MemoryAuthority,
     captured: Mutex<Vec<Captured>>,
     observation_window:
         Mutex<Option<tokio::sync::oneshot::Sender<novarocks_workload_control::ResultWindowAlias>>>,
@@ -234,17 +234,10 @@ impl Fixture {
             .configure_result_capacity(ResultCapacityConfig::V1)
             .unwrap();
         host.mark_ready().unwrap();
-        use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
-        let history_memory =
-            MemoryAuthority::new(AuthorityConfig::new(16 << 20, 16 << 20, 0)).unwrap();
-        let account = history_memory
-            .create_account(AccountKind::Service, ExternalRef::NONE)
-            .unwrap();
         let control = QueryControlService::new(Arc::new(
             QueryApplicationControl::with_client_query_history(
                 novarocks_types::CoordinatorProcessId::new_v7(),
                 history,
-                Some(account),
             ),
         ));
         let property_registry = SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(
@@ -260,7 +253,6 @@ impl Fixture {
             host,
             capacity,
             control: control.clone(),
-            _history_memory: history_memory,
             captured: Mutex::new(Vec::new()),
             observation_window: Mutex::new(None),
             opened: AtomicUsize::new(0),
@@ -534,6 +526,7 @@ impl QuerySession for Session {
             OutputMode::Counted(_)
             | OutputMode::NoCount
             | OutputMode::Failure(_)
+            | OutputMode::LocalMemoryLimit(_)
             | OutputMode::FailureWithEffect(_, _) => {
                 (StatementKind::Insert, StatementOutputShape::Rows)
             }
@@ -594,6 +587,7 @@ impl QuerySession for Session {
         // command. A held return models the original action still exiting.
         let selected_error = match self.state.mode {
             OutputMode::Failure(reason) => Some(originating_error(reason)),
+            OutputMode::LocalMemoryLimit(task) => Some(settlement::local_memory_limit_error(task)),
             OutputMode::FailureWithEffect(reason, effect) => {
                 Some(originating_error(reason).attach_external_effect_disposition(effect))
             }
@@ -2184,17 +2178,10 @@ async fn idle_history_expiry_does_not_consume_a_live_terminal_replay() {
         .control
         .evict_client_query_history(std::time::Instant::now());
     assert_eq!(retained.rows, 0);
-    assert!(retained.retained_bytes > 0);
+    assert!(retained.next_expiry.is_none());
     assert_eq!(observer.as_str(), "SELECT fixture");
     drop(observer);
-    assert_eq!(
-        fixture
-            .state
-            .control
-            .evict_client_query_history(std::time::Instant::now())
-            .retained_bytes,
-        0
-    );
+    assert!(fixture.observe(entry.id.as_str(), false).is_none());
     assert_eq!(
         bytes(get(&fixture.registry, &entry, token).await.as_ref()),
         bytes(&terminal)
