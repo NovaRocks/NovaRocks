@@ -196,7 +196,7 @@ impl MetadataMaintenanceAction {
             MaintenanceStatementResult::Ok => Ok(StatementActionValue::Ok(
                 novarocks_query::session_control::StatementCommandCompletion::empty(),
             )),
-            MaintenanceStatementResult::Query(result) => {
+            MaintenanceStatementResult::Procedure(metrics) => {
                 let window = match owner.result_window_alias() {
                     Some(window) => window,
                     None => {
@@ -205,15 +205,17 @@ impl MetadataMaintenanceAction {
                         )));
                     }
                 };
-                let producer =
-                    match LocalResultProducer::try_new(owner.scope(), window, self.family) {
-                        Ok(producer) => producer,
-                        Err(error) => return Poll::Ready(Err(internal_error(error))),
-                    };
-                producer
-                    .produce(|| Ok(result))
+                LocalResultProducer::try_new_with_error(owner.scope(), window, self.family)
+                    .and_then(|producer| {
+                        crate::table_maintenance::result::local_procedure_result(producer, metrics)
+                    })
                     .map(StatementActionValue::Local)
-                    .map_err(internal_error)
+                    .map_err(|error| match disposition {
+                        Some(effect) => error.attach_external_effect_disposition(
+                            crate::query::external_effect_from_lake(effect),
+                        ),
+                        None => error,
+                    })
             }
         })
     }

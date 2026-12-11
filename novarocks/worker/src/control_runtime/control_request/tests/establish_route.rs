@@ -344,7 +344,6 @@ impl RouteFixture {
                 generation(),
                 establishment,
                 ParticipationConfig {
-                    max_tasks: 1,
                     max_creation_waiters: positions,
                     max_pending_requests: positions,
                     max_preparing: 1,
@@ -358,8 +357,6 @@ impl RouteFixture {
             .unwrap(),
             policy,
             storage,
-            max_live_tasks: 1,
-            max_live_roots: 1,
         };
         this.pending_bootstrap = Some((materialize, binding));
         if !deferred {

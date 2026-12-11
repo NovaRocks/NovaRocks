@@ -260,12 +260,14 @@ fn operation_reply_failure(error: resource_preflight::ResourcePreflightError) ->
 }
 
 fn check_resource_shape<U: 'static>(raw: &[u8]) -> Result<(), Status> {
+    if TypeId::of::<U>() == TypeId::of::<proto::SubscribeTaskStatusRequest>() {
+        return resource_preflight::check_status_subscription(raw)
+            .map_err(|error| Status::invalid_argument(format!("RPC codec preflight: {error}")));
+    }
     let result = if TypeId::of::<U>() == TypeId::of::<proto::ApplyTaskOperationsRequest>() {
         resource_preflight::check_operation_batch(raw)
     } else if TypeId::of::<U>() == TypeId::of::<proto::ApplyTaskControlOperationsRequest>() {
         resource_preflight::check_control_operation_batch(raw)
-    } else if TypeId::of::<U>() == TypeId::of::<proto::SubscribeTaskStatusRequest>() {
-        resource_preflight::check_status_subscription(raw)
     } else {
         Ok(())
     };
@@ -281,6 +283,7 @@ mod tests {
         use hyper::body::Body;
         use tonic::codec::EncodeBody;
         let request = proto::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![proto::TaskOperation {
                 envelope: Some(proto::TaskOperationEnvelope {
                     operation_id: Some(proto::TaskOperationId {
@@ -359,6 +362,7 @@ mod tests {
             proto::ApplyTaskOperationsResponse,
         >::with_original_operation_plans(reply, plan);
         let request = proto::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![proto::TaskOperation::default(); 32],
         };
         let mut body = Box::pin(EncodeBody::new_client(
@@ -380,6 +384,7 @@ mod tests {
     #[test]
     fn decoder_dispatches_resource_checks_by_message_type() {
         let raw = proto::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![proto::TaskOperation::default(); 33],
         }
         .encode_to_vec();
@@ -392,6 +397,7 @@ mod tests {
         assert!(check_resource_shape::<proto::HeartbeatRequest>(&raw).is_ok());
 
         let control = proto::ApplyTaskControlOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![proto::TaskControlOperation::default(); 33],
         }
         .encode_to_vec();

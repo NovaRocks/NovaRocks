@@ -44,7 +44,9 @@ use crate::exec::pipeline::operator::OperatorLifecycle;
 use std::alloc::Layout;
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, Int32Array, ListArray, MapArray, StringArray, StructArray};
+use arrow::array::{
+    Array, ArrayRef, BinaryArray, Int32Array, ListArray, MapArray, StringArray, StructArray,
+};
 use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, FieldRef};
 use novarocks_local_program::{
@@ -54,8 +56,8 @@ use novarocks_types::SlotId;
 
 use super::compiled_expression::{RuntimeKernelControl, evaluate_all, instances, root_value_type};
 use super::unpivot_processor::{
-    concat_owned_with_construction, next_bounded_output_with_construction, unpivot_copy_failure,
-    unpivot_vec,
+    StatisticsBatchLayout, concat_owned_with_construction, next_bounded_output_with_construction,
+    unpivot_copy_failure, unpivot_vec,
 };
 use super::unpivot_processor::{unpivot_arrow, unpivot_contract};
 use crate::exec::chunk::{Chunk, ChunkBatchProjection, ChunkSchemaRef};
@@ -513,6 +515,70 @@ impl UnpivotExpansion {
             control,
             |len| build_output_typed(producers, output, input, cursor, len, factory, control),
         )?;
+        Ok(self.finish_prefix(chunk, rows, total))
+    }
+
+    /// Group the compound writer artifact before constructing any candidate
+    /// arrays. Generic SQL Unpivot continues to enforce its explicit byte
+    /// constraint through step_typed.
+    pub(crate) fn step_writer_statistics(
+        &mut self,
+        tracker: Option<&Arc<MemTracker>>,
+        factory: &dyn InputConstructionFactory,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<StepResult> {
+        let Some(input) = self.input.as_ref() else {
+            return Ok(StepResult::new(None, NextStep::NeedInput, 0));
+        };
+        let input_rows = input.batch.len();
+        let total = input_rows
+            .checked_mul(self.mappings)
+            .ok_or(KernelFailure::ResourceExhausted)?;
+        let mut layout = StatisticsBatchLayout::default();
+        let mut rows = 0;
+        let row_limit = (total - self.cursor).min(self.max_output_rows);
+        for flat in self.cursor..self.cursor + row_limit {
+            let mapping = flat / input_rows;
+            let row = flat % input_rows;
+            let mut candidate = layout;
+            candidate.add(statistics_row_layout(
+                &self.producers,
+                input,
+                mapping,
+                row,
+                control,
+            )?)?;
+            if !candidate.representable() {
+                if rows == 0 {
+                    return Err(KernelFailure::ResourceExhausted.into());
+                }
+                break;
+            }
+            let bytes = candidate.bytes(rows + 1)?;
+            if rows > 0 && bytes > self.max_output_bytes {
+                break;
+            }
+            layout = candidate;
+            rows += 1;
+        }
+        let mut chunk = build_output_typed(
+            &self.producers,
+            &self.output,
+            input,
+            self.cursor,
+            rows,
+            factory,
+            control,
+        )?;
+        if let Some(tracker) = tracker {
+            chunk
+                .try_transfer_to(tracker)
+                .map_err(ConstructionFailure::Memory)?;
+        }
+        Ok(self.finish_prefix(chunk, rows, total))
+    }
+
+    fn finish_prefix(&mut self, chunk: Chunk, rows: usize, total: usize) -> StepResult {
         self.cursor += rows;
         let next = if self.cursor == total {
             self.input = None;
@@ -521,8 +587,80 @@ impl UnpivotExpansion {
         } else {
             NextStep::Runnable
         };
-        Ok(StepResult::new(Some(chunk), next, 0))
+        StepResult::new(Some(chunk), next, 0)
     }
+}
+
+fn statistics_row_layout(
+    producers: &[Producer],
+    input: &Expanding,
+    mapping: usize,
+    row: usize,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<StatisticsBatchLayout> {
+    let mut layout = StatisticsBatchLayout::default();
+    for producer in producers {
+        control.checkpoint(1)?;
+        let array = match producer {
+            Producer::Passthrough { .. } => continue,
+            Producer::Value { inputs } => input.batch.record_batch().column(inputs[mapping]),
+            Producer::Literal { sources } => match &sources[mapping] {
+                LiteralSource::Root(root) => &input.constants[*root],
+                LiteralSource::Int32List(values) => {
+                    layout.ids = values.len();
+                    continue;
+                }
+                LiteralSource::Utf8Map(entries) => {
+                    layout.entries = entries.len();
+                    for (key, value) in entries.iter() {
+                        control.checkpoint(1)?;
+                        layout.key_bytes = layout
+                            .key_bytes
+                            .checked_add(key.len())
+                            .ok_or(KernelFailure::ResourceExhausted)?;
+                        layout.value_bytes = layout
+                            .value_bytes
+                            .checked_add(value.len())
+                            .ok_or(KernelFailure::ResourceExhausted)?;
+                    }
+                    continue;
+                }
+            },
+        };
+        let array = array.as_any();
+        if let Some(body) = array.downcast_ref::<BinaryArray>() {
+            layout.body_bytes = body.value(row).len();
+        } else if let Some(blob) = array.downcast_ref::<StringArray>() {
+            layout.blob_bytes = blob.value(row).len();
+        } else if let Some(ids) = array.downcast_ref::<ListArray>() {
+            let offsets = ids.value_offsets();
+            layout.ids = (offsets[row + 1] - offsets[row]) as usize;
+        } else if let Some(properties) = array.downcast_ref::<MapArray>() {
+            let offsets = properties.value_offsets();
+            let begin = offsets[row] as usize;
+            let end = offsets[row + 1] as usize;
+            layout.entries = end - begin;
+            let child_bytes = |ordinal: usize| -> ExecutionResult<usize> {
+                let child = properties
+                    .entries()
+                    .column(ordinal)
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .ok_or_else(|| {
+                        unpivot_contract("writer statistics property column is not Utf8")
+                    })?;
+                let offsets = child.value_offsets();
+                Ok((offsets[end] - offsets[begin]) as usize)
+            };
+            layout.key_bytes = child_bytes(0)?;
+            layout.value_bytes = child_bytes(1)?;
+        } else {
+            return Err(unpivot_contract(
+                "writer statistics expansion has an unexpected Arrow field",
+            ));
+        }
+    }
+    Ok(layout)
 }
 
 struct CompiledUnpivotProcessor {

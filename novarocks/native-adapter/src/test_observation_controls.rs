@@ -39,6 +39,7 @@ const MAX_EVENTS: usize = 16_384;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Action {
     TaskProtocol,
+    RootAcknowledgement,
     ParticipationLifecycle,
     Reader,
     Writer,
@@ -52,6 +53,9 @@ impl Action {
     fn parse(value: &str) -> Result<Self, String> {
         Ok(match value {
             value if value == ObservationAction::TaskProtocol.as_str() => Self::TaskProtocol,
+            value if value == ObservationAction::RootAcknowledgement.as_str() => {
+                Self::RootAcknowledgement
+            }
             value if value == ObservationAction::ParticipationLifecycle.as_str() => {
                 Self::ParticipationLifecycle
             }
@@ -74,6 +78,7 @@ impl Action {
     fn name(self) -> &'static str {
         match self {
             Self::TaskProtocol => ObservationAction::TaskProtocol.as_str(),
+            Self::RootAcknowledgement => ObservationAction::RootAcknowledgement.as_str(),
             Self::ParticipationLifecycle => ObservationAction::ParticipationLifecycle.as_str(),
             Self::Reader => ObservationAction::ReaderMarker.as_str(),
             Self::Writer => ObservationAction::WriterMarker.as_str(),
@@ -112,6 +117,7 @@ struct Authorized {
 }
 
 pub struct WorkerObservationControls {
+    writer_fragment_path_digest: Option<crate::worker_test_session::WriterFragmentPathDigest>,
     process: ProcessBinding,
     actions: Vec<Authorized>,
     nominated_queries: Mutex<HashMap<String, novarocks_types::QueryId>>,
@@ -340,7 +346,16 @@ impl WorkerObservationControls {
             process,
             actions,
             nominated_queries: Mutex::new(HashMap::new()),
+            writer_fragment_path_digest: None,
         })
+    }
+
+    pub(crate) fn with_writer_fragment_path_digest(
+        mut self,
+        digest: Option<crate::worker_test_session::WriterFragmentPathDigest>,
+    ) -> Self {
+        self.writer_fragment_path_digest = digest;
+        self
     }
 
     pub fn owns_backend(&self, process: WorkerProcessId) -> bool {
@@ -587,6 +602,9 @@ impl WorkerObservationControls {
                             events: 0,
                         }),
                         execution,
+                        writer_fragment_path_digest: self
+                            .writer_fragment_path_digest
+                            .filter(|_| action == Action::ExchangeSnapshot),
                     })
                 })
                 .clone();
@@ -740,6 +758,7 @@ struct GrantedObservation {
     execution: QueryExecutionId,
     max_events: usize,
     state: Mutex<ObservationState>,
+    writer_fragment_path_digest: Option<crate::worker_test_session::WriterFragmentPathDigest>,
 }
 impl std::fmt::Debug for GrantedObservation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -757,6 +776,10 @@ impl TestEventObserver for GrantedObservation {
                 .lock()
                 .is_ok_and(|state| state.events < self.max_events)
     }
+    fn writer_fragment_path_digest(&self, fragment: &[u8]) -> Option<String> {
+        self.writer_fragment_path_digest?(fragment)
+    }
+
     fn observe(&self, event: &str) {
         let Ok(mut state) = self.state.lock() else {
             return;

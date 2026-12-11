@@ -444,47 +444,26 @@ impl ControlRuntimePolicy {
         })
     }
 
-    /// A process pool reserves ingress roles once, independently of how many
-    /// Tasks they happen to address. Per-context cumulative identity limits
-    /// remain protocol facts and are deliberately absent from this formula.
-    pub fn process_task_storage(
-        self,
-        active_tasks: usize,
-        roots: usize,
-    ) -> Result<StorageNeed, PolicyError> {
-        self.task_base
-            .checked_mul(active_tasks)?
-            .checked_add(self.request_pool)?
-            .checked_add(self.root_read_pool_per_root.checked_mul(roots)?)
-    }
-
-    pub fn participation_actor(self, max_live_tasks: usize) -> Result<ActorConfig, PolicyError> {
-        if max_live_tasks == 0 {
-            return Err(PolicyError::ZeroRunningPositions);
-        }
-        // Periodic data uses one original input per live Task, independently
-        // of how many RPC positions happen to be busy. Move its already paid
-        // position between classes rather than adding another storage charge.
-        let task_ordinary = crate::control_runtime::operator_statistics::STATISTICS_INPUT_POSITIONS
+    pub(crate) fn task_input_positions(self) -> Result<[usize; 4], PolicyError> {
+        let ordinary = crate::control_runtime::operator_statistics::STATISTICS_INPUT_POSITIONS
             .checked_add(crate::control_runtime::dynamic_filters::RF_INPUT_POSITIONS)
             .ok_or(PolicyError::Overflow)?;
         let lifecycle = self
             .task_base
             .inputs
-            .checked_sub(task_ordinary)
+            .checked_sub(ordinary)
             .ok_or(PolicyError::InvalidStorageGeometry)?
             .checked_add(self.root_read_pool_per_root.inputs)
-            .and_then(|n| n.checked_mul(max_live_tasks))
-            .and_then(|n| {
-                self.request_positions
-                    .checked_mul(3)
-                    .and_then(|r| n.checked_add(r))
-            })
             .ok_or(PolicyError::Overflow)?;
-        let ordinary = task_ordinary
-            .checked_mul(max_live_tasks)
-            .and_then(|n| n.checked_add(self.request_positions))
+        Ok([lifecycle, 0, ordinary, 0])
+    }
+
+    pub fn participation_actor(self) -> Result<ActorConfig, PolicyError> {
+        let lifecycle = self
+            .request_positions
+            .checked_mul(3)
             .ok_or(PolicyError::Overflow)?;
+        let ordinary = self.request_positions;
         let control = self.request_positions;
         let inputs = lifecycle
             .checked_add(ordinary)
@@ -504,6 +483,23 @@ impl ControlRuntimePolicy {
         .validate()
         .map_err(|_| PolicyError::InvalidActorBudget)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn tests_loading_storage()
+-> novarocks_control_runtime_core::capacity::ReservationResources {
+    ControlRuntimePolicy::try_new(IngressPositionLimits {
+        ordinary_running: 1,
+        ordinary_waiting: 0,
+        control_running: 1,
+        control_waiting: 0,
+        max_batch_items: 1,
+        root_read_holders: 1,
+    })
+    .unwrap()
+    .loading
+    .resources()
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -530,17 +526,16 @@ mod tests {
         assert_eq!(policy.root_read_pool_per_root.requests, 0);
         assert_eq!(policy.request_pool.cuts, 2 * policy.request_positions);
         assert_eq!(policy.request_pool.inputs, 4 * policy.request_positions);
-        let actor = policy.participation_actor(9).unwrap();
+        let actor = policy.participation_actor().unwrap();
         assert_eq!(
-            actor.mailbox[0],
-            (policy.task_base.inputs
-                - crate::control_runtime::operator_statistics::STATISTICS_INPUT_POSITIONS
-                - crate::control_runtime::dynamic_filters::RF_INPUT_POSITIONS)
-                * 9
-                + 3 * policy.request_positions
+            actor.mailbox,
+            [
+                3 * policy.request_positions,
+                policy.request_positions,
+                policy.request_positions,
+                1
+            ]
         );
-        assert_eq!(actor.mailbox[1], policy.request_positions);
-        assert_eq!(actor.mailbox[2], policy.request_positions + 2 * 9);
     }
 
     #[test]
@@ -582,45 +577,59 @@ mod tests {
         })
         .unwrap();
         let live_tasks = policy.request_positions + 1;
-        let config = policy.participation_actor(live_tasks).unwrap();
+        let config = policy.participation_actor().unwrap();
         let ledger = RuntimeLedger::new(ResourceVector::new([]).unwrap());
         let scope = ledger
             .open_scope_next(None, Generation::new(1).unwrap())
             .unwrap();
         let runtime = ActorRuntime::new();
         let actor = ActorId::new(1).unwrap();
-        runtime
-            .register_next(actor, scope.clone(), Idle, config)
+        let registration = runtime
+            .register_bound(actor, scope.clone(), Idle, config)
             .unwrap_or_else(|(error, _)| panic!("actual mailbox registration: {error:?}"));
-        let mut permits = Vec::new();
-        // All request positions may already be busy when each live Task
-        // attaches its independently paid periodic data producer.
-        let periodic_positions =
-            crate::control_runtime::operator_statistics::STATISTICS_INPUT_POSITIONS
-                + crate::control_runtime::dynamic_filters::RF_INPUT_POSITIONS;
-        assert_eq!(
-            config.mailbox[2],
-            policy.request_positions + periodic_positions * live_tasks
-        );
-        for _ in 0..policy.request_positions + periodic_positions * live_tasks {
-            permits.push(
+        let request_permits = (0..policy.request_positions)
+            .map(|_| {
                 runtime
                     .reserve_input(actor, actor, InputClass::Ordinary)
-                    .unwrap(),
-            );
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let positions = policy.task_input_positions().unwrap();
+        assert_eq!(positions[InputClass::Ordinary.index()], 2);
+        let mut members = Vec::new();
+        for i in 0..live_tasks {
+            let source = ActorId::new(u64::try_from(i).unwrap() + 2).unwrap();
+            let grant = runtime
+                .grant_member_inputs(&registration, source, positions)
+                .unwrap();
+            let statistics = runtime
+                .reserve_input(actor, source, InputClass::Ordinary)
+                .unwrap();
+            let filters = runtime
+                .reserve_input(actor, source, InputClass::Ordinary)
+                .unwrap();
+            assert!(matches!(
+                runtime.reserve_input(actor, source, InputClass::Ordinary),
+                Err(ActorTurnError::InputCapacity)
+            ));
+            let (error, grant) = grant
+                .return_after_exit()
+                .expect_err("live permits keep their original grant");
+            assert_eq!(error, ActorTurnError::ActorNotRetired);
+            members.push((grant, source, statistics, filters));
         }
-        assert!(matches!(
-            runtime.reserve_input(actor, actor, InputClass::Ordinary),
-            Err(ActorTurnError::InputCapacity)
-        ));
-        // Moving between classes must not add another storage payment.
-        assert_eq!(
-            config.mailbox.iter().sum::<usize>(),
-            (policy.task_base.inputs + policy.root_read_pool_per_root.inputs) * live_tasks
-                + 5 * policy.request_positions
-                + 1
-        );
-        for permit in permits {
+        for (grant, source, statistics, filters) in members {
+            statistics.revoke_unused().unwrap();
+            filters.revoke_unused().unwrap();
+            grant
+                .return_after_exit()
+                .unwrap_or_else(|(error, _)| panic!("exited grant: {error:?}"));
+            assert!(matches!(
+                runtime.reserve_input(actor, source, InputClass::Ordinary),
+                Err(ActorTurnError::InputCapacity)
+            ));
+        }
+        for permit in request_permits {
             permit.revoke_unused().unwrap();
         }
         runtime.close_actor_admission(actor).unwrap();
@@ -644,30 +653,10 @@ mod tests {
             policy.task_base
         );
         assert!(policy.loading.work > 0 && policy.loading.completions > 0);
-        let one = policy.process_task_storage(1, 0).unwrap();
-        let two = policy.process_task_storage(2, 0).unwrap();
-        assert_eq!(two.replies, one.replies);
-        assert_eq!(one.requests, policy.request_positions);
-        assert_eq!(two.requests, policy.request_positions);
-        assert_eq!(two.inputs - one.inputs, policy.task_base.inputs);
-        assert_eq!(two.cuts - one.cuts, policy.task_base.cuts);
-        assert_eq!(two.work - one.work, policy.task_base.work);
-        assert_eq!(
-            two.completions - one.completions,
-            policy.task_base.completions
-        );
-        let root = policy.process_task_storage(2, 1).unwrap();
-        assert_eq!(
-            root.cuts, two.cuts,
-            "the same R owns the Root cut; retained Root data adds no author"
-        );
+        assert_eq!(policy.request_pool.requests, policy.request_positions);
         assert_eq!(policy.root_read_pool_per_root.inputs, 0);
-        assert_eq!(root.requests, policy.request_positions);
-        assert_eq!(root.work - two.work, policy.root_read_pool_per_root.work);
-        assert_eq!(
-            root.completions - two.completions,
-            policy.root_read_pool_per_root.completions
-        );
+        assert_eq!(policy.root_read_pool_per_root.cuts, 0);
+        assert_eq!(policy.root_read_pool_per_root.requests, 0);
         assert_eq!(
             policy.max_task_cuts,
             policy.task_base.cuts + 2 * policy.request_positions + policy.ingress.root_read_holders
@@ -683,18 +672,12 @@ mod tests {
         assert_eq!(small.task_base, large.task_base);
         assert_eq!(small.loading, large.loading);
         assert_eq!(small.accepted, large.accepted);
+        assert_eq!(small.task_input_positions(), large.task_input_positions());
         let extra_pool = large.request_pool.checked_sub(small.request_pool).unwrap();
-        for tasks in [0, 1, 9] {
-            let delta = large
-                .process_task_storage(tasks, 0)
-                .unwrap()
-                .checked_sub(small.process_task_storage(tasks, 0).unwrap())
-                .unwrap();
-            assert_eq!(
-                delta, extra_pool,
-                "the same actual request pool, including source Work/report, is funded once"
-            );
-        }
+        assert_eq!(
+            extra_pool.requests,
+            large.request_positions - small.request_positions
+        );
     }
 
     #[test]
@@ -748,7 +731,7 @@ mod tests {
     fn actor_cpu_includes_selector_and_wake_while_storage_pays_only_output_slots() {
         use crate::control_runtime::actors::ParticipationActor;
         let policy = ControlRuntimePolicy::try_new(ingress()).unwrap();
-        let config = policy.participation_actor(1).unwrap();
+        let config = policy.participation_actor().unwrap();
         assert_eq!(
             config.max_step_work,
             novarocks_worker_decisions::participation::ParticipationCore::MAX_STEP_WORK + 1
@@ -788,13 +771,6 @@ mod tests {
             ControlRuntimePolicy::try_new(limits),
             Err(PolicyError::Overflow)
         );
-        let policy = ControlRuntimePolicy::try_new(ingress()).unwrap();
-        assert_eq!(
-            policy.process_task_storage(usize::MAX, 0),
-            Err(PolicyError::Overflow)
-        );
-        assert!(policy.participation_actor(usize::MAX).is_err());
-        assert!(policy.participation_actor(0).is_err());
     }
 
     #[test]

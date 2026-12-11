@@ -27,6 +27,47 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+/// Fingerprint the location in an already encoded data-file fragment. This
+/// samples the original carrier after writer seal. It does not decode or copy
+/// the column statistics, and it grants no access to the object.
+pub fn data_file_path_digest(canonical_fragment: &[u8]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    let path = data_file_path(canonical_fragment)?;
+    Some(format!("{:x}", Sha256::digest(path)))
+}
+
+fn data_file_path(canonical_fragment: &[u8]) -> Option<&[u8]> {
+    // ConnectorCommitFragment.provider_payload and the public provider header.
+    let envelope = borrowed_message_field(canonical_fragment, 1)?;
+    let header = borrowed_message_field(envelope, 1)?;
+    if borrowed_message_field(header, 1)? != b"iceberg" {
+        return None;
+    }
+    // ConnectorEncodedPayload.payload -> IcebergCommitFragment.data_file
+    // -> IcebergDataFileArtifact.path.
+    let private = borrowed_message_field(envelope, 2)?;
+    let data_file = borrowed_message_field(private, 1)?;
+    borrowed_message_field(data_file, 1)
+}
+
+fn borrowed_message_field(mut encoded: &[u8], wanted: u32) -> Option<&[u8]> {
+    use prost::encoding::{DecodeContext, WireType, decode_key, decode_varint, skip_field};
+
+    while !encoded.is_empty() {
+        let (tag, wire) = decode_key(&mut encoded).ok()?;
+        if tag == wanted {
+            if wire != WireType::LengthDelimited {
+                return None;
+            }
+            let length = usize::try_from(decode_varint(&mut encoded).ok()?).ok()?;
+            return encoded.get(..length);
+        }
+        skip_field(wire, tag, &mut encoded, DecodeContext::default()).ok()?;
+    }
+    None
+}
+
 #[derive(Clone, Default)]
 pub struct IcebergObservationSlot(Arc<Mutex<Option<Vec<Observation>>>>);
 impl std::fmt::Debug for IcebergObservationSlot {
@@ -489,6 +530,53 @@ impl IcebergObservationSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_file_diagnostic_borrows_the_canonical_path_and_checks_the_provider() {
+        use crate::wire::dto::{IcebergCommitFragment, IcebergDataFileArtifact};
+        use novarocks_proto::{connector_common, connector_write};
+        use prost::Message;
+        use sha2::{Digest, Sha256};
+
+        let path = "/local/warehouse/data/novarocks-0001.parquet";
+        let private = IcebergCommitFragment {
+            artifact: Some(
+                crate::wire::dto::iceberg_commit_fragment::Artifact::DataFile(
+                    IcebergDataFileArtifact {
+                        path: path.into(),
+                        ..Default::default()
+                    },
+                ),
+            ),
+            ..Default::default()
+        };
+        let encode = |provider| {
+            connector_write::ConnectorCommitFragment {
+                provider_payload: Some(connector_common::ConnectorEncodedPayload {
+                    header: Some(connector_common::ConnectorEnvelopeHeader {
+                        provider_id: provider,
+                        ..Default::default()
+                    }),
+                    payload: private.encode_to_vec(),
+                }),
+            }
+            .encode_to_vec()
+        };
+        let own = encode("iceberg".into());
+        let start = own
+            .windows(path.len())
+            .position(|bytes| bytes == path.as_bytes())
+            .unwrap();
+        let borrowed = data_file_path(&own).unwrap();
+        assert_eq!(borrowed.as_ptr(), own[start..].as_ptr());
+        assert_eq!(
+            data_file_path_digest(&own),
+            Some(format!("{:x}", Sha256::digest(path))),
+        );
+        assert_eq!(data_file_path_digest(&encode("other".into())), None);
+        assert_eq!(data_file_path_digest(&own[..own.len() - 1]), None);
+    }
+
     #[test]
     fn an_inert_slot_never_emits_or_creates_a_collector() {
         let slot = IcebergObservationSlot::default();

@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::api::{CommandError, QueryResult, StatementExternalEffectDisposition};
+use crate::api::{CommandError, StatementExternalEffectDisposition};
 use crate::persisted_query_definition::{PersistedQueryDefinition, PersistedQueryDialect};
 use crate::view::ViewCommand;
 use crate::view::{
@@ -27,7 +27,6 @@ use crate::view::{
     ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
 };
 use crate::view_service::QueryViewService;
-use arrow::array::{Array, StringArray};
 use novarocks_spi::connector::{
     ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorObjectKind,
     ConnectorRequestContext, ConnectorStopOwner, ConnectorStorageTableIdentifier,
@@ -384,13 +383,6 @@ fn parse_query(sql: &str) -> Query {
     novarocks_sql_parser::parser::parse_query(sql).expect("parse typed query")
 }
 
-fn query_result(result: Option<ViewStatementResult>) -> QueryResult {
-    let Some(ViewStatementResult::Query(result)) = result else {
-        panic!("expected query result");
-    };
-    result
-}
-
 fn local_view_names(service: &QueryViewService, namespace: &str) -> Vec<String> {
     let snapshot = service.catalog_snapshot().unwrap();
     let mut names = snapshot
@@ -399,23 +391,6 @@ fn local_view_names(service: &QueryViewService, namespace: &str) -> Vec<String> 
         .collect::<Vec<_>>();
     names.sort();
     names
-}
-
-fn query_rows_at(result: &QueryResult, column: usize) -> Vec<String> {
-    result
-        .batches
-        .iter()
-        .flat_map(|batch| {
-            let values = batch
-                .column(column)
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .unwrap();
-            (0..values.len())
-                .map(|index| values.value(index).to_string())
-                .collect::<Vec<_>>()
-        })
-        .collect()
 }
 
 #[test]
@@ -741,23 +716,20 @@ fn iceberg_show_create_escapes_comment_and_preserves_original_body() {
             properties: HashMap::new(),
         },
     );
-    let show_create = query_result(
-        service
-            .try_handle_statement(&engine, "SHOW   CREATE VIEW ice.db.v", context(None, "db"))
-            .unwrap(),
-    );
-    assert_eq!(show_create.columns[0].name(), "View");
-    assert_eq!(show_create.columns[1].name(), "Create View");
-    assert_eq!(query_rows_at(&show_create, 0), vec!["v"]);
+    let Some(ViewStatementResult::Definition { name, ddl }) = service
+        .try_handle_statement(&engine, "SHOW   CREATE VIEW ice.db.v", context(None, "db"))
+        .unwrap()
+    else {
+        panic!("expected SHOW CREATE VIEW definition");
+    };
+    assert_eq!(name, "v");
     assert_eq!(
-        query_rows_at(&show_create, 1),
-        vec!["CREATE VIEW ice.db.v COMMENT 'say \"hello\"' AS\nSELECT /* raw body */\n 1 AS a"]
+        ddl,
+        "CREATE VIEW ice.db.v COMMENT 'say \"hello\"' AS\nSELECT /* raw body */\n 1 AS a"
     );
-
-    let displayed = query_rows_at(&show_create, 1);
-    let (_, body) = displayed[0].split_once(" AS\n").unwrap();
+    let (_, body) = ddl.split_once(" AS\n").unwrap();
     assert_eq!(body, "SELECT /* raw body */\n 1 AS a");
-    novarocks_sql_parser::parser::parse_statement(&displayed[0]).unwrap();
+    novarocks_sql_parser::parser::parse_statement(&ddl).unwrap();
 }
 
 #[test]

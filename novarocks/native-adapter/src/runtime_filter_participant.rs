@@ -545,6 +545,12 @@ impl RuntimeFilterParticipant {
         self.state.capture_observation()
     }
 
+    pub(crate) fn terminal_section_bounds(
+        &self,
+    ) -> novarocks_worker::runtime_filter::observation::RuntimeFilterTerminalSectionBounds {
+        self.outbound.observation.terminal_section_bounds()
+    }
+
     /// Drains sender-side completions, records the required terminal facts, and
     /// freezes the only runtime-filter observation snapshot eligible for query
     /// terminalization. Repeated calls intentionally return that same proof.

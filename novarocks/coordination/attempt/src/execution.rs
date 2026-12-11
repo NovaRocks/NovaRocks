@@ -37,12 +37,14 @@ mod send_replies;
 mod subscription_request;
 pub(crate) use create_admission::CreateGrantProgress;
 pub(crate) use send_replies::UnsentOwner;
-pub(crate) use subscription_request::SubscriptionRequestBuild;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
+
+#[cfg(test)]
+use novarocks_execution_contract::QuiesceParticipationReceipt;
 
 use crate::conclusion::{LatchOutcome, TerminationLatch};
 use crate::config::DispatchBudget;
@@ -55,16 +57,13 @@ use crate::input::{
 };
 use crate::intent::TaskOperationQueueRequest;
 use crate::lease::RequestedLeaseDurations;
-use crate::status_validation::GoneObservation;
 use novarocks_coordination_types::AttemptInheritedAdmission as ReplacementWorkerAdmissionEvidence;
 use novarocks_coordination_types::{MonotonicInstant, StatusObservation};
 use novarocks_execution_contract::{
     AdmissionEpochCapability, CancelReason, OperationKind, ParticipationRef, TaskIdentity,
-    TaskOperationId, TaskState, TaskStatus, TaskStatusCursor, TerminationDetail,
+    TaskOperationId, TaskState, TaskStatus, TerminationDetail,
 };
-use novarocks_execution_contract::{
-    ParticipationConvergenceReceipt, QuiesceParticipationReceipt, TaskConvergenceReceipt,
-};
+use novarocks_execution_contract::{ParticipationConvergenceReceipt, TaskConvergenceReceipt};
 use novarocks_types::identity::{StageId, TaskId};
 
 use crate::start::PayloadRef;
@@ -110,18 +109,13 @@ struct CoveredParticipationObservation {
     required_tasks: usize,
     generation: u64,
     initial_complete: bool,
+    entity_application_failed: bool,
     bookmark_sequence: u64,
     applied_prefix: u64,
     source_cut: u64,
     actual_stopped: BTreeMap<TaskIdentity, TaskConvergenceReceipt>,
     participation_convergence: Option<ParticipationConvergenceReceipt>,
-    quiesce: Option<Arc<QuiesceParticipationReceipt>>,
-    /// An accepted fact that could not establish its task's required terminal
-    /// evidence. Only a later complete catch-up with positive facts clears it.
-    missing_terminal: BTreeSet<TaskIdentity>,
-    gap_generation: Option<u64>,
-    gap_since: Option<MonotonicInstant>,
-    coverage_debt: Option<(u64, MonotonicInstant)>,
+    quiesce_membership_started: bool,
 }
 
 use crate::stage::derivation::{
@@ -135,42 +129,9 @@ impl CoveredParticipationObservation {
         }
         self.generation = generation;
         self.initial_complete = false;
+        self.entity_application_failed = false;
         self.bookmark_sequence = 0;
-        self.applied_prefix = 0;
         self.source_cut = 0;
-    }
-
-    fn note_status_gap(&mut self, identity: TaskIdentity, now: MonotonicInstant) {
-        self.missing_terminal.insert(identity);
-        self.gap_generation.get_or_insert(self.generation);
-        self.gap_since.get_or_insert(now);
-    }
-
-    fn update_coverage_debt(&mut self, now: MonotonicInstant) {
-        if self
-            .coverage_debt
-            .is_some_and(|(target, _)| self.applied_prefix >= target)
-        {
-            self.coverage_debt = None;
-        }
-        if self.source_cut > self.applied_prefix && self.coverage_debt.is_none() {
-            self.coverage_debt = Some((self.source_cut, now));
-        }
-    }
-
-    fn recovery_deadline(&self) -> Option<MonotonicInstant> {
-        if !self.gap_pending() {
-            return None;
-        }
-        [self.gap_since, self.coverage_debt.map(|(_, since)| since)]
-            .into_iter()
-            .flatten()
-            .min()
-            .map(|since| since.saturating_add(Duration::from_secs(30)))
-    }
-
-    fn gap_pending(&self) -> bool {
-        self.gap_generation.is_some()
     }
 }
 
@@ -301,10 +262,8 @@ pub struct QueryTaskExecution {
     stage_cancel_debts: BTreeMap<TaskOperationId, StageCancelDebt>,
     now: MonotonicInstant,
     ids: OperationIds,
-    covered_observation_active: bool,
     covered_observation: BTreeMap<ParticipationRef, CoveredParticipationObservation>,
-    covered_gaps: BTreeSet<ParticipationRef>,
-    covered_gap_deadlines: BTreeSet<(MonotonicInstant, ParticipationRef)>,
+    covered_observation_active: bool,
     retired_observation_tasks: BTreeSet<TaskId>,
     strict_pending: BTreeSet<TaskIdentity>,
     inbound_producers: BTreeMap<ParticipationRef, BTreeSet<TaskIdentity>>,
@@ -332,7 +291,6 @@ pub struct QueryTaskExecution {
     queue_expiry: Option<QueueExpiryPass>,
     status_reconciliations: BTreeSet<ParticipationRef>,
     terminal_retired_reconciliations: BTreeSet<ParticipationRef>,
-    covered_reconciliations: BTreeSet<ParticipationRef>,
     normal_drain_requested: bool,
     normal_drain_started: bool,
     normal_drain_cursor: Option<NormalDrainCursor>,
@@ -488,7 +446,7 @@ impl QueryTaskExecution {
             );
         }
 
-        let mut dispatcher = OperationDispatcher::new(budget, transport);
+        let dispatcher = OperationDispatcher::new(budget, transport);
         let (graph, seeds) = graph.into_seeds();
         let mut stage_tasks = BTreeMap::<StageId, BTreeMap<TaskId, RemoteTask>>::new();
         let mut stage_of_task = BTreeMap::<TaskId, StageId>::new();
@@ -496,18 +454,13 @@ impl QueryTaskExecution {
             let node = graph
                 .task(task_id)
                 .ok_or_else(|| TaskExecutionError::Schedule(format!("task {task_id} is absent")))?;
-            dispatcher.register_task(node.identity().worker_process_id())?;
             stage_of_task.insert(task_id, node.stage_id());
             stage_tasks.entry(node.stage_id()).or_default().insert(
                 task_id,
                 RemoteTask::new(
                     node,
                     seed,
-                    graph
-                        .edges()
-                        .filter(|edge| edge.producers().contains(&node.identity()))
-                        .map(|edge| edge.edge_id())
-                        .collect(),
+                    graph.outbound(node.identity()).to_vec(),
                     &mut ids,
                     exchange_destinations.remove(&task_id).unwrap_or_default(),
                 )?,
@@ -570,10 +523,8 @@ impl QueryTaskExecution {
             stage_cancel_debts: BTreeMap::new(),
             now,
             ids,
-            covered_observation_active: false,
             covered_observation,
-            covered_gaps: BTreeSet::new(),
-            covered_gap_deadlines: BTreeSet::new(),
+            covered_observation_active: false,
             retired_observation_tasks: BTreeSet::new(),
             strict_pending,
             inbound_producers,
@@ -598,7 +549,6 @@ impl QueryTaskExecution {
             queue_expiry: None,
             status_reconciliations: BTreeSet::new(),
             terminal_retired_reconciliations: BTreeSet::new(),
-            covered_reconciliations: BTreeSet::new(),
             normal_drain_requested: false,
             normal_drain_started: false,
             normal_drain_cursor: None,
@@ -728,19 +678,17 @@ impl QueryTaskExecution {
     }
 
     /// Takes participations whose task-operation acknowledgement requires an
-    /// immediate status resubscription from the coordinator's held cursors.
+    /// immediate resubscription from the applied bookmark.
     pub fn take_status_reconciliations(&mut self) -> BTreeSet<ParticipationRef> {
         std::mem::take(&mut self.status_reconciliations)
     }
 
     pub(crate) fn has_subscription_reconciliation(&self) -> bool {
-        !self.status_reconciliations.is_empty() || !self.covered_reconciliations.is_empty()
+        !self.status_reconciliations.is_empty()
     }
 
     pub(crate) fn pop_subscription_reconciliation(&mut self) -> Option<ParticipationRef> {
-        self.status_reconciliations
-            .pop_first()
-            .or_else(|| self.covered_reconciliations.pop_first())
+        self.status_reconciliations.pop_first()
     }
 
     pub(crate) fn needs_covered_subscription(&self, participation: ParticipationRef) -> bool {
@@ -1078,8 +1026,6 @@ impl QueryTaskExecution {
             failure,
             current_turn_failed,
             terminal_control_required: self.result_terminal_control_required(),
-            coverage_ready: !self.covered_observation_active || self.covered_observation_ready(),
-            coverage_exhausted: self.covered_recovery_expired(),
             normal_drain_can_start: !self.terminal_cleanup_started
                 && failure == FailureReadiness::Empty
                 && !current_turn_failed
@@ -1855,8 +1801,8 @@ impl QueryTaskExecution {
                 owner.on_participation_ack(ack)
             }
             OperationKind::QuiesceParticipation => {
-                if let Some((receipt, install)) = owner.take_quiesce_ack(ack)? {
-                    self.begin_ack_quiesce(participation, receipt, install)?;
+                if let Some(receipt) = owner.take_quiesce_ack(ack)? {
+                    self.record_quiesce_fence(participation, receipt)?;
                 }
                 Ok(())
             }
@@ -1915,16 +1861,6 @@ impl QueryTaskExecution {
             self.note_accepted_protocol_observation(identity)?;
         }
         Ok(())
-    }
-
-    #[cfg(test)]
-    fn apply_quiesce_membership(
-        &mut self,
-        participation: ParticipationRef,
-        receipt: &QuiesceParticipationReceipt,
-    ) -> Result<(), TaskExecutionError> {
-        self.begin_ack_quiesce(participation, Arc::new(receipt.clone()), false)?;
-        self.finish_quiesce_for_test()
     }
 
     /// Applies an exact transport send fact on the same serial owner as ACKs.
@@ -2029,36 +1965,50 @@ impl QueryTaskExecution {
         })
     }
 
-    /// Only a registered local observation gap affects the read success cut.
-    /// Ordinary reconnect or an unrelated Participation's catch-up does not.
-    pub(crate) fn covered_observation_ready(&self) -> bool {
-        self.covered_gaps.is_empty()
-    }
-
     pub(crate) fn requires_task_observation(&self, participation: ParticipationRef) -> bool {
         self.covered_observation
             .get(&participation)
             .is_some_and(|observation| observation.required_tasks != 0)
     }
 
-    pub(crate) fn covered_gap_pending(&self, participation: ParticipationRef) -> bool {
-        self.covered_gaps.contains(&participation)
-    }
-
-    pub(crate) fn covered_recovery_deadline(&self) -> Option<MonotonicInstant> {
-        self.covered_gap_deadlines
-            .first()
-            .map(|&(deadline, _)| deadline)
-    }
-
-    pub(crate) fn covered_recovery_expired(&self) -> bool {
-        self.covered_recovery_deadline()
-            .is_some_and(|deadline| self.now.has_reached(deadline))
-    }
-
     pub(crate) fn activate_covered_observation(&mut self) {
         assert!(!self.covered_observation_active);
         self.covered_observation_active = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cover_fence_for_test(
+        &mut self,
+        participation: ParticipationRef,
+        revision: u64,
+    ) -> Result<(), TaskExecutionError> {
+        let state = &self.covered_observation[&participation];
+        let generation = state.generation.max(1);
+        let sequence = state.bookmark_sequence + 1;
+        let initial_complete = state.initial_complete;
+        let mut apply = |fact| {
+            self.apply_covered_frame(
+                participation,
+                generation,
+                CoveredStatusStreamEvent {
+                    source_revision: None,
+                    fact,
+                },
+                &mut StatusReport::default(),
+            )
+        };
+        if !initial_complete {
+            apply(CoveredStatusStreamFact::CatchUpComplete {
+                generation,
+                initial_cut: revision,
+            })?;
+        }
+        apply(CoveredStatusStreamFact::Bookmark {
+            generation,
+            sequence,
+            covered_prefix: revision,
+            source_cut: revision,
+        })
     }
 
     pub(crate) fn task_actual_stopped(&self, identity: TaskIdentity) -> bool {
@@ -2104,19 +2054,39 @@ impl QueryTaskExecution {
         event: CoveredStatusStreamEvent,
         report: &mut StatusReport,
     ) -> Result<(), TaskExecutionError> {
+        let entity = !matches!(
+            event.fact,
+            CoveredStatusStreamFact::CatchUpComplete { .. }
+                | CoveredStatusStreamFact::Bookmark { .. }
+        );
+        let result = self.apply_covered_frame_inner(participation, generation, event, report);
+        if entity
+            && result.is_err()
+            && let Some(state) = self.covered_observation.get_mut(&participation)
+            && state.generation == generation
+        {
+            state.entity_application_failed = true;
+        }
+        result
+    }
+
+    fn apply_covered_frame_inner(
+        &mut self,
+        participation: ParticipationRef,
+        generation: u64,
+        event: CoveredStatusStreamEvent,
+        report: &mut StatusReport,
+    ) -> Result<(), TaskExecutionError> {
         if generation == 0 {
             return Err(TaskExecutionError::Schedule(
                 "covered observation generation must be nonzero".to_owned(),
             ));
         }
-        let now = self.now;
         let state = self
             .covered_observation
             .get_mut(&participation)
             .ok_or(TaskExecutionError::UnknownOperation)?;
         state.begin_generation(generation);
-        let gap_before = state.gap_pending();
-        let deadline_before = state.recovery_deadline();
         let current_generation = generation == state.generation;
         if current_generation && event.source_revision.is_some() && !state.initial_complete {
             return Err(TaskExecutionError::Schedule(
@@ -2141,39 +2111,6 @@ impl QueryTaskExecution {
                 let identity = status.identity();
                 self.verify_covered_task(participation, identity)?;
                 self.apply_published(&status, report)?;
-                if status.is_terminal() {
-                    self.covered_observation
-                        .get_mut(&participation)
-                        .expect("validated participation")
-                        .missing_terminal
-                        .remove(&identity);
-                }
-            }
-            CoveredStatusStreamFact::Gone(identity) => {
-                self.verify_covered_task(participation, identity)?;
-                if !current_generation {
-                    report.ignored += 1;
-                    return Ok(());
-                }
-                let has_terminal = self
-                    .task_by_identity_ref(identity)
-                    .and_then(RemoteTask::status)
-                    .is_some_and(TaskStatus::is_terminal);
-                if has_terminal {
-                    let task = self.task_by_identity_ref(identity).expect("validated task");
-                    if matches!(task.observe_gone(), GoneObservation::TerminalNeverObserved) {
-                        self.covered_observation
-                            .get_mut(&participation)
-                            .unwrap()
-                            .note_status_gap(identity, now);
-                    }
-                } else {
-                    self.covered_observation
-                        .get_mut(&participation)
-                        .unwrap()
-                        .note_status_gap(identity, now);
-                }
-                report.ignored += 1;
             }
             CoveredStatusStreamFact::TaskConvergence(receipt) => {
                 self.verify_covered_task(participation, receipt.identity())?;
@@ -2214,43 +2151,7 @@ impl QueryTaskExecution {
                 report.ignored += 1;
             }
             CoveredStatusStreamFact::Quiesce(receipt) => {
-                self.begin_observed_quiesce(participation, receipt, gap_before, deadline_before)?;
-                report.ignored += 1;
-                return Ok(());
-            }
-            CoveredStatusStreamFact::StatusUnchanged(identity) => {
-                self.verify_covered_task(participation, identity)?;
-                if current_generation
-                    && self
-                        .task_by_identity_ref(identity)
-                        .and_then(RemoteTask::status)
-                        .is_none()
-                {
-                    return Err(TaskExecutionError::Schedule(
-                        "covered StatusUnchanged has no applied status cursor".to_owned(),
-                    ));
-                }
-                report.ignored += 1;
-            }
-            CoveredStatusStreamFact::TaskConvergenceUnchanged(identity) => {
-                self.verify_covered_task(participation, identity)?;
-                if current_generation
-                    && !self.covered_observation[&participation]
-                        .actual_stopped
-                        .contains_key(&identity)
-                {
-                    return Err(TaskExecutionError::Schedule(
-                        "covered TaskConvergenceUnchanged has no applied convergence cursor"
-                            .to_owned(),
-                    ));
-                }
-                report.ignored += 1;
-            }
-            CoveredStatusStreamFact::Unknown(identity) => {
-                self.verify_covered_task(participation, identity)?;
-                // The source's initial cut can precede an Accepted ACK that
-                // this serial owner applied before the Unknown frame arrived.
-                // This absence at an older cut cannot retract ownership.
+                self.observe_quiesce_fence(participation, receipt)?;
                 report.ignored += 1;
             }
             CoveredStatusStreamFact::CatchUpComplete {
@@ -2269,15 +2170,13 @@ impl QueryTaskExecution {
                             "covered catch-up boundary repeated".to_owned(),
                         ));
                     }
-                    state.initial_complete = true;
-                    state.applied_prefix = state.applied_prefix.max(initial_cut);
-                    state.source_cut = state.source_cut.max(initial_cut);
-                    if state.missing_terminal.is_empty()
-                        && state.gap_generation.is_some_and(|gap| generation > gap)
-                    {
-                        state.gap_generation = None;
-                        state.gap_since = None;
+                    if initial_cut < state.applied_prefix {
+                        return Err(TaskExecutionError::Schedule(
+                            "covered catch-up cut preceded its resume revision".to_owned(),
+                        ));
                     }
+                    state.initial_complete = true;
+                    state.source_cut = state.source_cut.max(initial_cut);
                 }
                 report.ignored += 1;
             }
@@ -2301,7 +2200,7 @@ impl QueryTaskExecution {
                     if covered_prefix > source_cut
                         || source_cut < state.source_cut
                         || covered_prefix < state.applied_prefix
-                        || (!state.initial_complete && covered_prefix != 0)
+                        || (!state.initial_complete && covered_prefix != state.applied_prefix)
                     {
                         return Err(TaskExecutionError::Schedule(
                             "covered bookmark regressed or crossed an unfinished catch-up"
@@ -2310,44 +2209,15 @@ impl QueryTaskExecution {
                     }
                     state.bookmark_sequence = sequence;
                     state.source_cut = source_cut;
-                    state.applied_prefix = covered_prefix;
+                    if !state.entity_application_failed {
+                        state.applied_prefix = covered_prefix;
+                        self.begin_covered_quiesce(participation);
+                    }
                 }
                 report.ignored += 1;
             }
         }
-        self.finish_covered_frame(participation, gap_before, deadline_before);
         Ok(())
-    }
-
-    fn finish_covered_frame(
-        &mut self,
-        participation: ParticipationRef,
-        gap_before: bool,
-        deadline_before: Option<MonotonicInstant>,
-    ) {
-        self.covered_observation
-            .get_mut(&participation)
-            .unwrap()
-            .update_coverage_debt(self.now);
-        let state = &self.covered_observation[&participation];
-        if state.gap_pending() {
-            self.covered_gaps.insert(participation);
-            if !gap_before {
-                self.covered_reconciliations.insert(participation);
-            }
-        } else {
-            self.covered_gaps.remove(&participation);
-        }
-        let deadline_after = state.recovery_deadline();
-        if deadline_before != deadline_after {
-            if let Some(deadline) = deadline_before {
-                self.covered_gap_deadlines
-                    .remove(&(deadline, participation));
-            }
-            if let Some(deadline) = deadline_after {
-                self.covered_gap_deadlines.insert((deadline, participation));
-            }
-        }
     }
 
     fn verify_covered_task(
@@ -2879,19 +2749,6 @@ impl QueryTaskExecution {
             .is_some_and(ParticipationOwner::never_attempted_establish)
     }
 
-    /// Where every task of one participation has been observed to.
-    ///
-    /// This is what a subscription starts from, so a transport that dropped
-    /// resumes rather than replaying a task's whole version history.
-    pub fn status_cursors(&self, participation: ParticipationRef) -> Vec<TaskStatusCursor> {
-        self.stages
-            .values()
-            .flat_map(StageExecution::tasks)
-            .filter(|(_, task)| task.participation() == participation)
-            .map(|(_, task)| task.cursor())
-            .collect()
-    }
-
     /// The first termination cause of this attempt, if one was latched.
     pub fn failure_cause(&self) -> Option<&TerminationDetail> {
         self.failure.cause()
@@ -2955,34 +2812,6 @@ impl QueryTaskExecution {
     fn task_by_identity_ref(&self, identity: TaskIdentity) -> Option<&RemoteTask> {
         let (stage_id, task_id) = self.locate(identity)?;
         self.stages.get(&stage_id)?.task(task_id)
-    }
-}
-
-#[cfg(test)]
-mod covered_progress_tests {
-    use super::*;
-
-    #[test]
-    fn coverage_debt_keeps_first_target_and_age_across_cuts_and_generations() {
-        let mut state = CoveredParticipationObservation::default();
-        state.begin_generation(1);
-        state.source_cut = 10;
-        state.applied_prefix = 4;
-        state.update_coverage_debt(MonotonicInstant::ORIGIN);
-        state.source_cut = 20;
-        state.update_coverage_debt(MonotonicInstant::from_origin(Duration::from_secs(29)));
-        assert_eq!(state.coverage_debt, Some((10, MonotonicInstant::ORIGIN)));
-        state.begin_generation(2);
-        state.update_coverage_debt(MonotonicInstant::from_origin(Duration::from_secs(30)));
-        assert_eq!(state.coverage_debt, Some((10, MonotonicInstant::ORIGIN)));
-        state.source_cut = 25;
-        state.applied_prefix = 10;
-        let settled = MonotonicInstant::from_origin(Duration::from_secs(31));
-        state.update_coverage_debt(settled);
-        assert_eq!(state.coverage_debt, Some((25, settled)));
-        state.applied_prefix = 25;
-        state.update_coverage_debt(settled);
-        assert_eq!(state.coverage_debt, None);
     }
 }
 
@@ -3967,10 +3796,10 @@ mod bounded_drain_tests {
             assert_eq!(original.participation(), participation);
             let first = emit(&mut execution, &quiesce, 1);
             assert!(release_candidate(&mut execution, participation).is_none());
-            let fence = Arc::new(QuiesceParticipationReceipt::new(
+            let fence = Arc::new(QuiesceParticipationReceipt::new_with_fence(
                 participation,
-                1,
-                Vec::new(),
+                std::num::NonZeroU64::new(1).unwrap(),
+                0,
                 ParticipationState::Quiescing,
             ));
 
@@ -4034,6 +3863,9 @@ mod bounded_drain_tests {
                     accepted(AckPayload::Quiesce(Arc::clone(&fence))),
                 );
             }
+            assert!(!execution.has_pending_quiesce());
+            assert!(release_candidate(&mut execution, participation).is_none());
+            execution.cover_fence_for_test(participation, 1).unwrap();
             execution.advance_quiesce(&mut Turn(32)).unwrap().unwrap();
             assert_eq!(
                 execution.owners[&participation]
@@ -4052,7 +3884,7 @@ mod bounded_drain_tests {
             let release_input = emit(&mut execution, &release, 3);
             if covered_first {
                 reply(&mut execution, &quiesce, first, unknown());
-                execution.advance_quiesce(&mut Turn(32)).unwrap().unwrap();
+                assert!(!execution.has_pending_quiesce());
                 assert!(
                     !execution
                         .dispatcher
@@ -4150,10 +3982,10 @@ mod bounded_drain_tests {
                     OperationKind::QuiesceParticipation,
                     OperationOutcome::Accepted,
                     Some(AckPayload::Quiesce(Arc::new(
-                        QuiesceParticipationReceipt::new(
+                        QuiesceParticipationReceipt::new_with_fence(
                             receiver,
+                            NonZeroU64::new(1).unwrap(),
                             1,
-                            vec![root],
                             ParticipationState::Quiescing,
                         ),
                     ))),
@@ -4161,6 +3993,7 @@ mod bounded_drain_tests {
             )
             .unwrap();
 
+        execution.cover_fence_for_test(receiver, 1).unwrap();
         execution.finish_quiesce_for_test().unwrap();
 
         let mut proof = ReleaseCheck::default();
@@ -6048,92 +5881,273 @@ mod bounded_drain_tests {
         assert!(execution.release_create_for_task(task).is_err());
     }
     #[test]
-    fn quiesce_membership_preserves_stage_task_failure_and_mutation_order() {
-        let seed = crate::test_support::remote(1);
-        let participation = seed.participation();
-        let mut tasks = BTreeMap::new();
-        let mut stages: BTreeMap<StageId, Vec<TaskIdentity>> = BTreeMap::new();
-        let mut identities = Vec::new();
-        // Task-id order deliberately differs from the original stage/task order.
-        for (value, stage_value) in [(1, 2), (2, 1), (3, 1)] {
-            let id = TaskId::new(value).unwrap();
-            let stage = StageId::new(stage_value).unwrap();
-            let identity = TaskIdentity::new(
-                seed.identity().query_execution_id(),
-                stage,
-                id,
-                seed.identity().worker_process_id(),
-            );
-            tasks.insert(
-                id,
-                FrozenTask {
-                    identity,
-                    participation,
-                    task_key: UniqueId::new(i64::from(value), 1),
-                    fragment_id: stage_value,
-                    split_plan_nodes: Box::new([]),
-                    creation: FrozenCreation {
-                        resource: PayloadRef(NonZeroU64::new(u64::from(value)).unwrap()),
-                        queued_bytes: 256,
-                    },
+    fn resume_uses_only_the_current_generation_applied_bookmark() {
+        let mut execution = many_tasks(1);
+        let participation = execution.participation_after(None).unwrap();
+        let generation = |n| NonZeroU64::new(n).unwrap();
+        let request = execution
+            .begin_covered_subscription(participation, generation(1))
+            .unwrap();
+        assert_eq!(request.resume, 0);
+
+        let complete = |generation, initial_cut| CoveredStatusStreamFact::CatchUpComplete {
+            generation,
+            initial_cut,
+        };
+        let bookmark =
+            |generation, sequence, covered_prefix, source_cut| CoveredStatusStreamFact::Bookmark {
+                generation,
+                sequence,
+                covered_prefix,
+                source_cut,
+            };
+        let apply = |execution: &mut QueryTaskExecution, generation, fact| {
+            execution.apply_covered_frame(
+                participation,
+                generation,
+                CoveredStatusStreamEvent {
+                    source_revision: None,
+                    fact,
                 },
-            );
-            stages.entry(stage).or_default().push(identity);
-            identities.push(identity);
-        }
-        let graph = TaskGraph::from_frozen(FrozenTaskGraph {
-            root: identities[0],
-            tasks,
-            stages: stages
-                .into_iter()
-                .map(|(stage, tasks)| (stage, tasks.into_boxed_slice()))
-                .collect(),
-            edges: BTreeMap::new(),
-        })
-        .unwrap();
-        let mut execution = crate::test_support::execution_with_graph(graph);
-        // Real installed snapshots establish ownership independently of the
-        // first Quiesce receipt. Both omissions are therefore contradictions.
-        for identity in [identities[0], identities[2]] {
+                &mut StatusReport::default(),
+            )
+        };
+        apply(&mut execution, 1, complete(1, 5)).unwrap();
+        assert_eq!(
+            execution.covered_observation[&participation].applied_prefix,
+            0
+        );
+        apply(&mut execution, 1, bookmark(1, 1, 5, 7)).unwrap();
+        let request = execution
+            .begin_covered_subscription(participation, generation(2))
+            .unwrap();
+        assert_eq!(request.resume, 5);
+        apply(&mut execution, 1, bookmark(1, 2, 7, 7)).unwrap();
+        apply(&mut execution, 2, bookmark(2, 1, 5, 10)).unwrap();
+        assert!(apply(&mut execution, 2, bookmark(2, 2, 6, 10)).is_err());
+        apply(&mut execution, 2, complete(2, 8)).unwrap();
+        assert_eq!(
+            execution.covered_observation[&participation].applied_prefix,
+            5
+        );
+        assert!(apply(&mut execution, 2, bookmark(2, 2, 8, 9)).is_err());
+        apply(&mut execution, 2, bookmark(2, 2, 8, 10)).unwrap();
+        assert_eq!(
             execution
-                .apply_published(
-                    &TaskStatus::created(identity).with_installed(),
-                    &mut StatusReport::default(),
-                )
-                .unwrap();
+                .begin_covered_subscription(participation, generation(3))
+                .unwrap()
+                .resume,
+            8,
+        );
+    }
+
+    #[test]
+    fn bookmark_cannot_cover_rejected_entity_fact() {
+        let mut execution = many_tasks(1);
+        let participation = execution.participation_after(None).unwrap();
+        execution.cover_fence_for_test(participation, 1).unwrap();
+        let original = identity(&execution, 1);
+        let foreign_task = TaskIdentity::new(
+            original.query_execution_id(),
+            original.stage_id(),
+            TaskId::new(2).unwrap(),
+            original.worker_process_id(),
+        );
+        assert!(matches!(
+            execution.apply_covered_frame(
+                participation,
+                1,
+                CoveredStatusStreamEvent {
+                    source_revision: Some(2),
+                    fact: CoveredStatusStreamFact::Status(TaskStatus::created(foreign_task)),
+                },
+                &mut StatusReport::default(),
+            ),
+            Err(TaskExecutionError::UnknownOperation)
+        ));
+        execution.cover_fence_for_test(participation, 2).unwrap();
+        let request = execution
+            .begin_covered_subscription(participation, NonZeroU64::new(2).unwrap())
+            .unwrap();
+        assert_eq!(request.resume, 1);
+    }
+
+    fn fence(
+        participation: ParticipationRef,
+        revision: u64,
+        count: u64,
+    ) -> Arc<QuiesceParticipationReceipt> {
+        Arc::new(QuiesceParticipationReceipt::new_with_fence(
+            participation,
+            NonZeroU64::new(revision).unwrap(),
+            count,
+            novarocks_execution_contract::ParticipationState::Quiescing,
+        ))
+    }
+
+    #[test]
+    fn wide_participation_uses_one_resume_revision_and_fences_only_absent_task() {
+        let mut narrow = many_tasks(10);
+        let mut wide = many_tasks(4097);
+        let participation = wide.participation_after(None).unwrap();
+        let generation = NonZeroU64::new(1).unwrap();
+        assert_eq!(
+            narrow
+                .begin_covered_subscription(participation, generation)
+                .unwrap(),
+            wide.begin_covered_subscription(participation, generation)
+                .unwrap(),
+        );
+        let last = identity(&wide, 4097);
+        for n in 1..4097 {
+            let task = identity(&wide, n);
+            wide.apply_covered_frame(
+                participation,
+                1,
+                CoveredStatusStreamEvent {
+                    source_revision: None,
+                    fact: CoveredStatusStreamFact::Status(TaskStatus::created(task)),
+                },
+                &mut StatusReport::default(),
+            )
+            .unwrap();
             assert!(
-                execution
-                    .task_by_identity_ref(identity)
+                wide.task_by_identity_ref(task)
                     .unwrap()
                     .create_ownership_proven()
             );
         }
-        let receipt = QuiesceParticipationReceipt::new(
-            participation,
-            1,
-            Vec::new(),
-            novarocks_execution_contract::ParticipationState::Quiescing,
-        );
-        let result = execution.apply_quiesce_membership(participation, &receipt);
+        wide.record_quiesce_fence(participation, fence(participation, 4097, 4096))
+            .unwrap();
+        assert!(!wide.has_pending_quiesce());
+        wide.cover_fence_for_test(participation, 4096).unwrap();
+        assert!(!wide.has_pending_quiesce());
+        wide.cover_fence_for_test(participation, 4097).unwrap();
+        assert!(wide.has_pending_quiesce());
+        let mut turns = 0;
+        loop {
+            turns += 1;
+            match wide.advance_quiesce(&mut Turn(64)) {
+                Some(result) => {
+                    result.unwrap();
+                    break;
+                }
+                None => assert!(!wide.task_by_identity_ref(last).unwrap().fenced_out()),
+            }
+        }
+        assert_eq!(turns, (2_usize * 4097 + 2).div_ceil(64));
+        assert!(wide.task_by_identity_ref(last).unwrap().fenced_out());
         assert!(
-            matches!(result, Err(TaskExecutionError::DomainReceipt(message))
-            if message == format!("quiesce omitted previously accepted task {}", identities[2]))
-        );
-        // Stage 1 / Task 2 precedes the first contradiction; its accepted
-        // fence remains real even though Stage 1 / Task 3 rejects the receipt.
-        assert!(
-            execution
-                .task_by_identity_ref(identities[1])
-                .unwrap()
-                .fenced_out()
-        );
-        assert!(
-            !execution
-                .task_by_identity_ref(identities[0])
-                .unwrap()
-                .fenced_out()
+            wide.apply_published(&TaskStatus::created(last), &mut StatusReport::default())
+                .is_err()
         );
     }
+
+    #[test]
+    fn covered_fence_rejects_wrong_count_and_accepted_task_without_a_status() {
+        let mut execution = many_tasks(2);
+        let participation = execution.participation_after(None).unwrap();
+        let first = identity(&execution, 1);
+        let second = identity(&execution, 2);
+        execution
+            .apply_published(&TaskStatus::created(second), &mut StatusReport::default())
+            .unwrap();
+        execution
+            .record_quiesce_fence(participation, fence(participation, 3, 0))
+            .unwrap();
+        execution.cover_fence_for_test(participation, 3).unwrap();
+        assert!(matches!(
+            execution.finish_quiesce_for_test(),
+            Err(TaskExecutionError::QuiesceAcceptedCount {
+                expected: 0,
+                observed: 1,
+                ..
+            })
+        ));
+        assert!(!execution.task_by_identity_ref(first).unwrap().fenced_out());
+
+        let mut execution = many_tasks(2);
+        // Exercise the invariant check with retained positive custody and no
+        // snapshot, independently of the normal Create receipt's status.
+        execution
+            .task_by_identity(second)
+            .unwrap()
+            .on_quiesce_membership(true)
+            .unwrap();
+        execution
+            .record_quiesce_fence(participation, fence(participation, 3, 1))
+            .unwrap();
+        execution.cover_fence_for_test(participation, 3).unwrap();
+        assert!(matches!(
+            execution.finish_quiesce_for_test(),
+            Err(TaskExecutionError::QuiesceAcceptedWithoutStatus { task }) if task == second
+        ));
+        assert!(!execution.task_by_identity_ref(first).unwrap().fenced_out());
+    }
+
+    #[test]
+    fn acknowledgement_and_observation_require_identical_quiesce_fences() {
+        let mut execution = many_tasks(1);
+        let participation = execution.participation_after(None).unwrap();
+        let original = fence(participation, 2, 1);
+        crate::execution::ack_phase::emit_quiesce(&mut execution, Arc::clone(&original));
+        execution
+            .record_quiesce_fence(participation, Arc::clone(&original))
+            .unwrap();
+        execution
+            .observe_quiesce_fence(participation, original)
+            .unwrap();
+        for (revision, count) in [(2, 0), (3, 1)] {
+            assert!(matches!(
+                execution.observe_quiesce_fence(participation, fence(participation, revision, count)),
+                Err(TaskExecutionError::QuiesceFenceConflict { expected, observed, .. })
+                    if expected == (NonZeroU64::new(2).unwrap(), 1)
+                        && observed == (NonZeroU64::new(revision).unwrap(), count)
+            ));
+        }
+    }
+
+    #[test]
+    fn more_than_32768_distinct_tasks_dispatch_on_one_backend() {
+        use crate::input::{AckPayload, OperationReplyResult};
+        use novarocks_execution_contract::{
+            CreateTaskReceipt, OperationOutcome, operation::OperationResult,
+        };
+
+        let mut execution = many_tasks(32_769);
+        let backend = identity(&execution, 1).worker_process_id();
+        let mut sent = 0;
+        // Each window uses the original byte, item and in-flight limits.
+        for start in (1..=32_769).step_by(16) {
+            for n in start..=(start + 15).min(32_769) {
+                let task = identity(&execution, n);
+                enqueue_create(&mut execution, task, grant(u64::from(n)));
+            }
+            while let Some(batch) = execution.dispatcher.take_batch() {
+                assert_eq!(batch.backend(), backend);
+                execution.dispatcher.accept(&batch).unwrap();
+                for operation in &batch.operations {
+                    let task = identity(&execution, sent + 1);
+                    let receipt =
+                        CreateTaskReceipt::new(task, Vec::new(), TaskStatus::created(task));
+                    execution
+                        .acknowledge(&OperationAcknowledgement {
+                            operation_id: operation.operation_id(),
+                            kind: OperationKind::CreateTask,
+                            result: OperationReplyResult::Worker(OperationResult::Verdict {
+                                outcome: OperationOutcome::Accepted,
+                                detail: None,
+                                acknowledgement: Some(AckPayload::Create(Box::new(receipt))),
+                            }),
+                        })
+                        .unwrap();
+                    sent += 1;
+                }
+            }
+        }
+        assert_eq!(sent, 32_769);
+    }
+
     #[test]
     fn expiry_keeps_original_priority_first_error_and_frozen_clock_across_charged_turns() {
         let mut execution = many_tasks(3);

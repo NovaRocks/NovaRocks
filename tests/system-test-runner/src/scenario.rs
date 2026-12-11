@@ -113,6 +113,12 @@ pub trait Scenario: Send + Sync {
     fn teardown(&self) -> Result<()> {
         Ok(())
     }
+
+    /// Supplies the original cluster owner's cleanup result for fixtures whose
+    /// external writes could continue after a client exits.
+    fn teardown_with_cluster_exit(&self, _cluster_exited: bool) -> Result<()> {
+        self.teardown()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]

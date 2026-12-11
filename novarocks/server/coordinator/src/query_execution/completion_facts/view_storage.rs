@@ -14,7 +14,7 @@ use novarocks_mv::freshness::{
 use futures::future::BoxFuture;
 use novarocks_spi::connector::ConnectorOperationControl;
 use novarocks_sql::compiler::{
-    CatalogRelationFact, CatalogRelationNeed, CatalogRelationOutcome,
+    CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed, CatalogRelationOutcome,
     SqlCapturedCatalogPreparation, SqlCompileError, quoted_metadata_catalogs,
 };
 use novarocks_types::naming::TableIdentity;
@@ -327,6 +327,7 @@ impl CoordinatorCatalogFacts {
         let mut seen = HashSet::new();
         while !preparation.needs().is_empty() {
             let mut facts = Vec::with_capacity(preparation.needs().len());
+            let mut bound_source_missing = false;
             for need in preparation.needs() {
                 if seen.insert(need.relation().clone()) {
                     definition_relations.push(need.relation().clone());
@@ -354,12 +355,46 @@ impl CoordinatorCatalogFacts {
                     }
                     return Ok(None);
                 };
+                if matches!(
+                    fact.outcome(),
+                    CatalogRelationOutcome::Missing {
+                        kind: CatalogRelationMissingKind::Table,
+                        ..
+                    }
+                ) && candidate
+                    .current
+                    .versions
+                    .binding_document
+                    .occurrences
+                    .iter()
+                    .any(|occurrence| {
+                        let relation = need.relation();
+                        occurrence.catalog_at_binding == relation.catalog
+                            && occurrence.namespace_at_binding == relation.namespace
+                            && occurrence.relation_at_binding == relation.table
+                    })
+                {
+                    bound_source_missing = true;
+                }
                 facts.push(fact);
+            }
+            if bound_source_missing {
+                // The original source is absent, so this read cannot establish
+                // the publication's source coverage. INLINE reuses the retained
+                // relation observation to report the actual missing source.
+                if matches!(usage, ViewStorageUse::NamedRead) {
+                    self.apply_named_policy(
+                        &definition.identity,
+                        MvReadFreshness::Unavailable,
+                        policy,
+                    )?;
+                }
+                return Ok(None);
             }
             preparation = preparation.continue_catalog(facts.into_boxed_slice())?;
         }
         let captured = preparation.capture(&[])?;
-        let analysis = analyze_mv_select_with_captured_catalog(
+        let analysis = match analyze_mv_select_with_captured_catalog(
             catalog,
             &captured,
             database,
@@ -368,7 +403,24 @@ impl CoordinatorCatalogFacts {
             self.owners.required_constants.sealed_functions(),
             functions.policy,
             control,
-        )?;
+        ) {
+            Err(SqlCompileError::Analyze(error))
+                if error.kind()
+                    == novarocks_sql::analyze_error::AnalyzeErrorKind::UnknownColumn
+                    && candidate.usable_refresh_dependency()
+                    && matches!(usage, ViewStorageUse::NamedRead) =>
+            {
+                // The current schema cannot bind the saved definition. An
+                // unchanged data snapshot alone does not establish coverage.
+                self.apply_named_policy(
+                    &definition.identity,
+                    MvReadFreshness::Unavailable,
+                    policy,
+                )?;
+                return Ok(None);
+            }
+            result => result?,
+        };
         let sql = analysis.refresh_input.create_persistence_facts()?;
         drop(analysis);
         let bindings = &self.scope.bindings;

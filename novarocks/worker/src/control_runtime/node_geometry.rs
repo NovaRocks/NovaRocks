@@ -19,23 +19,17 @@
 //! Participation, ticket and retained metadata follow their original objects; they
 //! do not contribute a process count threshold or prepaid storage dimension.
 
-use super::{
-    control_request::{CONTROL_REQUEST_STORAGE, ESTABLISH_REQUEST_STORAGE},
-    participation_host::{PARTICIPATION_BOOTSTRAP_STORAGE, PARTICIPATION_REQUEST_STORAGE},
-};
+use super::participation_host::PARTICIPATION_BOOTSTRAP_STORAGE;
 use crate::{
     control_admission::{AdmissionStorage, Dimension},
-    control_runtime_policy::{ControlRuntimePolicy, PolicyError, StorageNeed},
+    control_runtime_policy::{ControlRuntimePolicy, PolicyError},
 };
 use novarocks_control_runtime_core::capacity::ResourceVector;
 use std::num::NonZeroUsize;
 
-/// T remains the wire bound on cumulative Task identities. A/P/bytes and the
-/// original ingress R describe actual resources; Participation records have no cap.
+/// Preparation and ingress supply the checked limits for physical work.
 #[derive(Clone, Copy, Debug)]
 pub struct NodeGeometryInputs {
-    pub tasks_per_participation: NonZeroUsize,
-    pub active_tasks: NonZeroUsize,
     pub preparing_tasks: NonZeroUsize,
     pub preparing_bytes: NonZeroUsize,
     pub policy: ControlRuntimePolicy,
@@ -79,26 +73,12 @@ impl std::error::Error for NodeGeometryError {}
 pub struct NodeGeometry {
     pub(crate) limits: ResourceVector,
     pub(crate) admission: AdmissionStorage,
-    pub(crate) request_per_position: StorageNeed,
     pub(crate) request_positions: NonZeroUsize,
     pub(crate) inputs: NodeGeometryInputs,
 }
 
 fn units(value: usize) -> Result<u64, NodeGeometryError> {
     u64::try_from(value).map_err(|_| NodeGeometryError::Overflow)
-}
-fn envelope(a: StorageNeed, b: StorageNeed) -> StorageNeed {
-    StorageNeed {
-        inputs: a.inputs.max(b.inputs),
-        batches: a.batches.max(b.batches),
-        effects: a.effects.max(b.effects),
-        cuts: a.cuts.max(b.cuts),
-        replies: a.replies.max(b.replies),
-        completions: a.completions.max(b.completions),
-        captures: a.captures.max(b.captures),
-        work: a.work.max(b.work),
-        requests: a.requests.max(b.requests),
-    }
 }
 
 impl NodeGeometry {
@@ -121,22 +101,7 @@ impl NodeGeometry {
         }
         let request_positions =
             NonZeroUsize::new(policy.request_positions).ok_or(NodeGeometryError::PolicyMismatch)?;
-        // These are the largest mutually exclusive branches of one actual R,
-        // not a process-wide prepaid metadata pool.
-        let request_per_position = [
-            CONTROL_REQUEST_STORAGE,
-            ESTABLISH_REQUEST_STORAGE,
-            PARTICIPATION_REQUEST_STORAGE,
-            StorageNeed::domain_request()?,
-        ]
-        .into_iter()
-        .reduce(envelope)
-        .expect("nonempty actual request manifest");
         let limits = ResourceVector::new([
-            (
-                Dimension::ActiveTasks.id(),
-                units(inputs.active_tasks.get())?,
-            ),
             (
                 Dimension::PreparingTasks.id(),
                 units(inputs.preparing_tasks.get())?,
@@ -156,7 +121,6 @@ impl NodeGeometry {
         Ok(Self {
             limits,
             admission,
-            request_per_position,
             request_positions,
             inputs,
         })

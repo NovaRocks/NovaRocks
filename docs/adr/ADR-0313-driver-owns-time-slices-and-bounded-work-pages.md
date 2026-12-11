@@ -11,7 +11,7 @@ partially-supersedes-scope:
   ADR-0248: "Per-turn cooperation allowance in the background table and rule 5. Reader settings, output sizing, complete prefixes and source custody remain effective."
   ADR-0307: "Rules 1, 2 and 5 on the scope exit, per-turn settlement allowance and intake gate timing. Original funding ownership, constraint and activity notifications, withdrawal and actual exit remain effective."
 superseded-by: null
-partially-superseded-by: [ADR-0315]
+partially-superseded-by: [ADR-0318]
 date: 2026-12-06
 provenance:
   - "discussion: 2026-12-01, driver time slices and stable output batch boundaries"

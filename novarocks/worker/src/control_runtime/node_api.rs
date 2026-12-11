@@ -508,6 +508,19 @@ impl WorkerTaskControl {
         )
         .await
     }
+    /// Read the same owner's closed installation boundary before pricing a Release.
+    pub fn release_filter_declaration_frozen(&self, participation: ParticipationRef) -> bool {
+        self.node.release_filter_declaration_frozen(participation)
+    }
+
+    /// Read only evidence already sealed by this exact Participation.
+    pub fn sealed_release_evidence(
+        &self,
+        participation: ParticipationRef,
+    ) -> Option<crate::ReleasedParticipationEvidence> {
+        self.node.released_evidence(participation).ok()
+    }
+
     pub async fn release(
         &self,
         request: ReleaseParticipation,
@@ -911,7 +924,7 @@ impl WorkerTaskControl {
         operation: TaskOperationId,
         deadline: WorkerMonotonicInstant,
         generation: u64,
-        position: novarocks_worker_decisions::observation::CoveredSubscriptionRequest,
+        resume_revision: u64,
     ) -> Result<WorkerObservationStream, WorkerRequestError> {
         let original = self.node.begin_status_subscription(
             participation,
@@ -919,7 +932,7 @@ impl WorkerTaskControl {
             operation,
             deadline,
             generation,
-            position,
+            resume_revision,
         )?;
         Ok(WorkerObservationStream { original })
     }

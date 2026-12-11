@@ -248,52 +248,6 @@ async fn explicit_view_uses_original_snapshot_for_inventory_lookup_and_dependenc
 }
 
 #[tokio::test]
-async fn catalog_original_scan_keeps_target_dependency_and_absent_selection() {
-    let (store, legacy) = tests_definition::repository().await;
-    let mut fixture = crate::persistence::test_support::KeyedProjectionFixture::new(
-        tests_definition::target("target"),
-        Some(1),
-    );
-    for relation in &mut fixture.binding.occurrences {
-        relation.catalog_at_binding = "upstream".into();
-    }
-    legacy
-        .install_keyed_projection(Uuid::now_v7(), fixture.build_view_backed().unwrap(), None)
-        .await
-        .unwrap();
-    let (_port, execution) = context();
-    let trace = Arc::new(Trace::default());
-    let original = OriginalReadStore {
-        inner: store,
-        expected: execution.clone(),
-        trace: trace.clone(),
-    };
-    assert_eq!(
-        observe_catalog_references_in(&original, "ice", 1, &execution)
-            .await
-            .unwrap(),
-        Some(MvCatalogReference::Target)
-    );
-    assert_eq!(
-        observe_catalog_references_in(&original, "upstream", 1, &execution)
-            .await
-            .unwrap(),
-        Some(MvCatalogReference::UpstreamDependency)
-    );
-    assert_eq!(
-        observe_catalog_references_in(&original, "absent", 1, &execution)
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(trace.legacy_begins.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        trace.original_begins.load(Ordering::SeqCst),
-        trace.closes.load(Ordering::SeqCst)
-    );
-}
-
-#[tokio::test]
 async fn original_range_failure_closes_snapshot_and_retains_the_same_cause() {
     let (store, _) = tests_definition::repository().await;
     let (_port, execution) = context();
@@ -562,12 +516,6 @@ async fn original_write_view_preserves_guarded_cas_dependency_indexes_and_delete
             .unwrap()
     );
     assert!(view.list_keyed_projections().await.unwrap().is_empty());
-    assert_eq!(
-        observe_catalog_references_in(repository.store.as_ref(), "ice", 1, &execution)
-            .await
-            .unwrap(),
-        None
-    );
     assert_eq!(trace.legacy_writes.load(Ordering::SeqCst), 0);
     assert_eq!(trace.legacy_begins.load(Ordering::SeqCst), 0);
 }

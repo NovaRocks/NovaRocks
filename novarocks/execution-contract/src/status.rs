@@ -996,45 +996,6 @@ impl TaskStatus {
     }
 }
 
-/// A coordinator's observation position for one task.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct TaskStatusCursor {
-    identity: TaskIdentity,
-    current_version: Option<TaskStatusVersion>,
-}
-
-impl TaskStatusCursor {
-    /// A cursor for a task that has not been observed yet.
-    pub const fn unobserved(identity: TaskIdentity) -> Self {
-        Self {
-            identity,
-            current_version: None,
-        }
-    }
-
-    pub const fn at(identity: TaskIdentity, version: TaskStatusVersion) -> Self {
-        Self {
-            identity,
-            current_version: Some(version),
-        }
-    }
-
-    pub const fn identity(self) -> TaskIdentity {
-        self.identity
-    }
-
-    pub const fn current_version(self) -> Option<TaskStatusVersion> {
-        self.current_version
-    }
-
-    pub const fn advanced_to(self, version: TaskStatusVersion) -> Self {
-        Self {
-            identity: self.identity,
-            current_version: Some(version),
-        }
-    }
-}
-
 /// One named counter an operator's own profile subtree carried.
 ///
 /// The name is an engine constant, never anything a statement supplied, so

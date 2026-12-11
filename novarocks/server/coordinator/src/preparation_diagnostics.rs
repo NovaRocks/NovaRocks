@@ -773,7 +773,7 @@ impl StatementObservationHandle {
         &self,
         external_effect: Option<StatementExternalEffectDisposition>,
     ) {
-        let Some((query, statement, fact)) = self.mv_action_exit_binding() else {
+        let Some((query, statement, fact)) = self.exact_installed_root() else {
             return;
         };
         let root = fact.root;
@@ -800,7 +800,7 @@ impl StatementObservationHandle {
         );
     }
 
-    fn mv_action_exit_binding(
+    fn exact_installed_root(
         &self,
     ) -> Option<(
         ClientQueryId,
@@ -822,6 +822,54 @@ impl StatementObservationHandle {
         }
         let ObservationTarget::ClientQuery(query) = &run.target;
         Some((query.clone(), run.statement?, fact))
+    }
+
+    pub(crate) fn observe_write_root_segment(
+        &self,
+        execution: QueryExecutionId,
+        sequence: u64,
+        bytes: usize,
+    ) {
+        let Some((query, _, fact)) = self.exact_installed_root() else {
+            return;
+        };
+        let root = fact.root;
+        if root.query_execution_id() == execution {
+            eprintln!(
+                "{} client_query_id={query} execution_id={}:{}:{} backend={} sequence={sequence} bytes={bytes}",
+                novarocks_failpoint::observation_marker::COORDINATOR_WRITE_ROOT_SEGMENT,
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get(),
+                root.worker_process_id(),
+            );
+        }
+    }
+
+    pub(crate) fn observe_write_fragment_arrival(
+        &self,
+        execution: QueryExecutionId,
+        extent: (u64, usize),
+        body: &[u8],
+    ) {
+        use sha2::{Digest, Sha256};
+        let Some((query, _, fact)) = self.exact_installed_root() else {
+            return;
+        };
+        let root = fact.root;
+        if root.query_execution_id() == execution {
+            let (start, record_bytes) = extent;
+            let digest = hex::encode(Sha256::digest(body));
+            eprintln!(
+                "{} client_query_id={query} execution_id={}:{}:{} backend={} start={start} record_bytes={record_bytes} fragment_bytes={} digest={digest}",
+                novarocks_failpoint::observation_marker::COORDINATOR_WRITE_FRAGMENT_ARRIVED,
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get(),
+                root.worker_process_id(),
+                body.len(),
+            );
+        }
     }
 
     /// Snapshot the already-applied Host observation at the first read call.

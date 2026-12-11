@@ -2032,6 +2032,8 @@ pub struct DataStreamSinkFactory {
     multicast_branch: bool,
     retained_input: Option<RetainedStreamInput>,
     frozen_output: Option<novarocks_local_program::StaticLayout>,
+    #[cfg(novarocks_dev_controls)]
+    observe_writer_results: bool,
 }
 
 impl DataStreamSinkFactory {
@@ -2068,6 +2070,8 @@ impl DataStreamSinkFactory {
             multicast_branch: false,
             retained_input: None,
             frozen_output: None,
+            #[cfg(novarocks_dev_controls)]
+            observe_writer_results: false,
         }
     }
 
@@ -2081,6 +2085,12 @@ impl DataStreamSinkFactory {
 
     pub(crate) fn for_multicast_branch(mut self) -> Self {
         self.multicast_branch = true;
+        self
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn with_writer_results_observation(mut self, active: bool) -> Self {
+        self.observe_writer_results = active;
         self
     }
 
@@ -2256,6 +2266,8 @@ impl OperatorFactory for DataStreamSinkFactory {
             #[cfg(novarocks_dev_controls)]
             writer_diagnostics: None,
             #[cfg(novarocks_dev_controls)]
+            observe_writer_results: self.observe_writer_results,
+            #[cfg(novarocks_dev_controls)]
             multicast_enqueue_observer: None,
             finish_state: Arc::clone(&self.finish_state),
             profile_initialized: false,
@@ -2352,6 +2364,8 @@ struct DataStreamSinkOperator {
     error_state: Option<Arc<RuntimeErrorState>>,
     #[cfg(novarocks_dev_controls)]
     writer_diagnostics: Option<crate::runtime::writer_diagnostics::WriterDiagnostics>,
+    #[cfg(novarocks_dev_controls)]
+    observe_writer_results: bool,
     #[cfg(novarocks_dev_controls)]
     multicast_enqueue_observer: Option<Arc<dyn crate::runtime::exchange::TestEventObserver>>,
     finish_state: Arc<DataStreamSinkFinishState>,
@@ -3371,6 +3385,28 @@ impl DataStreamSinkOperator {
         .map_err(|error| error.into_execution())?;
         let encode_ns = encode_start.elapsed().as_nanos();
         let payload_bytes = payload.len();
+        #[cfg(novarocks_dev_controls)]
+        if self.observe_writer_results
+            && let Some(scope) = self.writer_diagnostics.as_ref()
+            && let Some(destination) = dest.task_identity()
+            && chunk.len() == 1
+            && let [kind, _, _, fragment, ..] = chunk.record_batch().columns()
+            && let Some(kind) = kind.as_any().downcast_ref::<arrow::array::Int8Array>()
+            && !kind.is_null(0)
+            && kind.value(0)
+                == novarocks_spi::connector::write_stack::WriterRowKind::CommitFragment.to_wire()
+            && let Some(fragment) = fragment
+                .as_any()
+                .downcast_ref::<arrow::array::BinaryArray>()
+            && !fragment.is_null(0)
+        {
+            scope.observe_fragment_unit(
+                destination,
+                fragment.value(0),
+                payload_bytes,
+                self.max_unit_payload_bytes,
+            );
+        }
         if payload_bytes > self.max_unit_payload_bytes {
             let rows = row_count;
             if rows > 1 {

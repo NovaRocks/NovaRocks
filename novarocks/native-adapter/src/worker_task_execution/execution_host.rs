@@ -4145,8 +4145,7 @@ pub(crate) mod tests {
         .expect("finite test producer pool");
         let data_runtime =
             novarocks_native_adapter::worker_test_support::test_worker_data_runtime();
-        let completion_supervisor =
-            TaskCompletionSupervisor::start(data_runtime.handle().clone(), 64);
+        let completion_supervisor = TaskCompletionSupervisor::start(data_runtime.handle().clone());
 
         let inbound_capabilities = TaskInboundCapabilities::new();
         RpcTaskExecutionHost::new(
@@ -6898,7 +6897,6 @@ pub(crate) mod tests {
             host.clone(),
             host.inner.execution_runtime.execution_health(),
             1,
-            1,
         );
         node.establish(participation);
         let (started, reached_retirement) = std::sync::mpsc::sync_channel(1);
@@ -7595,7 +7593,6 @@ pub(crate) mod tests {
             host.clone(),
             host.inner.execution_runtime.execution_health(),
             1,
-            1,
         );
         node.establish(participation);
         (node, participation)
@@ -7693,7 +7690,6 @@ pub(crate) mod tests {
                 )),
                 counting.clone(),
                 counting.inner.execution_runtime.execution_health(),
-                16,
                 1,
             );
             let participation =
@@ -7713,9 +7709,8 @@ pub(crate) mod tests {
             task: TaskIdentity,
         ) -> Arc<novarocks_execution_contract::FinalTaskInfo> {
             use super::super::tests::node_fixture::await_original;
-            use novarocks_execution_contract::TaskConvergenceCursor;
             use novarocks_worker_decisions::observation::{
-                CoveredObservationFact, CoveredObservationFrame, CoveredSubscriptionRequest,
+                CoveredObservationFact, CoveredObservationFrame,
             };
 
             let mut stream = self
@@ -7726,11 +7721,7 @@ pub(crate) mod tests {
                     TaskOperationId::new_v7(),
                     self.node.deadline(),
                     1,
-                    CoveredSubscriptionRequest {
-                        convergence: vec![TaskConvergenceCursor::unobserved(task)],
-                        required: vec![task],
-                        ..Default::default()
-                    },
+                    0,
                 )
                 .expect("original Task convergence stream");
             let key = loop {
@@ -7742,7 +7733,7 @@ pub(crate) mod tests {
                     | CoveredObservationFrame::Live {
                         fact: CoveredObservationFact::TaskConvergence(receipt),
                         ..
-                    } => Some(receipt.final_info_key()),
+                    } if receipt.identity() == task => Some(receipt.final_info_key()),
                     _ => None,
                 };
                 frame
@@ -8216,8 +8207,7 @@ pub(crate) mod tests {
             .inner
             .result_retained_limits
             .per_process()
-            .get()
-            - original_host.inner.root_producer_pool.reserved_bytes();
+            .get();
         let novarocks_execution::runtime::task::io::ResultWriteAdmission::Granted(original) =
             original_host
                 .inner
@@ -9013,35 +9003,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn statistics_host_rejects_a_profile_that_the_generic_unpivot_would_accept() {
+    fn statistics_host_rejects_a_field_id_that_the_generic_unpivot_would_accept() {
         let facts = Arc::new(StubParticipationFacts::default());
         let host = Arc::new(host(facts.clone()));
         let root = identity(91_006, 1, 1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_006, 1));
-        let mut body = Body::bounded_statistics();
-        body.mutate_package(|package| {
-            let node = package
-                .fragment
-                .as_mut()
-                .unwrap()
-                .nodes
-                .iter_mut()
-                .find(|node| {
-                    matches!(
-                        node.kind,
-                        Some(novarocks_proto::physical_package_v2::physical_node::Kind::Unpivot(_))
-                    )
-                })
-                .expect("real Unpivot root");
-            let Some(novarocks_proto::physical_package_v2::physical_node::Kind::Unpivot(unpivot)) =
-                node.kind.as_mut()
-            else {
-                unreachable!()
-            };
-            unpivot.max_output_bytes -= 1;
-        });
-        let available = host.result_retained_limits.per_process().get()
-            - host.root_producer_pool.reserved_bytes();
+        let body = Body::bounded_statistics_with_field_id(0);
+        let available = host.result_retained_limits.per_process().get();
         let reserve_remaining = |phase| {
             let novarocks_execution::runtime::task::io::ResultWriteAdmission::Granted(credit) =
                 host.result_retained_budget
@@ -9064,9 +9032,8 @@ pub(crate) mod tests {
                     .as_ref()
                     .expect_err("generic Unpivot must not replace the protected Statistics source");
                 assert!(
-                    format!("{error:?}").contains(
-                        "statistics materializer roles or bounds differ from its frozen domain"
-                    ),
+                    format!("{error:?}")
+                        .contains("statistics field IDs must be positive and unique"),
                     "unexpected Statistics preparation refusal: {error:?}"
                 );
             },
@@ -9122,8 +9089,7 @@ pub(crate) mod tests {
             0
         );
         host.root_producer_pool.shutdown().unwrap();
-        let available = host.result_retained_limits.per_process().get()
-            - host.root_producer_pool.reserved_bytes();
+        let available = host.result_retained_limits.per_process().get();
         let novarocks_execution::runtime::task::io::ResultWriteAdmission::Granted(original) = host
             .result_retained_budget
             .try_reserve_process(available)
@@ -10868,7 +10834,7 @@ pub(crate) mod tests {
             let data_runtime =
                 novarocks_native_adapter::worker_test_support::test_worker_data_runtime();
             let completion_supervisor =
-                TaskCompletionSupervisor::start(data_runtime.handle().clone(), 64);
+                TaskCompletionSupervisor::start(data_runtime.handle().clone());
             let limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
                 256 * 1024 * 1024,
                 4 * 1024 * 1024 * 1024,
@@ -11416,7 +11382,7 @@ pub(crate) mod tests {
             let data_runtime =
                 novarocks_native_adapter::worker_test_support::test_worker_data_runtime();
             let completion_supervisor =
-                TaskCompletionSupervisor::start(data_runtime.handle().clone(), 64);
+                TaskCompletionSupervisor::start(data_runtime.handle().clone());
             let limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
                 256 * 1024 * 1024,
                 4 * 1024 * 1024 * 1024,

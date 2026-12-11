@@ -22,9 +22,7 @@
 use super::observations::{ObservationError, OrderedObservationInput, StreamKey};
 #[cfg(test)]
 use crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort;
-use crate::rpc::task_transport::wire::{
-    self, CoveredEventValidationError, CoveredRequestedVersions,
-};
+use crate::rpc::task_transport::wire::{self, CoveredEventValidationError};
 use novarocks_attempt::{
     input::{
         AttemptInput, ExecutorFact, ObservationEvent, ObservationFact, ObservationFailure,
@@ -43,8 +41,7 @@ use novarocks_execution_contract::ParticipationRef;
 use novarocks_proto::novarocks::TaskStatusStreamEvent;
 use novarocks_proto_codec::{FieldPath, ProtocolError};
 use novarocks_task_codec::operation::{
-    CoveredStatusStreamEvent, CoveredStatusStreamFact, DecodedCoveredSubscription,
-    QuiesceObservationCursor,
+    CoveredStatusStreamEvent, CoveredStatusStreamFact, RevisionStatusSubscription,
 };
 #[cfg(test)]
 use novarocks_workload_control::WorkScope;
@@ -83,7 +80,7 @@ pub(crate) type SubscriptionIoFuture<'a, T> = Pin<Box<dyn Future<Output = T> + S
 pub(crate) trait CoveredSubscriptionIo: Send + Sync + 'static {
     fn open(
         &self,
-        request: DecodedCoveredSubscription,
+        request: RevisionStatusSubscription,
     ) -> SubscriptionIoFuture<'_, Result<Box<dyn CoveredSubscriptionStream>, ObservationFailure>>;
 }
 pub(crate) trait CoveredSubscriptionStream: Send {
@@ -284,7 +281,7 @@ enum GenerationPhase {
 struct GenerationRecord {
     phase: GenerationPhase,
     stop: watch::Sender<bool>,
-    applied: Arc<SubscriptionRequest>,
+    opening: Arc<SubscriptionRequest>,
     // The erased holder contains no Core policy, only the actual original
     // Lifecycle role and its complete timestamped phase snapshots.
     phase_exit: Arc<dyn PhaseExit>,
@@ -319,7 +316,6 @@ pub(crate) struct SubscriptionSource<A: Actor> {
 pub(crate) enum SubscriptionSourceError {
     Work(WorkError),
     Ingress(ObservationError),
-    Request(ProtocolError),
     Closed,
     WrongParticipation,
     ReusedGeneration,
@@ -438,7 +434,7 @@ impl<A: Actor> SubscriptionSource<A> {
             GenerationRecord {
                 phase: GenerationPhase::Admitted,
                 stop,
-                applied: request.clone(),
+                opening: request.clone(),
                 phase_exit: phase.clone(),
             },
         );
@@ -454,39 +450,8 @@ impl<A: Actor> SubscriptionSource<A> {
             }),
         })
     }
-    /// This is the original update_applied_request contract. The current RPC
-    /// stays immutable; AP must explicitly Close/Open to reconcile another cut.
-    pub(crate) fn adjust_read_window(
-        &self,
-        request: Arc<SubscriptionRequest>,
-    ) -> Result<(), SubscriptionSourceError> {
-        if request.participation != self.participation {
-            return Err(SubscriptionSourceError::WrongParticipation);
-        }
-        novarocks_task_codec::operation::encode_covered_subscribe_task_status(&decode_request(
-            &request,
-        ))
-        .map_err(SubscriptionSourceError::Request)?;
-        let old = {
-            let mut state = self.state.lock().expect("covered original Source");
-            let old = state
-                .max_generation
-                .is_some_and(|original| request.generation <= original);
-            let Some(record) = state.jobs.get_mut(&request.generation) else {
-                return if old {
-                    Ok(())
-                } else {
-                    Err(SubscriptionSourceError::UnknownGeneration)
-                };
-            };
-            std::mem::replace(&mut record.applied, request)
-        };
-        drop(old);
-        Ok(())
-    }
-    /// Source-qualified observed applied facts, never a received-frame cursor.
     #[cfg(test)]
-    pub(crate) fn applied_request(
+    pub(crate) fn opening_request(
         &self,
         generation: NonZeroU64,
     ) -> Result<Arc<SubscriptionRequest>, SubscriptionSourceError> {
@@ -495,7 +460,7 @@ impl<A: Actor> SubscriptionSource<A> {
             .expect("covered original Source")
             .jobs
             .get(&generation)
-            .map(|record| record.applied.clone())
+            .map(|record| record.opening.clone())
             .ok_or(SubscriptionSourceError::UnknownGeneration)
     }
     /// Observe the SAME original generation stop view, never a result or
@@ -561,7 +526,7 @@ impl<A: Actor> SubscriptionSource<A> {
             .jobs
             .remove(&generation)
             .expect("same original retired generation");
-        Ok(record.applied)
+        Ok(record.opening)
     }
     pub(crate) fn close_admission(&self) {
         self.state.lock().expect("covered original Source").open = false;
@@ -696,7 +661,7 @@ impl<A: Actor> SubscriptionGeneration<A> {
                 credit = ingress.reserve_read(key) => credit.map_err(SubscriptionRunError::Ingress)?,
             });
             let request = decode_request(&request);
-            let mut opening = io.open(request.clone());
+            let mut opening = io.open(request);
             let mut published_phase = None;
             let stream = tokio::select! {
                 _ = stopped(&mut receiver) => { ingress.job_closed(key).map_err(SubscriptionRunError::Ingress)?; return Ok(SubscriptionEnd::CoreClosed); }
@@ -725,7 +690,6 @@ impl<A: Actor> SubscriptionGeneration<A> {
                     return Ok(SubscriptionEnd::Failed);
                 }
             };
-            let requested = CoveredRequestedVersions::from_request(&request);
             loop {
                 let (receipt, message) = {
                     let mut next = stream.next();
@@ -766,8 +730,7 @@ impl<A: Actor> SubscriptionGeneration<A> {
                     }
                 };
                 drop(wire);
-                if let Err(original) =
-                    wire::validate_covered_event_participation(&request, &requested, &event)
+                if let Err(original) = wire::validate_covered_event_participation(&request, &event)
                 {
                     drop(event);
                     let failure = failures.conflicting(key, original);
@@ -858,34 +821,21 @@ async fn stopped(receiver: &mut watch::Receiver<bool>) {
         }
     }
 }
-fn decode_request(request: &SubscriptionRequest) -> DecodedCoveredSubscription {
-    DecodedCoveredSubscription {
+fn decode_request(request: &SubscriptionRequest) -> RevisionStatusSubscription {
+    RevisionStatusSubscription {
         participation: request.participation,
         generation: request.generation,
-        status_cursors: request.status_cursors.to_vec(),
-        task_convergence_cursors: request.task_convergence_cursors.to_vec(),
-        participation_cursor: request.participation_cursor,
-        quiesce_cursor: request.quiesce_cursor.map(|v| QuiesceObservationCursor {
-            participation: v.participation,
-            fence_version: v.fence_version,
-        }),
-        required_identities: request.required_identities.to_vec(),
+        resume_revision: request.resume,
     }
 }
 fn project_event(event: CoveredStatusStreamEvent) -> ObservationEvent {
     let fact = match event.fact {
         CoveredStatusStreamFact::Status(value) => ObservationFact::Status(value),
-        CoveredStatusStreamFact::Gone(value) => ObservationFact::Gone(value),
         CoveredStatusStreamFact::ParticipationConvergence(value) => {
             ObservationFact::ParticipationConvergence(value)
         }
         CoveredStatusStreamFact::TaskConvergence(value) => ObservationFact::TaskConvergence(value),
         CoveredStatusStreamFact::Quiesce(value) => ObservationFact::Quiesce(Arc::new(value)),
-        CoveredStatusStreamFact::StatusUnchanged(value) => ObservationFact::StatusUnchanged(value),
-        CoveredStatusStreamFact::TaskConvergenceUnchanged(value) => {
-            ObservationFact::TaskConvergenceUnchanged(value)
-        }
-        CoveredStatusStreamFact::Unknown(value) => ObservationFact::Unknown(value),
         CoveredStatusStreamFact::CatchUpComplete(value) => ObservationFact::CatchUpComplete {
             generation: value.generation,
             initial_cut: value.initial_cut,

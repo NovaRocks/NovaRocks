@@ -1,5 +1,5 @@
 ---
-id: ADR-0315
+id: ADR-0318
 title: "Account Worker memory by Trino query hierarchy"
 domain: [memory-governance, runtime-role, configuration]
 status: active

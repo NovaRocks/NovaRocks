@@ -27,7 +27,6 @@ use novarocks_spi::connector::{ConnectorRequestContext, DropPolicy};
 use novarocks_sql_parser::Span;
 use novarocks_sql_parser::ast::{ObjectName, Query, TrinoCreateView, TrinoDropView};
 
-use crate::api::QueryResult;
 use crate::persisted_query_definition::PersistedQueryDefinition;
 
 pub use crate::view_service::{LocalViewSnapshot, QueryViewService};
@@ -44,7 +43,7 @@ pub struct ViewRequestContext<'a> {
 #[derive(Clone, Debug)]
 pub enum ViewStatementResult {
     Ok,
-    Query(QueryResult),
+    Definition { name: String, ddl: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

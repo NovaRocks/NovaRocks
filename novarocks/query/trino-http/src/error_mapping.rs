@@ -22,8 +22,9 @@ use crate::diagnostics::{self, BoundedMessage};
 use novarocks_execution_contract::failure::connector_reason::{
     DDL_CATALOG_NOT_FOUND, DDL_COLUMN_NOT_FOUND, DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND,
     DDL_MATERIALIZED_VIEW_ALREADY_EXISTS, DDL_NOT_SUPPORTED, DDL_RELATION_ALREADY_EXISTS,
-    DDL_RELATION_NOT_FOUND, ICEBERG_COMMIT_ERROR, ICEBERG_DUPLICATE_ROW_FIELD_NAME,
-    ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA, ICEBERG_TABLE_ALREADY_EXISTS,
+    DDL_RELATION_NOT_FOUND, DDL_SCHEMA_NOT_EMPTY, ICEBERG_COMMIT_ERROR,
+    ICEBERG_DUPLICATE_ROW_FIELD_NAME, ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
+    ICEBERG_TABLE_ALREADY_EXISTS,
 };
 use novarocks_execution_contract::failure::{
     FailureClass, FailureEvidence, FailureProjection, domain,
@@ -148,6 +149,7 @@ enum Code {
     AdministrativelyKilled,
     CatalogNotFound,
     SchemaNotFound,
+    SchemaNotEmpty,
     TableNotFound,
     SchemaAlreadyExists,
     TableAlreadyExists,
@@ -250,6 +252,7 @@ impl Code {
             InvalidBranchProperty => (136, "INVALID_BRANCH_PROPERTY", "USER_ERROR"),
             CatalogNotFound => (44, "CATALOG_NOT_FOUND", "USER_ERROR"),
             SchemaNotFound => (45, "SCHEMA_NOT_FOUND", "USER_ERROR"),
+            SchemaNotEmpty => (34, "SCHEMA_NOT_EMPTY", "USER_ERROR"),
             TableNotFound => (46, "TABLE_NOT_FOUND", "USER_ERROR"),
             SchemaAlreadyExists => (49, "SCHEMA_ALREADY_EXISTS", "USER_ERROR"),
             TableAlreadyExists => (50, "TABLE_ALREADY_EXISTS", "USER_ERROR"),
@@ -896,6 +899,7 @@ fn catalog_ddl_failure_code(input: &ExecutionFailureInput) -> Option<Code> {
         DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND => Some(Code::GenericUser),
         DDL_MATERIALIZED_VIEW_ALREADY_EXISTS => Some(Code::AlreadyExists),
         DDL_NOT_SUPPORTED => Some(Code::NotSupported),
+        DDL_SCHEMA_NOT_EMPTY => Some(Code::SchemaNotEmpty),
         _ => None,
     }
 }
@@ -1521,6 +1525,35 @@ mod add_files_projection_tests {
             } else {
                 assert_eq!(projected.message, expected_message);
             }
+        }
+    }
+
+    #[test]
+    fn executor_thread_spawn_refusal_projects_insufficient_resources() {
+        let fact = QueryFailureReason::ExecutorThreadSpawnFailed.failure_fact();
+        assert_eq!(fact.reason().code(), 182);
+        let input = ExecutionFailureInput::new(
+            fact,
+            SafeDetail::truncating("create dispatcher executor thread"),
+            ExecutionFailureSite::Coordinator,
+        );
+        let execution = novarocks_query::api::QueryExecutionError::from_execution(input.clone());
+        assert_eq!(execution.kind(), QueryExecutionErrorKind::Rejected);
+        let service = QueryServiceError::from_execution_failure(input);
+        for source in [
+            TrinoErrorSource::Execution {
+                error: &execution,
+                sql: "",
+            },
+            TrinoErrorSource::Service {
+                error: &service,
+                sql: "",
+            },
+        ] {
+            let error = query_error(source);
+            assert_eq!(error.error_code, 131072);
+            assert_eq!(error.error_name, "GENERIC_INSUFFICIENT_RESOURCES");
+            assert_eq!(error.error_type, "INSUFFICIENT_RESOURCES");
         }
     }
 

@@ -16,13 +16,13 @@
 // under the License.
 
 use crate::{
-    columns::{columns_backing_bytes, columns_with_backing_limit},
+    columns::{columns_construction_backing_bound, columns_with_backing_limit},
     entry::{Outcome, QueryEntry},
     error_mapping::{
         TrinoErrorSource, TrinoQueryError, query_error_for_entry, query_error_for_query,
         query_error_for_query_with_effect,
     },
-    paging::{PagePipeline, ResultSourceBacking},
+    paging::{AppendOutcome, PageAppendError, PagePipeline, ResultSourceBacking},
     request::RequestSessionError,
     settlement::{Disposition, Settlement, SettlementOwner},
 };
@@ -44,7 +44,7 @@ use novarocks_result_render::RenderTurnStatus;
 use novarocks_result_types::{
     BorrowedPayloadSpan, ClientRowProfile, ClientRowStreamCursor, RootProfileV1,
 };
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tokio::sync::watch;
 
 enum DriverFailure {
@@ -369,7 +369,7 @@ pub(crate) async fn run(
             )
         }
         QuerySessionOutput::Ok => (SettlementOwner::Ungoverned, Ok(())),
-        QuerySessionOutput::Query(_) => (
+        QuerySessionOutput::Local(..) | QuerySessionOutput::Query(_) => (
             SettlementOwner::Ungoverned,
             Err(DriverFailure::Originating(internal(
                 entry.id.as_str(),
@@ -484,20 +484,11 @@ fn initialize(
     let resource_error = |message: &str| {
         query_error_for_query(entry.id.as_str(), TrinoErrorSource::RowTooLarge { message })
     };
-    let available = window
-        .payload_capacity_bytes()
-        .checked_sub(source.retained_bytes())
-        .and_then(|bytes| {
-            bytes.checked_sub((2 * crate::paging::PAGE_ENVELOPE_RESERVE_BYTES + 1) as u64)
-        })
-        .ok_or_else(|| {
-            resource_error("Original result window cannot hold column metadata and a page")
-        })?;
-    let available = usize::try_from(available)
-        .map_err(|_| resource_error("Column metadata backing overflows"))?;
-    let columns = columns_with_backing_limit(schema, available).map_err(|error| {
+    // These are immutable protocol metadata. The frozen presentation bounds
+    // the column graph and its encoded shape independently of the result window.
+    let bound = columns_construction_backing_bound(schema).map_err(|error| {
         if error.is_backing_failure() {
-            resource_error("Column metadata exceeds the original result window")
+            resource_error("Column metadata backing overflows")
         } else {
             internal(
                 entry.id.as_str(),
@@ -505,23 +496,15 @@ fn initialize(
             )
         }
     })?;
-    let graph = columns_backing_bytes(&columns)
-        .map_err(|_| resource_error("Column metadata backing overflows"))?;
-    let wire_limit = available.checked_sub(graph).ok_or_else(|| {
-        resource_error("Column metadata construction exceeds the original result window")
-    })?;
-    let wire = crate::json_bytes::exact_json_bytes(&columns, wire_limit).map_err(|_| {
-        resource_error("Column metadata serialization exceeds the original result window")
-    })?;
-    // Metadata construction is over before the full page backing is allocated.
-    drop(columns);
-    let columns = Bytes::from(wire);
-    let pipeline = PagePipeline::new(window, columns.len(), source).map_err(|message| {
-        query_error_for_query(
-            entry.id.as_str(),
-            TrinoErrorSource::RowTooLarge { message: &message },
-        )
-    })?;
+    let projected = columns_with_backing_limit(schema, bound)
+        .map_err(|_| resource_error("Column metadata allocation failed"))?;
+    let columns = Bytes::from(
+        crate::json_bytes::exact_json_bytes(&projected, usize::MAX)
+            .map_err(|_| resource_error("Column metadata serialization failed"))?,
+    );
+    drop(projected);
+    let pipeline = PagePipeline::new(window, source, Arc::clone(&entry.progress))
+        .map_err(|_| resource_error("Original result window cannot hold a page"))?;
     let mut production = entry.production.lock().expect("query pipeline");
     if production
         .columns
@@ -533,7 +516,9 @@ fn initialize(
             "prepared columns differ from their admitted static shape",
         ));
     }
-    production.columns = Some(columns);
+    if production.columns.is_none() {
+        production.columns = Some(columns);
+    }
     production.pipeline = Some(pipeline);
     Ok(())
 }
@@ -555,38 +540,40 @@ async fn append(
         if let Some(reason) = original_stop.reason() {
             return Err(DriverFailure::OriginalCancellation(reason));
         }
+        let notified = entry.progress.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         {
             let mut production = entry.production.lock().expect("query pipeline");
             let retained = production.retained;
             let pipe = production.pipeline.as_mut().expect("initialized pipeline");
-            if let Some(length) = span.starts_row
-                && length.get() as usize > pipe.row_limit()
-            {
-                return Err(query_error_for_query(
-                    entry.id.as_str(),
-                    TrinoErrorSource::RowTooLarge {
-                        message: "Trino row exceeds the original result window",
-                    },
-                )
-                .into());
-            }
-            if !retained
-                && !pipe.ready()
-                && pipe
-                    .prepare_row(span.starts_row.map(|n| n.get() as usize))
-                    .map_err(|message| internal(entry.id.as_str(), &message))?
-            {
-                pipe.append(span)
-                    .map_err(|message| internal(entry.id.as_str(), &message))?;
-                entry.progress.notify_waiters();
-                return Ok(());
+            // Once a row starts, its complete storage is already admitted. A
+            // running page containing only status cannot park its remaining spans.
+            if pipe.can_append(retained) {
+                match pipe.append(span) {
+                    Ok(AppendOutcome::Appended) => {
+                        entry.progress.notify_waiters();
+                        return Ok(());
+                    }
+                    Ok(AppendOutcome::PublishPrefix) => entry.progress.notify_waiters(),
+                    Ok(AppendOutcome::WaitForPublished) => {}
+                    Err(PageAppendError::Capacity | PageAppendError::Allocation) => {
+                        return Err(query_error_for_query(
+                            entry.id.as_str(),
+                            TrinoErrorSource::RowTooLarge {
+                                message: "Trino row cannot fit its original result window",
+                            },
+                        )
+                        .into());
+                    }
+                    Err(PageAppendError::Invalid(message)) => {
+                        return Err(internal(entry.id.as_str(), &message).into());
+                    }
+                }
             }
         }
-        entry.progress.notify_waiters();
-        let notified = entry.progress.notified();
         tokio::select! {
-            _ = notified => {},
-            _ = tokio::time::sleep(Duration::from_millis(10)) => {}, // actual body aliases may exit after ACK
+            _ = &mut notified => {},
             _ = commands.changed() => {},
             reason = original_stop.cancelled() => return Err(DriverFailure::OriginalCancellation(reason)),
         }
@@ -728,19 +715,47 @@ async fn produce_local(
     }
     let effect = owner.external_effect_disposition();
     let internal = |id: &str, message: &str| internal_with_effect(id, message, effect);
+    let resource_error = |message| {
+        query_error_for_query_with_effect(
+            entry.id.as_str(),
+            TrinoErrorSource::RowTooLarge { message },
+            effect,
+        )
+    };
+    let empty = local.row_count() == 0;
     let mut cursor = local.into_cursor();
-    let mut bytes = vec![0; RootProfileV1::EMIT_BYTES_PER_TURN];
-    let retained_bytes = cursor
-        .retained_backing_bytes()
-        .checked_add(bytes.capacity() as u64)
-        .ok_or_else(|| internal(entry.id.as_str(), "Local delivery backing overflows"))?;
+    let window = cursor.retain_physical_guard();
+    if empty {
+        return initialize(
+            entry,
+            cursor.client_render(),
+            window,
+            ResultSourceBacking::Local,
+            effect,
+        )
+        .map_err(Into::into);
+    }
+    let scratch = RootProfileV1::EMIT_BYTES_PER_TURN;
+    let _scratch_receipt = window.reserve_payload_bytes(scratch as u64).map_err(|_| {
+        resource_error("Local result window cannot hold the original rendering scratch")
+    })?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(scratch)
+        .map_err(|_| resource_error("Local rendering scratch allocation failed"))?;
+    if bytes.capacity() != scratch {
+        return Err(internal(
+            entry.id.as_str(),
+            "Local rendering allocation changed its funded extent",
+        )
+        .into());
+    }
+    bytes.resize(scratch, 0);
     initialize(
         entry,
         cursor.client_render(),
-        owner
-            .result_window_alias()
-            .map_err(|_| internal(entry.id.as_str(), "local result window is absent"))?,
-        ResultSourceBacking::Local { retained_bytes },
+        window,
+        ResultSourceBacking::Local,
         effect,
     )?;
     let mut frontier = ClientRowStreamCursor::new();

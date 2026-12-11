@@ -474,6 +474,21 @@ impl ParticipationHostRecord {
         if budget == 0 {
             return Ok(());
         }
+        if self.resources.pending_host_jobs.fence_wait.is_some() {
+            let stage = original
+                .drained()
+                .map_err(ParticipationIoHandoffError::Failure)?;
+            let ticket = self
+                .resources
+                .pending_host_jobs
+                .fence_wait
+                .take()
+                .expect("the original parked Quiesce reply");
+            if let Err((error, ticket)) = self.finish_failed_reply_effect(&stage, ticket) {
+                self.resources.pending_host_jobs.fence_wait = Some(ticket);
+                return Err(ParticipationIoHandoffError::Request(error));
+            }
+        }
         let Some(ticket) = self.resources.pending_host_jobs.actor_effect.take() else {
             return Ok(());
         };
@@ -524,8 +539,8 @@ impl ParticipationHostRecord {
                 self.notify_task_io_progress(task);
                 return Ok(());
             }
-            // A real Reserved or Bound custodian must own the original.
-            // Missing Task/guard or a Ready owner is never an exit witness.
+            // The constructor retains its exact unpublished loading origin.
+            // Its local storage may have failed to bind before any port existed.
             let Some(TaskHostOwner::Unpublished(owner)) = self.tasks.get(&task) else {
                 self.resources.pending_host_jobs.actor_effect = Some(ticket);
                 return Ok(());

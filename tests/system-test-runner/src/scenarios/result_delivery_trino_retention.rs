@@ -85,7 +85,7 @@ impl Scenario for RetainedRoot {
         }
     }
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
-        Ok(ScenarioLaunchConfig {
+        let mut launch = ScenarioLaunchConfig {
             rpc_root_reply_fault: Some(CrossProcessRootReplyFaultConfig {
                 backend_indices: (0..3).collect(),
                 bounds: RootReplyFaultBounds::default(),
@@ -94,7 +94,19 @@ impl Scenario for RetainedRoot {
                 backend_retained_byte_limits: (0..3).map(|index| (index, 1024 * 1024)).collect(),
             },
             ..ScenarioLaunchConfig::default()
-        })
+        };
+        if self.mode == ProtocolMode::MinimumNewRow {
+            use novarocks_cluster_harness::{RoleFile, RoleTarget};
+            for index in 0..WORKERS {
+                launch.config_overlay.set(
+                    RoleTarget::Be(index),
+                    RoleFile::Sidecar,
+                    "novarocks.runtime.root-result-producer-positions",
+                    "4097".to_owned(),
+                );
+            }
+        }
+        Ok(launch)
     }
     fn test_session_plan(
         &self,
@@ -103,11 +115,21 @@ impl Scenario for RetainedRoot {
         backends: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        use novarocks_failpoint::observation_marker::ObservationAction;
+
+        let mut observations = Vec::new();
+        for index in 0..backends {
+            observations.push((index, ObservationAction::TaskProtocol.as_str(), None));
+            if self.mode == ProtocolMode::MinimumNewRow {
+                observations.push((index, ObservationAction::RootAcknowledgement.as_str(), None));
+            }
+        }
         Ok(Some(self.intent.freeze_root_observation(
             vec![StatementSpec {
-            sql: self.mode.shape().sql().into(), faults: vec![],
-            observations: (0..backends).map(|index| (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), None)).collect(),
-        }],
+                sql: self.mode.shape().sql().into(),
+                faults: vec![],
+                observations,
+            }],
             backends,
             deadline,
         )?))
@@ -367,6 +389,46 @@ impl Scenario for RetainedRoot {
                 .handle()
                 .drain_query_lifecycle_statement_binding(observation, deadline)
         });
+        let accepted_end_ack = if self.mode == ProtocolMode::MinimumNewRow && verified.is_ok() {
+            (|| -> Result<()> {
+                use novarocks_failpoint::observation_marker::ROOT_ACK_ACCEPTED;
+                let identity = released
+                    .as_ref()
+                    .context("original Root identity is absent")?;
+                let log = context
+                    .handle()
+                    .be_stdout_contents(identity.backend_index, 2 * 1024 * 1024)?;
+                let identity_field = format!("root={}", identity.root);
+                let attempt_field = format!(
+                    "attempt={}",
+                    identity.root.query_execution_id().attempt_id().get()
+                );
+                let receipt = log
+                    .lines()
+                    .find(|line| {
+                        line.contains(ROOT_ACK_ACCEPTED)
+                            && line
+                                .split_ascii_whitespace()
+                                .any(|field| field == identity_field)
+                            && line
+                                .split_ascii_whitespace()
+                                .any(|field| field == attempt_field)
+                            && line
+                                .split_ascii_whitespace()
+                                .any(|field| field == "requested=3")
+                            && line
+                                .split_ascii_whitespace()
+                                .any(|field| field == "accepted_consumed=3")
+                    })
+                    .context(
+                        "original BE did not accept the Coordinator ACK for the observed End",
+                    )?;
+                evidence["accepted_end_ack"] = json!(receipt);
+                Ok(())
+            })()
+        } else {
+            Ok(())
+        };
         let before_shutdown = serde_json::to_value(control.observation());
         let shutdown = context.shutdown();
         let before_serialized = before_shutdown
@@ -377,7 +439,7 @@ impl Scenario for RetainedRoot {
         let proxy = control.observation();
         evidence["proxy_after_shutdown"] = serde_json::to_value(&proxy)?;
         let owners = check_joined_proxy(&proxy, self.mode);
-        let owners = combine(owners, before_serialized);
+        let owners = combine(combine(owners, before_serialized), accepted_end_ack);
         let recorded = write(context, &evidence);
         let result = combine(
             combine(

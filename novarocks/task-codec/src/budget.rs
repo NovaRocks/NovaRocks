@@ -86,22 +86,20 @@ pub struct TransportBudget {
     max_query_backend_queued_bytes: usize,
     max_backend_queued_operations: usize,
     max_backend_queued_bytes: usize,
-    max_tasks_per_participation: usize,
-    max_active_tasks_per_backend: usize,
+
     coordinator_queue_residence: Duration,
 }
 
 impl TransportBudget {
     pub const DEFAULT: Self = Self {
-        max_batch_items: 32,
+        max_batch_items: crate::operation::MAX_APPLY_BATCH_ITEMS,
         batch_target_encoded_bytes: 48 * 1024 * 1024,
         message_limits: TransportMessageLimits::DEFAULT,
         max_query_backend_queued_operations: 4096,
         max_query_backend_queued_bytes: 256 * 1024 * 1024,
         max_backend_queued_operations: 16384,
         max_backend_queued_bytes: 512 * 1024 * 1024,
-        max_tasks_per_participation: 4096,
-        max_active_tasks_per_backend: 32768,
+
         coordinator_queue_residence: Duration::from_secs(15),
     };
 
@@ -116,19 +114,16 @@ impl TransportBudget {
         max_query_backend_queued_bytes: usize,
         max_backend_queued_operations: usize,
         max_backend_queued_bytes: usize,
-        max_tasks_per_participation: usize,
-        max_active_tasks_per_backend: usize,
+
         coordinator_queue_residence: Duration,
     ) -> Option<Self> {
         message_limits.validate()?;
-        if max_batch_items == 0
+        if !(1..=crate::operation::MAX_APPLY_BATCH_ITEMS).contains(&max_batch_items)
             || batch_target_encoded_bytes == 0
             || max_query_backend_queued_operations == 0
             || max_query_backend_queued_bytes == 0
             || max_backend_queued_operations == 0
             || max_backend_queued_bytes == 0
-            || max_tasks_per_participation == 0
-            || max_active_tasks_per_backend == 0
             || coordinator_queue_residence.is_zero()
         {
             return None;
@@ -137,7 +132,6 @@ impl TransportBudget {
         if max_query_backend_queued_bytes > max_backend_queued_bytes
             || max_batch_items > max_query_backend_queued_operations
             || max_query_backend_queued_operations > max_backend_queued_operations
-            || max_tasks_per_participation > max_active_tasks_per_backend
             || minimum_process_items > max_backend_queued_operations
         {
             return None;
@@ -150,8 +144,7 @@ impl TransportBudget {
             max_query_backend_queued_bytes,
             max_backend_queued_operations,
             max_backend_queued_bytes,
-            max_tasks_per_participation,
-            max_active_tasks_per_backend,
+
             coordinator_queue_residence,
         })
     }
@@ -175,12 +168,6 @@ impl TransportBudget {
     }
     pub const fn max_backend_queued_bytes(self) -> usize {
         self.max_backend_queued_bytes
-    }
-    pub const fn max_tasks_per_participation(self) -> usize {
-        self.max_tasks_per_participation
-    }
-    pub const fn max_active_tasks_per_backend(self) -> usize {
-        self.max_active_tasks_per_backend
     }
     pub const fn coordinator_queue_residence(self) -> Duration {
         self.coordinator_queue_residence

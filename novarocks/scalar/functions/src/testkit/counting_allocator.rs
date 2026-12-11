@@ -15,10 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_functions::opaque_memory::OpaqueAllocationHost;
-use novarocks_functions::{
-    AggregateStateAllocator, KernelFailure, UnaccountedAggregateStateAllocator,
-};
+use crate::opaque_memory::OpaqueAllocationHost;
+use crate::{AggregateStateAllocator, KernelFailure, UnaccountedAggregateStateAllocator};
 use std::{
     alloc::Layout,
     ptr::NonNull,
@@ -74,7 +72,7 @@ impl CountingAllocator {
             })
             .map_err(|current| {
                 let refusal = self.capacity_reason.and_then(|reason| {
-                    Some(novarocks_functions::KernelCapacityRefusal::new(
+                    Some(crate::KernelCapacityRefusal::new(
                         reason,
                         u64::try_from(bytes).ok()?,
                         u64::try_from(self.limit).ok()?,

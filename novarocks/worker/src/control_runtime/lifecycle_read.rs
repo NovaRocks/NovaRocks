@@ -273,7 +273,6 @@ mod tests {
         fn new() -> Self {
             let ledger = RuntimeLedger::new(
                 ResourceVector::new([
-                    (Dimension::ActiveTasks.id(), 1),
                     (Dimension::PreparingTasks.id(), 1),
                     (Dimension::PreparingBytes.id(), 100),
                 ])
@@ -313,7 +312,6 @@ mod tests {
             );
             let config = ParticipationConfig {
                 request_horizon: crate::RequestHorizon::DEFAULT,
-                max_tasks: 1,
                 max_creation_waiters: 2,
                 max_pending_requests: 4,
                 max_preparing: 1,
@@ -537,7 +535,8 @@ mod tests {
                                 pending: Arc::new(Pending),
                                 health: Arc::new(ExecutionHealth::default()),
                             },
-                            &self.obligation_pairs[0].0,
+                            &self.obligation_pairs[1].0,
+                            crate::control_runtime_policy::tests_loading_storage(),
                         )
                         .unwrap();
                         assert!(self.port.replace(host.port()).is_none());

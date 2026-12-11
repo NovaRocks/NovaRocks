@@ -303,8 +303,8 @@ pub fn project_ack_payload(
             proto::task_operation_verdict::Ack::QuiesceParticipation(ack),
             AckAddress::Participation(participation),
         ) => {
-            let decoded =
-                codec::decode_quiesce_ack(ack, path()).map_err(|error| error.to_string())?;
+            let decoded = codec::decode_revision_quiesce_ack(ack, path())
+                .map_err(|error| error.to_string())?;
             if decoded.participation() != participation {
                 return Err("a quiesce acknowledgement names a different participation".to_owned());
             }
@@ -409,6 +409,7 @@ pub fn classify_apply_status(status: &tonic::Status) -> OperationDispatchResult 
         return OperationDispatchResult::TransportUnknown;
     }
     match status.code() {
+        tonic::Code::OutOfRange => OperationDispatchResult::ApplyReplyContractViolation,
         tonic::Code::Unavailable
         | tonic::Code::DeadlineExceeded
         | tonic::Code::Cancelled
@@ -508,7 +509,7 @@ pub(super) fn classify_channel_error(error: &ChannelAcquisitionError) -> Operati
 /// Whether a status stream rejection is fatal to the attempt.
 ///
 /// A subscription is an observation channel: a lost stream is recovered by
-/// resubscribing from the cursors, and only a typed rejection saying the
+/// resubscribing from the applied revision, and only a typed rejection saying the
 /// subscription itself is illegal or unauthorized can never be repaired that
 /// way.
 pub fn subscription_rejection_is_fatal(status: &tonic::Status) -> bool {
@@ -524,12 +525,27 @@ pub fn subscription_rejection_is_fatal(status: &tonic::Status) -> bool {
     )
 }
 
+pub(crate) fn apply_method(control: bool) -> RpcMethod {
+    if control {
+        RpcMethod::ApplyTaskControlOperations
+    } else {
+        RpcMethod::ApplyTaskOperations
+    }
+}
+
 pub enum EncodedMethodRequest {
     Ordinary(proto::ApplyTaskOperationsRequest),
     Control(proto::ApplyTaskControlOperationsRequest),
 }
 
 impl EncodedMethodRequest {
+    pub(crate) fn response_max_bytes(&self) -> u64 {
+        match self {
+            Self::Ordinary(value) => value.response_max_bytes,
+            Self::Control(value) => value.response_max_bytes,
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn encoded_len(&self) -> usize {
         match self {
@@ -607,16 +623,35 @@ pub fn encode_method_batches(
         }
         let deadline = Duration::from_millis(wait_millis.unwrap_or_default());
         let items = run.len();
+        let method = apply_method(control);
+        let limits = budget.message_limits();
+        let response_max = crate::rpc::transport::apply_response_limit(limits, method);
         let request = if control {
-            EncodedMethodRequest::Control(encode_control_operation_batch(run, budget)?)
+            EncodedMethodRequest::Control(encode_control_operation_batch_with_response_limit(
+                run,
+                budget,
+                response_max,
+            )?)
         } else {
-            EncodedMethodRequest::Ordinary(encode_operation_batch(run, budget)?)
+            EncodedMethodRequest::Ordinary(encode_operation_batch_with_response_limit(
+                run,
+                budget,
+                response_max,
+            )?)
         };
-        batches.push(EncodedMethodBatch {
+        let batch = EncodedMethodBatch {
             request,
             items,
             deadline,
-        });
+        };
+        if batch.encoded_len() > limits.request_max_bytes(control) {
+            return Err(novarocks_proto_codec::ProtocolError::new(
+                FieldPath::root("task_operation_method_batches"),
+                novarocks_proto_codec::ProtocolErrorKind::OutOfRange,
+                "Apply request exceeds its original method message limit",
+            ));
+        }
+        batches.push(batch);
     }
     let item_count = batches.iter().map(|batch| batch.items).sum();
     let encoded_bytes = batches.iter().fold(0usize, |total, batch| {
@@ -630,30 +665,6 @@ pub fn encode_method_batches(
         ));
     }
     Ok(batches)
-}
-
-pub struct CoveredRequestedVersions {
-    pub(super) statuses: BTreeSet<TaskIdentity>,
-    pub(super) task_convergence: BTreeSet<TaskIdentity>,
-}
-
-impl CoveredRequestedVersions {
-    pub fn from_request(request: &DecodedCoveredSubscription) -> Self {
-        Self {
-            statuses: request
-                .status_cursors
-                .iter()
-                .filter(|cursor| cursor.current_version().is_some())
-                .map(|cursor| cursor.identity())
-                .collect(),
-            task_convergence: request
-                .task_convergence_cursors
-                .iter()
-                .filter(|cursor| cursor.current_version().is_some())
-                .map(|cursor| cursor.identity())
-                .collect(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -706,22 +717,13 @@ pub(super) fn validate_covered_receipt_participation(
 }
 
 pub fn validate_covered_event_participation(
-    request: &DecodedCoveredSubscription,
-    requested_versions: &CoveredRequestedVersions,
+    request: &RevisionStatusSubscription,
     event: &CoveredStatusStreamEvent,
 ) -> Result<(), CoveredEventValidationError> {
     let participation = request.participation;
-    // Classify identity before version prerequisites: a foreign Unchanged
-    // frame is an identity violation even though no foreign cursor was sent.
     match &event.fact {
         CoveredStatusStreamFact::Status(status) => {
             validate_covered_task_participation(status.identity(), participation)?
-        }
-        CoveredStatusStreamFact::Gone(identity)
-        | CoveredStatusStreamFact::Unknown(identity)
-        | CoveredStatusStreamFact::StatusUnchanged(identity)
-        | CoveredStatusStreamFact::TaskConvergenceUnchanged(identity) => {
-            validate_covered_task_participation(*identity, participation)?
         }
         CoveredStatusStreamFact::TaskConvergence(receipt) => {
             validate_covered_task_participation(receipt.identity(), participation)?
@@ -731,27 +733,10 @@ pub fn validate_covered_event_participation(
         }
         CoveredStatusStreamFact::Quiesce(receipt) => {
             validate_covered_receipt_participation(receipt.participation(), participation)?;
-            for identity in receipt.accepted_tasks() {
-                validate_covered_task_participation(*identity, participation)?;
-            }
         }
         CoveredStatusStreamFact::CatchUpComplete(_) | CoveredStatusStreamFact::Bookmark(_) => {}
     }
     match &event.fact {
-        CoveredStatusStreamFact::StatusUnchanged(identity)
-            if !requested_versions.statuses.contains(identity) =>
-        {
-            return Err(CoveredEventValidationError::Protocol(
-                "covered StatusUnchanged has no version in this subscription request",
-            ));
-        }
-        CoveredStatusStreamFact::TaskConvergenceUnchanged(identity)
-            if !requested_versions.task_convergence.contains(identity) =>
-        {
-            return Err(CoveredEventValidationError::Protocol(
-                "covered TaskConvergenceUnchanged has no version in this subscription request",
-            ));
-        }
         CoveredStatusStreamFact::CatchUpComplete(marker)
             if marker.generation != request.generation.get() =>
         {
@@ -797,7 +782,7 @@ pub fn decode_ack_owned(
     project_ack_payload_owned(kind, address, receipt).map(|projection| projection.payload)
 }
 /// Decode one covered frame with the same strict shared codec as production.
-pub use novarocks_task_codec::operation::decode_covered_status_event;
+pub use novarocks_task_codec::operation::decode_revision_status_event as decode_covered_status_event;
 /// Preserve request attribution and exact receipt order with the original codec.
 pub fn decode_operation_receipts(
     response: &proto::ApplyTaskOperationsResponse,

@@ -1342,7 +1342,6 @@
 | `novarocks.runtime.coordinator-workload.obligation-records-limit` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.coordinator-workload.old-attempts-limit` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.coordinator-workload.old-attempts-per-work` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.coordinator-workload.planning-idle-keepalive-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.coordinator-workload.query-history.max-age-ms` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion |
 | `novarocks.runtime.coordinator-workload.query-history.max-bytes` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion |
 | `novarocks.runtime.coordinator-workload.restarts-per-work` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
@@ -1377,7 +1376,6 @@
 | `novarocks.runtime.frontend-workload.obligation-records-limit` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.obligation-records-limit |
 | `novarocks.runtime.frontend-workload.old-attempts-limit` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.old-attempts-limit |
 | `novarocks.runtime.frontend-workload.old-attempts-per-work` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.old-attempts-per-work |
-| `novarocks.runtime.frontend-workload.planning-idle-keepalive-ms` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.planning-idle-keepalive-ms |
 | `novarocks.runtime.frontend-workload.query-history.max-age-ms` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion |
 | `novarocks.runtime.frontend-workload.query-history.max-bytes` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion |
 | `novarocks.runtime.frontend-workload.restarts-per-work` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.restarts-per-work |
@@ -1412,8 +1410,6 @@
 | `novarocks.runtime.prefetch-pause-release-ms` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.prefetch-progress-bucket-ms` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.prefetch-rearm-ms` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Milliseconds |
-| `novarocks.runtime.query-blocking-queue-capacity` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.query-blocking-worker-threads` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.query-control-pre-start-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.query-control-task-update-retry-error-duration-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.query-control-task-update-retry-initial-backoff-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
@@ -1437,9 +1433,9 @@
 | `novarocks.runtime.task-dispatch-create-permits` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.task-dispatch-lifecycle-permits` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.task-dispatch-update-permits` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.task-max-active-tasks-per-backend` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.task-max-active-tasks-per-worker |
-| `novarocks.runtime.task-max-active-tasks-per-worker` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.task-max-tasks-per-participation` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
+| `novarocks.runtime.task-max-active-tasks-per-backend` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Remove this key |
+| `novarocks.runtime.task-max-active-tasks-per-worker` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Remove this key |
+| `novarocks.runtime.task-max-tasks-per-participation` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Remove this key |
 | `novarocks.runtime.task-operation-batch-target-encoded-bytes` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Bytes |
 | `novarocks.runtime.task-operation-create-wait-cap-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.task-operation-max-batch-items` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |

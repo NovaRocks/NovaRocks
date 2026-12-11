@@ -407,6 +407,16 @@ impl AttemptManifestProjection {
         let windows = super::intent::RequestWindows::for_transport(transport)
             .map_err(TaskExecutionError::Schedule)?;
         let message_limits = transport.message_limits();
+        let operation_bytes = |control| {
+            let method = crate::rpc::task_transport::wire::apply_method(control);
+            crate::rpc::transport::apply_operations_max_bytes(message_limits, method).ok_or_else(
+                || {
+                    TaskExecutionError::Schedule(
+                        "Apply request limit cannot hold its response limit field".into(),
+                    )
+                },
+            )
+        };
         let start = FrozenManifestStart {
             activation: AttemptActivation {
                 identity,
@@ -426,8 +436,8 @@ impl AttemptManifestProjection {
                 transport: FrozenTransportLimits {
                     max_batch_items: transport.max_batch_items(),
                     batch_target_encoded_bytes: transport.batch_target_encoded_bytes(),
-                    ordinary_request_max_bytes: message_limits.ordinary_request_max_bytes,
-                    control_request_max_bytes: message_limits.control_request_max_bytes,
+                    ordinary_request_max_bytes: operation_bytes(false)?,
+                    control_request_max_bytes: operation_bytes(true)?,
                     ordinary_queued_max_bytes: windows.empty_queue_capacity(false),
                     control_queued_max_bytes: windows.empty_queue_capacity(true),
                     max_query_backend_queued_operations: transport
@@ -435,8 +445,6 @@ impl AttemptManifestProjection {
                     max_query_backend_queued_bytes: transport.max_query_backend_queued_bytes(),
                     max_backend_queued_operations: transport.max_backend_queued_operations(),
                     max_backend_queued_bytes: transport.max_backend_queued_bytes(),
-                    max_tasks_per_participation: transport.max_tasks_per_participation(),
-                    max_active_tasks_per_backend: transport.max_active_tasks_per_backend(),
                     coordinator_queue_residence: transport.coordinator_queue_residence(),
                 },
                 retry: policy.retry,

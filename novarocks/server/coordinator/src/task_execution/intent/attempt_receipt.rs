@@ -109,7 +109,8 @@ impl OperationAcknowledgement {
                             }
                         })
                     }
-                    OperationDispatchResult::NonWorkerRejected => {
+                    OperationDispatchResult::NonWorkerRejected
+                    | OperationDispatchResult::ApplyReplyContractViolation => {
                         LocalDispatchResult::NonWorkerRejected
                     }
                     OperationDispatchResult::TransportUnknown => {

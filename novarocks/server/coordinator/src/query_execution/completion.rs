@@ -24,7 +24,6 @@
 use crate::query_execution::lifecycle_plan::{
     AttemptCredentialLeaseCollector, AttemptTerminalCredentialResolver, QueryCredentialLeases,
 };
-use novarocks_query::api::build_string_query_result;
 use novarocks_spi::connector::{ConnectorRequestContext, ConnectorRequestScope};
 use novarocks_types::QueryExecutionId;
 #[cfg(test)]
@@ -285,7 +284,7 @@ fn render_profile_result(
     output_rows: u64,
     fragment_profiles: Vec<crate::query_execution::profile::FragmentProfileTree>,
     diagnostics: Vec<String>,
-) -> Result<novarocks_query::api::QueryResult, String> {
+) -> Result<Vec<String>, String> {
     let per_fragment =
         crate::query_execution::profile::collect_per_fragment_profile_summaries(&fragment_profiles);
     let actuals = crate::query_execution::profile::collect_per_fragment_actuals(&fragment_profiles);
@@ -361,7 +360,7 @@ fn render_profile_result(
             &formatter.control,
         )?,
     });
-    build_string_query_result("Explain String", lines)
+    Ok(lines)
 }
 
 impl PreparedQueryCompletion {
@@ -374,7 +373,7 @@ impl PreparedQueryCompletion {
             &crate::task_execution::profile_diagnostics::ProfileDiagnosticSnapshot,
             crate::query_execution::internal_consumer::profile::ProfileSnapshotMissing,
         >,
-    ) -> Result<novarocks_query::api::QueryResult, String> {
+    ) -> Result<Vec<String>, String> {
         use crate::task_execution::profile_diagnostics::ProfileTaskDiagnostic;
         let PreparedQueryFormatter::Profile(formatter) = self.formatter;
         let ProfilePlan::Completed { plan, .. } = &formatter.plan;

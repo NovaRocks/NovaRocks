@@ -140,7 +140,6 @@ impl LiveParticipationCore {
         // they neither authorize a new domain nor need a scan/rebinding here.
         self.runnable_task_domains.remove(&task);
         self.tasks.remove(&task);
-        self.spent = self.spent.checked_sub(1).ok_or(CoreError::IllegalFact)?;
         Ok(())
     }
 }

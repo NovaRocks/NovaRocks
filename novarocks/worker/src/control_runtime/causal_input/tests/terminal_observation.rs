@@ -49,15 +49,11 @@ fn fact(identity: TaskIdentity) -> LocalTaskTerminalFact {
         None,
     )
 }
-fn fees(f: &Fixture) -> u64 {
-    f.runtime.ledger.used(Dimension::ActiveTasks.id())
-}
-fn assert_unknown(f: &Fixture, funded: u64) {
+fn assert_unknown(f: &Fixture) {
     assert_eq!(f.custody.phase(), ExitCustodyPhase::Unresolved);
     assert!(!f.custody.actual_exit_ready().unwrap());
     assert!(!f.custody.try_retire().unwrap());
     assert!(!f.ingress.event_unused(f.custody.cut()).unwrap());
-    assert_eq!(fees(f), funded);
     assert!(f.health.failure().is_some());
 }
 
@@ -77,12 +73,10 @@ fn a_bound_terminal_action_hands_off_one_observation_after_its_cancel_prefix() {
         }),
     );
     action.bind();
-    let funded = fees(&f);
     assert!(action.invoke(&fact(task)));
     drop(action);
     assert_eq!(f.custody.phase(), ExitCustodyPhase::Exited);
     assert!(!f.custody.observe_consumers(&mut f.inbox).unwrap());
-    assert_eq!(fees(&f), funded);
     let delivery = f.inbox.deliver_next().unwrap().unwrap();
     assert!(delivery.prefix.is_some());
     assert!(!f.inbox.event_core_consumed(delivery.cut).unwrap());
@@ -146,14 +140,12 @@ fn withdrawing_a_bound_uninvoked_terminal_action_revokes_only_its_original_input
         }),
     );
     action.bind();
-    let funded = fees(&f);
     assert!(action.withdraw_uninvoked());
     drop(action);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(f.ingress.event_unused(f.custody.cut()).unwrap());
     assert!(f.inbox.deliver_next().unwrap().is_none());
     assert_eq!(f.custody.phase(), ExitCustodyPhase::Exited);
-    assert_eq!(fees(&f), funded);
     assert!(!f.custody.try_retire().unwrap());
     assert!(f.custody.observe_consumers(&mut f.inbox).unwrap());
     let cut = f.custody.cut();
@@ -172,9 +164,8 @@ fn dropping_a_bound_terminal_action_without_invocation_keeps_unknown_and_its_fee
         Box::new(|_, _| panic!("this callback was not invoked")),
     );
     action.bind();
-    let funded = fees(&f);
     drop(action);
-    assert_unknown(&f, funded);
+    assert_unknown(&f);
     assert!(f.inbox.deliver_next().unwrap().is_none());
     // No actual callback/exit receipt or failure publication-drained proof is
     // available; retain the original finite fixture instead of fake cleanup.
@@ -196,7 +187,6 @@ fn a_panicking_or_silently_discarding_callback_cannot_complete_the_original_obse
             }),
         );
         action.bind();
-        let funded = fees(&f);
         let invoked = catch_unwind(AssertUnwindSafe(|| action.invoke(&fact(task))));
         match (panics, invoked) {
             (true, Err(payload)) => drop(payload),
@@ -205,7 +195,7 @@ fn a_panicking_or_silently_discarding_callback_cannot_complete_the_original_obse
             (false, Err(payload)) => std::panic::resume_unwind(payload),
         }
         drop(action);
-        assert_unknown(&f, funded);
+        assert_unknown(&f);
         assert!(f.inbox.deliver_next().unwrap().is_none());
     }
 }
@@ -216,12 +206,11 @@ fn an_unbound_terminal_handoff_retains_the_exact_observation_as_unknown() {
     let task = f.custody.task();
     let permit = crate::TaskTerminalPermit::from_admitted_author(f.author.take().unwrap());
     let expected = observation();
-    let funded = fees(&f);
     assert!(permit.handoff(expected.clone()).is_err());
     assert!(
         matches!(f.custody.take_rejected(), Some(ParticipationInput::TerminalObservation {task: original, observation}) if original == task && observation == expected)
     );
     assert!(f.custody.take_rejected().is_none());
-    assert_unknown(&f, funded);
+    assert_unknown(&f);
     assert!(f.inbox.deliver_next().unwrap().is_none());
 }

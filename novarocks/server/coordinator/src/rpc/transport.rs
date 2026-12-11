@@ -249,6 +249,43 @@ pub(crate) struct Client {
     data_runtime: CoordinatorDataRuntime,
 }
 
+pub(crate) fn method_message_limits(
+    limits: novarocks_task_codec::TransportMessageLimits,
+    method: RpcMethod,
+) -> (usize, usize) {
+    let control = method.contract().traffic
+        == RpcTrafficClass::Coordinator(
+            novarocks_proto_codec::rpc::CoordinatorRpcLane::LifecycleControl,
+        );
+    (
+        limits.request_max_bytes(control),
+        limits.response_max_bytes(control),
+    )
+}
+
+pub(crate) fn apply_response_limit(
+    limits: novarocks_task_codec::TransportMessageLimits,
+    method: RpcMethod,
+) -> std::num::NonZeroU64 {
+    let (_, response_max_bytes) = method_message_limits(limits, method);
+    std::num::NonZeroU64::try_from(response_max_bytes as u64)
+        .expect("validated gRPC response limit is nonzero")
+}
+
+/// The method's repeated operation items share the request with the one
+/// advertised decoding limit. Queue prices remain per item.
+pub(crate) fn apply_operations_max_bytes(
+    limits: novarocks_task_codec::TransportMessageLimits,
+    method: RpcMethod,
+) -> Option<usize> {
+    let (request_max, _) = method_message_limits(limits, method);
+    request_max.checked_sub(
+        novarocks_task_codec::operation::wire_size::apply_response_limit_size(
+            apply_response_limit(limits, method),
+        ),
+    )
+}
+
 impl Client {
     /// Read-only original cache/generation/dial-lane progress. This observes
     /// no pool or authority other than the original selected role runtime.
@@ -395,16 +432,8 @@ impl Client {
         .max_decoding_message_size(self.method_message_limits(method).1)
     }
 
-    pub(super) fn method_message_limits(&self, method: RpcMethod) -> (usize, usize) {
-        let control = method.contract().traffic
-            == RpcTrafficClass::Coordinator(
-                novarocks_proto_codec::rpc::CoordinatorRpcLane::LifecycleControl,
-            );
-        let limits = self.data_runtime.task_message_limits();
-        (
-            limits.request_max_bytes(control),
-            limits.response_max_bytes(control),
-        )
+    pub(crate) fn method_message_limits(&self, method: RpcMethod) -> (usize, usize) {
+        method_message_limits(self.data_runtime.task_message_limits(), method)
     }
 
     /// Wire fixtures retain their original request facts on the same Codec

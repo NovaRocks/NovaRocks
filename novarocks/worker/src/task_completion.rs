@@ -46,10 +46,6 @@ pub enum CompletionReservationError {
         reserved: TaskIdentity,
         reporter: TaskIdentity,
     },
-    SlotCapacity {
-        committed: usize,
-        limit: usize,
-    },
 }
 impl fmt::Display for CompletionReservationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -62,10 +58,6 @@ impl fmt::Display for CompletionReservationError {
             Self::StatusIdentity { reserved, reporter } => write!(
                 f,
                 "completion slot for {reserved} cannot publish status for {reporter}"
-            ),
-            Self::SlotCapacity { limit, .. } => write!(
-                f,
-                "task completion owner reached its {limit} exact-slot bound"
             ),
         }
     }
@@ -87,19 +79,6 @@ impl novarocks_execution_contract::failure::FailureProjection for CompletionRese
                 FailureClass::Invariant,
                 R::CompletionStatusIdentity.reason(),
             ),
-            Self::SlotCapacity { committed, limit } => {
-                FailureFact::new(FailureClass::Resource, R::CompletionSlotCapacity.reason())
-                    .with_resource(ResourceFacts {
-                        request_scope: Some(ResourceScope::Task),
-                        constraint_scope: Some(ResourceScope::Process),
-                        dimension: ResourceDimension::Positions,
-                        requested: Some(1),
-                        required_growth: Some(1),
-                        limit: u64::try_from(*limit).ok(),
-                        live: None,
-                        committed: u64::try_from(*committed).ok(),
-                    })
-            }
         }
     }
 }
@@ -339,16 +318,16 @@ struct CompletionState {
     accepting: bool,
     slots: HashMap<TaskIdentity, CompletionSlot>,
     failure: Option<String>,
-    // Explicit bounded custody if the runtime dies before it can drain. This
+    // Explicit custody if the runtime dies before it can drain. This
     // process owner releases its pin only after every accepted holder exits.
-    // Unresolved slots retain the same capacity; timeout never drops them.
+    // Timeout leaves unresolved slots in the original custody.
     custody: Option<Arc<CompletionShared>>,
     owner_panic: Option<std::mem::ManuallyDrop<PanicPayload>>,
 }
 
 struct CompletionShared {
     state: Mutex<CompletionState>,
-    ready: mpsc::Sender<TaskIdentity>,
+    ready: mpsc::UnboundedSender<TaskIdentity>,
     changed: Notify,
 }
 
@@ -381,106 +360,91 @@ impl CompletionShared {
     }
 
     fn publish(&self, identity: TaskIdentity, ticket: &Arc<()>, fact: LocalTaskTerminalFact) {
-        let enqueue = {
-            let mut state = self.state.lock().expect(COMPLETION_STATE_LOCK);
-            let Some(slot) = state.slots.get_mut(&identity) else {
-                return;
-            };
-            if !Arc::ptr_eq(&slot.ticket, ticket) {
-                return;
-            }
-            if fact.query_id() != identity.query_execution_id().query_id()
-                || fact.task_key() != slot.expected_fragment
-            {
-                Self::fail_locked(
-                    &mut state,
-                    format!("task {identity} published a stopped fact for another fragment"),
-                );
-                self.changed.notify_waiters();
-                return;
-            }
-            if slot.fact_received || slot.withdrawn {
-                return;
-            }
-            // Only Waiting can install a first fact. No job can hold this work
-            // lock yet, and duplicate/reentrant publication never takes it.
-            assert_eq!(slot.phase, CompletionPhase::Waiting);
-            slot.work.lock().expect(COMPLETION_STATE_LOCK).fact = Some(fact);
-            slot.fact_received = true;
-            if slot.creation_committed {
-                slot.phase = CompletionPhase::Queued;
-                true
-            } else {
-                false
-            }
+        let mut state = self.state.lock().expect(COMPLETION_STATE_LOCK);
+        let Some(slot) = state.slots.get_mut(&identity) else {
+            return;
         };
-        if enqueue {
-            self.enqueue(identity);
+        if !Arc::ptr_eq(&slot.ticket, ticket) {
+            return;
+        }
+        if fact.query_id() != identity.query_execution_id().query_id()
+            || fact.task_key() != slot.expected_fragment
+        {
+            Self::fail_locked(
+                &mut state,
+                format!("task {identity} published a stopped fact for another fragment"),
+            );
+            self.changed.notify_waiters();
+            return;
+        }
+        if slot.fact_received || slot.withdrawn {
+            return;
+        }
+        // Only Waiting can install a first fact. No job can hold this work
+        // lock yet, and duplicate/reentrant publication never takes it.
+        assert_eq!(slot.phase, CompletionPhase::Waiting);
+        slot.work.lock().expect(COMPLETION_STATE_LOCK).fact = Some(fact);
+        slot.fact_received = true;
+        if slot.creation_committed {
+            self.enqueue_locked(&mut state, identity);
         }
     }
 
     fn commit_creation(&self, identity: TaskIdentity, ticket: &Arc<()>) {
-        let enqueue = {
-            let mut state = self.state.lock().expect(COMPLETION_STATE_LOCK);
-            let Some(slot) = state.slots.get_mut(&identity) else {
-                Self::fail_locked(
-                    &mut state,
-                    format!("task {identity} committed without a completion slot"),
-                );
-                self.changed.notify_waiters();
-                return;
-            };
-            if !Arc::ptr_eq(&slot.ticket, ticket) {
-                return;
-            }
-            if slot.creation_committed {
-                return;
-            }
-            assert!(!slot.withdrawn, "a withdrawn creation cannot commit");
-            slot.creation_committed = true;
-            if slot.fact_received {
-                slot.phase = CompletionPhase::Queued;
-                true
-            } else {
-                false
-            }
+        let mut state = self.state.lock().expect(COMPLETION_STATE_LOCK);
+        let Some(slot) = state.slots.get_mut(&identity) else {
+            Self::fail_locked(
+                &mut state,
+                format!("task {identity} committed without a completion slot"),
+            );
+            self.changed.notify_waiters();
+            return;
         };
-        if enqueue {
-            self.enqueue(identity);
+        if !Arc::ptr_eq(&slot.ticket, ticket) {
+            return;
+        }
+        if slot.creation_committed {
+            return;
+        }
+        assert!(!slot.withdrawn, "a withdrawn creation cannot commit");
+        slot.creation_committed = true;
+        if slot.fact_received {
+            self.enqueue_locked(&mut state, identity);
         }
     }
 
     fn withdraw_creation(&self, identity: TaskIdentity, ticket: &Arc<()>) {
-        let enqueue = {
-            let mut state = self.state.lock().expect(COMPLETION_STATE_LOCK);
-            let Some(slot) = state.slots.get_mut(&identity) else {
-                return;
-            };
-            if !Arc::ptr_eq(&slot.ticket, ticket) {
-                return;
-            }
-            if slot.creation_committed || slot.withdrawn {
-                return;
-            }
-            slot.withdrawn = true;
-            slot.phase = CompletionPhase::Queued;
-            true
+        let mut state = self.state.lock().expect(COMPLETION_STATE_LOCK);
+        let Some(slot) = state.slots.get_mut(&identity) else {
+            return;
         };
-        if enqueue {
-            self.enqueue(identity);
+        if !Arc::ptr_eq(&slot.ticket, ticket) {
+            return;
         }
+        if slot.creation_committed || slot.withdrawn {
+            return;
+        }
+        slot.withdrawn = true;
+        self.enqueue_locked(&mut state, identity);
     }
 
-    fn enqueue(&self, identity: TaskIdentity) {
-        if let Err(error) = self.ready.try_send(identity) {
-            let mut state = self.state.lock().expect(COMPLETION_STATE_LOCK);
+    fn enqueue_locked(&self, state: &mut CompletionState, identity: TaskIdentity) {
+        let slot = state
+            .slots
+            .get_mut(&identity)
+            .expect("original Task completion slot");
+        assert_eq!(
+            slot.phase,
+            CompletionPhase::Waiting,
+            "each Task completion enters the queue once"
+        );
+        slot.phase = CompletionPhase::Queued;
+        if let Err(error) = self.ready.send(identity) {
+            slot.phase = CompletionPhase::Unresolved;
             Self::fail_locked(
-                &mut state,
-                format!("task {identity} completion ready queue rejected its exact slot: {error}"),
+                state,
+                format!("task {identity} completion ready queue closed: {error}"),
             );
-            if let Some(slot) = state.slots.get_mut(&identity) {
-                slot.phase = CompletionPhase::Unresolved;
-            }
             self.changed.notify_waiters();
         }
     }
@@ -694,10 +658,9 @@ impl TaskCompletionSlotRefusal {
 }
 
 /// One async owner, with at most one existing-runtime blocking job per exact
-/// slot. Running, destruction and unresolved work all occupy that same bound.
+/// slot. Running, destruction and unresolved work retain that original slot.
 pub struct TaskCompletionSupervisor {
     runtime: Handle,
-    capacity: usize,
     shared: Arc<CompletionShared>,
     join: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -706,7 +669,6 @@ impl fmt::Debug for TaskCompletionSupervisor {
         let state = self.shared.state.lock().expect(COMPLETION_STATE_LOCK);
         formatter
             .debug_struct("TaskCompletionSupervisor")
-            .field("capacity", &self.capacity)
             .field("slots", &state.slots.len())
             .field("failed", &state.failure.is_some())
             .finish()
@@ -717,9 +679,8 @@ impl TaskCompletionSupervisor {
         clippy::disallowed_methods,
         reason = "The completion service runs original admitted completion obligations and joins its supervisor; see ADR-0218."
     )]
-    pub fn start(runtime: Handle, capacity: usize) -> Arc<Self> {
-        assert!(capacity > 0, "task completion capacity must be positive");
-        let (ready, mut receiver) = mpsc::channel(capacity);
+    pub fn start(runtime: Handle) -> Arc<Self> {
+        let (ready, mut receiver) = mpsc::unbounded_channel();
         let shared = Arc::new(CompletionShared {
             state: Mutex::new(CompletionState {
                 accepting: true,
@@ -795,7 +756,6 @@ impl TaskCompletionSupervisor {
         });
         Arc::new(Self {
             runtime,
-            capacity,
             shared,
             join: Mutex::new(Some(join)),
         })
@@ -900,12 +860,6 @@ impl TaskCompletionSupervisor {
         }
         if state.slots.contains_key(&identity) {
             return Err(rejected!(CompletionReservationError::Duplicate(identity)));
-        }
-        if state.slots.len() >= self.capacity {
-            return Err(rejected!(CompletionReservationError::SlotCapacity {
-                committed: state.slots.len(),
-                limit: self.capacity
-            }));
         }
         let ticket = Arc::new(());
         state.slots.insert(
@@ -1273,7 +1227,7 @@ mod admitted_exit_tests {
             .enable_time()
             .build()
             .unwrap();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone(), 1);
+        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
         let mask = Arc::new(AtomicUsize::new(0));
         let outcome = Arc::new(AtomicUsize::new(0));
         let exit = notice(&mask, &outcome, 0);
@@ -1393,7 +1347,7 @@ mod tests {
     #[test]
     fn completion_before_creation_commit_is_delivered_once_after_commit() {
         let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone(), 2);
+        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
         let identity = identity(91_001, 1);
         let fragment = UniqueId::new(91_003, 91_004);
         let completions = Arc::new(AtomicUsize::new(0));
@@ -1422,55 +1376,46 @@ mod tests {
     }
 
     #[test]
-    fn exact_slot_bound_rejects_excess_work_before_start() {
+    fn queued_completions_follow_original_tasks_when_more_than_two_are_live() {
         let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone(), 1);
-        let first = identity(92_001, 1);
-        let second = identity(92_011, 1);
-        let first_fragment = UniqueId::new(92_003, 92_004);
-        let first_reservation = supervisor
-            .reserve(first, first_fragment, Box::new(|_| {}))
-            .expect("first slot fits");
-        use novarocks_execution_contract::failure::{
-            FailureClass, FailureProjection, ResourceDimension,
-        };
-        let duplicate = supervisor
-            .reserve(first, first_fragment, Box::new(|_| {}))
-            .err()
-            .expect("duplicate must refuse before capacity");
-        assert!(
-            matches!(duplicate, super::CompletionReservationError::Duplicate(actual) if actual == first)
-        );
-        assert_eq!(duplicate.failure_fact().class(), FailureClass::Invariant);
-        let refused = supervisor
-            .reserve(second, UniqueId::new(92_013, 92_014), Box::new(|_| {}))
-            .err()
-            .expect("second exact slot exceeds the bound");
-        assert_eq!(refused.failure_fact().class(), FailureClass::Resource);
-        let resource = refused.failure_fact().resource().unwrap();
-        assert_eq!(resource.dimension, ResourceDimension::Positions);
-        assert_eq!(
-            (
-                resource.requested,
-                resource.required_growth,
-                resource.committed,
-                resource.limit
-            ),
-            (Some(1), Some(1), Some(1), Some(1))
-        );
-        assert_eq!(resource.live, None);
-        assert_eq!(supervisor.shared.state.lock().unwrap().slots.len(), 1);
-        // Uncommitted creation withdraws through the same actual disposal owner.
-        drop(first_reservation);
+        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
+        let completed = Arc::new(AtomicUsize::new(0));
+        let reservations = (1..=8)
+            .map(|id| {
+                let task = identity(92_001, id);
+                let fragment = UniqueId::new(92_003, i64::from(id));
+                let completed = Arc::clone(&completed);
+                let signal = supervisor
+                    .reserve(
+                        task,
+                        fragment,
+                        Box::new(move |_| {
+                            completed.fetch_add(1, Ordering::Release);
+                        }),
+                    )
+                    .expect("every distinct task may hold its original completion");
+                (task, fragment, signal)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(supervisor.shared.state.lock().unwrap().slots.len(), 8);
+        for (task, fragment, signal) in reservations {
+            assert!(matches!(
+                supervisor.reserve(task, fragment, Box::new(|_| {})).err().unwrap(),
+                super::CompletionReservationError::Duplicate(actual) if actual == task
+            ));
+            signal.commit_creation();
+            signal.publish(terminal(task, fragment));
+        }
         supervisor
             .shutdown()
-            .expect("withdrawn creation actually disposes");
+            .expect("all original completions drain");
+        assert_eq!(completed.load(Ordering::Acquire), 8);
     }
 
     #[test]
     fn owner_panic_is_supervision_failure_and_does_not_run_later_steps() {
         let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone(), 1);
+        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
         let identity = identity(93_001, 1);
         let fragment = UniqueId::new(93_003, 93_004);
         let actual_stop = Arc::new(AtomicUsize::new(0));
@@ -1503,7 +1448,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_drains_when_called_from_the_runtime() {
-        let supervisor = TaskCompletionSupervisor::start(tokio::runtime::Handle::current(), 1);
+        let supervisor = TaskCompletionSupervisor::start(tokio::runtime::Handle::current());
         let identity = identity(94_001, 1);
         let fragment = UniqueId::new(94_003, 94_004);
         let completions = Arc::new(AtomicUsize::new(0));
@@ -1615,10 +1560,9 @@ mod tests {
     fn running_action_and_capture_drop_retain_the_exact_slot_until_actual_exit() {
         let runtime = test_runtime();
         let mut observations = Vec::new();
-        // The same one-position contract applies both while the real action
-        // runs and while its actual closure capture is being destroyed.
+        // The same identity remains held while the action or its capture exits.
         for capture_drop in [false, true] {
-            let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone(), 1);
+            let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
             let gate = Arc::new(CompletionExitGate::default());
             let release = ReleaseCompletionExitGate(Arc::clone(&gate));
             let body_entries = Arc::new(AtomicUsize::new(0));
@@ -1647,20 +1591,14 @@ mod tests {
             signal.publish(terminal(task, fragment));
             let entered = gate.wait_entered();
 
-            // Probe the real admission port while the selected owner is
-            // blocked. If the current implementation wrongly accepts, make
-            // that real admitted completion drainable before releasing A.
+            let duplicate = supervisor.reserve(task, fragment, Box::new(|_| {})).err();
             let probe_task = identity(95_011 + i64::from(capture_drop) * 100, 1);
             let probe_fragment = UniqueId::new(95_013, 95_014);
-            let probe = supervisor.reserve(probe_task, probe_fragment, Box::new(|_| {}));
-            let reservation = match probe {
-                Ok(probe) => {
-                    probe.commit_creation();
-                    probe.publish(terminal(probe_task, probe_fragment));
-                    Ok(())
-                }
-                Err(refusal) => Err(refusal),
-            };
+            let probe = supervisor
+                .reserve(probe_task, probe_fragment, Box::new(|_| {}))
+                .expect("a distinct original completion may be admitted");
+            probe.commit_creation();
+            probe.publish(terminal(probe_task, probe_fragment));
             release.release();
             // shutdown joins the existing owner. No negative assertion runs
             // with either real action/destructor still behind its gate.
@@ -1668,13 +1606,14 @@ mod tests {
             observations.push((
                 capture_drop,
                 entered,
-                reservation,
+                task,
+                duplicate,
                 body_entries.load(Ordering::Acquire),
                 capture_exits.load(Ordering::Acquire),
                 joined,
             ));
         }
-        for (capture_drop, entered, reservation, entries, exits, joined) in observations {
+        for (capture_drop, entered, task, duplicate, entries, exits, joined) in observations {
             assert!(
                 joined.is_ok(),
                 "the actual completion owner must join: {joined:?}"
@@ -1685,23 +1624,17 @@ mod tests {
             );
             assert_eq!(entries, 1);
             assert_eq!(exits, 1, "the original closure capture must really exit");
-            assert!(
-                matches!(
-                    reservation,
-                    Err(super::CompletionReservationError::SlotCapacity {
-                        committed: 1,
-                        limit: 1
-                    })
-                ),
-                "the running action/capture still owns its sole position (capture_drop={capture_drop}); observed {reservation:?}"
-            );
+            assert!(matches!(
+                duplicate,
+                Some(super::CompletionReservationError::Duplicate(actual)) if actual == task
+            ));
         }
     }
 
     #[test]
     fn one_panicked_completion_keeps_its_unresolved_slot_and_drains_an_accepted_sibling() {
         let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone(), 2);
+        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
         let gate = Arc::new(CompletionExitGate::default());
         let release = ReleaseCompletionExitGate(Arc::clone(&gate));
         let action_gate = Arc::clone(&gate);
@@ -1775,7 +1708,7 @@ mod tests {
     #[test]
     fn uncommitted_creation_disposes_its_capture_without_invoking_the_action() {
         let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone(), 1);
+        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
         let gate = Arc::new(CompletionExitGate::default());
         let release = ReleaseCompletionExitGate(Arc::clone(&gate));
         let entries = Arc::new(AtomicUsize::new(0));
@@ -1795,12 +1728,8 @@ mod tests {
             .expect("reserve a real uncommitted creation");
         drop(reserved);
         let disposing = gate.wait_entered();
-        let refused = supervisor
-            .reserve(
-                identity(97_011, 1),
-                UniqueId::new(97_013, 97_014),
-                Box::new(|_| {}),
-            )
+        let duplicate = supervisor
+            .reserve(task, UniqueId::new(97_003, 97_004), Box::new(|_| {}))
             .err();
         release.release();
         let joined = supervisor.shutdown();
@@ -1816,11 +1745,8 @@ mod tests {
         );
         assert_eq!(exits.load(Ordering::Acquire), 1);
         assert!(matches!(
-            refused,
-            Some(super::CompletionReservationError::SlotCapacity {
-                committed: 1,
-                limit: 1
-            })
+            duplicate,
+            Some(super::CompletionReservationError::Duplicate(actual)) if actual == task
         ));
     }
 
@@ -1831,7 +1757,7 @@ mod tests {
             .enable_time()
             .build()
             .unwrap();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone(), 2);
+        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
         let gate = Arc::new(CompletionExitGate::default());
         let release = ReleaseCompletionExitGate(Arc::clone(&gate));
         let action_gate = Arc::clone(&gate);
@@ -1880,7 +1806,7 @@ mod tests {
     #[test]
     fn old_publisher_cannot_fill_a_reused_exact_task_reservation() {
         let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone(), 1);
+        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
         let task = identity(99_001, 1);
         let fragment = UniqueId::new(99_003, 99_004);
         let old = supervisor
@@ -1932,7 +1858,7 @@ mod tests {
     #[test]
     fn dropping_the_application_handle_does_not_abort_accepted_completion() {
         let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone(), 2);
+        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
         let gate = Arc::new(CompletionExitGate::default());
         let release = ReleaseCompletionExitGate(Arc::clone(&gate));
         let action_gate = Arc::clone(&gate);
@@ -1986,7 +1912,7 @@ mod tests {
             .enable_time()
             .build()
             .unwrap();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone(), 1);
+        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
         drop(runtime);
         let refusal = supervisor
             .reserve(
@@ -2006,7 +1932,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn current_thread_callers_await_the_same_actual_drain() {
-        let supervisor = TaskCompletionSupervisor::start(tokio::runtime::Handle::current(), 1);
+        let supervisor = TaskCompletionSupervisor::start(tokio::runtime::Handle::current());
         let task = identity(104_001, 1);
         let fragment = UniqueId::new(104_003, 104_004);
         let exits = Arc::new(AtomicUsize::new(0));
@@ -2059,7 +1985,7 @@ mod tests {
     #[test]
     fn opaque_panic_disposal_keeps_completion_custody_and_secondary_payload() {
         let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone(), 2);
+        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
         let task = identity(105_001, 1);
         let fragment = UniqueId::new(105_003, 105_004);
         // This is the physical supervisor's bounded opaque-disposal contract.

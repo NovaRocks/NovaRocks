@@ -48,6 +48,7 @@ pub(crate) struct TrinoClient {
     session: Vec<(String, String)>,
     root: Arc<PathBuf>,
     sequence: Arc<AtomicU64>,
+    status_only_evidence: bool,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct RawResponse {
@@ -460,7 +461,12 @@ impl TrinoClient {
             session: Vec::new(),
             root: Arc::new(root.to_owned()),
             sequence: Arc::new(AtomicU64::new(0)),
+            status_only_evidence: false,
         })
+    }
+    pub(crate) fn with_status_only_evidence(mut self) -> Self {
+        self.status_only_evidence = true;
+        self
     }
     pub(crate) fn with_session(&self, headers: &[(&str, &str)]) -> Self {
         let mut client = self.clone();
@@ -576,11 +582,13 @@ impl TrinoClient {
         let request = self.build_request(method.clone(), uri, sql, extra)?;
         let response = request
             .send()
-            .with_context(|| format!("send {method} {uri}"))?;
+            .map_err(reqwest::Error::without_url)
+            .with_context(|| format!("send original Trino {method}"))?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         let body = response
             .bytes()
+            .map_err(reqwest::Error::without_url)
             .context("read original Trino body")?
             .to_vec();
         let raw = RawResponse {
@@ -601,7 +609,7 @@ impl TrinoClient {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         ensure!(
             !remaining.is_zero(),
-            "Trino actor original deadline expired before {method} {uri}"
+            "Trino actor original deadline expired before {method}"
         );
         let target = reqwest::Url::parse(uri).context("parse returned Trino URI")?;
         let expected = reqwest::Url::parse(&self.base)?;
@@ -612,7 +620,7 @@ impl TrinoClient {
                 && target.username().is_empty()
                 && target.password().is_none()
                 && target.fragment().is_none(),
-            "Trino actor refuses a foreign continuation URI: {uri}"
+            "Trino actor refuses a foreign continuation URI"
         );
         let mut headers = HeaderMap::new();
         headers.insert("x-trino-user", HeaderValue::from_str(&self.user)?);
@@ -731,6 +739,28 @@ impl TrinoClient {
         }
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
         let stem = format!("response-{sequence:06}");
+        if self.status_only_evidence {
+            let page = response.json().ok();
+            let query_id = page.as_ref().and_then(|value| value["id"].as_str());
+            fs::write(
+                self.root.join(format!("{stem}.json")),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "method":method,
+                    "query_id":query_id,
+                    "status":response.status,
+                }))?,
+            )?;
+            if let Some(page) = page {
+                ensure!(
+                    page.get("error").is_none(),
+                    "Trino observation query failed with code {}",
+                    page["error"]["errorCode"]
+                        .as_i64()
+                        .map_or_else(|| "unknown".into(), |code| code.to_string())
+                );
+            }
+            return Ok(());
+        }
         let body = format!("{stem}.body");
         fs::write(self.root.join(&body), &response.body)?;
         let headers = response
@@ -758,6 +788,36 @@ impl TrinoClient {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn status_only_evidence_keeps_continuations_in_memory() {
+        let root = tempfile::tempdir().unwrap();
+        let actor = TrinoClient::new(
+            8080,
+            "root",
+            Instant::now() + Duration::from_secs(10),
+            root.path(),
+        )
+        .unwrap()
+        .with_status_only_evidence();
+        let uri = "http://127.0.0.1:8080/v1/statement/executing/original/private/0";
+        let response = RawResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: serde_json::to_vec(&serde_json::json!({"id":"original","nextUri":uri})).unwrap(),
+        };
+        actor.record("GET", uri, None, &response, false).unwrap();
+        assert_eq!(response.next_uri().unwrap().as_deref(), Some(uri));
+        let evidence: Value =
+            serde_json::from_slice(&fs::read(root.path().join("response-000000.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            evidence,
+            serde_json::json!({"method":"GET","query_id":"original","status":200})
+        );
+        assert!(!root.path().join("response-000000.body").exists());
+    }
+
     #[test]
     fn continuation_uri_must_stay_with_the_original_endpoint() {
         let root = tempfile::tempdir().unwrap();

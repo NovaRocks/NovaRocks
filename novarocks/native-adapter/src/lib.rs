@@ -178,6 +178,7 @@ pub struct CoordinatorTaskTransportBudget(TransportBudget);
 
 impl CoordinatorTaskTransportBudget {
     pub const DEFAULT: Self = Self(TransportBudget::DEFAULT);
+    pub const MAX_BATCH_ITEMS: usize = novarocks_task_codec::operation::MAX_APPLY_BATCH_ITEMS;
 
     pub fn try_new(
         max_batch_items: usize,
@@ -187,8 +188,7 @@ impl CoordinatorTaskTransportBudget {
         max_query_backend_queued_bytes: usize,
         max_backend_queued_operations: usize,
         max_backend_queued_bytes: usize,
-        max_tasks_per_participation: usize,
-        max_active_tasks_per_backend: usize,
+
         coordinator_queue_residence: Duration,
     ) -> Option<Self> {
         TransportBudget::new(
@@ -199,8 +199,6 @@ impl CoordinatorTaskTransportBudget {
             max_query_backend_queued_bytes,
             max_backend_queued_operations,
             max_backend_queued_bytes,
-            max_tasks_per_participation,
-            max_active_tasks_per_backend,
             coordinator_queue_residence,
         )
         .map(Self)
@@ -232,14 +230,6 @@ impl CoordinatorTaskTransportBudget {
 
     pub const fn max_backend_queued_bytes(self) -> usize {
         self.0.max_backend_queued_bytes()
-    }
-
-    pub const fn max_tasks_per_participation(self) -> usize {
-        self.0.max_tasks_per_participation()
-    }
-
-    pub const fn max_active_tasks_per_backend(self) -> usize {
-        self.0.max_active_tasks_per_backend()
     }
 
     pub const fn coordinator_queue_residence(self) -> Duration {
@@ -404,8 +394,6 @@ mod tests {
             4096,
             4,
             4096,
-            1,
-            2,
             Duration::from_secs(1),
         )
         .expect("valid RPC transport budget");
@@ -420,8 +408,6 @@ mod tests {
         assert_eq!(budget.max_query_backend_queued_bytes(), 4096);
         assert_eq!(budget.max_backend_queued_operations(), 4);
         assert_eq!(budget.max_backend_queued_bytes(), 4096);
-        assert_eq!(budget.max_tasks_per_participation(), 1);
-        assert_eq!(budget.max_active_tasks_per_backend(), 2);
         assert_eq!(budget.coordinator_queue_residence(), Duration::from_secs(1));
         assert_eq!(budget.into_codec().max_batch_items(), 2);
     }

@@ -18,7 +18,10 @@
 use crate::{
     error_mapping::TrinoQueryError,
     json_bytes::{BoundedJsonBytes, exact_json_bytes},
-    paging::{PAGE_ENVELOPE_RESERVE_BYTES, StageTreeNode, StageTreeUnavailable, try_stage_tree},
+    paging::{
+        EnvelopeFunding, PAGE_ENVELOPE_RESERVE_BYTES, PublishedPages, StageTreeNode,
+        StageTreeUnavailable, retain_bytes, try_stage_tree,
+    },
 };
 use bytes::Bytes;
 use novarocks_execution_contract::status::TaskExecutionCounters;
@@ -27,6 +30,7 @@ use novarocks_query::query_control::{
 };
 use novarocks_workload_control::ResultReplayBudget;
 use serde::Serialize;
+use std::sync::Arc;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,13 +175,14 @@ pub(crate) fn encode_root_stage(
     graph: &StatementOutputStageGraph,
     budget: &ResultReplayBudget,
     protected_minimum: u64,
+    published: Option<&Arc<PublishedPages>>,
 ) -> Result<Bytes, StageTreeUnavailable> {
     let nodes = graph
         .stages
         .iter()
         .map(ProjectedStage::from)
         .collect::<Vec<_>>();
-    try_stage_tree(graph.root, &nodes, budget, protected_minimum)
+    try_stage_tree(graph.root, &nodes, budget, protected_minimum, published)
 }
 pub(crate) fn envelope<'a>(
     id: &'a str,
@@ -213,32 +218,51 @@ pub(crate) fn envelope<'a>(
 }
 /// Borrow typed error text directly; never create a second JSON value tree.
 /// Metadata and row bytes remain separate immutable chunks, so replay never reserializes them.
+pub(crate) enum PageEnvelopeStorage {
+    Control,
+    Data(EnvelopeFunding),
+    Terminal(BoundedJsonBytes),
+}
+
 pub(crate) fn page_chunks(
     envelope: Envelope<'_>,
     columns: Option<&Bytes>,
     rows: Option<Bytes>,
     stage_tree: Option<Bytes>,
-    reserved: Option<BoundedJsonBytes>,
+    storage: PageEnvelopeStorage,
 ) -> Vec<Bytes> {
-    let compact = reserved.is_some();
-    let mut prefix = if let Some(mut prepared) = reserved {
-        prepared
-            .begin_object(&envelope)
-            .expect("minimal terminal envelope fits its reserved backing");
-        prepared.finish()
-    } else {
+    let finish_prefix = |mut prefix: Vec<u8>| {
+        if stage_tree.is_some() {
+            assert_eq!(prefix.pop(), Some(b'}'));
+        }
+        prefix
+    };
+    let exact_prefix = || {
         let mut prefix = exact_json_bytes(&envelope, PAGE_ENVELOPE_RESERVE_BYTES)
             .expect("minimal running envelope fits its admitted bound");
         assert_eq!(prefix.pop(), Some(b'}'));
-        prefix
+        Bytes::from(finish_prefix(prefix))
     };
-    if stage_tree.is_some() {
-        assert_eq!(prefix.pop(), Some(b'}'));
-    }
-    let prefix = if compact {
-        Bytes::from(prefix.into_boxed_slice())
-    } else {
-        Bytes::from(prefix)
+    let prefix = match storage {
+        PageEnvelopeStorage::Terminal(mut prepared) => {
+            prepared
+                .begin_object(&envelope)
+                .expect("minimal terminal envelope fits its reserved backing");
+            Bytes::from(finish_prefix(prepared.finish()).into_boxed_slice())
+        }
+        PageEnvelopeStorage::Data(EnvelopeFunding::Local {
+            mut storage,
+            receipt,
+        }) => {
+            storage
+                .begin_object(&envelope)
+                .expect("minimal running envelope fits its admitted backing");
+            retain_bytes(Bytes::from(finish_prefix(storage.finish())), receipt)
+        }
+        PageEnvelopeStorage::Data(EnvelopeFunding::Root(receipt)) => {
+            retain_bytes(exact_prefix(), receipt)
+        }
+        PageEnvelopeStorage::Control => exact_prefix(),
     };
     let mut chunks = vec![prefix];
     if let Some(tree) = stage_tree {

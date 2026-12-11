@@ -37,7 +37,6 @@ use novarocks_attempt::{
     },
 };
 use novarocks_control_runtime::history::HistoryCapture;
-use novarocks_execution_contract::TaskStatusCursor;
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::{future::poll_fn, time::Duration};
 use tokio::runtime::Handle;
@@ -59,7 +58,6 @@ async fn covered_subscription_blackhole_opening_exhausts_its_bounded_budget() {
     let mut peer = Loopback::start().await;
     peer.expect_covered_opening_blackhole();
     let p = f.key.participation;
-    let task = f.input.root_binding().root();
     let (control, mut driver, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -80,11 +78,7 @@ async fn covered_subscription_blackhole_opening_exhausts_its_bounded_budget() {
     let request = Arc::new(SubscriptionRequest {
         participation: p,
         generation,
-        status_cursors: Box::new([TaskStatusCursor::unobserved(task)]),
-        task_convergence_cursors: Box::new([]),
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: Box::new([task]),
+        resume: 0,
     });
     let mut policy = CoveredSubscription::new(p, IdSeed::new(35, 1), 1).unwrap();
     policy.activate();

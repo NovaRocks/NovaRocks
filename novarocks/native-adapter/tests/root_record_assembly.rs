@@ -16,13 +16,14 @@
 // under the License.
 
 //! Records reassemble identically however the stream is cut, whole records
-//! pass through without copies, and declared lengths are bounded before any
-//! assembly buffer is reserved.
+//! pass through without copies, and format declarations determine the real
+//! assembly reservation.
 
 use novarocks_native_adapter::root_record_assembly::{
     RootRecordAssembly, RootRecordAssemblyError, RootRecordDomain,
 };
 use novarocks_native_adapter::root_statistics_codec::STATISTICS_HEADER_BYTES;
+use novarocks_spi::connector::ConnectorPayloadRetentionGuard;
 
 // Author two valid StatisticsArtifactV1 records directly from the documented
 // framing contract. This assembly oracle does not depend on a producer cursor.
@@ -49,7 +50,7 @@ fn statistics_stream() -> Vec<u8> {
 }
 
 fn records(stream: &[u8], cuts: &[usize]) -> Vec<Vec<u8>> {
-    let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics, 1 << 20);
+    let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics);
     let mut out = Vec::new();
     let mut start = 0;
     for &cut in cuts.iter().chain(std::iter::once(&stream.len())) {
@@ -91,47 +92,92 @@ fn every_cut_position_reassembles_the_same_records() {
 fn whole_records_in_one_body_are_not_copied() {
     let stream = statistics_stream();
     let range = stream.as_ptr_range();
-    let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics, 1 << 20);
+    let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics);
     assembly
-        .push::<std::convert::Infallible>(&stream, |record| {
-            assert!(range.contains(&record.as_ptr()), "record was copied");
-            Ok(())
-        })
+        .push_budgeted::<std::convert::Infallible>(
+            &stream,
+            |_| panic!("borrowed"),
+            |record| {
+                assert!(range.contains(&record.as_ptr()), "record was copied");
+                Ok(())
+            },
+        )
         .unwrap();
     assert_eq!(assembly.retained_bytes(), 0);
 }
 
 #[test]
-fn declared_length_is_bounded_before_assembly_reserves_it() {
+fn validated_length_is_prepaid_before_replacing_the_original_header() {
+    use std::sync::Arc;
+
     let stream = statistics_stream();
     let first = statistics_records()[0].len();
-    let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics, first - 1);
-    // The header arrives alone; the oversized declaration is refused at once.
+    let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics);
+    let header = Arc::new(());
+    let header_lifetime = Arc::downgrade(&header);
+    let cut = STATISTICS_HEADER_BYTES - 1;
+    assembly
+        .push_budgeted(
+            &stream[..cut],
+            |bytes| {
+                assert_eq!(bytes, STATISTICS_HEADER_BYTES);
+                Ok::<_, &'static str>(ConnectorPayloadRetentionGuard::from_shared(header.clone()))
+            },
+            |_| panic!("partial header"),
+        )
+        .unwrap();
+    drop(header);
     let error = assembly
-        .push::<std::convert::Infallible>(&stream[..STATISTICS_HEADER_BYTES], |_| Ok(()))
+        .push_budgeted(
+            &stream[cut..first],
+            |bytes| {
+                assert_eq!(bytes, first);
+                assert!(header_lifetime.upgrade().is_some());
+                Err("insufficient original byte capacity")
+            },
+            |_| panic!("refused backing"),
+        )
         .unwrap_err();
-    assert!(error.to_string().contains("assembly bound"), "{error}");
-    assert!(assembly.retained_bytes() <= STATISTICS_HEADER_BYTES);
+    assert!(matches!(
+        error,
+        RootRecordAssemblyError::Sink("insufficient original byte capacity")
+    ));
+    assert_eq!(assembly.retained_bytes(), STATISTICS_HEADER_BYTES);
+    assert!(header_lifetime.upgrade().is_some());
+    drop(assembly);
+    assert!(header_lifetime.upgrade().is_none());
+
+    let mut invalid = stream[..first].to_vec();
+    invalid[4..8].copy_from_slice(&u32::try_from(first + 1).unwrap().to_le_bytes());
+    let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics);
+    assert!(matches!(
+        assembly.push_budgeted::<std::convert::Infallible>(
+            &invalid,
+            |_| panic!("an invalid declaration must not acquire backing"),
+            |_| panic!("invalid declaration"),
+        ),
+        Err(RootRecordAssemblyError::Framing(_))
+    ));
 }
 
 #[test]
 fn end_inside_a_record_and_forged_headers_are_refused() {
     let stream = statistics_stream();
-    let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics, 1 << 20);
+    let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics);
     assembly
         .push::<std::convert::Infallible>(&stream[..statistics_records()[0].len() - 1], |_| Ok(()))
         .unwrap();
     assert!(assembly.finish().is_err());
     let mut forged = stream.clone();
     forged[0] = b'X';
-    let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics, 1 << 20);
+    let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics);
     assert!(
         assembly
             .push::<std::convert::Infallible>(&forged, |_| Ok(()))
             .is_err()
     );
     // A decoder refusal stops assembly with its own message.
-    let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics, 1 << 20);
+    let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics);
     let error = assembly
         .push(&stream, |_| Err("decoder refused".to_string()))
         .unwrap_err();

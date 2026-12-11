@@ -19,7 +19,7 @@ use novarocks_mv::freshness::{
     MV_GRACE_PERIOD_PROPERTY, MV_WHEN_STALE_PROPERTY, MvRefreshPolicy, MvWhenStale,
 };
 use novarocks_query::{
-    api::{CatalogTableReadBinding, QueryResult, build_string_query_result},
+    api::{CatalogTableReadBinding, LocalResultProducer, OwnedLocalResult},
     session_error::QueryServiceError,
 };
 use novarocks_spi::connector::{
@@ -42,7 +42,8 @@ pub(crate) async fn execute(
     context: ConnectorRequestContext,
     source: &str,
     span: Span,
-) -> Result<QueryResult, QueryServiceError> {
+    producer: LocalResultProducer,
+) -> Result<OwnedLocalResult, QueryServiceError> {
     let (target, planning) = binding.into_parts();
     let context = crate::connector::context_for_planning_pin_typed(&planning, context)
         .map_err(connector_application_error)?;
@@ -160,5 +161,5 @@ pub(crate) async fn execute(
         &definition.definition.raw_sql,
     )
     .map_err(|error| application_error(error.to_string()))?;
-    build_string_query_result("Create Materialized View", vec![sql]).map_err(application_error)
+    producer.text_row(&[("Create Materialized View", &sql)])
 }

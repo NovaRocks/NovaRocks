@@ -16,7 +16,7 @@
 // under the License.
 
 //! Actual H2/read-credit pressure and explicit current AP policy. The removed
-//! cross-query intake, lossy overflow and Backend cursor/retry authors stay retired.
+//! cross-query intake, lossy overflow and Backend resume/retry authors stay retired.
 use super::backend_all_frames::{
     OriginalGeneration, consume_actual_inputs, retire_actual_work, start_generation,
 };
@@ -40,14 +40,13 @@ use novarocks_attempt::{
 };
 use novarocks_control_runtime::history::HistoryCapture;
 use novarocks_execution_contract::{
-    ParticipationConvergenceCursor, ParticipationConvergenceReceipt, ParticipationConvergenceState,
-    ParticipationConvergenceVersion, TaskOutputFacts, TaskState, TaskStatus, TaskStatusCursor,
-    TaskStatusVersion,
+    ParticipationConvergenceReceipt, ParticipationConvergenceState,
+    ParticipationConvergenceVersion, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
 };
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::operation::{
-    CoveredStatusStreamEvent, CoveredStatusStreamFact, decode_covered_subscribe_task_status,
-    encode_covered_status_event,
+    CoveredStatusStreamEvent, CoveredStatusStreamFact, decode_revision_status_subscription,
+    encode_revision_status_event,
 };
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::{future::poll_fn, time::Duration};
@@ -56,7 +55,7 @@ use tokio::runtime::Handle;
 #[derive(Clone, Copy)]
 enum Case {
     CompleteReceipt,
-    AppliedCursor,
+    AppliedStatus,
     ExplicitReopen,
     OnePendingFrame,
 }
@@ -312,7 +311,7 @@ async fn actual_pressure(case: Case) {
             CoveredStatusStreamFact::Status(status)
         };
         wire.push(
-            encode_covered_status_event(&CoveredStatusStreamEvent {
+            encode_revision_status_event(&CoveredStatusStreamEvent {
                 fact,
                 source_revision: Some(index + 1),
             })
@@ -344,20 +343,7 @@ async fn actual_pressure(case: Case) {
     let request = Arc::new(SubscriptionRequest {
         participation,
         generation,
-        status_cursors: if matches!(case, Case::CompleteReceipt) {
-            Box::new([])
-        } else {
-            Box::new([TaskStatusCursor::unobserved(task)])
-        },
-        task_convergence_cursors: Box::new([]),
-        participation_cursor: matches!(case, Case::CompleteReceipt)
-            .then(|| ParticipationConvergenceCursor::unobserved(participation)),
-        quiesce_cursor: None,
-        required_identities: if matches!(case, Case::CompleteReceipt) {
-            Box::new([])
-        } else {
-            Box::new([task])
-        },
+        resume: 0,
     });
     let mut policy = CoveredSubscription::new(participation, IdSeed::new(43, 1), 1).unwrap();
     policy.activate();
@@ -432,7 +418,7 @@ async fn actual_pressure(case: Case) {
         &c.source
             .as_ref()
             .unwrap()
-            .applied_request(generation)
+            .opening_request(generation)
             .unwrap(),
         &request
     ));
@@ -457,7 +443,7 @@ async fn actual_pressure(case: Case) {
             &c.source
                 .as_ref()
                 .unwrap()
-                .applied_request(generation)
+                .opening_request(generation)
                 .unwrap(),
             &request
         ));
@@ -504,27 +490,7 @@ async fn actual_pressure(case: Case) {
             .is_err()
     );
     assert!(!c.jobs[0].as_ref().unwrap().role.try_retire().unwrap());
-    let applied = Arc::new(SubscriptionRequest {
-        status_cursors: if matches!(case, Case::CompleteReceipt) {
-            Box::new([])
-        } else {
-            Box::new([TaskStatusCursor::at(task, TaskStatusVersion::FIRST)])
-        },
-        participation_cursor: matches!(case, Case::CompleteReceipt).then(|| {
-            ParticipationConvergenceCursor::at(
-                participation,
-                ParticipationConvergenceVersion::FIRST,
-            )
-        }),
-        ..(*request).clone()
-    });
-    // This is the explicit caller's applied snapshot, not a second Backend
-    // entity/cursor author. Actual QueryTaskExecution replay has its own test.
-    c.source
-        .as_ref()
-        .unwrap()
-        .adjust_read_window(applied.clone())
-        .unwrap();
+    let applied = Arc::clone(&request);
     for (millis, id) in [(100_000, 51), (200_000, 52)] {
         let f = c.f.as_ref().unwrap();
         f.clock.at(millis);
@@ -547,7 +513,7 @@ async fn actual_pressure(case: Case) {
             &c.source
                 .as_ref()
                 .unwrap()
-                .applied_request(generation)
+                .opening_request(generation)
                 .unwrap(),
             &applied
         ));
@@ -589,23 +555,19 @@ async fn actual_pressure(case: Case) {
             &c.source
                 .as_ref()
                 .unwrap()
-                .applied_request(generation)
+                .opening_request(generation)
                 .unwrap(),
             &applied
         ),
-        "receive/retirement cannot advance the explicit caller's cursor"
+        "receive/retirement cannot advance the caller's resume revision"
     );
-    let first_wire = decode_covered_subscribe_task_status(
+    let first_wire = decode_revision_status_subscription(
         &c.peer.as_ref().unwrap().subscription_requests()[0],
         FieldPath::root("original_pressure_request"),
     )
     .unwrap();
     assert_eq!(first_wire.generation, generation);
-    assert_eq!(
-        first_wire.status_cursors,
-        request.status_cursors.to_vec(),
-        "applied metadata cannot mutate the active original RPC"
-    );
+    assert_eq!(first_wire.resume_revision, request.resume);
     assert_eq!(c.peer.as_ref().unwrap().subscription_requests().len(), 1);
     assert!(c.peer.as_ref().unwrap().applied_requests().is_empty());
     assert_eq!(c.peer.as_ref().unwrap().control_requests(), 0);
@@ -638,7 +600,8 @@ async fn actual_pressure(case: Case) {
         assert_eq!(next.get(), generation.get() + 1);
         let next_request = Arc::new(SubscriptionRequest {
             generation: next,
-            ..(*applied).clone()
+            resume: applied.resume,
+            ..*applied
         });
         c.jobs[1] = Some(start_generation(
             c.f.as_ref().unwrap(),
@@ -655,18 +618,13 @@ async fn actual_pressure(case: Case) {
         })
         .await
         .unwrap();
-        let second_wire = decode_covered_subscribe_task_status(
+        let second_wire = decode_revision_status_subscription(
             &c.peer.as_ref().unwrap().subscription_requests()[1],
             FieldPath::root("explicit_pressure_reopen"),
         )
         .unwrap();
         assert_eq!(second_wire.generation, next);
-        assert_eq!(second_wire.status_cursors, applied.status_cursors.to_vec());
-        assert_eq!(second_wire.status_cursors[0].identity(), task);
-        assert_eq!(
-            second_wire.status_cursors[0].current_version(),
-            Some(TaskStatusVersion::FIRST)
-        );
+        assert_eq!(second_wire.resume_revision, next_request.resume);
         assert_eq!(
             c.cohort.as_ref().unwrap().remaining(),
             0,
@@ -689,8 +647,8 @@ async fn convergence_overflow_waits_for_capacity_without_spending_the_network_bu
     actual_pressure(Case::CompleteReceipt).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn intake_overflow_preserves_the_last_enqueued_status_cursor() {
-    actual_pressure(Case::AppliedCursor).await;
+async fn intake_overflow_does_not_advance_the_opening_revision() {
+    actual_pressure(Case::AppliedStatus).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn intake_overflow_waits_for_task_round_resubscription_without_spending_error_budget() {

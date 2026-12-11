@@ -435,6 +435,15 @@ fn preparation_plan(
         }
         Prep::Update(_) => CommandPlan::write(Update, true),
         Prep::Merge(_) => CommandPlan::write(Merge, true),
+        #[cfg(novarocks_dev_controls)]
+        Prep::Call(node) if crate::mv::domain::document_expiry::is_document_expiry(&node.name) => {
+            CommandPlan {
+                // Applied expiry uses the original internal window for
+                // metadata CPU while settling its Current projection.
+                window_class: ResultWindowClass::Internal,
+                ..management(Call)
+            }
+        }
         Prep::Call(_) => CommandPlan::management(Call, UndeterminedCall),
         Prep::KillQuery(_) => CommandPlan::management(Call, Empty),
         Prep::CreateView(_) => management(CreateView),
@@ -549,7 +558,7 @@ impl CoordinatorQuerySession {
                         .map_err(product_command_service_error);
                     return self.run_trino_action(statement, action).await;
                 }
-                command @ (CatalogSqlCommand::DropDatabase { force: true, .. }
+                command @ (CatalogSqlCommand::DropDatabase { .. }
                 | CatalogSqlCommand::DropTable { .. }) => {
                     match router.prepare_catalog_drop_action(
                         &command,
@@ -645,7 +654,7 @@ impl CoordinatorQuerySession {
         let prepare_dml = Arc::clone(&dml);
         let prepare_engine = Arc::clone(&engine);
         let mut worker = Box::pin(execute_prepared_dml_statement(
-            self.service.query_blocking_executor.clone(),
+            self.service.dispatch_executor.clone(),
             input.cancellation.clone(),
             execution_owner,
             input.command.result_window_alias(),
@@ -1132,7 +1141,7 @@ impl CoordinatorQuerySession {
             let query = (*node.query).clone();
             let argument_source = source.clone();
             let (completed, owner, _window) = execute_synchronous_stage(
-                self.service.query_blocking_executor.clone(),
+                self.service.dispatch_executor.clone(),
                 input.cancellation.clone(),
                 statement
                     .take_execution_owner()
@@ -1149,8 +1158,7 @@ impl CoordinatorQuerySession {
                     .map_err(RoutedExecutionError::Application)
                 },
             )
-            .await
-            .map_err(internal_error)?;
+            .await?;
             statement.restore_execution_owner(owner);
             match completed {
                 Ok(parameters) => {
@@ -1291,6 +1299,10 @@ impl CoordinatorQuerySession {
                 );
             }
         };
+        let producer = match local_command_producer(&input.request) {
+            Ok(producer) => producer,
+            Err(error) => return Ok(self.governed_typed_error(error, statement)),
+        };
         let execution_owner = statement
             .take_execution_owner()
             .expect("one original materialized view definition owner");
@@ -1302,11 +1314,12 @@ impl CoordinatorQuerySession {
             {
                 timing.start_control();
             }
-            let result =
-                crate::mv::domain::show_create::execute(binding, context, &source, node.span)
-                    .await
-                    .map(StatementResult::Query)
-                    .map_err(RoutedExecutionError::Application);
+            let result = crate::mv::domain::show_create::execute(
+                binding, context, &source, node.span, producer,
+            )
+            .await
+            .map(|result| StatementResult::Local(result, None))
+            .map_err(RoutedExecutionError::Application);
             Ok((result, execution_owner))
         }) as TypedCommandWorker;
         self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
@@ -1329,7 +1342,7 @@ impl CoordinatorQuerySession {
             .take_execution_owner()
             .expect("one original View owner");
         let view = self.service.command_executor.view.clone();
-        let executor = self.service.query_blocking_executor.clone();
+        let executor = self.service.dispatch_executor.clone();
         let timing = statement.take_control_timing();
         let mut worker = Box::pin(async move {
             let body = move |request: &RequestContext, context: &CommandContext| {
@@ -1354,6 +1367,7 @@ impl CoordinatorQuerySession {
                     request.session().current_database(),
                     request.session().sql_semantics().statement_session(),
                     context.connector_context(),
+                    request,
                 )
                 .map_err(|error| error.with_analysis_source(&source))
             };
@@ -1389,6 +1403,21 @@ impl CoordinatorQuerySession {
                 );
             }
         };
+        #[cfg(novarocks_dev_controls)]
+        match self
+            .service
+            .command_executor
+            .mv_call
+            .prepare_document_expiry_call(&command, &input.request, &input.command)
+        {
+            Ok(Some(action)) => return self.run_trino_action(statement, Ok(action)).await,
+            Err(error) => {
+                return self
+                    .run_trino_action(statement, Err(product_command_service_error(error)))
+                    .await;
+            }
+            Ok(None) => {}
+        }
         let execution_owner = statement
             .take_execution_owner()
             .expect("one original CALL owner");
@@ -1403,7 +1432,7 @@ impl CoordinatorQuerySession {
             let result = specialized
                 .execute_maintenance_call(command, &input.request, &input.command)
                 .await
-                .map_err(|error| RoutedExecutionError::Engine(error.to_string()))
+                .map_err(SynchronousCommandFailure::into_specialized_call_error)
                 .and_then(|output| {
                     output.ok_or_else(|| {
                         RoutedExecutionError::Engine(
@@ -1501,7 +1530,7 @@ impl CoordinatorQuerySession {
         let connector = input.command.connector_context().clone();
         let prepare_connector = connector.clone();
         let mut worker = Box::pin(execute_prepared_dml_statement(
-            self.service.query_blocking_executor.clone(),
+            self.service.dispatch_executor.clone(),
             input.cancellation.clone(),
             execution_owner,
             Some(window),
@@ -1569,7 +1598,7 @@ impl CoordinatorQuerySession {
         #[cfg(novarocks_dev_controls)]
         let observation = input.observation.clone();
         let (result, execution_owner, window) = execute_synchronous_stage(
-            self.service.query_blocking_executor.clone(),
+            self.service.dispatch_executor.clone(),
             input.cancellation.clone(),
             statement
                 .take_execution_owner()
@@ -1591,8 +1620,7 @@ impl CoordinatorQuerySession {
                 .map_err(product_command_error)
             },
         )
-        .await
-        .map_err(internal_error)?;
+        .await?;
         statement.restore_execution_owner(execution_owner);
         let resolved = match result {
             Ok(PreparedTrinoTableExecute::Action(action)) => {
@@ -1604,7 +1632,7 @@ impl CoordinatorQuerySession {
                 let execution_owner = statement
                     .take_execution_owner()
                     .expect("same original table procedure owner");
-                let executor = self.service.query_blocking_executor.clone();
+                let executor = self.service.dispatch_executor.clone();
                 let cancellation = input.cancellation.clone();
                 let connector = input.command.connector_context().clone();
                 let timing = statement.take_control_timing();
@@ -1666,10 +1694,15 @@ impl CoordinatorQuerySession {
             ));
         };
         let byte_author = crate::dml::add_files::registration_byte_author(window.clone());
+        use crate::table_maintenance::result::{MaintenanceReportShape, PreparedMaintenanceReport};
+        let result_producer = match local_command_producer(&input.request) {
+            Ok(producer) => producer,
+            Err(error) => return Ok(self.governed_typed_error(error, statement)),
+        };
         let planning_cancellation = input.cancellation.clone();
         let dispatch_cancellation = input.cancellation.clone();
         let mut worker = Box::pin(execute_prepared_dml_statement(
-            self.service.query_blocking_executor.clone(),
+            self.service.dispatch_executor.clone(),
             input.cancellation.clone(),
             statement
                 .take_execution_owner()
@@ -1688,13 +1721,25 @@ impl CoordinatorQuerySession {
                 )
             },
             move |prepared| {
+                let report = PreparedMaintenanceReport::prepare(
+                    result_producer,
+                    MaintenanceReportShape::AddFiles,
+                )
+                .map_err(RoutedExecutionError::Application)?;
                 let count = add_files_dml_result(
                     dml.execute_prepared_add_files(engine.as_ref(), prepared, byte_author),
                     &dispatch_cancellation,
                 )?;
-                crate::table_maintenance::result::add_files_result(count)
-                    .map(StatementResult::Query)
-                    .map_err(RoutedExecutionError::Engine)
+                let effect =
+                    novarocks_query::api::StatementExternalEffectDisposition::KnownCommitted;
+                report
+                    .finish_add_files(count)
+                    .map(|result| StatementResult::Local(result, Some(effect)))
+                    .map_err(|error| {
+                        RoutedExecutionError::Application(
+                            error.attach_external_effect_disposition(effect),
+                        )
+                    })
             },
         )) as TypedCommandWorker;
         self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
@@ -1828,6 +1873,43 @@ mod call_routing_tests {
             panic!("expected CALL");
         };
         call.name
+    }
+
+    #[test]
+    fn document_expiry_uses_the_original_management_root_for_projection_settlement() {
+        for (procedure, expected_window, expected_shape) in [
+            (
+                "novarocks_mv_document_expiry",
+                if cfg!(novarocks_dev_controls) {
+                    ResultWindowClass::Internal
+                } else {
+                    ResultWindowClass::Local
+                },
+                if cfg!(novarocks_dev_controls) {
+                    StatementOutputShape::Empty
+                } else {
+                    StatementOutputShape::UndeterminedCall
+                },
+            ),
+            (
+                "novarocks_imv_stateless_rebuild",
+                ResultWindowClass::Local,
+                StatementOutputShape::UndeterminedCall,
+            ),
+        ] {
+            let sql = format!("CALL ice.system.{procedure}()");
+            let ast::TrinoStatement::Call(call) =
+                novarocks_sql_parser::parser::parse_statement(&sql).unwrap()
+            else {
+                panic!("expected CALL");
+            };
+            let plan = preparation_plan(&TrinoStatementPreparation::Call(call)).unwrap();
+            assert_eq!(plan.work_class, WorkClass::Management);
+            assert_eq!(plan.window_class, expected_window);
+            assert_eq!(plan.admission.kind, StatementKind::Call);
+            assert_eq!(plan.admission.shape, expected_shape);
+            assert!(!plan.waits_for_topology);
+        }
     }
 
     #[test]

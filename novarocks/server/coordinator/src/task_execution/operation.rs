@@ -56,6 +56,7 @@ pub enum OperationDispatchResult {
     WorkerReceipt(WorkerReceiptOutcome),
     IngressRejected(IngressRejection),
     NonWorkerRejected,
+    ApplyReplyContractViolation,
     TransportUnknown,
 }
 
@@ -77,7 +78,10 @@ pub fn coordinator_action(result: OperationDispatchResult) -> CoordinatorAction 
         // Current Task admission fails this attempt closed. D06 may retry a
         // provably pre-admission busy response only with a bounded owner.
         OperationDispatchResult::IngressRejected(_) => return CoordinatorAction::FailAttempt,
-        OperationDispatchResult::NonWorkerRejected => return CoordinatorAction::FailAttempt,
+        OperationDispatchResult::NonWorkerRejected
+        | OperationDispatchResult::ApplyReplyContractViolation => {
+            return CoordinatorAction::FailAttempt;
+        }
         OperationDispatchResult::TransportUnknown => return CoordinatorAction::RetryExactRequest,
     };
     match receipt.outcome() {
@@ -97,7 +101,8 @@ pub fn coordinator_action(result: OperationDispatchResult) -> CoordinatorAction 
         | OperationOutcome::DomainConflict
         | OperationOutcome::LeaseExpired
         | OperationOutcome::InvalidStateOrRequest
-        | OperationOutcome::ResourceExhausted => CoordinatorAction::FailAttempt,
+        | OperationOutcome::ResourceExhausted
+        | OperationOutcome::ReplyCapacityExceeded => CoordinatorAction::FailAttempt,
     }
 }
 #[cfg(test)]

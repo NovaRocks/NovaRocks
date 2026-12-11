@@ -230,7 +230,6 @@ struct BackendQueues {
     cursor: usize,
     queued_items: usize,
     queued_bytes: usize,
-    active_tasks: usize,
     blocked_dispatch_pass: u64,
 }
 
@@ -253,7 +252,6 @@ impl BackendQueues {
             cursor: 0,
             queued_items: 0,
             queued_bytes: 0,
-            active_tasks: 0,
             blocked_dispatch_pass: 0,
         }
     }
@@ -346,17 +344,6 @@ impl OperationDispatcher {
             queued_routes: BTreeMap::new(),
             queued_times: BTreeSet::new(),
         }
-    }
-
-    /// Counts one task this attempt places on a backend.
-    pub fn register_task(&mut self, backend: WorkerProcessId) -> Result<(), TaskExecutionError> {
-        let limit = self.transport.max_active_tasks_per_backend();
-        let queues = self.backend_entry(backend);
-        if queues.active_tasks + 1 > limit {
-            return Err(CapacityBound::ActiveTasksPerBackend { backend, limit }.into());
-        }
-        queues.active_tasks += 1;
-        Ok(())
     }
 
     pub(super) fn enqueue_reserved(
@@ -979,8 +966,6 @@ mod indexed_queue_tests {
             max_query_backend_queued_bytes: 1_048_576,
             max_backend_queued_operations: 4096,
             max_backend_queued_bytes: 4_194_304,
-            max_tasks_per_participation: 1024,
-            max_active_tasks_per_backend: 1024,
             coordinator_queue_residence: Duration::from_secs(5),
         }
     }
@@ -1153,7 +1138,6 @@ mod indexed_queue_tests {
         let cancel_id = cancel.operation_id();
         let mut dispatcher =
             OperationDispatcher::new(DispatchBudget::new(1, 1, 1, 1).unwrap(), limits());
-        dispatcher.register_task(backend).unwrap();
         dispatcher
             .enqueue_reserved(first, MonotonicInstant::ORIGIN, grant(1))
             .unwrap();

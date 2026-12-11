@@ -765,6 +765,15 @@ fn freeze(frozen: proto::FrozenFragment, metadata: proto::CreationMetadata) -> F
     }
 }
 
+pub(super) fn install_prepared_exchange_task(
+    context: &mut ScenarioContext,
+    session: &RawBackendSession,
+    frozen: proto::FrozenFragment,
+    metadata: proto::CreationMetadata,
+) -> Result<()> {
+    freeze(frozen, metadata).accept_and_await_installed(context, session)
+}
+
 fn receiver(
     session: &RawBackendSession,
     id: u32,

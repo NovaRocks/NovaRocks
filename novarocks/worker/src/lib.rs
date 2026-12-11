@@ -203,7 +203,6 @@ pub use novarocks_worker_decisions::observation::{
     CoveredObservationBookmark as NodeCoveredObservationBookmark,
     CoveredObservationFact as NodeCoveredObservationFact,
     CoveredObservationFrame as NodeCoveredObservationFrame,
-    CoveredSubscriptionRequest as NodeCoveredSubscriptionRequest,
 };
 pub use novarocks_worker_decisions::participation::{
     TerminalIntent as TaskTerminalIntent, TerminalObservation as TaskTerminalObservation,
@@ -348,10 +347,7 @@ pub use control_runtime::node_api::{
     WorkerObservationStream,
 };
 
-pub use novarocks_worker_decisions::observation::{
-    CoveredSubscriptionError as NodeCoveredSubscriptionError,
-    QuiesceObservationCursor as NodeQuiesceObservationCursor,
-};
+pub use novarocks_worker_decisions::observation::CoveredSubscriptionError as NodeCoveredSubscriptionError;
 
 pub use control_runtime::node_api::WorkerTaskReadDelivery;
 

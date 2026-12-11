@@ -34,6 +34,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
+pub(super) fn apply_reply_contract_violation()
+-> novarocks_query::execution_error::ExecutionFailureInput {
+    use novarocks_execution_contract::{
+        SafeDetail,
+        failure::{FailureClass, FailureFact, FailureReason, domain},
+    };
+    use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
+    let reason = FailureReason::new(domain::QUERY, std::num::NonZeroU16::new(106).unwrap());
+    ExecutionFailureInput::new(
+        FailureFact::new(FailureClass::Invariant, reason),
+        SafeDetail::truncating("Apply response violated the negotiated reply limit"),
+        ExecutionFailureSite::Coordinator,
+    )
+}
+
 #[derive(Debug)]
 struct FrozenAttemptProtocol {
     execution: QueryExecutionId,

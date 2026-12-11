@@ -19,12 +19,12 @@
 //! Request serialization decides protocol ownership; socket writes never settle statements.
 use crate::{
     entry::{EntryState, Outcome, Page, Phase, Production, QueryEntry, RegisteredQueryRequest},
-    envelope::{encode_root_stage, envelope, page_chunks},
+    envelope::{PageEnvelopeStorage, encode_root_stage, envelope, page_chunks},
     error_mapping::{
         TrinoErrorSource, TrinoQueryError, query_error_for_query, query_error_for_query_with_effect,
     },
     json_bytes::BoundedJsonBytes,
-    paging::PAGE_ENVELOPE_RESERVE_BYTES,
+    paging::{DataPage, PIPELINE_ENVELOPE_HEADROOM, PublishedPages},
     request::{ParsedStatementRequest, session_effect_headers},
     settlement::Disposition,
     update_type::update_type,
@@ -431,8 +431,7 @@ impl TrinoQueryRegistry {
             let rows = production
                 .pipeline
                 .as_mut()
-                .and_then(|pipeline| pipeline.take_rows())
-                .map(|(rows, _)| rows);
+                .and_then(|pipeline| pipeline.take_rows());
             if rows.is_some() || production.outcome.is_none() {
                 if rows.is_some()
                     && let Some(count) = production.selected_count.take()
@@ -440,10 +439,13 @@ impl TrinoQueryRegistry {
                     production.update_count = Some(count);
                 }
                 let next = token.checked_add(1).ok_or(StatusCode::NOT_FOUND)?;
-                let window = production
-                    .pipeline
-                    .as_ref()
-                    .map(|p| (p.window.clone(), p.stage_tree_headroom()));
+                let window = production.pipeline.as_ref().map(|p| {
+                    (
+                        p.window.clone(),
+                        p.stage_tree_headroom(),
+                        Arc::clone(&p.published),
+                    )
+                });
                 let page = ordinary_page(
                     entry,
                     Some(next),
@@ -464,9 +466,7 @@ impl TrinoQueryRegistry {
                 .take()
                 .expect("terminal outcome was ready");
             let columns = production.columns.take();
-            if let Some(pipeline) = production.pipeline.take()
-                && outcome.replay_budget.is_none()
-            {
+            if let Some(pipeline) = production.pipeline.take() {
                 outcome.replay_budget = Some(pipeline.window.replay_budget());
             }
             (columns, outcome)
@@ -903,14 +903,14 @@ fn execution_snapshot(entry: &QueryEntry) -> StatementExecutionSnapshot {
 fn root_stage(
     entry: &QueryEntry,
     snapshot: &StatementExecutionSnapshot,
-    replay: Option<(&ResultReplayBudget, u64)>,
+    replay: Option<(&ResultReplayBudget, u64, Option<&Arc<PublishedPages>>)>,
 ) -> Option<Bytes> {
     let graph = snapshot.output_stage.as_ref()?;
-    let Some((budget, headroom)) = replay else {
+    let Some((budget, headroom, published)) = replay else {
         tracing::debug!(query_id = %entry.id, "Trino stage tree has no original result window");
         return None;
     };
-    match encode_root_stage(graph, budget, headroom) {
+    match encode_root_stage(graph, budget, headroom, published) {
         Ok(bytes) => Some(bytes),
         Err(reason) => {
             tracing::debug!(query_id = %entry.id, ?reason, "Trino stage tree omitted");
@@ -924,8 +924,8 @@ fn ordinary_page(
     next: Option<u64>,
     state: &str,
     columns: Option<&Bytes>,
-    rows: Option<Bytes>,
-    window: Option<(ResultWindowAlias, u64)>,
+    data: Option<DataPage>,
+    window: Option<(ResultWindowAlias, u64, Arc<PublishedPages>)>,
     update: Option<&str>,
     count: Option<u64>,
 ) -> Arc<Page> {
@@ -935,19 +935,26 @@ fn ordinary_page(
     envelope.update_count = count;
     let replay = window
         .as_ref()
-        .map(|(window, headroom)| (window.replay_budget(), *headroom));
+        .map(|(window, headroom, published)| (window.replay_budget(), *headroom, published));
     let tree = root_stage(
         entry,
         &snapshot,
         replay
             .as_ref()
-            .map(|(budget, headroom)| (budget, *headroom)),
+            .map(|(budget, headroom, published)| (budget, *headroom, Some(*published))),
     );
+    // Status-only frames have no live result row or envelope backing in
+    // the original window. Their optional stage tree owns its replay bytes.
+    let window = window.filter(|_| data.is_some());
+    let (rows, storage) = match data {
+        Some(data) => (Some(data.rows), PageEnvelopeStorage::Data(data.envelope)),
+        None => (None, PageEnvelopeStorage::Control),
+    };
     Arc::new(Page {
-        chunks: page_chunks(envelope, columns, rows, tree, None),
+        chunks: page_chunks(envelope, columns, rows, tree, storage),
         headers: HeaderMap::new(),
         status: StatusCode::OK,
-        _window: window.map(|(window, _)| window),
+        _window: window.map(|(window, _, _)| window),
     })
 }
 
@@ -1000,20 +1007,19 @@ impl TerminalPage {
         );
         envelope.update_count = self.count;
         envelope.stats.apply_execution(snapshot);
-        // The preceding body's minimum and columns can still be held by
-        // the transport after the final data token has been acknowledged.
-        let headroom = (2 * PAGE_ENVELOPE_RESERVE_BYTES) as u64
-            + self
-                .columns
-                .as_ref()
-                .map_or(0, |columns| columns.len() as u64);
+        // Keep the existing fixed protection for preceding frame backing.
         let tree = root_stage(
             entry,
             snapshot,
-            self.replay_budget.as_ref().map(|budget| (budget, headroom)),
+            self.replay_budget
+                .as_ref()
+                .map(|budget| (budget, PIPELINE_ENVELOPE_HEADROOM, None)),
         );
+        let storage = self
+            .minimum
+            .map_or(PageEnvelopeStorage::Control, PageEnvelopeStorage::Terminal);
         Arc::new(Page {
-            chunks: page_chunks(envelope, self.columns.as_ref(), None, tree, self.minimum),
+            chunks: page_chunks(envelope, self.columns.as_ref(), None, tree, storage),
             headers: self.headers,
             status: StatusCode::OK,
             _window: None,

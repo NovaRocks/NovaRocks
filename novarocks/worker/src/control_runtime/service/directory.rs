@@ -26,7 +26,10 @@ use novarocks_worker_decisions::control::ControlEffect;
 use std::{
     collections::BTreeMap,
     ops::{Deref, DerefMut},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 struct ParticipationCell {
@@ -112,7 +115,7 @@ pub(super) struct DirectoryState {
 /// Clone this handle before a host turn; lookup releases the short directory
 /// lock before any caller locks the addressed Participation's original inventory.
 #[derive(Clone, Default)]
-pub(crate) struct ParticipationDirectory(Arc<Mutex<DirectoryState>>);
+pub(crate) struct ParticipationDirectory(Arc<Mutex<DirectoryState>>, Arc<AtomicU64>);
 impl ParticipationDirectory {
     /// Both sparse indices must be empty before the process owner can retire.
     /// This observes actual address inventory, never a Participation's exit fact.
@@ -124,6 +127,12 @@ impl ParticipationDirectory {
     /// proves no Participation/Scope exit.
     pub(in crate::control_runtime) fn len(&self) -> usize {
         self.state().participations.len()
+    }
+    pub(super) fn live_task_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.1)
+    }
+    pub(in crate::control_runtime) fn live_tasks(&self) -> u64 {
+        self.1.load(Ordering::Relaxed)
     }
     pub(super) fn state(&self) -> MutexGuard<'_, DirectoryState> {
         self.0.lock().expect("Participation address directory lock")

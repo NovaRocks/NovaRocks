@@ -57,7 +57,46 @@ fn quiesce_original_context(
     {
         return Err(Box::new(("the original Quiesce was not Accepted", quiesce)));
     }
+    let ParticipationReplyBody::Quiesce { receipt, .. } = quiesce.body() else {
+        unreachable!("checked original Quiesce reply");
+    };
+    let Some(fence) = receipt.fence_revision() else {
+        return Err(Box::new(
+            "the original Quiesce reply escaped without a committed fence",
+        ));
+    };
+    let accepted_count = receipt.accepted_count();
+    if accepted_count != 1 {
+        return Err(Box::new((
+            "the fence must include the accepted Task",
+            accepted_count,
+        )));
+    }
     drop(quiesce);
+
+    let replay = resources._async_runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            control.quiesce(
+                QuiesceParticipation::new(operation_number(158), participation),
+                deadline,
+            ),
+        )
+        .await
+    });
+    let replay = match replay {
+        Ok(Ok(delivery)) => delivery,
+        original => return Err(Box::new(("the Quiesce replay did not answer", original))),
+    };
+    if !matches!(replay.body(), ParticipationReplyBody::Quiesce { receipt, .. }
+        if receipt.fence_revision() == Some(fence) && receipt.accepted_count() == accepted_count)
+    {
+        return Err(Box::new((
+            "the Quiesce replay changed its committed fence",
+            replay,
+        )));
+    }
+    drop(replay);
     if !wait_until(|| {
         scene
             .node

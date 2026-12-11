@@ -27,14 +27,13 @@ use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::operation::{
     CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
-    RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, decode_covered_subscribe_task_status,
-    encode_covered_status_event,
+    RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, decode_revision_status_subscription,
+    encode_revision_status_event,
 };
 use novarocks_worker::WorkerObservationFrameDelivery;
 use novarocks_worker::{
     NodeCoveredObservationBookmark, NodeCoveredObservationFrame, NodeCoveredSubscriptionError,
-    NodeCoveredSubscriptionRequest, WorkerObservationError, WorkerObservationErrorKind,
-    WorkerObservationStream, WorkerTaskControl,
+    WorkerObservationError, WorkerObservationErrorKind, WorkerObservationStream, WorkerTaskControl,
 };
 use prost::Message;
 use std::{
@@ -60,7 +59,7 @@ pub(crate) fn subscribe_task_status(
     >,
 ) -> Result<TaskStatusEventStream, Status> {
     let decoded =
-        decode_covered_subscribe_task_status(&request, FieldPath::root("subscribe_task_status"))
+        decode_revision_status_subscription(&request, FieldPath::root("subscribe_task_status"))
             .map_err(|error| Status::invalid_argument(error.to_string()))?;
     let deadline = ownership
         .as_ref()
@@ -73,18 +72,7 @@ pub(crate) fn subscribe_task_status(
     }
     let generation = decoded.generation.get();
     let participation = decoded.participation;
-    let position = NodeCoveredSubscriptionRequest {
-        status: decoded.status_cursors,
-        convergence: decoded.task_convergence_cursors,
-        participation: decoded.participation_cursor,
-        quiesce: decoded.quiesce_cursor.map(|cursor| {
-            novarocks_worker::NodeQuiesceObservationCursor {
-                participation: cursor.participation,
-                fence_version: cursor.fence_version,
-            }
-        }),
-        required: decoded.required_identities,
-    };
+    let resume_revision = decoded.resume_revision;
     // Observation RPCs carry no wire operation id. This local correlation id
     // is not a Work, source, capacity or replay authority.
     let stream = control
@@ -93,7 +81,7 @@ pub(crate) fn subscribe_task_status(
             novarocks_execution_contract::TaskOperationId::new_v7(),
             control.now().saturating_add(remaining),
             generation,
-            position,
+            resume_revision,
         )
         .map_err(crate::worker_node_ingress::request_status)?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -109,6 +97,7 @@ pub(crate) fn subscribe_task_status(
         held_convergence: None,
         stream,
         generation,
+        resume_revision,
         bookmark_timer: Box::pin(tokio::time::sleep_until(first)),
         catch_up_complete: false,
         ended: false,
@@ -129,6 +118,7 @@ struct NodeObservationStream {
     // The same original R is bounded by the outer Observation stream lane.
     stream: WorkerObservationStream,
     generation: u64,
+    resume_revision: u64,
     bookmark_timer: Pin<Box<tokio::time::Sleep>>,
     catch_up_complete: bool,
     ended: bool,
@@ -162,7 +152,7 @@ struct FrameDiagnostic {
     task: Option<novarocks_execution_contract::TaskIdentity>,
     status: Option<(u64, novarocks_execution_contract::TaskState, bool)>,
     convergence: Option<u64>,
-    quiesce: Option<(u64, usize)>,
+    quiesce: Option<(u64, u64)>,
     initial_cut: Option<u64>,
 }
 impl FrameDiagnostic {
@@ -208,20 +198,9 @@ impl FrameDiagnostic {
             }
             F::Quiesce(receipt) => {
                 diagnostic.fact = "quiesce";
-                diagnostic.quiesce =
-                    Some((receipt.fence_version(), receipt.accepted_tasks().len()));
-            }
-            F::StatusUnchanged(task)
-            | F::TaskConvergenceUnchanged(task)
-            | F::Unknown(task)
-            | F::Gone(task) => {
-                diagnostic.fact = match fact {
-                    F::StatusUnchanged(_) => "status_unchanged",
-                    F::TaskConvergenceUnchanged(_) => "convergence_unchanged",
-                    F::Unknown(_) => "unknown",
-                    _ => "gone",
-                };
-                diagnostic.task = Some(*task);
+                diagnostic.quiesce = receipt
+                    .fence_revision()
+                    .map(|fence| (fence.get(), receipt.accepted_count()));
             }
         }
         diagnostic
@@ -248,7 +227,7 @@ impl NodeObservationStream {
         };
         self.diagnostic.last_bookmark = Some(bookmark);
         if log {
-            tracing::debug!(pid = std::process::id(), participation = ?self.participation, generation = self.generation,
+            tracing::debug!(pid = std::process::id(), participation = ?self.participation, generation = self.generation, resume_revision = self.resume_revision,
                 delivery, phase = fact.phase, fact = fact.fact, revision = ?fact.revision,
                 task = ?fact.task, status = ?fact.status, convergence = ?fact.convergence,
                 quiesce = ?fact.quiesce, initial_cut = ?fact.initial_cut,
@@ -268,12 +247,12 @@ impl NodeObservationStream {
                 self.diagnostic.live_remaining -= 1;
             }
             self.diagnostic.bookmark_logged = true;
-            tracing::debug!(pid = std::process::id(), participation = ?self.participation, generation = bookmark.generation,
+            tracing::debug!(pid = std::process::id(), participation = ?self.participation, generation = bookmark.generation, resume_revision = self.resume_revision,
                 sequence = bookmark.sequence, covered_prefix = bookmark.covered_prefix, source_cut = bookmark.source_cut,
                 "Original covered source emitted an RPC bookmark");
         }
         self.diagnostic.last_bookmark = Some(bookmark);
-        encode_covered_status_event(&CoveredStatusStreamEvent {
+        encode_revision_status_event(&CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::Bookmark(CoveredObservationBookmark {
                 generation: bookmark.generation,
                 sequence: bookmark.sequence,
@@ -466,7 +445,7 @@ impl Drop for NodeObservationStream {
     fn drop(&mut self) {
         // Read only the last actual receipt; requesting a fresh bookmark here
         // would change source sequence during diagnostic teardown.
-        tracing::debug!(pid = std::process::id(), participation = ?self.participation, generation = self.generation,
+        tracing::debug!(pid = std::process::id(), participation = ?self.participation, generation = self.generation, resume_revision = self.resume_revision,
             catch_up_complete = self.catch_up_complete, ended = self.ended,
             initial_frames = self.diagnostic.initial_frames,
             last_bookmark = ?self.diagnostic.last_bookmark,
@@ -478,15 +457,12 @@ fn observation_status(error: WorkerObservationError) -> Status {
     use NodeCoveredSubscriptionError as E;
     if let Some(refusal) = error.source_refusal() {
         return match refusal {
-            E::InitialSnapshotTooLarge { .. }
-            | E::FrameTooLarge { .. }
-            | E::TargetLimitExceeded => Status::resource_exhausted(refusal.to_string()),
-            E::InvalidGeneration
-            | E::MismatchedParticipation
-            | E::FutureTaskCursor(_)
-            | E::FutureTaskConvergenceCursor(_)
-            | E::FutureParticipationCursor
-            | E::FutureQuiesceCursor => Status::invalid_argument(refusal.to_string()),
+            E::FrameTooLarge { .. } | E::SubscriberLimitExceeded => {
+                Status::resource_exhausted(refusal.to_string())
+            }
+            E::InvalidGeneration | E::MismatchedParticipation | E::FutureResumeRevision => {
+                Status::invalid_argument(refusal.to_string())
+            }
             _ => Status::internal(refusal.to_string()),
         };
     }
@@ -521,10 +497,6 @@ fn frame_task(
     };
     match fact {
         Fact::Status(status) => Some(status.identity()),
-        Fact::StatusUnchanged(identity)
-        | Fact::Unknown(identity)
-        | Fact::Gone(identity)
-        | Fact::TaskConvergenceUnchanged(identity) => Some(*identity),
         Fact::TaskConvergence(receipt) => Some(receipt.identity()),
         Fact::ParticipationConvergence(_) | Fact::Quiesce(_) => None,
     }

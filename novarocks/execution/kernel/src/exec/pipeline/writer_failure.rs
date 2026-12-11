@@ -47,10 +47,6 @@ pub enum WriterFailure {
         expected: u64,
         actual: u64,
     },
-    OutputBytes {
-        bytes: usize,
-        limit: usize,
-    },
     AlreadyBound,
     QueueCapacity {
         dimension: ResourceDimension,
@@ -94,10 +90,6 @@ impl fmt::Display for WriterFailure {
             Self::RowCountDrift { expected, actual } => write!(
                 f,
                 "composite table writer row count drift: aggregate accepted {expected}, writer accepted {actual}"
-            ),
-            Self::OutputBytes { bytes, limit } => write!(
-                f,
-                "table writer output requires {bytes} bytes under a {limit} byte construction profile"
             ),
             Self::QueueCapacity {
                 dimension,
@@ -163,9 +155,6 @@ impl FailureProjection for WriterFailure {
                 FailureClass::Invariant,
                 ExecutionReason::WriterRowCountDrift,
             ),
-            Self::OutputBytes { .. } => {
-                (FailureClass::Resource, ExecutionReason::WriterOutputBytes)
-            }
             Self::QueueCapacity { .. } => {
                 (FailureClass::Resource, ExecutionReason::WriterQueueCapacity)
             }
@@ -238,21 +227,6 @@ impl FailureProjection for WriterFailure {
                 limit: Some(u64::MAX),
                 live: None,
                 committed: Some(*current),
-            })
-        } else if let Self::OutputBytes {
-            bytes: requested,
-            limit,
-        } = self
-        {
-            fact.with_resource(ResourceFacts {
-                request_scope: Some(ResourceScope::Request),
-                constraint_scope: Some(ResourceScope::Request),
-                dimension: ResourceDimension::Bytes,
-                requested: u64::try_from(*requested).ok(),
-                required_growth: None,
-                limit: u64::try_from(*limit).ok(),
-                live: None,
-                committed: None,
             })
         } else {
             fact

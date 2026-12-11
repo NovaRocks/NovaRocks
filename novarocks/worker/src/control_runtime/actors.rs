@@ -331,12 +331,7 @@ impl Actor for ParticipationActor {
             let mut dependencies = Vec::new();
             let mut effect_work = work;
             let kind = match &effect {
-                ParticipationEffect::LoadInput { reservation, .. } => {
-                    effect_work = *reservations
-                        .get(reservation)
-                        .expect("original step reservation accompanies host admission");
-                    EffectKind::Business
-                }
+                ParticipationEffect::LoadInput { .. } => EffectKind::Business,
                 ParticipationEffect::EnqueuePreparation {
                     task, reservation, ..
                 } => {

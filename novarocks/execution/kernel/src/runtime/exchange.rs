@@ -30,6 +30,9 @@ use std::time::{Duration, Instant};
 pub trait TestEventObserver: Send + Sync + std::fmt::Debug {
     fn is_active(&self) -> bool;
     fn observe(&self, event: &str);
+    fn writer_fragment_path_digest(&self, _fragment: &[u8]) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(novarocks_dev_controls)]

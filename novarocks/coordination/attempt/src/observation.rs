@@ -17,28 +17,15 @@
 
 //! Exact applied-frontier request, projected onto the existing covered RPC.
 
-use novarocks_execution_contract::{
-    ParticipationConvergenceCursor, ParticipationRef, TaskConvergenceCursor, TaskIdentity,
-    TaskStatusCursor,
-};
+use novarocks_execution_contract::ParticipationRef;
 use std::num::NonZeroU64;
 
+/// Constructed from core-applied bookmarks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct QuiesceCursor {
-    pub participation: ParticipationRef,
-    pub fence_version: Option<NonZeroU64>,
-}
-
-/// Constructed from core-applied facts, never from host-received frames.
-#[derive(Clone, Debug)]
 pub struct SubscriptionRequest {
     pub participation: ParticipationRef,
     pub generation: NonZeroU64,
-    pub status_cursors: Box<[TaskStatusCursor]>,
-    pub task_convergence_cursors: Box<[TaskConvergenceCursor]>,
-    pub participation_cursor: Option<ParticipationConvergenceCursor>,
-    pub quiesce_cursor: Option<QuiesceCursor>,
-    pub required_identities: Box<[TaskIdentity]>,
+    pub resume: u64,
 }
 
 pub mod opening;

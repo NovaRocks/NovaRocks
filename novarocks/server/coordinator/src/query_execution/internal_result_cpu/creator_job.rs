@@ -85,7 +85,7 @@ impl CreatorCpuJob {
                     .state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .provider_close_failure = Some(QueryBlockingFailure::panicked(cause));
+                    .provider_close_failure = Some(ExecutorJobFailure::panicked(cause));
             }
         }
         std::task::ready!(job.poll_forwarder_closed(cx))?;

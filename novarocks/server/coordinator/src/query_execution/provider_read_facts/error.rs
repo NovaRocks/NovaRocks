@@ -214,7 +214,7 @@ impl Error for ProviderReadError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
+    use novarocks_query::execution_error::ExecutionFailureSite;
 
     #[test]
     fn original_codec_domain_and_control_source_are_not_rewrapped() {
@@ -247,8 +247,8 @@ mod tests {
     #[test]
     fn cpu_result_retains_complete_selected_input_and_typed_admission_evidence() {
         let execution = ExecutionFailureInput::new(
-            QueryFailureReason::BlockingQueueFull.failure_fact(),
-            novarocks_execution_contract::SafeDetail::truncating("original CPU queue refusal"),
+            WorkError::Closed.failure_fact(),
+            novarocks_execution_contract::SafeDetail::truncating("original CPU executor closure"),
             ExecutionFailureSite::Coordinator,
         );
         // The selected execution fact is authoritative even if an independently

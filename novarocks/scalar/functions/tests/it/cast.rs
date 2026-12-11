@@ -31,6 +31,9 @@ mod decimal_largeint;
 mod float_bool_largeint;
 mod variant;
 
+#[cfg(novarocks_dev_controls)]
+mod value_conversion;
+
 use std::{sync::Arc, time::Duration};
 
 use arrow_array::ArrayRef;

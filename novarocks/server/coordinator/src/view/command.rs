@@ -39,7 +39,12 @@ impl ViewCommandExecutor {
         current_database: &str,
         statement_session: Option<&novarocks_sql::sql_mode::StatementSessionEnvironment>,
         connector_context: &ConnectorRequestContext,
+        request: &novarocks_query::admitted_query_context::RequestContext,
     ) -> Result<StatementResult, novarocks_query::api::CommandError> {
+        let producer = matches!(&command, ViewCommand::ShowCreate { .. })
+            .then(|| crate::query::local_command_producer(request))
+            .transpose()
+            .map_err(crate::query::procedure_command_error)?;
         self.kernel
             .view_service()
             .execute_command(
@@ -52,9 +57,13 @@ impl ViewCommandExecutor {
                     connector_context: Some(connector_context),
                 },
             )
-            .map(|result| match result {
-                ViewStatementResult::Ok => StatementResult::Ok,
-                ViewStatementResult::Query(result) => StatementResult::Query(result),
+            .and_then(|result| match result {
+                ViewStatementResult::Ok => Ok(StatementResult::Ok),
+                ViewStatementResult::Definition { name, ddl } => producer
+                    .expect("SHOW CREATE VIEW owns the original Local producer")
+                    .text_row(&[("View", &name), ("Create View", &ddl)])
+                    .map(|result| StatementResult::Local(result, None))
+                    .map_err(crate::query::procedure_command_error),
             })
     }
 

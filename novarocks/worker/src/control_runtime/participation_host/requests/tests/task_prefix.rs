@@ -144,7 +144,7 @@ fn task_rpc_consumes_its_actual_proposal_prefix_before_its_control_event() {
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket)
+        .publish_fixture_reply(ticket, None)
         .unwrap();
     let delivered = handle.try_take().expect("the original request's reply");
     assert_eq!(delivered.request().operation, operation);

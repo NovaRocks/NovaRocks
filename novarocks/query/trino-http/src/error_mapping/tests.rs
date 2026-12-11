@@ -56,6 +56,7 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("INVALID_DEFAULT_COLUMN_VALUE", 137, "USER_ERROR"),
     ("INVALID_GRACE_PERIOD", 138, "USER_ERROR"),
     ("INVALID_SCHEMA_PROPERTY", 33, "USER_ERROR"),
+    ("SCHEMA_NOT_EMPTY", 34, "USER_ERROR"),
     ("INVALID_TABLE_PROPERTY", 18, "USER_ERROR"),
     ("NOT_IN_TRANSACTION", 21, "USER_ERROR"),
     ("INVALID_MATERIALIZED_VIEW_PROPERTY", 95, "USER_ERROR"),
@@ -2137,4 +2138,31 @@ fn root_local_memory_refusal_without_consumers_uses_the_standard_message() {
             .message
             .contains("absent from its original query attempt")
     );
+}
+
+#[test]
+fn schema_not_empty_projects_its_typed_error_and_preserves_the_public_detail() {
+    use novarocks_execution_contract::failure::connector_reason::CatalogDdlFailure;
+    use novarocks_failure_types::SharedFailureCause;
+
+    for message in [
+        "Cannot drop non-empty schema 'db'",
+        "Cannot drop non-empty schema 'db'. This schema contains hidden materialized view storage.",
+    ] {
+        let ddl = CatalogDdlFailure::SchemaNotEmpty(message.to_owned());
+        let error = QueryServiceError::from_failure_cause(SharedFailureCause::new(ddl));
+        let projected = query_error(TrinoErrorSource::Service {
+            error: &error,
+            sql: "DROP SCHEMA db",
+        });
+        assert_eq!(
+            (
+                projected.error_code,
+                projected.error_name,
+                projected.error_type
+            ),
+            (34, "SCHEMA_NOT_EMPTY", "USER_ERROR")
+        );
+        assert_eq!(projected.message, message);
+    }
 }

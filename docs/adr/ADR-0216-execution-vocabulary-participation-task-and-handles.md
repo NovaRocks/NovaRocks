@@ -5,7 +5,7 @@ domain: [execution, memory]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0315]
+partially-superseded-by: [ADR-0318]
 date: 2026-11-03
 provenance:
   - "discussion: 2026-11-02 vocabulary acceptance; 2026-11-03 parallel with TRC-3"

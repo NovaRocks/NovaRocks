@@ -204,6 +204,7 @@ pub fn observe_original_native_preparation(
     topology: ExchangeTopology,
 ) -> NativePreparationMemoryObservation {
     let queries = crate::rpc_query_context::RpcQueryContextRuntime::new(memory.clone());
+    let pool_service = memory.create_service_observation();
     let context = Arc::new(
         ParticipationResources::try_new(
             binding.execution(),
@@ -216,16 +217,18 @@ pub fn observe_original_native_preparation(
     let limits = WorkerResultRetainedLimits::try_new(256 << 20, 4 << 30).unwrap();
     let budget = novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
     let health = runtime.execution_health();
-    let pool = RootProducerPool::try_new(
-        NonZeroUsize::MIN,
-        NonZeroUsize::MIN,
-        1024 * 1024,
-        budget.clone(),
+    let producer_limits = crate::root_producer_pool::RootProducerLimits::try_new(1, 1, 1024 * 1024)
+        .expect("fixture producer limits");
+    let pool = RootProducerPool::start(
+        producer_limits,
+        &pool_service,
         health.clone(),
+        #[cfg(test)]
+        budget.clone(),
     )
     .unwrap();
     let data = crate::worker_test_support::test_worker_data_runtime();
-    let completion = TaskCompletionSupervisor::start(data.handle().clone(), 64);
+    let completion = TaskCompletionSupervisor::start(data.handle().clone());
     let capabilities = TaskInboundCapabilities::new();
     let mut host = RpcTaskExecutionHost::new(
         compiler,

@@ -20,24 +20,28 @@
 //! ShowStatsRewrite and the independently captured A/X/F/E statement groups.
 use arrow::{
     array::{ArrayRef, Float64Array, StringArray},
-    datatypes::{DataType, Field, Schema},
+    buffer::{BooleanBuffer, NullBuffer, ScalarBuffer},
+    datatypes::DataType,
     error::ArrowError,
-    record_batch::RecordBatch,
+};
+use novarocks_query::{
+    api::{LocalResultBuffer, LocalResultProducer, LocalUtf8Column, OwnedLocalResult, ResultField},
+    session_error::{QueryServiceError, QueryServiceErrorKind},
 };
 use novarocks_spi::connector::{
     StatisticsSummaryColumn, StatisticsSummaryColumnType as Kind, TableStatisticsSummary,
 };
-use std::sync::Arc;
+use std::{alloc::Layout, fmt::Write, sync::Arc};
 
 #[derive(Debug, PartialEq)]
-struct ColumnOutput {
+struct ColumnOutput<T> {
     data_size: Option<f64>,
     ndv: Option<f64>,
     nulls: Option<f64>,
-    low: Option<String>,
-    high: Option<String>,
+    low: Option<T>,
+    high: Option<T>,
 }
-impl ColumnOutput {
+impl<T> ColumnOutput<T> {
     fn zero() -> Self {
         Self {
             data_size: Some(0.0),
@@ -49,73 +53,22 @@ impl ColumnOutput {
     }
 }
 
-pub(crate) fn render_show_stats(
-    summary: &TableStatisticsSummary,
-) -> Result<RecordBatch, ArrowError> {
-    let rows = summary
-        .columns
-        .iter()
-        .map(|column| normalize(summary.row_count, column))
-        .collect::<Result<Vec<_>, _>>()?;
-    let names = StringArray::from(
-        summary
-            .columns
-            .iter()
-            .map(|column| Some(column.name.as_ref()))
-            .chain(std::iter::once(None))
-            .collect::<Vec<_>>(),
-    );
-    let doubles = |column: fn(&ColumnOutput) -> Option<f64>| -> ArrayRef {
-        Arc::new(Float64Array::from(
-            rows.iter()
-                .map(column)
-                .chain(std::iter::once(None))
-                .collect::<Vec<_>>(),
-        ))
-    };
-    let text = |column: fn(&ColumnOutput) -> Option<&str>| -> ArrayRef {
-        Arc::new(StringArray::from(
-            rows.iter()
-                .map(column)
-                .chain(std::iter::once(None))
-                .collect::<Vec<_>>(),
-        ))
-    };
-    let row_counts = Float64Array::from(
-        std::iter::repeat_n(None, rows.len())
-            .chain(std::iter::once(Some(summary.row_count as f64)))
-            .collect::<Vec<_>>(),
-    );
-    let fields = [
-        ("column_name", DataType::Utf8),
-        ("data_size", DataType::Float64),
-        ("distinct_values_count", DataType::Float64),
-        ("nulls_fraction", DataType::Float64),
-        ("row_count", DataType::Float64),
-        ("low_value", DataType::Utf8),
-        ("high_value", DataType::Utf8),
-    ]
-    .into_iter()
-    .map(|(name, ty)| Field::new(name, ty, true))
-    .collect::<Vec<_>>();
-    RecordBatch::try_new(
-        Arc::new(Schema::new(fields)),
-        vec![
-            Arc::new(names),
-            doubles(|row| row.data_size),
-            doubles(|row| row.ndv),
-            doubles(|row| row.nulls),
-            Arc::new(row_counts),
-            text(|row| row.low.as_deref()),
-            text(|row| row.high.as_deref()),
-        ],
-    )
-}
-
 fn finite(value: f64) -> Option<f64> {
     value.is_finite().then_some(value)
 }
-fn normalize(rows: u64, column: &StatisticsSummaryColumn) -> Result<ColumnOutput, ArrowError> {
+#[cfg(test)]
+fn normalize(
+    rows: u64,
+    column: &StatisticsSummaryColumn,
+) -> Result<ColumnOutput<String>, ArrowError> {
+    normalize_with(rows, column, render_bound)
+}
+
+fn normalize_with<T, E>(
+    rows: u64,
+    column: &StatisticsSummaryColumn,
+    render: impl Fn(Kind, f64) -> Result<Option<T>, E>,
+) -> Result<ColumnOutput<T>, E> {
     if rows == 0 {
         return Ok(ColumnOutput::zero());
     }
@@ -188,8 +141,8 @@ fn normalize(rows: u64, column: &StatisticsSummaryColumn) -> Result<ColumnOutput
     }
     let (low, high) = match range {
         Some((low, high)) => (
-            render_bound(column.column_type, low)?,
-            render_bound(column.column_type, high)?,
+            render(column.column_type, low)?,
+            render(column.column_type, high)?,
         ),
         None => (None, None),
     };
@@ -202,19 +155,204 @@ fn normalize(rows: u64, column: &StatisticsSummaryColumn) -> Result<ColumnOutput
     })
 }
 
-fn render_bound(kind: Kind, value: f64) -> Result<Option<String>, ArrowError> {
-    let failure = |message: String| ArrowError::ComputeError(message);
-    let value = match kind {
-        Kind::Boolean if value == 0.0 => "false".into(),
-        Kind::Boolean if value == 1.0 => "true".into(),
-        Kind::Boolean | Kind::Double | Kind::Decimal { .. } => {
-            novarocks_result_render::java_double_text(value)
-                .map_err(|error| failure(error.to_string()))?
+const COLUMNS: [(&str, DataType); 7] = [
+    ("column_name", DataType::Utf8),
+    ("data_size", DataType::Float64),
+    ("distinct_values_count", DataType::Float64),
+    ("nulls_fraction", DataType::Float64),
+    ("row_count", DataType::Float64),
+    ("low_value", DataType::Utf8),
+    ("high_value", DataType::Utf8),
+];
+
+pub(super) fn render_local(
+    producer: LocalResultProducer,
+    summary: &TableStatisticsSummary,
+) -> Result<OwnedLocalResult, QueryServiceError> {
+    let rows = summary
+        .columns
+        .len()
+        .checked_add(1)
+        .ok_or_else(|| contract("SHOW STATS row count overflows"))?;
+    let layouts = COLUMNS.map(|(name, ty)| {
+        (
+            name,
+            match ty {
+                DataType::Utf8 => Layout::new::<StringArray>(),
+                _ => Layout::new::<Float64Array>(),
+            },
+        )
+    });
+    let backing = producer.reserve_result_layout(&layouts)?;
+    let mut columns = [
+        LocalUtf8Column::new(&producer, rows, true)?,
+        LocalUtf8Column::new(&producer, rows, true)?,
+        LocalUtf8Column::new(&producer, rows, true)?,
+    ];
+    let mut doubles = [
+        DoubleColumn::new(&producer, rows)?,
+        DoubleColumn::new(&producer, rows)?,
+        DoubleColumn::new(&producer, rows)?,
+        DoubleColumn::new(&producer, rows)?,
+    ];
+    for (row, column) in summary.columns.iter().enumerate() {
+        producer.check()?;
+        let output = normalize_with(summary.row_count, column, |kind, value| {
+            Ok::<_, std::convert::Infallible>(Some((kind, value)))
+        })
+        .expect("normalization of numeric facts is infallible");
+        columns[0].push(&producer, Some(&column.name))?;
+        for (column, value) in
+            doubles
+                .iter_mut()
+                .zip([output.data_size, output.ndv, output.nulls, None])
+        {
+            column.push(&producer, row, value)?;
         }
-        Kind::Real => novarocks_result_render::java_float_text(value as f32)
-            .map_err(|error| failure(error.to_string()))?,
-        Kind::Integer => java_round(value).to_string(),
-        Kind::Date => calendar_date(java_round(value)),
+        for (column, bound) in columns[1..].iter_mut().zip([output.low, output.high]) {
+            match bound {
+                Some((kind, value)) => {
+                    with_bound_text(kind, value, |text| column.push(&producer, text))
+                        .map_err(|error| contract(error.to_string()))??
+                }
+                None => column.push(&producer, None)?,
+            }
+        }
+    }
+    let last = rows - 1;
+    for column in &mut columns {
+        column.push(&producer, None)?;
+    }
+    for (column, value) in
+        doubles
+            .iter_mut()
+            .zip([None, None, None, Some(summary.row_count as f64)])
+    {
+        column.push(&producer, last, value)?;
+    }
+    let fields = COLUMNS
+        .into_iter()
+        .map(|(name, ty)| {
+            ResultField::new(
+                name,
+                novarocks_type_contract::FunctionValueType::new(ty, true),
+            )
+        })
+        .collect();
+    let [names, low, high] = columns;
+    let [size, distinct, nulls, count] = doubles;
+    let arrays = vec![
+        Arc::new(names.finish(&producer)?),
+        size.finish(&producer, rows)?,
+        distinct.finish(&producer, rows)?,
+        nulls.finish(&producer, rows)?,
+        count.finish(&producer, rows)?,
+        Arc::new(low.finish(&producer)?),
+        Arc::new(high.finish(&producer)?),
+    ];
+    producer.finish_arrays(fields, arrays, backing)
+}
+
+fn contract(detail: impl Into<String>) -> QueryServiceError {
+    QueryServiceError::new(QueryServiceErrorKind::Internal, detail)
+}
+
+struct Validity(LocalResultBuffer<u8>);
+impl Validity {
+    fn new(producer: &LocalResultProducer, rows: usize) -> Result<Self, QueryServiceError> {
+        let mut bitmap = LocalResultBuffer::new();
+        bitmap.reserve_exact(producer, rows.div_ceil(8))?;
+        Ok(Self(bitmap))
+    }
+    fn push(
+        &mut self,
+        producer: &LocalResultProducer,
+        row: usize,
+        valid: bool,
+    ) -> Result<(), QueryServiceError> {
+        if row.is_multiple_of(8) {
+            self.0.extend(producer, &[0])?;
+        }
+        if valid {
+            *self.0.last_mut().expect("current validity byte") |= 1 << (row % 8);
+        }
+        Ok(())
+    }
+    fn finish(
+        self,
+        producer: &LocalResultProducer,
+        rows: usize,
+    ) -> Result<NullBuffer, QueryServiceError> {
+        Ok(NullBuffer::new(BooleanBuffer::new(
+            self.0.into_arrow(producer)?,
+            0,
+            rows,
+        )))
+    }
+}
+
+struct DoubleColumn {
+    values: LocalResultBuffer<f64>,
+    validity: Validity,
+}
+impl DoubleColumn {
+    fn new(producer: &LocalResultProducer, rows: usize) -> Result<Self, QueryServiceError> {
+        let mut values = LocalResultBuffer::new();
+        values.reserve_exact(producer, rows)?;
+        Ok(Self {
+            values,
+            validity: Validity::new(producer, rows)?,
+        })
+    }
+    fn push(
+        &mut self,
+        producer: &LocalResultProducer,
+        row: usize,
+        value: Option<f64>,
+    ) -> Result<(), QueryServiceError> {
+        self.values.extend(producer, &[value.unwrap_or_default()])?;
+        self.validity.push(producer, row, value.is_some())
+    }
+    fn finish(
+        self,
+        producer: &LocalResultProducer,
+        rows: usize,
+    ) -> Result<ArrayRef, QueryServiceError> {
+        Ok(Arc::new(Float64Array::new(
+            ScalarBuffer::from(self.values.into_arrow(producer)?),
+            Some(self.validity.finish(producer, rows)?),
+        )))
+    }
+}
+
+#[cfg(test)]
+fn render_bound(kind: Kind, value: f64) -> Result<Option<String>, ArrowError> {
+    with_bound_text(kind, value, |text| text.map(str::to_owned))
+}
+
+fn with_bound_text<T>(
+    kind: Kind,
+    value: f64,
+    emit: impl FnOnce(Option<&str>) -> T,
+) -> Result<T, ArrowError> {
+    let mut text = BoundText::new();
+    let outcome = match kind {
+        Kind::Boolean if value == 0.0 => return Ok(emit(Some("false"))),
+        Kind::Boolean if value == 1.0 => return Ok(emit(Some("true"))),
+        Kind::Boolean | Kind::Double | Kind::Decimal { .. } => {
+            return novarocks_result_render::with_java_double_text(value, |value| {
+                emit(Some(value))
+            })
+            .map_err(|error| ArrowError::ComputeError(error.to_string()));
+        }
+        Kind::Real => {
+            return novarocks_result_render::with_java_float_text(value as f32, |value| {
+                emit(Some(value))
+            })
+            .map_err(|error| ArrowError::ComputeError(error.to_string()));
+        }
+        Kind::Integer => write!(&mut text, "{}", java_round(value)),
+        Kind::Date => write_calendar_date(&mut text, java_round(value)),
         Kind::Timestamp {
             precision,
             with_time_zone,
@@ -228,33 +366,71 @@ fn render_bound(kind: Kind, value: f64) -> Result<Option<String>, ArrowError> {
             let seconds = raw.div_euclid(factor);
             let nanos = (raw.rem_euclid(factor) * (1_000_000_000 / factor)) as u32;
             let within_day = seconds.rem_euclid(86_400);
-            let mut text = format!(
-                "{} {:02}:{:02}:{:02}",
-                calendar_date(seconds.div_euclid(86_400)),
+            write_calendar_date(&mut text, seconds.div_euclid(86_400))
+                .map_err(bound_format_error)?;
+            write!(
+                &mut text,
+                " {:02}:{:02}:{:02}",
                 within_day / 3600,
                 within_day / 60 % 60,
                 within_day % 60
-            );
+            )
+            .map_err(bound_format_error)?;
             if precision != 0 {
-                text.push_str(&format!(
+                write!(
+                    &mut text,
                     ".{:0width$}",
                     nanos / 10u32.pow(9 - u32::from(precision)),
                     width = usize::from(precision)
-                ));
+                )
+                .map_err(bound_format_error)?;
             }
             if with_time_zone {
-                text.push_str(" UTC");
+                text.write_str(" UTC").map_err(bound_format_error)?;
             }
-            text
+            Ok(())
         }
-        _ => return Ok(None),
+        _ => return Ok(emit(None)),
     };
-    Ok(Some(value))
+    outcome.map_err(bound_format_error)?;
+    Ok(emit(Some(
+        std::str::from_utf8(&text.bytes[..text.len]).expect("formatted bound UTF-8"),
+    )))
 }
+
+// An i64 day count uses at most 17 year digits. Timestamp suffixes
+// contain at most 21 ASCII bytes including spaces, precision, and zone.
+struct BoundText {
+    bytes: [u8; 48],
+    len: usize,
+}
+impl BoundText {
+    fn new() -> Self {
+        Self {
+            bytes: [0; 48],
+            len: 0,
+        }
+    }
+}
+impl std::fmt::Write for BoundText {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let end = self.len.checked_add(text.len()).ok_or(std::fmt::Error)?;
+        self.bytes
+            .get_mut(self.len..end)
+            .ok_or(std::fmt::Error)?
+            .copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+fn bound_format_error(_: std::fmt::Error) -> ArrowError {
+    ArrowError::ComputeError("statistics bound exceeded its numeric display layout".into())
+}
+
 // Decompose Gregorian 400-year cycles with Euclidean division. The original
 // Date32 and signed-microsecond carriers extend beyond chrono's calendar range;
 // i128 intermediates preserve them without adding a presentation limit.
-fn calendar_date(days: i64) -> String {
+fn write_calendar_date(out: &mut impl std::fmt::Write, days: i64) -> std::fmt::Result {
     let shifted = i128::from(days) + 719_468;
     let era = shifted.div_euclid(146_097);
     let day_of_era = shifted.rem_euclid(146_097);
@@ -265,14 +441,21 @@ fn calendar_date(days: i64) -> String {
     let day = day_of_year - (153 * march_month + 2) / 5 + 1;
     let month = march_month + if march_month < 10 { 3 } else { -9 };
     let year = year_of_era + era * 400 + i128::from(month <= 2);
-    let year = if year < 0 {
-        format!("-{:04}", -year)
+    if year < 0 {
+        write!(out, "-{:04}", -year)?;
     } else if year > 9999 {
-        format!("+{year}")
+        write!(out, "+{year}")?;
     } else {
-        format!("{year:04}")
-    };
-    format!("{year}-{month:02}-{day:02}")
+        write!(out, "{year:04}")?;
+    }
+    write!(out, "-{month:02}-{day:02}")
+}
+
+#[cfg(test)]
+fn calendar_date(days: i64) -> String {
+    let mut out = String::new();
+    write_calendar_date(&mut out, days).expect("write calendar date");
+    out
 }
 
 fn java_round(value: f64) -> i64 {

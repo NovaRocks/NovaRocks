@@ -37,7 +37,8 @@ use arrow::datatypes::Schema;
 #[cfg(test)]
 use arrow::datatypes::{DataType, Field, Fields};
 use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorReadSelector, StatisticsArtifactDraft,
+    ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
+    ConnectorPayloadRetentionGuard, ConnectorReadSelector, StatisticsArtifactDraft,
     StatisticsArtifactIdentity, StatisticsRequiredAggregation,
 };
 
@@ -156,7 +157,7 @@ impl StatisticsCollectionProgram {
         })?;
         let identities = required
             .iter()
-            .map(|requirement| requirement.artifact().clone())
+            .map(StatisticsRequiredAggregation::artifact)
             .collect::<BTreeSet<_>>();
         if identities.len() != required.len() {
             return Err(contract_violation(
@@ -209,20 +210,32 @@ impl StatisticsCollectionProgram {
     pub(crate) fn result_decoder_with_capacity(
         &self,
         binding: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
-    ) -> Result<StatisticsRootResultDecoder, String> {
+    ) -> Result<StatisticsRootResultDecoder, StatisticsDecodeFailure> {
         let retention =
             crate::query_execution::internal_result_cpu::InternalResultRetention::try_new(binding)?;
-        let mut decoder = self.result_decoder();
+        let count = self.required.len();
+        let expected_bytes = self.required.iter().try_fold(
+            count
+                .checked_mul(size_of::<StatisticsArtifactIdentity>() + size_of::<bool>())
+                .ok_or_else(statistics_size_overflow)?,
+            |total, requirement| {
+                total
+                    .checked_add(std::mem::size_of_val(requirement.artifact().input_fields()))
+                    .ok_or_else(statistics_size_overflow)
+            },
+        )?;
+        let author = retention.spi_guard();
+        let (mut decoder, expectations) = author
+            .allocate_owned(expected_bytes, || {
+                StatisticsRootResultDecoder::new(
+                    self.required.iter().map(|item| item.artifact().clone()),
+                )
+            })?
+            .into_parts();
+        decoder._expectations = Some(expectations);
+        decoder.prepare_output(&author)?;
         decoder.retention = Some(retention);
         Ok(decoder)
-    }
-
-    pub fn result_decoder(&self) -> StatisticsRootResultDecoder {
-        StatisticsRootResultDecoder::new(
-            self.required
-                .iter()
-                .map(|requirement| requirement.artifact().clone()),
-        )
     }
 }
 
@@ -340,13 +353,57 @@ fn admit_statistics_scan_binding(
 pub struct StatisticsRootResultDecoder {
     relay_assembly: RootRecordAssembly,
     relayed_record_count: u64,
-    expected: BTreeSet<StatisticsArtifactIdentity>,
-    observed: BTreeMap<StatisticsArtifactIdentity, StatisticsArtifactDraft>,
+    expected: Vec<StatisticsArtifactIdentity>,
+    seen: Vec<bool>,
+    observed: StatisticsArtifactList,
+    _expectations: Option<ConnectorPayloadRetentionGuard>,
     root_eof: bool,
     execution_succeeded: bool,
     #[cfg(test)]
     local_assembly: bool,
     retention: Option<crate::query_execution::internal_result_cpu::InternalResultRetention>,
+}
+
+#[derive(Debug, Default)]
+pub struct StatisticsArtifactList {
+    artifacts: Vec<StatisticsArtifactDraft>,
+    index: Option<ConnectorPayloadRetentionGuard>,
+}
+
+impl StatisticsArtifactList {
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        Vec<StatisticsArtifactDraft>,
+        Option<ConnectorPayloadRetentionGuard>,
+    ) {
+        (self.artifacts, self.index)
+    }
+}
+
+impl std::ops::Deref for StatisticsArtifactList {
+    type Target = [StatisticsArtifactDraft];
+
+    fn deref(&self) -> &Self::Target {
+        &self.artifacts
+    }
+}
+
+#[cfg(test)]
+impl From<Vec<StatisticsArtifactDraft>> for StatisticsArtifactList {
+    fn from(artifacts: Vec<StatisticsArtifactDraft>) -> Self {
+        Self {
+            artifacts,
+            index: None,
+        }
+    }
+}
+
+fn statistics_size_overflow() -> ConnectorError {
+    ConnectorError::new(
+        ConnectorErrorKind::ResourceExhausted,
+        "statistics result backing size overflows",
+    )
 }
 
 impl StatisticsRootResultDecoder {
@@ -359,6 +416,7 @@ impl StatisticsRootResultDecoder {
             crate::query_execution::internal_result_cpu::InternalResultRetention::try_new(binding)
                 .unwrap();
         let mut decoder = Self::new(expected);
+        decoder.prepare_output(&retention.spi_guard()).unwrap();
         decoder.retention = Some(retention);
         decoder
     }
@@ -370,17 +428,42 @@ impl StatisticsRootResultDecoder {
     }
 
     fn new(expected: impl IntoIterator<Item = StatisticsArtifactIdentity>) -> Self {
+        let mut expected: Vec<_> = expected.into_iter().collect();
+        expected.sort_unstable();
+        expected.dedup();
         Self {
             relayed_record_count: 0,
-            relay_assembly: RootRecordAssembly::new(RootRecordDomain::Statistics, 32 * 1024 * 1024),
-            expected: expected.into_iter().collect(),
-            observed: BTreeMap::new(),
+            relay_assembly: RootRecordAssembly::new(RootRecordDomain::Statistics),
+            seen: vec![false; expected.len()],
+            expected,
+            observed: StatisticsArtifactList::default(),
+            _expectations: None,
             root_eof: false,
             execution_succeeded: false,
             retention: None,
             #[cfg(test)]
             local_assembly: false,
         }
+    }
+
+    fn prepare_output(
+        &mut self,
+        author: &ConnectorPayloadRetentionGuard,
+    ) -> Result<(), StatisticsDecodeFailure> {
+        let count = self.expected.len();
+        if count == 0 {
+            return Ok(());
+        }
+        let layout = std::alloc::Layout::array::<StatisticsArtifactDraft>(count)
+            .map_err(|_| statistics_size_overflow())?;
+        let (artifacts, index) = author
+            .allocate_owned(layout.size(), || Vec::with_capacity(count))?
+            .into_parts();
+        self.observed = StatisticsArtifactList {
+            artifacts,
+            index: Some(index),
+        };
+        Ok(())
     }
 
     #[cfg(test)]
@@ -461,7 +544,7 @@ impl StatisticsRootResultDecoder {
                 return Err("ANALYZE statistics Root properties must be empty".into());
             }
             self.apply_artifact(
-                fields.values().to_vec(),
+                fields.values().iter().copied(),
                 blob_types.value(row),
                 bodies.value(row),
             )?;
@@ -508,7 +591,7 @@ impl StatisticsRootResultDecoder {
             })?;
         let mut assembly = std::mem::replace(
             &mut self.relay_assembly,
-            RootRecordAssembly::new(RootRecordDomain::Statistics, 32 * 1024 * 1024),
+            RootRecordAssembly::new(RootRecordDomain::Statistics),
         );
         let consume = |record: &[u8]| -> Result<(), StatisticsDecodeFailure> {
             self.apply_record(record)?;
@@ -552,52 +635,55 @@ impl StatisticsRootResultDecoder {
                 record,
             )
             .map_err(StatisticsDecodeFailure::Record)?;
-        self.apply_artifact(view.field_ids().collect(), view.blob_type(), view.body())
+        self.apply_artifact(view.field_ids(), view.blob_type(), view.body())
     }
 
     fn apply_artifact(
         &mut self,
-        field_ids: Vec<i32>,
+        field_ids: impl ExactSizeIterator<Item = i32> + Clone,
         blob_type: &str,
         body: &[u8],
     ) -> Result<(), StatisticsDecodeFailure> {
-        if field_ids.iter().collect::<BTreeSet<_>>().len() != field_ids.len() {
-            return Err("statistics Root input_fields contains a duplicate field ID".into());
-        }
-        let identity = StatisticsArtifactIdentity::try_new(field_ids, blob_type)
-            .map_err(StatisticsDecodeFailure::Connector)?;
-        if !self.expected.contains(&identity) {
+        StatisticsArtifactIdentity::validate_borrowed(field_ids.clone(), blob_type)?;
+        let index = self
+            .expected
+            .binary_search_by(|expected| {
+                expected
+                    .input_fields()
+                    .iter()
+                    .copied()
+                    .cmp(field_ids.clone())
+                    .then_with(|| expected.blob_type().cmp(blob_type))
+            })
+            .map_err(|_| "statistics Root emitted unexpected artifact identity")?;
+        let expected = &self.expected[index];
+        if self.seen[index] {
             return Err(format!(
-                "statistics Root emitted unexpected artifact identity {identity:?}"
+                "statistics Root emitted duplicate artifact identity {expected:?}"
             )
             .into());
         }
-        if self.observed.contains_key(&identity) {
-            return Err(format!(
-                "statistics Root emitted duplicate artifact identity {identity:?}"
-            )
-            .into());
-        }
-        if let Some(retention) = &self.retention {
-            retention.reserve_bytes(body.len()).map_err(|error| {
-                StatisticsDecodeFailure::Connector(novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
-                    error.to_string(),
-                ))
-            })?;
-        }
-        let draft = StatisticsArtifactDraft::try_new(
-            identity.input_fields().to_vec(),
-            identity.blob_type(),
-            bytes::Bytes::copy_from_slice(body),
-            BTreeMap::new(),
-        )
-        .map_err(StatisticsDecodeFailure::Connector)?;
+        let copy_body = || bytes::Bytes::copy_from_slice(body);
         let draft = match &self.retention {
-            Some(retention) => draft.attach_guard(retention.spi_guard()),
-            None => draft,
+            Some(retention) => {
+                let author = retention.spi_guard();
+                let identity = author
+                    .allocate_owned(std::mem::size_of_val(expected.input_fields()), || {
+                        expected.clone()
+                    })?;
+                let bytes = StatisticsArtifactDraft::copied_body_bytes(body.len())
+                    .ok_or_else(statistics_size_overflow)?;
+                let body = author.allocate_owned(bytes, copy_body)?;
+                StatisticsArtifactDraft::from_retained_parts(identity, body, None)?
+            }
+            None => StatisticsArtifactDraft::from_identity(
+                expected.clone(),
+                copy_body(),
+                BTreeMap::new(),
+            )?,
         };
-        self.observed.insert(identity, draft);
+        self.observed.artifacts.push(draft);
+        self.seen[index] = true;
         Ok(())
     }
 
@@ -616,22 +702,28 @@ impl StatisticsRootResultDecoder {
         Ok(())
     }
 
-    pub fn finish(self) -> Result<Vec<StatisticsArtifactDraft>, StatisticsDecodeFailure> {
+    pub fn finish(mut self) -> Result<StatisticsArtifactList, StatisticsDecodeFailure> {
         if !self.root_eof {
             return Err("statistics Root EOF was not observed".into());
         }
         if !self.execution_succeeded {
             return Err("statistics execution did not reach all-success".into());
         }
-        let observed = self.observed.keys().cloned().collect::<BTreeSet<_>>();
-        if observed != self.expected {
-            let missing = self.expected.difference(&observed).collect::<Vec<_>>();
+        if self.observed.len() != self.expected.len() {
+            let missing = self
+                .expected
+                .iter()
+                .zip(&self.seen)
+                .find(|(_, seen)| !**seen);
             return Err(format!(
-                "statistics Root artifact membership is incomplete; missing {missing:?}"
+                "statistics Root artifact membership is incomplete; first missing {missing:?}"
             )
             .into());
         }
-        Ok(self.observed.into_values().collect())
+        self.observed
+            .artifacts
+            .sort_unstable_by(|left, right| left.identity().cmp(right.identity()));
+        Ok(self.observed)
     }
 }
 
@@ -873,7 +965,7 @@ mod tests {
                 break;
             }
         }
-        let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics, 1 << 20);
+        let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics);
         let mut records = Vec::new();
         for body in stream.chunks(4) {
             assembly
@@ -907,10 +999,9 @@ mod tests {
     fn last_artifact_body_clone_retains_window_after_decoder_and_artifacts_exit() {
         let (_control, root, binding, capacity) =
             crate::query_execution::internal_result_cpu::admitted_internal_fixture();
-        let mut decoder = StatisticsRootResultDecoder::for_test_local([identity(1, "theta-v1")]);
-        decoder.retention = Some(
-            crate::query_execution::internal_result_cpu::InternalResultRetention::try_new(&binding)
-                .unwrap(),
+        let mut decoder = StatisticsRootResultDecoder::for_test_with_capacity(
+            [identity(1, "theta-v1")],
+            &binding,
         );
         for record in statistics_records(&chunk(&[(&[1], "theta-v1", b"one", &[])])) {
             decoder.apply_relay_body(&record).unwrap();
@@ -988,7 +1079,10 @@ mod tests {
         }
         from_records.observe_root_eof().unwrap();
         from_records.observe_execution_success().unwrap();
-        assert_eq!(from_records.finish().unwrap(), from_chunk.finish().unwrap());
+        assert_eq!(
+            &*from_records.finish().unwrap(),
+            &*from_chunk.finish().unwrap()
+        );
         // Duplicates and unexpected identities are refused on the record path too.
         let mut duplicate = expected();
         let records = statistics_records(&rows);
@@ -1180,27 +1274,66 @@ mod tests {
     }
 
     #[test]
-    fn relayed_header_limit_retains_the_original_codec_resource_source() {
+    fn relayed_inconsistent_header_preserves_original_codec_source() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         use novarocks_native_adapter::root_statistics_codec::StatisticsCodecError;
-        let body_bytes = novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES + 1;
         let mut header = Vec::from(*b"STA1");
-        for word in [(24 + 4 + 1 + body_bytes) as u32, 1, 1, body_bytes as u32, 0] {
+        for word in [29u32, 1, 1, 24 * 1024 * 1024, 0] {
             header.extend_from_slice(&word.to_le_bytes());
         }
         let mut decoder = StatisticsRootResultDecoder::for_test_local([identity(1, "x")]);
         let source = original_statistics_source(decoder.apply_relay_body(&header).unwrap_err());
         assert_eq!(
             source.downcast_ref::<StatisticsCodecError>(),
-            Some(&StatisticsCodecError::BodyLimit)
+            Some(&StatisticsCodecError::RecordLength)
         );
         assert_eq!(
             source.failure_fact(),
-            StatisticsCodecError::BodyLimit.failure_fact()
+            StatisticsCodecError::RecordLength.failure_fact()
         );
-        assert_eq!(source.failure_fact().class(), FailureClass::Resource);
+        assert_eq!(source.failure_fact().class(), FailureClass::Data);
         assert_eq!(decoder.relayed_record_count, 0);
         assert!(decoder.observed.is_empty());
+    }
+
+    #[test]
+    fn relayed_statistics_body_larger_than_old_limit_round_trips() {
+        const BODY_BYTES: usize = 24 * 1024 * 1024;
+        const SEGMENT_BYTES: usize = 1024 * 1024;
+        let body: Vec<u8> = (0..BODY_BYTES).map(|i| (i % 251) as u8).collect();
+        let blob_type = b"theta-v1";
+        let record_len = 24 + 4 + blob_type.len() + body.len();
+        let mut record = Vec::with_capacity(record_len);
+        record.extend_from_slice(b"STA1");
+        for word in [
+            record_len as u32,
+            1,
+            blob_type.len() as u32,
+            BODY_BYTES as u32,
+            0,
+            1,
+        ] {
+            record.extend_from_slice(&word.to_le_bytes());
+        }
+        record.extend_from_slice(blob_type);
+        record.extend_from_slice(&body);
+        let (_control, root, binding, _) =
+            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        let mut decoder = StatisticsRootResultDecoder::for_test_with_capacity(
+            [identity(1, "theta-v1")],
+            &binding,
+        );
+        for segment in record.chunks(SEGMENT_BYTES) {
+            decoder.apply_relay_body(segment).unwrap();
+        }
+        decoder.observe_root_eof().unwrap();
+        decoder.observe_execution_success().unwrap();
+        let artifacts = decoder.finish().unwrap();
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].body().as_ref(), body.as_slice());
+        drop((artifacts, binding));
+        root.owner.complete();
+        root.business.release();
     }
 
     #[test]
@@ -1249,5 +1382,83 @@ mod tests {
             .observe_execution_success()
             .expect("execution success");
         assert_eq!(decoder.finish().unwrap().len(), count as usize);
+    }
+
+    #[test]
+    fn actual_result_capacity_refuses_copy_before_observing_statistics_artifact() {
+        use novarocks_failure_types::{FailureClass, FailureProjection};
+
+        let (_control, root, binding, _) =
+            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        let window = binding.window_alias();
+        let mut decoder =
+            StatisticsRootResultDecoder::for_test_with_capacity([identity(1, "x")], &binding);
+        let initial = window.retained_payload_bytes();
+        let body_bytes = super::StatisticsArtifactDraft::copied_body_bytes(4).unwrap() as u64;
+        let required = 4 + body_bytes;
+        let held = window
+            .reserve_payload_bytes(window.payload_capacity_bytes() - initial - (required - 1))
+            .unwrap();
+        let record = statistics_records(&chunk(&[(&[1], "x", b"body", &[])])).remove(0);
+        let error = original_statistics_source(decoder.apply_relay_body(&record).unwrap_err());
+        assert_eq!(error.failure_fact().class(), FailureClass::Resource);
+        assert_eq!(decoder.relayed_record_count, 0);
+        assert!(decoder.observed.is_empty());
+        assert!(!decoder.seen[0]);
+
+        drop(held);
+        decoder.apply_relay_body(&record).unwrap();
+        assert_eq!(window.retained_payload_bytes(), initial + required);
+        decoder.observe_root_eof().unwrap();
+        decoder.observe_execution_success().unwrap();
+        let list = decoder.finish().unwrap();
+        let alias = list[0].body().clone();
+        drop(list);
+        assert_eq!(window.retained_payload_bytes(), body_bytes);
+        assert_eq!(alias.as_ref(), b"body");
+        drop(alias);
+        assert_eq!(window.retained_payload_bytes(), 0);
+        root.owner.complete();
+        root.business.release();
+    }
+
+    #[test]
+    fn complete_records_beyond_previous_metadata_total_reuse_expected_blob_type() {
+        const COUNT: i32 = 256;
+        const NAME: usize = 64 * 1024;
+        let (_control, root, binding, _) =
+            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        let type_name: Arc<str> = Arc::from("x".repeat(NAME));
+        let mut decoder = StatisticsRootResultDecoder::for_test_with_capacity(
+            (1..=COUNT).map(|id| {
+                StatisticsArtifactIdentity::try_new(vec![id], Arc::clone(&type_name)).unwrap()
+            }),
+            &binding,
+        );
+
+        let mut record = Vec::from(*b"STA1");
+        for word in [(24 + 4 + NAME + 1) as u32, 1, NAME as u32, 1, 0] {
+            record.extend_from_slice(&word.to_le_bytes());
+        }
+        record.extend_from_slice(&0_i32.to_le_bytes());
+        record.extend_from_slice(type_name.as_bytes());
+        record.push(7);
+        for id in (1..=COUNT).rev() {
+            record[24..28].copy_from_slice(&id.to_le_bytes());
+            decoder.apply_relay_body(&record).unwrap();
+        }
+        assert_eq!(COUNT as usize * (record.len() - 1), (16 << 20) + 7_168);
+        decoder.check_relay_end(COUNT as u64).unwrap();
+        decoder.observe_root_eof().unwrap();
+        decoder.observe_execution_success().unwrap();
+        let drafts = decoder.finish().unwrap();
+        assert_eq!(drafts.len(), COUNT as usize);
+        for (index, draft) in drafts.iter().enumerate() {
+            assert_eq!(draft.identity().input_fields(), &[index as i32 + 1]);
+            assert_eq!(draft.identity().blob_type().as_ptr(), type_name.as_ptr());
+            assert_eq!(draft.body().as_ref(), &[7]);
+        }
+        root.owner.complete();
+        root.business.release();
     }
 }

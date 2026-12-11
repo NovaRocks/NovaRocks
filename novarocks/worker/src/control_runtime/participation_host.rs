@@ -117,8 +117,6 @@ pub(crate) struct ParticipationHostBinding {
     pub core: ParticipationCore,
     pub policy: ControlRuntimePolicy,
     pub storage: AdmissionStorage,
-    pub max_live_tasks: usize,
-    pub max_live_roots: usize,
     pub health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
 }
 
@@ -132,7 +130,6 @@ pub(crate) enum ParticipationHostError {
     InvalidStoragePolicy,
     BootstrapUnfunded,
     TaskAlreadyOwned,
-    TaskTableFull,
     TaskNotOwned,
     TaskStillOwned,
     MissingLifecycleExecutor,
@@ -165,7 +162,6 @@ impl std::fmt::Display for ParticipationHostError {
                 f.write_str("Participation host bootstrap has no original funding")
             }
             Self::TaskAlreadyOwned => f.write_str("Participation already owns the original Task"),
-            Self::TaskTableFull => f.write_str("Participation Task positions are full"),
             Self::TaskNotOwned => f.write_str("Participation does not own this Task"),
             Self::TaskStillOwned => {
                 f.write_str("Participation still owns the original Task inventory")
@@ -248,7 +244,6 @@ impl std::error::Error for ParticipationHostError {
             | Self::InvalidStoragePolicy
             | Self::BootstrapUnfunded
             | Self::TaskAlreadyOwned
-            | Self::TaskTableFull
             | Self::TaskNotOwned
             | Self::TaskStillOwned
             | Self::MissingLifecycleExecutor
@@ -348,7 +343,9 @@ pub(crate) struct ParticipationHostRecord {
     #[cfg(test)]
     normal_retire_handoff_gate: Option<TaskIdentity>,
     root_issuance_sealed: bool,
-    max_live_tasks: usize,
+    loading_storage: ReservationResources,
+    live_task_counter: Option<Arc<std::sync::atomic::AtomicU64>>,
+    task_input_positions: [usize; 4],
     max_routes: usize,
     pub dispatch: EffectDispatch,
     request_inputs: BTreeMap<InputId, novarocks_control_runtime_core::identity::ScopedWorkRef>,
@@ -428,7 +425,7 @@ impl ParticipationHostRecord {
         }
         let mut actor_config = binding
             .policy
-            .participation_actor(binding.max_live_tasks)
+            .participation_actor()
             .map_err(|_| no_owner(ParticipationHostError::InvalidGeometry))?;
         actor_config.mailbox[InputClass::Control.index()] = actor_config.mailbox
             [InputClass::Control.index()]
@@ -444,10 +441,10 @@ impl ParticipationHostRecord {
             .and_then(|n| n.checked_add(owner_control::OWNER_CONTROL_STORAGE.batches))
             .and_then(|n| n.checked_add(internal::PARTICIPATION_INTERNAL_STORAGE.batches))
             .ok_or_else(|| no_owner(ParticipationHostError::InvalidGeometry))?;
-        let effect_limit = actor_config
-            .max_batches
-            .checked_mul(crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS)
-            .ok_or_else(|| no_owner(ParticipationHostError::InvalidGeometry))?;
+        let task_input_positions = binding
+            .policy
+            .task_input_positions()
+            .map_err(|_| no_owner(ParticipationHostError::InvalidGeometry))?;
         let need = PARTICIPATION_BOOTSTRAP_STORAGE
             .resources()
             .map_err(|_| no_owner(ParticipationHostError::InvalidGeometry))?;
@@ -461,10 +458,7 @@ impl ParticipationHostRecord {
             observation: None,
             observation_positions: binding.policy.request_pool.requests,
             observation_projection: None,
-            root_reads: root_read::RootReadState::new(
-                binding.max_live_roots,
-                binding.policy.ingress.root_read_holders,
-            ),
+            root_reads: root_read::RootReadState::new(binding.policy.ingress.root_read_holders),
             teardown: Default::default(),
             control_admission_closed: false,
             execution_close_epoch: None,
@@ -616,13 +610,15 @@ impl ParticipationHostRecord {
             tasks: BTreeMap::new(),
             retired_task_reads: BTreeMap::new(),
             task_read_waiters: Default::default(),
-            task_io: task_io::TaskIoState::new(binding.max_live_tasks),
+            task_io: task_io::TaskIoState::new(),
             #[cfg(test)]
             normal_retire_handoff_gate: None,
             root_issuance_sealed: false,
-            max_live_tasks: binding.max_live_tasks,
+            loading_storage: loading,
+            live_task_counter: None,
+            task_input_positions,
             max_routes,
-            dispatch: EffectDispatch::participation(runtime.clone(), binding.actor, effect_limit),
+            dispatch: EffectDispatch::runtime_owned_participation(runtime.clone(), binding.actor),
             request_inputs: BTreeMap::new(),
             task_request_cuts: BTreeMap::new(),
         })
@@ -992,6 +988,11 @@ impl ParticipationHostRecord {
         self.notify_host_progress();
         Ok(())
     }
+    pub(crate) fn bind_live_task_counter(&mut self, counter: Arc<std::sync::atomic::AtomicU64>) {
+        assert!(self.live_task_counter.replace(counter).is_none());
+        assert!(self.task_io.member_inputs.is_empty());
+    }
+
     pub(crate) fn adopt_task(
         &mut self,
         runtime: &ActorRuntime<WorkerActor>,
@@ -1013,24 +1014,20 @@ impl ParticipationHostRecord {
         if self.tasks.contains_key(&task) || self.retired_task_reads.contains_key(&task) {
             return Err(ParticipationHostError::TaskAlreadyOwned);
         }
-        if self
-            .tasks
-            .len()
-            .saturating_add(self.retired_task_reads.len())
-            >= self.max_live_tasks
-        {
-            return Err(ParticipationHostError::TaskTableFull);
-        }
         let source = binding.task_source;
+        let grant =
+            runtime.grant_member_inputs(self.registration(), source, self.task_input_positions);
         let mut host = match TaskHostRecord::adopt_loading(
             runtime,
             ticket,
             binding,
             &self.resources.metadata_resources[LIFETIME].work,
+            self.loading_storage.clone(),
         ) {
             Ok(host) => host,
             Err(refusal) => {
                 if let Some(unpublished) = refusal.unpublished {
+                    self.retain_task_inputs(task, grant.ok());
                     assert!(
                         self.tasks
                             .insert(task, TaskHostOwner::Unpublished(unpublished))
@@ -1040,6 +1037,10 @@ impl ParticipationHostRecord {
                     // Task port exists to provide the usual first notice.
                     self.task_io.queue_owned_task(task);
                     self.notify_host_progress();
+                } else if let Ok(grant) = grant {
+                    grant.return_after_exit().unwrap_or_else(|(error, _)| {
+                        panic!("unused Task member grant could not return: {error}")
+                    });
                 }
                 return Err(ParticipationHostError::Task(refusal.error));
             }
@@ -1048,7 +1049,16 @@ impl ParticipationHostRecord {
         // position cannot transfer. No host port/job is published on refusal;
         // the actual failure owner still has this complete bound inventory.
         assert!(self.task_io.sources.insert(source, task).is_none());
-        let result = host.admit_open_summary(runtime);
+        let result = match grant {
+            Ok(grant) => {
+                self.retain_task_inputs(task, Some(grant));
+                host.admit_open_summary(runtime)
+            }
+            Err(error) => {
+                self.retain_task_inputs(task, None);
+                Err(TaskHostError::ActorTurn(error))
+            }
+        };
         let owner = if result.is_ok() {
             TaskHostOwner::Ready(Box::new(host))
         } else {
@@ -1132,11 +1142,6 @@ impl ParticipationHostRecord {
             return Err(ParticipationHostError::TaskStillOwned);
         }
         self.ensure_task_unrouted(task)?;
-        if self.retired_task_reads.len() >= self.max_live_tasks
-            && !self.retired_task_reads.contains_key(&task)
-        {
-            return Err(ParticipationHostError::TaskTableFull);
-        }
         let sealed_read = match self.tasks.get(&task) {
             Some(TaskHostOwner::Ready(host) | TaskHostOwner::Initializing(host)) => host
                 .resources_for_retirement()
@@ -1234,8 +1239,7 @@ impl ParticipationHostRecord {
 
 pub(crate) mod requests;
 pub(crate) use requests::{
-    PARTICIPATION_REQUEST_STORAGE, ParticipationRequestError, ParticipationRequestHandle,
-    TaskRequestHandle,
+    ParticipationRequestError, ParticipationRequestHandle, TaskRequestHandle,
 };
 
 #[cfg(test)]
@@ -1298,10 +1302,9 @@ mod tests {
             u64::try_from(root.storage + child.map_or(0, |s| s.storage)).unwrap(),
         ]
     }
-    fn actual_admission_usage(fixture: &Harness) -> [u64; 4] {
+    fn actual_admission_usage(fixture: &Harness) -> [u64; 3] {
         [
             Dimension::Requests,
-            Dimension::ActiveTasks,
             Dimension::PreparingTasks,
             Dimension::PreparingBytes,
         ]
@@ -1382,7 +1385,7 @@ mod tests {
         fn new_with_participation_identity(
             participation_storage: StorageNeed,
             requests: usize,
-            task_positions: usize,
+            _former_task_positions: usize,
             identity: Option<ParticipationRef>,
         ) -> Self {
             let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
@@ -1398,10 +1401,6 @@ mod tests {
             // return/request position. Only the real Participation pays separately.
             let limits = ResourceVector::new([
                 (Dimension::Requests.id(), u64::try_from(requests).unwrap()),
-                (
-                    Dimension::ActiveTasks.id(),
-                    u64::try_from(task_positions.max(1)).unwrap(),
-                ),
                 (Dimension::PreparingTasks.id(), 1),
                 (Dimension::PreparingBytes.id(), 1024),
             ])
@@ -1569,7 +1568,6 @@ mod tests {
                     generation(),
                     establishment,
                     ParticipationConfig {
-                        max_tasks: 1,
                         max_creation_waiters: 1,
                         max_pending_requests: 4,
                         max_preparing: 1,
@@ -1583,8 +1581,6 @@ mod tests {
                 .unwrap(),
                 policy: self.policy,
                 storage: self.storage.clone(),
-                max_live_tasks: 1,
-                max_live_roots: 1,
             }
         }
         fn command(

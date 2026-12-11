@@ -237,9 +237,8 @@ fn original_run_inventory(
         .checked_add(encoding.retained_bytes())
         .ok_or(WorkError::ArithmeticOverflow)?;
     let replies = array::<std::sync::OnceLock<OperationAcknowledgement>>(operations.len())?.size();
-    let response_max = budget
-        .message_limits()
-        .response_max_bytes(first.requires_control_progress());
+    let (_, response_max) =
+        crate::rpc::transport::method_message_limits(budget.message_limits(), first.method());
     let plan = novarocks_task_codec::resource_preflight::OperationReplyDecodePlan::for_response(
         operations.len(),
         response_max,

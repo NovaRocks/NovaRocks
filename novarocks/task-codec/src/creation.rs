@@ -48,15 +48,9 @@ use novarocks_proto_codec::{FieldPath, ProtocolError};
 use prost::Message;
 use prost::encoding::{encoded_len_varint, key_len};
 
-use crate::descriptor::{MAX_TOPOLOGY_ENTRIES, encode_task_descriptor};
+use crate::descriptor::encode_task_descriptor;
 use crate::identity::encode_participation_ref;
 use crate::{duplicate, inconsistent, invalid, missing, out_of_range};
-
-/// Largest number of scan plan nodes one task's initial assignment may name.
-///
-/// It is the same bound as the descriptor's split plan nodes: both are sets of
-/// one task's scan nodes, drawn from the same plan.
-pub const MAX_INITIAL_SCAN_NODES: usize = 1024;
 
 /// A task assignment that passed its local structure checks.
 ///
@@ -138,7 +132,7 @@ pub fn take_task_assignment(content: Box<dyn CreationContent>) -> Option<Decoded
 ///
 /// Every check reads only the metadata it arrived in: the instance ordinal
 /// must be representable by the kernel, the initial scan nodes must be a
-/// bounded, strictly ordered set, and the sink edges must bind each of the
+/// strictly ordered set, and the sink edges must bind each of the
 /// descriptor's outbound edges exactly once. Whether the static plan has the
 /// scan nodes and sink branches these name is proved by the creation winner,
 /// the only owner that decodes that plan.
@@ -154,12 +148,6 @@ pub fn decode_task_assignment(
         ));
     }
 
-    if src.initial_scan_ranges.len() > MAX_INITIAL_SCAN_NODES {
-        return Err(out_of_range(
-            path.clone().field("initial_scan_ranges"),
-            "initial scan node count exceeds the hard limit",
-        ));
-    }
     let mut previous = None;
     for (index, node) in src.initial_scan_ranges.iter().enumerate() {
         let node_path = path
@@ -180,18 +168,13 @@ pub fn decode_task_assignment(
     }
 
     let outbound = descriptor.topology().outbound();
-    if src.sink_edge_ids.len() > MAX_TOPOLOGY_ENTRIES {
-        return Err(out_of_range(
-            path.clone().field("sink_edge_ids"),
-            "sink edge count exceeds the hard limit",
-        ));
-    }
     if src.sink_edge_ids.len() != outbound.len() {
         return Err(inconsistent(
             path.clone().field("sink_edge_ids"),
             "sink edges must bind each outbound topology edge exactly once",
         ));
     }
+    let expected: BTreeSet<_> = outbound.iter().map(|edge| edge.edge_id().get()).collect();
     let mut bound = BTreeSet::new();
     for (index, &edge_id) in src.sink_edge_ids.iter().enumerate() {
         let edge_path = path.clone().field("sink_edge_ids").index(index);
@@ -201,7 +184,7 @@ pub fn decode_task_assignment(
                 "sink edge id must be nonzero and bound only once",
             ));
         }
-        if !outbound.iter().any(|edge| edge.edge_id().get() == edge_id) {
+        if !expected.contains(&edge_id) {
             return Err(inconsistent(
                 edge_path,
                 "sink edge id is absent from the task topology",

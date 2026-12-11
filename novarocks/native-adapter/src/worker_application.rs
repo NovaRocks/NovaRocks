@@ -575,7 +575,7 @@ fn compose_worker_application_services(
     // One task protocol owner per process, on this process's own identity and
     // its monotonic clock, routed to the real execution owners.
     let runtime_filter_factory = WorkerRuntimeFilterParticipantFactory::new(data_runtime.clone());
-    let queries = crate::rpc_query_context::RpcQueryContextRuntime::new(local_memory);
+    let queries = crate::rpc_query_context::RpcQueryContextRuntime::new(Arc::clone(&local_memory));
     #[cfg(novarocks_dev_controls)]
     let queries = match test_session {
         Some(session) => queries.with_test_controls(Some(session.rpc_controls.clone())),
@@ -614,12 +614,13 @@ fn compose_worker_application_services(
     };
     let rpc_participation_host = Arc::new(rpc_participation_host);
     let inbound_capabilities = novarocks_worker::TaskInboundCapabilities::new();
-    let root_producer_pool = RootProducerPool::try_new(
-        root_producer_limits.threads(),
-        root_producer_limits.positions(),
-        root_producer_limits.stack_bytes(),
-        Arc::clone(&result_retained_budget),
+    let root_producer_service = local_memory.create_service_observation();
+    let root_producer_pool = RootProducerPool::start(
+        root_producer_limits,
+        &root_producer_service,
         execution_runtime.execution_health(),
+        #[cfg(test)]
+        Arc::clone(&result_retained_budget),
     )
     .map_err(|error| {
         WorkerApplicationError::new(
@@ -627,12 +628,8 @@ fn compose_worker_application_services(
             format!("compose bounded root producer pool: {error}"),
         )
     })?;
-    let completion_capacity =
-        novarocks_task_codec::TransportBudget::DEFAULT.max_active_tasks_per_backend();
-    let task_completion_supervisor = novarocks_worker::TaskCompletionSupervisor::start(
-        data_runtime.handle().clone(),
-        completion_capacity,
-    );
+    let task_completion_supervisor =
+        novarocks_worker::TaskCompletionSupervisor::start(data_runtime.handle().clone());
     tracing::info!(
         static_plan_interpreter = "compiled_package",
         "composed the backend static plan interpreter"
@@ -1743,7 +1740,6 @@ mod tests {
             factory_from_host(Arc::new(UnroutedParticipationHost)),
             Arc::new(UnroutedTaskExecutionHost),
             Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
-            17,
             1,
         );
         let participation = ParticipationRef::new(
@@ -2101,6 +2097,35 @@ mod tests {
             error
                 .to_string()
                 .contains("cannot cover the frozen bounded root profile")
+        );
+        let _data = TcpListener::bind(("127.0.0.1", data_port)).unwrap();
+        let _control = TcpListener::bind(("127.0.0.1", control_port)).unwrap();
+        let _metrics = TcpListener::bind(("127.0.0.1", metrics_port)).unwrap();
+    }
+
+    #[test]
+    fn unallocatable_root_producer_pool_refuses_before_listener_binds() {
+        let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
+        let reservations: [TcpListener; 3] =
+            std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+        let [data_port, control_port, metrics_port] = reservations
+            .each_ref()
+            .map(|listener| listener.local_addr().unwrap().port());
+        drop(reservations);
+        let mut config = worker_config(data_port, data_port);
+        config.control_grpc_port = control_port;
+        config.advertise_control_endpoint.port = control_port;
+        config.metrics_http_port = metrics_port;
+        // The Rust layouts fit. The slot backing is still larger than the
+        // usable address space of the supported worker platforms.
+        config.root_producer_limits =
+            super::RootProducerLimits::try_new(1, usize::MAX / 1024, 1024 * 1024).unwrap();
+        let error = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
+        assert_eq!(error.kind(), WorkerApplicationErrorKind::Configuration);
+        assert!(
+            error
+                .to_string()
+                .contains("root producer slot allocation failed")
         );
         let _data = TcpListener::bind(("127.0.0.1", data_port)).unwrap();
         let _control = TcpListener::bind(("127.0.0.1", control_port)).unwrap();
@@ -2692,6 +2717,9 @@ mod tests {
         // and its original arrival deadline, as the production handler does.
         use tower::ServiceExt;
         let raw = protocol::ApplyTaskOperationsRequest {
+            response_max_bytes: novarocks_task_codec::TransportBudget::DEFAULT
+                .message_limits()
+                .ordinary_response_max_bytes as u64,
             operations: vec![protocol::TaskOperation {
                 envelope: Some(protocol::TaskOperationEnvelope {
                     operation_id: Some(encode_task_operation_id(TaskOperationId::new_v7())),

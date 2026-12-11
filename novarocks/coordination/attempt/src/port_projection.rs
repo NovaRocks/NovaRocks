@@ -244,6 +244,9 @@ fn project_task_failure(
         | E::UnknownOperation
         | E::MissingReceipt(_)
         | E::DomainReceipt(_)
+        | E::QuiesceFenceConflict { .. }
+        | E::QuiesceAcceptedCount { .. }
+        | E::QuiesceAcceptedWithoutStatus { .. }
         | E::Identity(_)
         | E::EdgeAlreadyOpened(_)
         | E::Observation(_)
@@ -374,6 +377,7 @@ enum TaskProtocolFailureReason {
     TerminalRejected,
     Gone,
     ResourceExhausted,
+    ReplyCapacityExceeded,
     NonterminalVerdictAtFailure,
 }
 impl TaskProtocolFailureReason {
@@ -391,6 +395,7 @@ impl TaskProtocolFailureReason {
             OperationOutcome::TerminalRejected => Self::TerminalRejected,
             OperationOutcome::Gone => Self::Gone,
             OperationOutcome::ResourceExhausted => Self::ResourceExhausted,
+            OperationOutcome::ReplyCapacityExceeded => Self::ReplyCapacityExceeded,
             // These are success/wait facts, not failure authors. Reaching a
             // terminal-only error branch is a local protocol invariant;
             // it cannot manufacture Resource, Task acceptance or BackendLost.
@@ -426,6 +431,7 @@ impl novarocks_execution_contract::failure::FailureProjection for TaskProtocolFa
             Self::TerminalRejected => (FailureClass::Control, 23),
             Self::Gone => (FailureClass::Control, 24),
             Self::ResourceExhausted => (FailureClass::Resource, 25),
+            Self::ReplyCapacityExceeded => (FailureClass::Resource, 29),
             Self::NonterminalVerdictAtFailure => (FailureClass::Invariant, 26),
         };
         FailureFact::new(

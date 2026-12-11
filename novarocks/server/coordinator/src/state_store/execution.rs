@@ -19,14 +19,13 @@
 //! Borrowers never own a physical call. The same owner polls this inventory
 //! after its product future ends and keeps it through rollback and evidence.
 
+use super::executor::StateStoreJobSubmitter;
 use crate::query_execution::maintenance::io_admission::ExistingMetadataObligation;
 use futures::task::AtomicWaker;
 use novarocks_failure_types::FailureProjection;
 use novarocks_query::cpu::{
-    QueryBlockingActualExitFailure, QueryBlockingExecutor, QueryBlockingFailure,
-    QueryBlockingOriginal, QueryBlockingOriginalExecutor, QueryBlockingPreparedJob,
-    QueryBlockingPublishRefusal, QueryBlockingReceipt, QueryBlockingReservation,
-    QueryBlockingReserveRefusal,
+    ElasticPublication, ExecutorJobFailure, ExecutorJobReceipt, ExecutorOriginalJob,
+    JobExitFailure, OriginalJobSubmitter, WorkerClaimError,
 };
 use novarocks_state_store::{
     InstanceScope, StateStoreBlockingExit as Exit, StateStoreBlockingOrigin,
@@ -36,6 +35,7 @@ use novarocks_state_store::{
     StateStoreExecutionContext, StateStoreExecutionFailure as Failure, StateStoreExecutionPort,
     StateStoreExecutionRequests, StateStoreReadExecution,
 };
+use novarocks_state_store_runtime::StateStoreRunPolicy;
 use novarocks_workload_control::WorkScope;
 use std::{
     collections::BTreeMap,
@@ -74,7 +74,7 @@ struct PhaseCall {
     original: Arc<dyn StateStoreBlockingOriginal>,
     request: Request,
 }
-impl QueryBlockingOriginal for PhaseCall {
+impl ExecutorOriginalJob for PhaseCall {
     fn run_original(&self) {
         self.original.run_original_phase(self.request);
     }
@@ -106,25 +106,25 @@ struct Inventory {
 struct Port {
     vocabulary: Vocabulary,
     purpose: Purpose,
-    executor: QueryBlockingOriginalExecutor<PhaseCall>,
+    executor: OriginalJobSubmitter<PhaseCall>,
+    policy: StateStoreRunPolicy,
     wake: Arc<Wake>,
     inventory: Mutex<Inventory>,
 }
 /// Unique strong owner. Moving this value from Action to its same Residual
-/// preserves every original request, queue position, result and exit receipt.
+/// preserves each request, its original input, and result and exit receipts.
 pub(crate) struct StateStoreOriginalOwner {
     port: Arc<Port>,
-    policy: novarocks_state_store_runtime::StateStoreRunPolicy,
     close_requested: bool,
     retry_round: usize,
     retry: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 impl StateStoreOriginalOwner {
     pub(crate) fn opening(
-        executor: &QueryBlockingExecutor,
+        executor: &StateStoreJobSubmitter,
         vocabulary: Vocabulary,
-        policy: novarocks_state_store_runtime::StateStoreRunPolicy,
-    ) -> Result<Self, Failure> {
+        policy: StateStoreRunPolicy,
+    ) -> Self {
         Self::new(executor, vocabulary, Purpose::Opening, policy)
     }
     /// Finite Host initialization reads of the exact installed instance.
@@ -132,11 +132,11 @@ impl StateStoreOriginalOwner {
     /// retain this owner, poll it beside the bootstrap borrower, then close it.
     #[cfg(test)]
     pub(crate) fn bootstrap_read(
-        executor: &QueryBlockingExecutor,
+        executor: &StateStoreJobSubmitter,
         vocabulary: Vocabulary,
         instance: InstanceScope,
-        policy: novarocks_state_store_runtime::StateStoreRunPolicy,
-    ) -> Result<Self, Failure> {
+        policy: StateStoreRunPolicy,
+    ) -> Self {
         Self::new(
             executor,
             vocabulary,
@@ -147,11 +147,11 @@ impl StateStoreOriginalOwner {
     /// Host custody for the same instance's physical destruction. This purpose
     /// accepts only the selected lifecycle author and no transaction work.
     pub(crate) fn closing_instance(
-        executor: &QueryBlockingExecutor,
+        executor: &StateStoreJobSubmitter,
         vocabulary: Vocabulary,
         instance: InstanceScope,
-        policy: novarocks_state_store_runtime::StateStoreRunPolicy,
-    ) -> Result<Self, Failure> {
+        policy: StateStoreRunPolicy,
+    ) -> Self {
         Self::new(
             executor,
             vocabulary,
@@ -162,11 +162,11 @@ impl StateStoreOriginalOwner {
     /// Host evidence for issued attempts of this exact installed instance.
     /// This purpose cannot open a store or begin/read/write a transaction.
     pub(crate) fn instance_evidence(
-        executor: &QueryBlockingExecutor,
+        executor: &StateStoreJobSubmitter,
         vocabulary: Vocabulary,
         instance: InstanceScope,
-        policy: novarocks_state_store_runtime::StateStoreRunPolicy,
-    ) -> Result<Self, Failure> {
+        policy: StateStoreRunPolicy,
+    ) -> Self {
         Self::new(
             executor,
             vocabulary,
@@ -182,38 +182,35 @@ impl StateStoreOriginalOwner {
         }
     }
     pub(crate) fn for_root(
-        executor: &QueryBlockingExecutor,
+        executor: &StateStoreJobSubmitter,
         vocabulary: Vocabulary,
         instance: InstanceScope,
         root: WorkScope,
-        policy: novarocks_state_store_runtime::StateStoreRunPolicy,
+        policy: StateStoreRunPolicy,
     ) -> Result<Self, Failure> {
         root.check().map_err(failure)?;
-        Self::new(
+        Ok(Self::new(
             executor,
             vocabulary,
             Purpose::Instance { instance, root },
             policy,
-        )
+        ))
     }
     fn new(
-        executor: &QueryBlockingExecutor,
+        executor: &StateStoreJobSubmitter,
         vocabulary: Vocabulary,
         purpose: Purpose,
-        policy: novarocks_state_store_runtime::StateStoreRunPolicy,
-    ) -> Result<Self, Failure> {
-        let executor = executor
-            .original_executor::<PhaseCall>()
-            .map_err(|e| failure(PhysicalFailure::Reserve(e)))?;
-        Ok(Self {
-            policy,
+        policy: StateStoreRunPolicy,
+    ) -> Self {
+        Self {
             close_requested: false,
             retry_round: 0,
             retry: None,
             port: Arc::new(Port {
                 vocabulary,
                 purpose,
-                executor,
+                executor: executor.original(),
+                policy,
                 wake: Arc::new(Wake {
                     owner: AtomicWaker::new(),
                     dirty: AtomicBool::new(false),
@@ -225,7 +222,7 @@ impl StateStoreOriginalOwner {
                     high: None,
                 }),
             }),
-        })
+        }
     }
     pub(crate) fn context(&self, deadline: Instant) -> StateStoreExecutionContext {
         let port: Arc<dyn StateStoreExecutionPort> = self.port.clone();
@@ -264,7 +261,7 @@ impl StateStoreOriginalOwner {
         read.statement_deadline = statement_deadline;
         Ok(StateStoreOriginalRequests {
             read,
-            policy: self.policy,
+            policy: self.port.policy,
         })
     }
 
@@ -299,7 +296,7 @@ impl StateStoreOriginalOwner {
                 port: Arc::downgrade(&self.port),
                 control,
                 transaction_deadline,
-                policy: self.policy,
+                policy: self.port.policy,
             });
         Ok(requests)
     }
@@ -362,7 +359,7 @@ impl StateStoreOriginalOwner {
                 if self.retry.is_none() {
                     self.retry_round = self.retry_round.saturating_add(1);
                     self.retry = Some(Box::pin(tokio::time::sleep(
-                        self.policy.backoff_after(self.retry_round),
+                        self.port.policy.backoff_after(self.retry_round),
                     )));
                     let _ = self.retry.as_mut().unwrap().as_mut().poll(cx);
                 }
@@ -371,6 +368,22 @@ impl StateStoreOriginalOwner {
             Err(error) => Poll::Ready(Err(error)),
         }
     }
+    pub(crate) fn pending_settlement_spawn_failure(&self) -> Option<Failure> {
+        let inventory = self
+            .port
+            .inventory
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        inventory.entries.values().find_map(|cell| {
+            cell.body
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .and_then(|body| body.phase.as_ref())
+                .and_then(|phase| phase.last_spawn_failure.clone())
+        })
+    }
+
     pub(crate) fn local_health_failure(&self) -> Option<Failure> {
         let entries = self
             .port
@@ -460,7 +473,7 @@ impl StateStoreReadExecution for StateStoreOriginalReadExecution {
 #[derive(Clone)]
 pub(crate) struct StateStoreOriginalRequests {
     read: StateStoreOriginalReadExecution,
-    policy: novarocks_state_store_runtime::StateStoreRunPolicy,
+    policy: StateStoreRunPolicy,
 }
 impl StateStoreReadExecution for StateStoreOriginalRequests {
     fn read_transaction_context(&self) -> Result<StateStoreExecutionContext, Failure> {
@@ -481,7 +494,7 @@ struct ExistingObligationRequests {
     port: Weak<Port>,
     control: RequestControl,
     transaction_deadline: std::time::Duration,
-    policy: novarocks_state_store_runtime::StateStoreRunPolicy,
+    policy: StateStoreRunPolicy,
 }
 impl ExistingObligationRequests {
     fn context_for(
@@ -844,17 +857,13 @@ impl Body {
         }
     }
 }
-type StateStoreReservationFuture = Pin<
-    Box<dyn Future<Output = Result<QueryBlockingReservation, QueryBlockingReserveRefusal>> + Send>,
->;
-
 struct PhysicalPhase {
     request: Request,
     call: Arc<PhaseCall>,
-    reserve: Option<StateStoreReservationFuture>,
-    reservation: Option<QueryBlockingReservation>,
-    prepared: Option<QueryBlockingPreparedJob>,
-    receipt: Option<QueryBlockingReceipt<()>>,
+    retry: Option<Pin<Box<tokio::time::Sleep>>>,
+    retry_round: usize,
+    last_spawn_failure: Option<Failure>,
+    receipt: Option<ExecutorJobReceipt<()>>,
     result: Option<Result<(), Failure>>,
     exit: Option<Result<Exit, Failure>>,
     published: bool,
@@ -901,7 +910,7 @@ impl Cell {
         match catch_unwind(AssertUnwindSafe(|| self.original.requested())) {
             Ok(request) => Ok(request.is_none()),
             Err(payload) => {
-                let cause = failure(QueryBlockingFailure::panicked(payload));
+                let cause = failure(ExecutorJobFailure::panicked(payload));
                 let body = loan.body.as_mut().unwrap();
                 let first = body.health.get_or_insert(cause).clone();
                 Err(first)
@@ -916,6 +925,7 @@ impl Cell {
             cell: self,
             body: Some(body),
         };
+        let mut publication = None;
         let result = catch_unwind(AssertUnwindSafe(|| {
             let body = loan.body.as_mut().unwrap();
             if body.health.is_none()
@@ -955,8 +965,6 @@ impl Cell {
                     }
                 };
                 if replace {
-                    let executor = port.executor.clone();
-                    let reserve = Box::pin(async move { executor.reserve().await });
                     let gate = self.control.wait(port, self.deadline);
                     body.phase = Some(PhysicalPhase {
                         request,
@@ -964,9 +972,9 @@ impl Cell {
                             original: self.original.clone(),
                             request,
                         }),
-                        reserve: Some(reserve),
-                        reservation: None,
-                        prepared: None,
+                        retry: None,
+                        retry_round: 0,
+                        last_spawn_failure: None,
                         receipt: None,
                         result: None,
                         exit: None,
@@ -977,7 +985,7 @@ impl Cell {
                 }
             }
             if let Some(phase) = body.phase.as_mut() {
-                body.notify |= self.poll_phase(cx, port, phase)?;
+                body.notify |= self.poll_phase(cx, port, phase, &mut publication)?;
             }
             if let Some(error) = self.original.local_failure() {
                 return Err(error);
@@ -999,7 +1007,7 @@ impl Cell {
             }
             Ok(Ok(complete)) => Ok(complete),
             Err(panic) => {
-                let error: Failure = failure(QueryBlockingFailure::panicked(panic));
+                let error: Failure = failure(ExecutorJobFailure::panicked(panic));
                 let body = loan.body.as_mut().unwrap();
                 if body.health.is_none() {
                     body.health = Some(error.clone());
@@ -1023,8 +1031,11 @@ impl Cell {
         // A borrower may poll on another thread immediately after notification.
         // Restore its stable receiving fields before any foreign wake.
         drop(loan);
+        if let Some(publication) = publication {
+            publication.notify();
+        }
         if notify && let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.observer.wake())) {
-            let error: Failure = failure(QueryBlockingFailure::panicked(panic));
+            let error: Failure = failure(ExecutorJobFailure::panicked(panic));
             {
                 let mut slot = self.body.lock().unwrap_or_else(|p| p.into_inner());
                 let body = slot.as_mut().expect("body restored before notification");
@@ -1048,6 +1059,7 @@ impl Cell {
         cx: &mut Context<'_>,
         port: &Port,
         phase: &mut PhysicalPhase,
+        publication: &mut Option<ElasticPublication>,
     ) -> Result<bool, Failure> {
         if phase.exit.is_some() {
             return Ok(false);
@@ -1056,17 +1068,22 @@ impl Cell {
             phase.request.phase,
             Phase::Rollback | Phase::Close | Phase::EvidenceRead | Phase::EvidenceRelease
         );
+        let business_stop = || {
+            (!settlement)
+                .then(|| {
+                    self.control
+                        .stop(port, self.deadline)
+                        .or_else(|| self.original.publication_refusal(phase.request))
+                })
+                .flatten()
+        };
         if !settlement {
             if let Some(gate) = phase.gate.as_mut()
                 && gate.as_mut().poll(cx).is_ready()
             {
                 phase.gate.take();
             }
-            if let Some(error) = self
-                .control
-                .stop(port, self.deadline)
-                .or_else(|| self.original.publication_refusal(phase.request))
-            {
+            if let Some(error) = business_stop() {
                 if !phase.interrupted {
                     phase.interrupted = true;
                     self.original.request_interrupt();
@@ -1079,66 +1096,72 @@ impl Cell {
             }
         }
         if !phase.published {
-            if phase.reservation.is_none() {
-                let result = phase
-                    .reserve
-                    .as_mut()
-                    .expect("same reservation future")
-                    .as_mut()
-                    .poll(cx);
-                match result {
-                    Poll::Pending => return Ok(false),
-                    Poll::Ready(Ok(reservation)) => {
-                        phase.reservation = Some(reservation);
-                        phase.reserve.take();
-                    }
-                    Poll::Ready(Err(error)) => {
-                        return self.withdraw(phase, failure(PhysicalFailure::Reserve(error)));
-                    }
+            if let Some(retry) = phase.retry.as_mut() {
+                if retry.as_mut().poll(cx).is_pending() {
+                    return Ok(false);
                 }
+                phase.retry.take();
             }
-            if !settlement
-                && let Some(error) = self
-                    .original
-                    .publication_refusal(phase.request)
-                    .or_else(|| self.control.stop(port, self.deadline))
-            {
-                return self.withdraw(phase, error);
-            }
-            if phase.prepared.is_none() {
-                match port.executor.prepare_in(
-                    phase.reservation.as_ref().unwrap(),
-                    &phase.call,
-                    &mut phase.receipt,
-                ) {
-                    Ok(prepared) => phase.prepared = Some(prepared),
-                    Err(error) => {
-                        return self.withdraw(phase, failure(PhysicalFailure::Publish(error)));
-                    }
-                }
-                // Receipt is stable before the original marks its commit dispatch.
-                if !settlement
-                    && let Some(error) = self
-                        .original
-                        .publication_refusal(phase.request)
-                        .or_else(|| self.control.stop(port, self.deadline))
-                {
-                    return self.withdraw(phase, error);
-                }
-                if let Err(error) = self.original.before_publish(phase.request) {
-                    return self.withdraw(phase, error);
-                }
-            }
-            match port
-                .executor
-                .publish_in(&mut phase.reservation, &mut phase.prepared)
-            {
-                Ok(publication) => {
-                    phase.published = true;
-                    publication.notify();
+            let mut claim = match port.executor.claim_worker() {
+                Ok(claim) => {
+                    phase.last_spawn_failure.take();
+                    claim
                 }
                 Err(error) => {
-                    return self.withdraw(phase, failure(PhysicalFailure::Publish(error)));
+                    let retryable = matches!(
+                        &error,
+                        WorkerClaimError::Spawn { source, .. }
+                            if matches!(source.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted)
+                    );
+                    let failure = Failure::new(error);
+                    if !settlement {
+                        return self.withdraw(phase, failure);
+                    }
+                    if !retryable {
+                        return Err(failure);
+                    }
+                    // This attempt did not publish or reach before_publish.
+                    // The phase, inputs, and settlement remain with this owner.
+                    phase.last_spawn_failure = Some(failure);
+                    phase.retry_round = phase.retry_round.saturating_add(1);
+                    phase.retry = Some(Box::pin(tokio::time::sleep(
+                        port.policy.backoff_after(phase.retry_round),
+                    )));
+                    if phase.retry.as_mut().unwrap().as_mut().poll(cx).is_ready() {
+                        cx.waker().wake_by_ref();
+                    }
+                    return Ok(false);
+                }
+            };
+            let handoff = (|| {
+                if let Some(error) = business_stop() {
+                    return Err(error);
+                }
+                let mut prepared = Some(
+                    port.executor
+                        .prepare_in(&claim, &phase.call, &mut phase.receipt)
+                        .map_err(Failure::new)?,
+                );
+                if let Some(error) = business_stop() {
+                    return Err(error);
+                }
+                // Receipt and exact worker claim precede the original mark.
+                self.original.before_publish(phase.request)?;
+                port.executor
+                    .publish_in(&mut claim, &mut prepared)
+                    .map_err(Failure::new)
+            })();
+            match handoff {
+                Ok(accepted) => {
+                    phase.published = true;
+                    *publication = Some(accepted);
+                }
+                Err(error) => {
+                    drop(claim);
+                    if settlement {
+                        return Err(error);
+                    }
+                    return self.withdraw(phase, error);
                 }
             }
         }
@@ -1186,11 +1209,9 @@ impl Cell {
         Ok(changed)
     }
     fn withdraw(&self, phase: &mut PhysicalPhase, error: Failure) -> Result<bool, Failure> {
-        // No worker owns these unpublished fields. Only normal destruction of
-        // this exact prepared call and reservation proves a normal return.
-        drop(phase.prepared.take());
-        drop(phase.reservation.take());
-        drop(phase.reserve.take());
+        // Any unpublished call and worker claim have already been returned.
+        // This is an original-source verdict, with no worker-exit proof.
+        drop(phase.receipt.take());
         phase.result = Some(Err(error.clone()));
         phase.exit = Some(Ok(Exit::NeverPublishedReturned));
         self.original.receive_result(phase.request, Err(error));
@@ -1266,15 +1287,13 @@ impl StateStoreBlockingSlot for Borrower {
 }
 #[derive(Debug)]
 enum PhysicalFailure {
-    Reserve(QueryBlockingReserveRefusal),
-    Publish(QueryBlockingPublishRefusal),
     Exit {
         #[expect(
             dead_code,
             reason = "Preserve the exact actual-exit verdict alongside its original opaque cause in the diagnostic failure."
         )]
-        kind: QueryBlockingActualExitFailure,
-        cause: Option<QueryBlockingFailure>,
+        kind: JobExitFailure,
+        cause: Option<ExecutorJobFailure>,
     },
 }
 impl std::fmt::Display for PhysicalFailure {
@@ -1300,17 +1319,10 @@ impl FailureProjection for PhysicalFailure {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         use novarocks_query::execution_error::QueryFailureReason;
         match self {
-            Self::Reserve(QueryBlockingReserveRefusal::Full) => {
-                QueryFailureReason::BlockingQueueFull.failure_fact()
-            }
-            Self::Reserve(QueryBlockingReserveRefusal::Closed)
-            | Self::Publish(QueryBlockingPublishRefusal::Closed) => {
-                QueryFailureReason::BlockingExecutorClosed.failure_fact()
-            }
             Self::Exit {
                 cause: Some(cause), ..
             } => cause.failure_fact(),
-            _ => QueryFailureReason::BlockingSourceContract.failure_fact(),
+            _ => QueryFailureReason::ExecutorSourceContract.failure_fact(),
         }
     }
 }
@@ -1321,8 +1333,8 @@ pub(crate) struct StateStoreOriginalBinding {
     pub(crate) dependencies: Vec<novarocks_resource_contract::SharedDependency>,
     pub(crate) vocabulary: Vocabulary,
     pub(crate) instance: InstanceScope,
-    pub(crate) executor: QueryBlockingExecutor,
-    pub(crate) policy: novarocks_state_store_runtime::StateStoreRunPolicy,
+    pub(crate) executor: StateStoreJobSubmitter,
+    pub(crate) policy: StateStoreRunPolicy,
 }
 impl StateStoreOriginalBinding {
     pub(crate) fn blocking_dependency_facts(

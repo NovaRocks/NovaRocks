@@ -20,8 +20,7 @@
 use crate::runtime::task::{ExecutionFailure, ExecutionReason};
 use novarocks_failure_types::{
     BoundedDetail, FailureClass, FailureFact, FailureProjection, RepresentationBoundary,
-    RepresentationFacts, RepresentationLayout, ResourceDimension, ResourceFacts, ResourceScope,
-    domain,
+    RepresentationFacts, RepresentationLayout, domain,
 };
 use std::{error::Error, fmt, num::NonZeroU16};
 #[derive(Clone, Copy, Debug)]
@@ -69,7 +68,6 @@ pub(super) enum FinishArrowOperation {
     RowCount,
     DeleteVerification,
     Fragment,
-    Encoding,
     Filter,
     #[cfg(test)]
     Artifact,
@@ -127,37 +125,4 @@ pub(super) fn finish_arrow(
     source: arrow::error::ArrowError,
 ) -> ExecutionFailure {
     ExecutionFailure::from_domain(FinishArrowFailure { operation, source })
-}
-#[derive(Debug)]
-pub(super) struct FinishOutputBound {
-    pub required: Option<usize>,
-    pub limit: usize,
-}
-impl fmt::Display for FinishOutputBound {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "table finish Root output requires {:?} bytes under a {} byte construction profile",
-            self.required, self.limit
-        )
-    }
-}
-impl Error for FinishOutputBound {}
-impl FailureProjection for FinishOutputBound {
-    fn failure_fact(&self) -> FailureFact {
-        FailureFact::new(
-            FailureClass::Resource,
-            ExecutionReason::FinishOutputBound.reason(),
-        )
-        .with_resource(ResourceFacts {
-            request_scope: Some(ResourceScope::Request),
-            constraint_scope: Some(ResourceScope::Request),
-            dimension: ResourceDimension::Bytes,
-            requested: self.required.and_then(|n| u64::try_from(n).ok()),
-            required_growth: None,
-            limit: u64::try_from(self.limit).ok(),
-            live: None,
-            committed: None,
-        })
-    }
 }

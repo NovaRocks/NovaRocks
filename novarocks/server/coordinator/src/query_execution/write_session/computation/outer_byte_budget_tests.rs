@@ -54,6 +54,8 @@ fn observed_decoder(
     let alias = Arc::new(Mutex::new(None));
     (
         WriteComputationDecode {
+            #[cfg(novarocks_dev_controls)]
+            observation: None,
             origin: Arc::new(()),
             decoder: Arc::new(ObservedDecoder {
                 calls: calls.clone(),

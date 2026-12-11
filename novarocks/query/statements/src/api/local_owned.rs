@@ -17,20 +17,23 @@
 
 //! Closed ownership of a Local result graph and its pure render cursor.
 
-use super::{LocalResultBound, QueryResult};
-use arrow::datatypes::DataType;
+use super::{LocalResultBuffer, LocalUtf8Column, QueryResult, ResultField};
+use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
+use arrow::array::{ArrayRef, Int64Array, StringArray};
+use arrow::buffer::ScalarBuffer;
+use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
+use novarocks_failure_types::SharedFailureCause;
 use novarocks_result_render::{
     BoundedClientRowEncoder, ClientRowEncoder, RenderError, RenderTurn, RenderTurnStatus,
 };
 use novarocks_result_types::{
     ClientPresentationFamily, ClientRenderSchema, RenderColumn, RootProfileV1,
 };
-use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkScope};
-use std::sync::Arc;
-
-// Frozen Local source + conversion + output overlap, not another wallet.
-const LOCAL_PEAK_BYTES: u64 = (16 + 1 + 4 + 32 + 32 + 8) * 1024 * 1024;
+use novarocks_workload_control::{
+    ResultPayloadBytes, ResultWindowAlias, ResultWindowClass, WorkError, WorkScope,
+};
+use std::{alloc::Layout, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LocalColumnKind {
@@ -49,12 +52,10 @@ pub struct LocalColumnView<'a> {
     pub kind: LocalColumnKind,
 }
 
-/// One admitted, closed application producer. Its callback must construct a
-/// fresh graph, without retaining or publishing Arrow aliases. This contract
-/// is established by the application source audit; it cannot be inferred from
-/// an arbitrary QueryResult's capacities. Internal/legacy results do not enter
-/// this factory merely because they contain Arrow.
+/// Authorizes allocation and delivery against one admitted result window.
+/// Each allocated backing needs a receipt tied to its actual owner.
 pub struct LocalResultProducer {
+    scope: WorkScope,
     window: ResultWindowAlias,
     family: ClientPresentationFamily,
 }
@@ -64,22 +65,32 @@ impl LocalResultProducer {
         window: ResultWindowAlias,
         family: ClientPresentationFamily,
     ) -> Result<Self, String> {
+        Self::try_new_with_error(scope, window, family).map_err(|error| error.to_string())
+    }
+
+    pub fn try_new_with_error(
+        scope: &WorkScope,
+        window: ResultWindowAlias,
+        family: ClientPresentationFamily,
+    ) -> Result<Self, QueryServiceError> {
         if !window.is_for_scope(scope)
             || !matches!(
                 window.class(),
                 ResultWindowClass::Local | ResultWindowClass::Internal
             )
         {
-            return Err("Local producer requires its exact Local or Internal window".into());
+            return Err(local_error(
+                "Local producer requires its exact Local or Internal window",
+            ));
         }
-        scope.check().map_err(|error| error.to_string())?;
-        window
-            .check_backing_total(LOCAL_PEAK_BYTES)
-            .map_err(|error| error.to_string())?;
-        Ok(Self { window, family })
+        scope.check().map_err(local_work_error)?;
+        Ok(Self {
+            scope: scope.clone(),
+            window,
+            family,
+        })
     }
-    /// The complete allowance already exists before the source is called.
-    /// Failure/panic destroys source locals before this capability can exit.
+    /// Adopt a closed result from an existing application source.
     pub fn produce(
         self,
         source: impl FnOnce() -> Result<QueryResult, String>,
@@ -87,6 +98,256 @@ impl LocalResultProducer {
         let result = source()?;
         OwnedLocalResult::seal_exclusive(result, self.window, self.family)
     }
+
+    pub fn check(&self) -> Result<(), QueryServiceError> {
+        self.scope.check().map_err(local_work_error)
+    }
+
+    /// Reserve against the producer's original capacity before a source allocates.
+    pub fn reserve(&self, bytes: usize) -> Result<ResultPayloadBytes, QueryServiceError> {
+        self.check()?;
+        reserve_local(&self.window, bytes)
+    }
+
+    pub(super) fn owns_backing(&self, backing: &ResultPayloadBytes) -> bool {
+        backing.belongs_to(&self.window)
+    }
+
+    pub fn reserve_result_layout(
+        &self,
+        columns: &[(&str, Layout)],
+    ) -> Result<ResultPayloadBytes, QueryServiceError> {
+        self.reserve_result_columns(columns.iter().copied())
+    }
+
+    fn reserve_result_columns<'a>(
+        &self,
+        columns: impl Iterator<Item = (&'a str, Layout)>,
+    ) -> Result<ResultPayloadBytes, QueryServiceError> {
+        use novarocks_type_contract::owned_resources::layout::arc_layout;
+        let overflow = || local_work_error(WorkError::ArithmeticOverflow);
+        let header = arc_layout(Layout::new::<Schema>())
+            .map_err(|_| overflow())?
+            .size();
+        let field = arc_layout(Layout::new::<Field>())
+            .map_err(|_| overflow())?
+            .size();
+        let per_column = size_of::<ResultField>() + size_of::<ArrayRef>() + size_of::<Arc<Field>>();
+        let mut bytes = header + size_of::<RecordBatch>();
+        for (name, array) in columns {
+            let name_arc = arc_layout(Layout::array::<u8>(name.len()).map_err(|_| overflow())?)
+                .map_err(|_| overflow())?
+                .size();
+            let array_arc = arc_layout(array).map_err(|_| overflow())?.size();
+            bytes = bytes
+                .checked_add(per_column + name_arc + name.len() + field + array_arc)
+                .ok_or_else(overflow)?;
+        }
+        self.reserve(bytes)
+    }
+
+    pub fn text_row(self, columns: &[(&str, &str)]) -> Result<OwnedLocalResult, QueryServiceError> {
+        self.text_row_columns(
+            columns
+                .iter()
+                .map(|&(name, value)| (name, false, Some(value))),
+        )
+    }
+
+    pub fn nullable_text_row(
+        self,
+        columns: &[(&str, bool, Option<&str>)],
+    ) -> Result<OwnedLocalResult, QueryServiceError> {
+        self.text_row_columns(columns.iter().copied())
+    }
+
+    fn text_row_columns<'a>(
+        self,
+        columns: impl ExactSizeIterator<Item = (&'a str, bool, Option<&'a str>)> + Clone,
+    ) -> Result<OwnedLocalResult, QueryServiceError> {
+        let metadata = self.reserve_result_columns(
+            columns
+                .clone()
+                .map(|(name, _, _)| (name, Layout::new::<StringArray>())),
+        )?;
+        let mut fields = Vec::with_capacity(columns.len());
+        let mut arrays = Vec::with_capacity(columns.len());
+        for (name, nullable, value) in columns {
+            let mut column = LocalUtf8Column::new(&self, 1, nullable)?;
+            column.reserve_values(&self, value.map_or(0, str::len))?;
+            column.push(&self, value)?;
+            let array = column.finish(&self)?;
+            fields.push(ResultField::new(
+                name,
+                novarocks_type_contract::FunctionValueType::new(DataType::Utf8, nullable),
+            ));
+            arrays.push(Arc::new(array) as ArrayRef);
+        }
+        self.finish_arrays(fields, arrays, metadata)
+    }
+
+    /// Publish the original ordered text values as a Local result. Source
+    /// strings are borrowed while the destination buffers are pre-admitted.
+    pub fn string_result(
+        self,
+        name: &str,
+        rows: &[String],
+    ) -> Result<OwnedLocalResult, QueryServiceError> {
+        let metadata = self.reserve_result_layout(&[(name, Layout::new::<StringArray>())])?;
+        let bytes = rows
+            .iter()
+            .try_fold(0usize, |bytes, row| bytes.checked_add(row.len()))
+            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+        i32::try_from(bytes).map_err(|_| local_error("Local UTF-8 offset overflows"))?;
+        let mut column = LocalUtf8Column::new(&self, rows.len(), false)?;
+        column.reserve_values(&self, bytes)?;
+        for row in rows {
+            column.push(&self, Some(row))?;
+        }
+        let array = column.finish(&self)?;
+        let field = ResultField::new(
+            name,
+            novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+        );
+        self.finish_arrays(vec![field], vec![Arc::new(array)], metadata)
+    }
+
+    pub fn counted_result(
+        self,
+        name: &str,
+        count: Option<i64>,
+    ) -> Result<OwnedLocalResult, QueryServiceError> {
+        let metadata = self.reserve_result_layout(&[(name, Layout::new::<Int64Array>())])?;
+        let mut values = LocalResultBuffer::<i64>::new();
+        values.reserve_exact(&self, 1)?;
+        values.extend(&self, &[count.unwrap_or_default()])?;
+        let nulls = if count.is_none() {
+            let mut bitmap = LocalResultBuffer::<u8>::new();
+            bitmap.reserve_exact(&self, 1)?;
+            bitmap.extend(&self, &[0])?;
+            Some(arrow::buffer::NullBuffer::new(
+                arrow::buffer::BooleanBuffer::new(bitmap.into_arrow(&self)?, 0, 1),
+            ))
+        } else {
+            None
+        };
+        let field = ResultField::new(
+            name,
+            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+        );
+        let array = Int64Array::new(ScalarBuffer::from(values.into_arrow(&self)?), nulls);
+        self.finish_arrays(vec![field], vec![Arc::new(array)], metadata)
+    }
+
+    pub fn finish_arrays(
+        self,
+        columns: Vec<ResultField>,
+        arrays: Vec<ArrayRef>,
+        backing: ResultPayloadBytes,
+    ) -> Result<OwnedLocalResult, QueryServiceError> {
+        let result =
+            super::build_arrow_query_result_unbounded(columns, arrays).map_err(local_error)?;
+        self.finish_prepaid(result, backing)
+    }
+
+    /// Prepare the Arrow schema, client declaration and cursor scratch before
+    /// the operation can create its external effect. The later arrays use this
+    /// already-paid declaration together with their own source receipts.
+    pub fn prepare_arrays(
+        self,
+        columns: Vec<ResultField>,
+        backing: ResultPayloadBytes,
+    ) -> Result<PreparedLocalArrays, QueryServiceError> {
+        self.check()?;
+        if !self.owns_backing(&backing) {
+            return Err(local_error(
+                "Local result backing belongs to another budget",
+            ));
+        }
+        let bytes = local_render_schema_bytes(&columns)?;
+        let render = prepare_local_render(&columns, self.family, &self.window, bytes)?;
+        let arrow_schema = super::result::immediate_result_arrow_schema(&columns);
+        Ok(PreparedLocalArrays {
+            columns,
+            arrow_schema,
+            render,
+            backing,
+            producer: self,
+        })
+    }
+
+    /// Take custody of a closed graph with the receipt held during construction.
+    pub fn finish_prepaid(
+        self,
+        result: QueryResult,
+        backing: ResultPayloadBytes,
+    ) -> Result<OwnedLocalResult, QueryServiceError> {
+        self.check()?;
+        if !self.owns_backing(&backing) {
+            return Err(local_error(
+                "Local result backing belongs to another budget",
+            ));
+        }
+        OwnedLocalResult::seal(result, self.window, self.family, Some(backing))
+    }
+}
+
+/// Fully funded, fixed Local declaration awaiting its result arrays.
+pub struct PreparedLocalArrays {
+    columns: Vec<ResultField>,
+    arrow_schema: arrow::datatypes::SchemaRef,
+    render: PreparedLocalRender,
+    backing: ResultPayloadBytes,
+    producer: LocalResultProducer,
+}
+
+impl PreparedLocalArrays {
+    pub fn producer(&self) -> &LocalResultProducer {
+        &self.producer
+    }
+
+    pub fn finish(self, arrays: Vec<ArrayRef>) -> Result<OwnedLocalResult, QueryServiceError> {
+        self.producer.check()?;
+        let Self {
+            columns,
+            arrow_schema,
+            render,
+            backing,
+            producer,
+        } = self;
+        let result =
+            super::result::build_arrow_query_result_with_schema(columns, arrays, arrow_schema)
+                .map_err(local_error)?;
+        let buffers = local_batch_buffer_bytes(&result)?;
+        OwnedLocalResult::from_prepared(
+            LocalSourceInput {
+                result,
+                source_backing: Some(backing),
+                window: producer.window,
+            },
+            render,
+            buffers,
+        )
+    }
+}
+
+pub(super) fn local_error(message: impl Into<String>) -> QueryServiceError {
+    QueryServiceError::new(QueryServiceErrorKind::Internal, message)
+}
+
+pub(super) fn local_work_error(error: WorkError) -> QueryServiceError {
+    QueryServiceError::from_failure_cause(SharedFailureCause::new(error))
+}
+
+fn reserve_local(
+    window: &ResultWindowAlias,
+    bytes: usize,
+) -> Result<ResultPayloadBytes, QueryServiceError> {
+    let bytes =
+        u64::try_from(bytes).map_err(|_| local_work_error(WorkError::ArithmeticOverflow))?;
+    window
+        .reserve_payload_bytes(bytes)
+        .map_err(local_work_error)
 }
 
 /// No Clone, raw-batch getter or graph extraction is provided. All copies made
@@ -100,13 +361,133 @@ pub struct OwnedLocalResult {
     result: QueryResult,
     schema: Arc<ClientRenderSchema>,
     retained_backing_bytes: u64,
-    // Fields drop in declaration order: every graph owner precedes the guard.
+    // Every graph owner precedes its receipt in drop order.
+    source_backing: ResultPayloadBytes,
+    render_backing: ResultPayloadBytes,
     window: ResultWindowAlias,
 }
 struct LocalSourceInput {
     result: QueryResult,
+    source_backing: Option<ResultPayloadBytes>,
     window: ResultWindowAlias,
 }
+struct PreparedLocalRender {
+    schema: Arc<ClientRenderSchema>,
+    backing: ResultPayloadBytes,
+    scratch: usize,
+}
+
+fn local_render_schema_bytes(fields: &[ResultField]) -> Result<usize, QueryServiceError> {
+    if fields.is_empty() || fields.len() > RootProfileV1::MAX_COLUMNS {
+        return Err(local_error(
+            "Local result requires a bounded nonempty schema",
+        ));
+    }
+    let mut backing = size_of::<ClientRenderSchema>() + fields.len() * size_of::<RenderColumn>();
+    let mut wire = 0usize;
+    for field in fields {
+        match field.value_type().value_type().kind() {
+            novarocks_type_contract::ValueKind::String
+            | novarocks_type_contract::ValueKind::BoundedCharacter(_) => {}
+            novarocks_type_contract::ValueKind::Scalar(
+                arrow::datatypes::DataType::Boolean
+                | arrow::datatypes::DataType::Int32
+                | arrow::datatypes::DataType::Int64
+                | arrow::datatypes::DataType::Float64,
+            ) => {}
+            _ => {
+                return Err(local_error(
+                    "Local result field is outside its closed value contract",
+                ));
+            }
+        }
+        kind(field.data_type(), false).map_err(local_error)?;
+        if field.name().is_empty() || field.name().len() > RootProfileV1::MAX_NAME_BYTES {
+            return Err(local_error("Local result name exceeds its schema bound"));
+        }
+        backing = backing
+            .checked_add(field.name().len())
+            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+        wire = wire
+            .checked_add(field.name().len())
+            .and_then(|n| n.checked_add(48))
+            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+    }
+    if backing > RootProfileV1::SCHEMA_BACKING_BYTES || wire > RootProfileV1::SCHEMA_WIRE_BYTES {
+        return Err(local_error(
+            "Local render schema exceeds its backing/wire bound",
+        ));
+    }
+    Ok(backing)
+}
+
+fn local_batch_buffer_bytes(result: &QueryResult) -> Result<usize, QueryServiceError> {
+    let fields = &result.columns;
+    let mut buffers = 0usize;
+    for batch in &result.batches {
+        if batch.num_columns() != fields.len() {
+            return Err(local_error(
+                "Local result batch differs from its declared schema",
+            ));
+        }
+        for (array, (arrow_field, field)) in batch
+            .columns()
+            .iter()
+            .zip(batch.schema_ref().fields().iter().zip(fields))
+        {
+            if array.data_type() != field.data_type()
+                || arrow_field.data_type() != field.data_type()
+                || arrow_field.is_nullable() != field.nullable()
+            {
+                return Err(local_error(
+                    "Local result batch differs from its declared schema",
+                ));
+            }
+            buffers = buffers
+                .checked_add(array.get_buffer_memory_size())
+                .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+        }
+    }
+    Ok(buffers)
+}
+
+fn prepare_local_render(
+    fields: &[ResultField],
+    family: ClientPresentationFamily,
+    window: &ResultWindowAlias,
+    backing: usize,
+) -> Result<PreparedLocalRender, QueryServiceError> {
+    let mut render_backing = reserve_local(window, backing)?;
+    let columns = fields
+        .iter()
+        .enumerate()
+        .map(|(ordinal, field)| {
+            Ok(RenderColumn {
+                source_ordinal: ordinal as u32,
+                source_slot: None,
+                name: field.name().to_owned(),
+                field: novarocks_sql::compiler::render_field_for_declaration(field.value_type())
+                    .map_err(local_error)?,
+            })
+        })
+        .collect::<Result<Vec<_>, QueryServiceError>>()?;
+    let schema = Arc::new(
+        ClientRenderSchema::try_new(family, columns, fields.len())
+            .map_err(|error| local_error(error.to_string()))?,
+    );
+    let scratch = ClientRowEncoder::scratch_capacity_bound_for_schema(&schema);
+    render_backing
+        .try_grow(
+            u64::try_from(scratch).map_err(|_| local_work_error(WorkError::ArithmeticOverflow))?,
+        )
+        .map_err(local_work_error)?;
+    Ok(PreparedLocalRender {
+        schema,
+        backing: render_backing,
+        scratch,
+    })
+}
+
 impl OwnedLocalResult {
     /// Pure identity observation; no alias or capacity is created.
     pub fn is_for_scope(&self, scope: &WorkScope) -> bool {
@@ -118,118 +499,65 @@ impl OwnedLocalResult {
         window: ResultWindowAlias,
         family: ClientPresentationFamily,
     ) -> Result<Self, String> {
-        let input = LocalSourceInput { result, window };
+        Self::seal(result, window, family, None).map_err(|error| error.to_string())
+    }
+
+    fn seal(
+        result: QueryResult,
+        window: ResultWindowAlias,
+        family: ClientPresentationFamily,
+        source_backing: Option<ResultPayloadBytes>,
+    ) -> Result<Self, QueryServiceError> {
+        let input = LocalSourceInput {
+            result,
+            source_backing,
+            window,
+        };
         if !matches!(
             input.window.class(),
             ResultWindowClass::Local | ResultWindowClass::Internal
         ) {
-            return Err("Local graph requires a Local or Internal window".into());
+            return Err(local_error(
+                "Local graph requires a Local or Internal window",
+            ));
         }
         let fields = &input.result.columns;
-        if fields.is_empty() || fields.len() > RootProfileV1::MAX_COLUMNS {
-            return Err("Local result requires a bounded nonempty schema".into());
-        }
-        let mut backing =
-            size_of::<ClientRenderSchema>() + fields.len() * size_of::<RenderColumn>();
-        let mut wire = 0usize;
-        for field in fields {
-            match field.value_type().value_type().kind() {
-                novarocks_type_contract::ValueKind::String
-                | novarocks_type_contract::ValueKind::BoundedCharacter(_) => {}
-                novarocks_type_contract::ValueKind::Scalar(
-                    arrow::datatypes::DataType::Boolean
-                    | arrow::datatypes::DataType::Int32
-                    | arrow::datatypes::DataType::Int64
-                    | arrow::datatypes::DataType::Float64,
-                ) => {}
-                _ => return Err("Local result field is outside its closed value contract".into()),
-            }
-            kind(field.data_type(), false)?;
-            if field.name().is_empty() || field.name().len() > RootProfileV1::MAX_NAME_BYTES {
-                return Err("Local result name exceeds its schema bound".into());
-            }
-            backing = backing
-                .checked_add(field.name().len())
-                .ok_or("Local schema size overflows")?;
-            wire = wire
-                .checked_add(field.name().len())
-                .and_then(|n| n.checked_add(48))
-                .ok_or("Local schema size overflows")?;
-        }
-        if backing > RootProfileV1::SCHEMA_BACKING_BYTES || wire > RootProfileV1::SCHEMA_WIRE_BYTES
-        {
-            return Err("Local render schema exceeds its backing/wire bound".into());
-        }
-        let mut rows = 0usize;
-        let mut buffers = 0usize;
-        for batch in &input.result.batches {
-            if batch.num_columns() != fields.len() {
-                return Err("Local result batch differs from its declared schema".into());
-            }
-            rows = rows
-                .checked_add(batch.num_rows())
-                .ok_or("Local row count overflows")?;
-            for (array, (arrow_field, field)) in batch
-                .columns()
-                .iter()
-                .zip(batch.schema_ref().fields().iter().zip(fields))
-            {
-                if array.data_type() != field.data_type()
-                    || arrow_field.data_type() != field.data_type()
-                    || arrow_field.is_nullable() != field.nullable()
-                {
-                    return Err("Local result batch differs from its declared schema".into());
-                }
-                buffers = buffers
-                    .checked_add(array.get_buffer_memory_size())
-                    .ok_or("Local buffer capacities overflow")?;
-            }
-        }
-        if rows > LocalResultBound::V1.rows
-            || input.result.batches.len() > LocalResultBound::V1.rows + 1
-        {
-            return Err("Local result exceeds its row/batch bound".into());
-        }
-        // Collector payload plus fixed per-column buffer padding/offset zero
-        // occupies at most 1 MiB of the already admitted 8 MiB root share.
-        // Source growth checks, not this transfer check, prove construction.
-        if buffers > LocalResultBound::V1.bytes + RootProfileV1::SCHEMA_BACKING_BYTES {
-            return Err("Local result exceeds its actual buffer capacity bound".into());
-        }
-        input
-            .window
-            .check_backing_total(LOCAL_PEAK_BYTES)
-            .map_err(|error| error.to_string())?;
-        let columns = fields
-            .iter()
-            .enumerate()
-            .map(|(ordinal, field)| {
-                Ok(RenderColumn {
-                    source_ordinal: ordinal as u32,
-                    source_slot: None,
-                    name: field.name().to_owned(),
-                    field: novarocks_sql::compiler::render_field_for_declaration(
-                        field.value_type(),
-                    )?,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let schema = Arc::new(
-            ClientRenderSchema::try_new(family, columns, fields.len())
-                .map_err(|error| error.to_string())?,
-        );
+        let bytes = local_render_schema_bytes(fields)?;
+        let buffers = local_batch_buffer_bytes(&input.result)?;
+        let render = prepare_local_render(fields, family, &input.window, bytes)?;
+        Self::from_prepared(input, render, buffers)
+    }
+
+    fn from_prepared(
+        input: LocalSourceInput,
+        render: PreparedLocalRender,
+        buffers: usize,
+    ) -> Result<Self, QueryServiceError> {
+        let PreparedLocalRender {
+            schema,
+            backing: render_backing,
+            scratch,
+        } = render;
         let retained_backing_bytes = buffers
             .checked_add(schema.backing_bytes())
-            .and_then(|bytes| {
-                bytes.checked_add(ClientRowEncoder::scratch_capacity_bound_for_schema(&schema))
-            })
+            .and_then(|bytes| bytes.checked_add(scratch))
             .and_then(|bytes| u64::try_from(bytes).ok())
-            .ok_or("Local delivery backing size overflows")?;
-        let LocalSourceInput { result, window } = input;
+            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+        let LocalSourceInput {
+            result,
+            source_backing,
+            window,
+        } = input;
+        let source_backing = match source_backing {
+            Some(backing) => backing,
+            None => reserve_local(&window, buffers)?,
+        };
         Ok(Self {
             result,
             schema,
             retained_backing_bytes,
+            source_backing,
+            render_backing,
             window,
         })
     }
@@ -252,14 +580,20 @@ impl OwnedLocalResult {
             result,
             schema,
             retained_backing_bytes,
+            source_backing,
+            render_backing,
             window,
         } = self;
+        let scratch_bytes = ClientRowEncoder::scratch_capacity_bound_for_schema(&schema) as u64;
         LocalRenderCursor {
             encoder: None,
             remaining: result.batches.into_iter(),
             schema,
             terminal_error: None,
             retained_backing_bytes,
+            source_backing: Some(source_backing),
+            render_backing,
+            scratch_bytes,
             _window: window,
         }
     }
@@ -286,6 +620,9 @@ pub struct LocalRenderCursor {
     schema: Arc<ClientRenderSchema>,
     terminal_error: Option<RenderError>,
     retained_backing_bytes: u64,
+    source_backing: Option<ResultPayloadBytes>,
+    render_backing: ResultPayloadBytes,
+    scratch_bytes: u64,
     _window: ResultWindowAlias,
 }
 impl LocalRenderCursor {
@@ -311,6 +648,7 @@ impl LocalRenderCursor {
     fn step_live(&mut self, output: &mut [u8]) -> Result<RenderTurn, RenderError> {
         if self.encoder.is_none() {
             let Some(batch) = self.remaining.next() else {
+                self.release_drained_backing();
                 return Ok(RenderTurn {
                     emitted_bytes: 0,
                     examined_bytes: 0,
@@ -330,9 +668,19 @@ impl LocalRenderCursor {
             self.encoder = None;
             if !self.remaining.as_slice().is_empty() {
                 turn.status = RenderTurnStatus::Yielded;
+            } else {
+                self.release_drained_backing();
             }
         }
         Ok(turn)
+    }
+    fn release_drained_backing(&mut self) {
+        self.remaining = Vec::new().into_iter();
+        drop(self.source_backing.take());
+        let scratch = std::mem::take(&mut self.scratch_bytes);
+        self.render_backing
+            .release_destroyed(scratch)
+            .expect("render scratch is included in the original receipt");
     }
     pub fn retain_physical_guard(&self) -> ResultWindowAlias {
         self._window.clone()
@@ -369,6 +717,15 @@ mod tests {
         WorkloadControl,
         novarocks_workload_control::ResultCapacityHandle,
     ) {
+        fixture_with_capacity(ResultCapacityConfig::V1)
+    }
+
+    fn fixture_with_capacity(
+        configured: ResultCapacityConfig,
+    ) -> (
+        WorkloadControl,
+        novarocks_workload_control::ResultCapacityHandle,
+    ) {
         let host = WorkloadControl::try_new(
             WorkloadConfig::default(),
             ResourceConfig {
@@ -378,11 +735,94 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = host
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = host.configure_result_capacity(configured).unwrap();
         host.mark_ready().unwrap();
         (host, capacity)
+    }
+
+    #[test]
+    fn narrow_local_rows_use_actual_layout_in_both_result_windows() {
+        const ROWS: usize = 65_537;
+        let texts = (0..ROWS).map(|row| format!("r{row}")).collect::<Vec<_>>();
+        let mut config = ResultCapacityConfig::V1;
+        config.all_objects_bytes[1] = 2 * 1024 * 1024;
+        config.all_objects_bytes[2] = 2 * 1024 * 1024;
+        for class in [ResultWindowClass::Local, ResultWindowClass::Internal] {
+            let (host, _) = fixture_with_capacity(config);
+            let (root, window) = host
+                .root_admission()
+                .try_begin_root_with_result(WorkRequest::new(WorkClass::Management), class)
+                .unwrap();
+            let window = window.retain_alias();
+            let producer = LocalResultProducer::try_new_with_error(
+                &root.owner.scope(),
+                window.clone(),
+                ClientPresentationFamily::TrinoJson(Default::default()),
+            )
+            .unwrap();
+            let result = producer.string_result("value", &texts).unwrap();
+            assert_eq!(result.row_count(), ROWS);
+            let batch = &result.result.batches[0];
+            let values = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap();
+            assert_eq!(values.value(0), "r0");
+            assert_eq!(values.value(65_536), "r65536");
+            assert!(window.retained_payload_bytes() > 0);
+            drop(result);
+            assert_eq!(window.retained_payload_bytes(), 0);
+            root.owner.complete();
+            root.business.release();
+        }
+    }
+
+    #[test]
+    fn independent_local_budget_in_the_same_root_requires_funded_destination_storage() {
+        let mut config = ResultCapacityConfig::V1;
+        config.all_objects_bytes[1] = 4096;
+        let (host, _) = fixture_with_capacity(config);
+        let (root, window) = host
+            .root_admission()
+            .try_begin_root_with_result(
+                WorkRequest::new(WorkClass::Management),
+                ResultWindowClass::Local,
+            )
+            .unwrap();
+        let local = window.retain_alias();
+        let original = ResultWindowAlias::from_root_owner(&root.owner).unwrap();
+        assert!(original.is_for_scope(&root.owner.scope()));
+        assert!(!original.shares_capacity_with(&local));
+        let family = ClientPresentationFamily::TrinoJson(Default::default());
+        let source =
+            LocalResultProducer::try_new_with_error(&root.owner.scope(), original.clone(), family)
+                .unwrap();
+        let source = source.string_result("value", &["a".repeat(8192)]).unwrap();
+        let old_bytes = original.retained_payload_bytes();
+        let producer =
+            LocalResultProducer::try_new_with_error(&root.owner.scope(), local.clone(), family)
+                .unwrap();
+        let values = source.result.batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        let Err(error) = producer.text_row(&[("value", values.value(0))]) else {
+            panic!("the destination cannot afford an independent backing");
+        };
+        assert!(matches!(
+            error
+                .failure_cause()
+                .and_then(|cause| cause.downcast_ref::<WorkError>()),
+            Some(WorkError::Capacity(_))
+        ));
+        assert_eq!(original.retained_payload_bytes(), old_bytes);
+        assert_eq!(local.retained_payload_bytes(), 0);
+        drop(source);
+        assert_eq!(original.retained_payload_bytes(), 0);
+        root.owner.complete();
+        root.business.release();
     }
     fn produce_text(host: &WorkloadControl, text: &str) -> OwnedLocalResult {
         produce_text_for_family(
@@ -498,7 +938,7 @@ mod tests {
                 let measured = std::cell::Cell::new(0usize);
                 let result = source
                     .produce(|| {
-                        let mut values = Vec::with_capacity(LocalResultBound::V1.bytes - 4096);
+                        let mut values = Vec::with_capacity(32 * 1024 * 1024 - 4096);
                         values.push(b'v');
                         let array = StringArray::new(
                             OffsetBuffer::new(ScalarBuffer::from(vec![0i32, 1])),
@@ -518,7 +958,7 @@ mod tests {
                         )
                     })
                     .unwrap();
-                assert!(measured.get() > LocalResultBound::V1.bytes - 8192);
+                assert!(measured.get() > 32 * 1024 * 1024 - 8192);
                 let expected = measured.get()
                     + result.client_render().backing_bytes()
                     + ClientRowEncoder::scratch_capacity_bound_for_schema(result.client_render());
@@ -529,7 +969,6 @@ mod tests {
                 let mut cursor = result.into_cursor();
                 assert_eq!(cursor.client_render().family(), &family);
                 assert_eq!(cursor.retained_backing_bytes(), expected as u64);
-                assert!(cursor.retained_backing_bytes() < LOCAL_PEAK_BYTES);
                 assert_eq!(cursor.scratch_capacity_bytes(), 0);
                 let mut output = [0; 256];
                 let turn = cursor.step(&mut output).unwrap();

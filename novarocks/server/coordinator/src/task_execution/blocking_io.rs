@@ -17,15 +17,18 @@
 
 //! Supervision for blocking Connector calls made by the coordinator.
 //!
-//! Original Connector call/source custody. New source consumers borrow their
-//! stable fields and use the installed original CPU/QB owners; actual result
-//! delivery is distinct from worker exit. Physical work and raw failures stay
-//! with the installed original CPU/QB owners and their stable source receipts.
+//! Each source retains its original input, result and exit receipt. Connector
+//! split jobs use their own elastic instance. Planning and metadata DELETE
+//! submit from their statement to the dispatch instance.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
+use novarocks_coordination_types::ExecutorKind;
+use novarocks_failure_types::{FailureFact, FailureProjection};
+use novarocks_query::cpu::{ElasticExecutor, ElasticExecutorObservation, ElasticExecutorOwner};
 use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkOwner, WorkScope};
 
 use tokio::runtime::Handle;
@@ -50,17 +53,9 @@ struct OriginalFailure {
 }
 
 enum OriginalFailureCause {
-    Preserving(novarocks_query::cpu::QueryBlockingFailure),
+    Preserving(novarocks_query::cpu::ExecutorJobFailure),
     Admission(WorkError),
-    CpuPublication {
-        _refusal: novarocks_query::cpu::QueryCpuPublishRefusal,
-    },
-    BlockingReserve {
-        _refusal: novarocks_query::cpu::QueryBlockingReserveRefusal,
-    },
-    BlockingPublication {
-        _refusal: novarocks_query::cpu::QueryBlockingPublishRefusal,
-    },
+    Publication(novarocks_query::cpu::ElasticPublishRefusal),
 }
 
 impl fmt::Debug for OriginalFailure {
@@ -79,9 +74,7 @@ impl std::error::Error for OriginalFailure {
         match &self.cause {
             OriginalFailureCause::Preserving(error) => Some(error),
             OriginalFailureCause::Admission(error) => Some(error),
-            OriginalFailureCause::CpuPublication { .. }
-            | OriginalFailureCause::BlockingReserve { .. }
-            | OriginalFailureCause::BlockingPublication { .. } => None,
+            OriginalFailureCause::Publication(error) => Some(error),
         }
     }
 }
@@ -102,18 +95,26 @@ impl ConnectorBlockingIoError {
 
 impl fmt::Display for ConnectorBlockingIoError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.detail)
+        formatter.write_str(&self.detail)?;
+        if let OriginalFailureCause::Publication(error) = &self.original.cause {
+            write!(formatter, ": {error}")?;
+        }
+        Ok(())
     }
 }
 
 impl std::error::Error for ConnectorBlockingIoError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.original.source()
+    }
+}
+
+impl FailureProjection for ConnectorBlockingIoError {
+    fn failure_fact(&self) -> FailureFact {
         match &self.original.cause {
-            OriginalFailureCause::Preserving(error) => Some(error),
-            OriginalFailureCause::Admission(error) => Some(error),
-            OriginalFailureCause::CpuPublication { .. }
-            | OriginalFailureCause::BlockingReserve { .. }
-            | OriginalFailureCause::BlockingPublication { .. } => None,
+            OriginalFailureCause::Preserving(error) => error.failure_fact(),
+            OriginalFailureCause::Admission(error) => error.failure_fact(),
+            OriginalFailureCause::Publication(error) => error.failure_fact(),
         }
     }
 }
@@ -226,14 +227,14 @@ impl Drop for ConnectorBlockingIoJoinPin {
 /// Installing a cause is not completion: only that job's original join does it.
 pub(crate) struct ConnectorSourceCloseResult<'a> {
     failure: &'a Mutex<Option<Arc<novarocks_spi::connector::ConnectorError>>>,
-    worker_failure: Option<&'a Mutex<Option<novarocks_query::cpu::QueryBlockingFailure>>>,
+    worker_failure: Option<&'a Mutex<Option<novarocks_query::cpu::ExecutorJobFailure>>>,
     source_drop_unproven: Option<&'a AtomicBool>,
 }
 impl<'a> ConnectorSourceCloseResult<'a> {
     #[cfg(test)]
     pub(crate) fn for_fixture(
         failure: &'a Mutex<Option<Arc<novarocks_spi::connector::ConnectorError>>>,
-        worker_failure: &'a Mutex<Option<novarocks_query::cpu::QueryBlockingFailure>>,
+        worker_failure: &'a Mutex<Option<novarocks_query::cpu::ExecutorJobFailure>>,
         source_drop_unproven: &'a AtomicBool,
     ) -> Self {
         Self {
@@ -250,7 +251,7 @@ impl<'a> ConnectorSourceCloseResult<'a> {
         self.record_panic(original);
     }
     pub(crate) fn record_panic(&self, original: Box<dyn std::any::Any + Send>) {
-        let failure = novarocks_query::cpu::QueryBlockingFailure::panicked(original);
+        let failure = novarocks_query::cpu::ExecutorJobFailure::panicked(original);
         let rejected = if let Some(slot) = self.worker_failure {
             let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
             if slot.is_none() {
@@ -284,69 +285,93 @@ impl<'a> ConnectorSourceCloseResult<'a> {
     }
 }
 
-#[derive(Clone)]
-struct OriginalExecutors {
-    cpu: novarocks_query::cpu::QueryCpuExecutor,
-    blocking: novarocks_query::cpu::QueryBlockingExecutor,
-    provider_creator:
-        std::sync::OnceLock<crate::query_execution::internal_result_cpu::InternalResultCpu>,
+/// The Connector owner's own physical threads and join obligation.
+struct ConnectorIoExecutor(ElasticExecutorOwner);
+
+impl ConnectorIoExecutor {
+    fn new() -> Self {
+        Self(ElasticExecutorOwner::new(
+            ExecutorKind::ConnectorIo,
+            "connector-io",
+        ))
+    }
 }
-/// The one process owner that supervises coordinator Connector blocking calls.
-#[derive(Clone)]
+
+/// The original supervisor owns shutdown. Clones project only submission.
 pub(crate) struct ConnectorBlockingIoSupervisor {
     runtime: Handle,
-    executors: Arc<std::sync::OnceLock<OriginalExecutors>>,
+    executor: ElasticExecutor,
+    owner: Option<ConnectorIoExecutor>,
+    observation: ElasticExecutorObservation,
+    provider_creator: Arc<OnceLock<crate::query_execution::internal_result_cpu::InternalResultCpu>>,
+}
+
+impl Clone for ConnectorBlockingIoSupervisor {
+    fn clone(&self) -> Self {
+        Self {
+            runtime: self.runtime.clone(),
+            executor: self.executor.clone(),
+            owner: None,
+            observation: self.observation.clone(),
+            provider_creator: self.provider_creator.clone(),
+        }
+    }
 }
 
 impl ConnectorBlockingIoSupervisor {
     pub(crate) fn new(runtime: Handle) -> Self {
+        let owner = ConnectorIoExecutor::new();
         Self {
             runtime,
-            executors: Arc::new(std::sync::OnceLock::new()),
+            executor: owner.0.executor(),
+            observation: owner.0.observation(),
+            owner: Some(owner),
+            provider_creator: Arc::new(OnceLock::new()),
         }
     }
-    /// Only the role composition owner has both original physical views. No
-    /// fallback pool is created by a Connector, session or Operator clone.
-    pub(crate) fn install_original_executors(
-        &self,
-        cpu: novarocks_query::cpu::QueryCpuExecutor,
-        blocking: novarocks_query::cpu::QueryBlockingExecutor,
-    ) -> Result<(), WorkError> {
-        self.executors
-            .set(OriginalExecutors {
-                cpu,
-                blocking,
-                provider_creator: std::sync::OnceLock::new(),
-            })
-            .map_err(|_| WorkError::Conflict)
+
+    #[cfg(test)]
+    pub(crate) fn executor_for_test(&self) -> &ElasticExecutor {
+        &self.executor
     }
 
-    /// Same already-created fixed CPU owner; mandatory production composition
-    /// calls this before Ready. No fallback pool is constructed by a consumer.
+    pub(crate) fn observation(&self) -> ElasticExecutorObservation {
+        self.observation.clone()
+    }
+
+    pub(crate) async fn shutdown_until(&mut self, deadline: Instant) -> Result<(), String> {
+        let owner = self.owner.as_mut().ok_or_else(|| {
+            "Connector I/O executor shutdown requires the original supervisor".to_owned()
+        })?;
+        owner.0.shutdown_until(deadline).await
+    }
+
+    pub(crate) fn request_shutdown_for_process_exit(&self) {
+        if let Some(owner) = &self.owner {
+            owner.0.request_shutdown_for_process_exit();
+        }
+    }
+
+    /// The composition root binds the original internal-result CPU source.
     pub(crate) fn install_provider_creator_cpu(
         &self,
         cpu: crate::query_execution::internal_result_cpu::InternalResultCpu,
     ) -> Result<(), WorkError> {
-        self.executors
-            .get()
-            .ok_or(WorkError::NotReady)?
-            .provider_creator
+        self.provider_creator
             .set(cpu)
             .map_err(|_| WorkError::Conflict)
     }
-    /// Read preparation uses the SAME installed runtime owners. This is no
-    /// Provider, catalog-route, byte-budget, or source-readiness permission.
+
     pub(crate) fn validate_original_read_runtime(&self) -> Result<(), WorkError> {
-        let original = self.executors.get().ok_or(WorkError::NotReady)?;
-        original.provider_creator.get().ok_or(WorkError::NotReady)?;
+        self.provider_creator.get().ok_or(WorkError::NotReady)?;
         Ok(())
     }
+
     pub(crate) fn provider_creator_cpu(
         &self,
     ) -> Result<crate::query_execution::internal_result_cpu::InternalResultCpu, WorkError> {
-        self.executors
+        self.provider_creator
             .get()
-            .and_then(|e| e.provider_creator.get())
             .cloned()
             .ok_or(WorkError::NotReady)
     }
@@ -368,13 +393,8 @@ pub(crate) mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn read_runtime_requires_the_actual_original_executors_and_creator() {
-        let supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
-        let missing_runtime = matches!(
-            supervisor.validate_original_read_runtime(),
-            Err(WorkError::NotReady)
-        );
-        let mut physical = OriginalExecutorsFixture::install(&supervisor);
+    async fn read_runtime_requires_the_original_provider_creator() {
+        let mut supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
         let missing_creator = matches!(
             supervisor.validate_original_read_runtime(),
             Err(WorkError::NotReady)
@@ -383,7 +403,7 @@ pub(crate) mod tests {
             novarocks_workload_control::WorkloadConfig::default(),
         )
         .unwrap();
-        let config = novarocks_query::cpu::QueryBlockingExecutorConfig::new(
+        let config = novarocks_query::cpu::CoordinatorCpuExecutorConfig::new(
             std::num::NonZeroUsize::new(1).unwrap(),
             std::num::NonZeroUsize::new(1).unwrap(),
         );
@@ -397,63 +417,50 @@ pub(crate) mod tests {
             .install_provider_creator_cpu(creator.runtime())
             .unwrap();
         let installed = supervisor.validate_original_read_runtime().is_ok();
-        drop(supervisor);
+        supervisor
+            .shutdown_until(Instant::now() + Duration::from_secs(5))
+            .await
+            .unwrap();
         creator
             .shutdown_until(Instant::now() + Duration::from_secs(5))
             .await
             .unwrap();
-        physical.shutdown().await;
         control.owner.close_admission();
         let exited = control.owner.shutdown();
-        assert!(missing_runtime);
         assert!(missing_creator);
         assert!(installed);
         assert!(exited.is_ok());
     }
 
     pub(crate) struct OriginalExecutorsFixture {
-        cpu: novarocks_query::cpu::QueryCpuExecutorOwner,
-        blocking: novarocks_query::cpu::QueryBlockingExecutorOwner,
+        dispatcher: novarocks_query::cpu::DispatchExecutorOwner,
+        connector: ConnectorBlockingIoSupervisor,
     }
+
     impl OriginalExecutorsFixture {
+        pub(crate) fn dispatcher(&self) -> novarocks_query::cpu::DispatchExecutor {
+            self.dispatcher.executor()
+        }
+
         pub(crate) async fn shutdown(&mut self) {
-            self.cpu
-                .shutdown_until(Instant::now() + Duration::from_secs(5))
-                .await
-                .unwrap();
-            self.blocking
-                .shutdown_until(Instant::now() + Duration::from_secs(5))
-                .await
-                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            self.connector.shutdown_until(deadline).await.unwrap();
+            self.dispatcher.shutdown_until(deadline).await.unwrap();
         }
     }
+
     pub(crate) fn original_executors(
         handle: Handle,
     ) -> (OriginalExecutorsFixture, ConnectorBlockingIoSupervisor) {
-        let supervisor = ConnectorBlockingIoSupervisor::new(handle);
-        let fixture = OriginalExecutorsFixture::install(&supervisor);
-        (fixture, supervisor)
-    }
-    impl OriginalExecutorsFixture {
-        pub(crate) fn install(supervisor: &ConnectorBlockingIoSupervisor) -> Self {
-            use novarocks_query::cpu::{
-                QueryBlockingExecutorConfig, QueryBlockingExecutorOwner, QueryCpuExecutorConfig,
-                QueryCpuExecutorOwner,
-            };
-            let cpu = QueryCpuExecutorOwner::try_new(QueryCpuExecutorConfig::with_idle_keepalive(
-                Duration::from_secs(1),
-            ))
-            .unwrap();
-            let blocking = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
-                std::num::NonZeroUsize::new(1).unwrap(),
-                std::num::NonZeroUsize::new(1).unwrap(),
-            ))
-            .unwrap();
-            supervisor
-                .install_original_executors(cpu.executor(), blocking.executor())
-                .unwrap();
-            Self { cpu, blocking }
-        }
+        let connector = ConnectorBlockingIoSupervisor::new(handle);
+        let supervisor = connector.clone();
+        (
+            OriginalExecutorsFixture {
+                dispatcher: novarocks_query::cpu::DispatchExecutorOwner::new(),
+                connector,
+            },
+            supervisor,
+        )
     }
 
     pub(crate) fn admitted() -> (

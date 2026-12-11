@@ -42,7 +42,7 @@ use super::creation::{
     AttemptTopology, EdgeDestination, EdgeProducer, PricedTaskCreation, SharedEdge,
     TaskCreationFacts, TaskCreationSeed, TaskTopologyView,
 };
-use super::error::{CapacityBound, TaskExecutionError};
+use super::error::TaskExecutionError;
 use crate::query_execution::artifact::{BoundManifestPartitionKind, TaskManifestBinding};
 
 /// What one fragment instance is created from.
@@ -510,7 +510,7 @@ impl TaskGraph {
 fn task_topology_views(
     tasks: &BTreeMap<TaskId, TaskNode>,
     edges: &BTreeMap<ExchangeEdgeId, EdgeNode>,
-) -> Result<BTreeMap<TaskId, TaskTopologyView>, TaskExecutionError> {
+) -> BTreeMap<TaskId, TaskTopologyView> {
     let task_of_identity = tasks
         .iter()
         .map(|(&task_id, node)| (node.identity, task_id))
@@ -538,8 +538,7 @@ fn task_topology_views(
         .map(|&task_id| {
             let outbound = outbound.remove(&task_id).unwrap_or_default();
             let inbound = inbound.remove(&task_id).unwrap_or_default();
-            TaskTopologyView::check_cardinality(outbound.len(), inbound.len())?;
-            Ok((task_id, TaskTopologyView::new(outbound, inbound)))
+            (task_id, TaskTopologyView::new(outbound, inbound))
         })
         .collect()
 }
@@ -595,7 +594,7 @@ fn bind_creation_seed(
 pub(crate) fn build_task_graph_from_manifest(
     manifest: &TaskManifestBinding,
     plans: &mut dyn TaskPlanSource,
-    transport_budget: TransportBudget,
+    _transport_budget: TransportBudget,
 ) -> Result<TaskGraph, TaskExecutionError> {
     let coordinator_process_id = manifest
         .participations()
@@ -638,7 +637,6 @@ pub(crate) fn build_task_graph_from_manifest(
     let mut stage_fragments = BTreeMap::<StageId, FragmentId>::new();
     let mut stage_order = Vec::new();
     let mut kernel_keys = BTreeMap::<UniqueId, TaskId>::new();
-    let mut participation_task_counts = BTreeMap::<ParticipationRef, usize>::new();
     for task in manifest.tasks() {
         let identity = task.identity();
         if identity.query_execution_id() != manifest.execution()
@@ -659,16 +657,6 @@ pub(crate) fn build_task_graph_from_manifest(
             }
             None => stage_order.push(identity.stage_id()),
             Some(_) => {}
-        }
-        let count = participation_task_counts
-            .entry(task.participation())
-            .or_default();
-        *count += 1;
-        if *count > transport_budget.max_tasks_per_participation() {
-            return Err(CapacityBound::TasksPerParticipation {
-                limit: transport_budget.max_tasks_per_participation(),
-            }
-            .into());
         }
         if kernel_keys
             .insert(task.task_key(), identity.task_id())
@@ -777,7 +765,7 @@ pub(crate) fn build_task_graph_from_manifest(
             edge.sender_count(),
             producers,
             destinations,
-        ));
+        )?);
         if edges
             .insert(
                 edge.edge_id(),
@@ -799,7 +787,7 @@ pub(crate) fn build_task_graph_from_manifest(
             )));
         }
     }
-    let views = task_topology_views(&tasks, &edges)?;
+    let views = task_topology_views(&tasks, &edges);
     let mut stage_of_fragment = BTreeMap::new();
     for (&stage_id, &fragment_id) in &stage_fragments {
         if stage_of_fragment.insert(fragment_id, stage_id).is_some() {

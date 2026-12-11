@@ -104,7 +104,7 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
     let (effect, request) = rig
         .take_open(n(1))
         .expect("same Core's original residual Open1");
-    assert!(request.participation_cursor.is_none());
+    assert_eq!(request.resume, 0);
     c.peer = Some(Loopback::start().await);
     let peer = c.peer.as_ref().unwrap();
     peer.expect_covered_frames_then_hold(vec![frame(
@@ -176,7 +176,6 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
         failure: failure.clone(),
     });
     rig.drain(&[&first.phase]);
-    rig.sync_source(source);
     assert!(
         !close_pending(rig, n(1)),
         "the Core did not request early Close behind an unprocessed trace"
@@ -216,25 +215,24 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
     let (effect, request) = rig
         .take_open(n(2))
         .expect("same stopped Core reopens only after original actual exit");
-    assert!(
-        request.participation_cursor.is_none(),
-        "no positive proof is fabricated after EOF/closing ACK"
+    assert_eq!(
+        request.resume, 0,
+        "only a Bookmark can supply a resume revision"
     );
-    assert_eq!(request.required_identities.as_ref(), rig.tasks.as_slice());
     *second_slot = Some(rig.start(source, effect, request, client));
     let second = second_slot.as_mut().unwrap();
     drive_until(rig, source, &[&second.phase], |_| {
         peer.subscription_requests().len() == 2 && peer.open_covered_subscriptions() == 1
     })
     .await;
-    let physical = decode_covered_subscribe_task_status(
+    let physical = decode_revision_status_subscription(
         &peer.subscription_requests()[1],
         FieldPath::root("same_stopped_core_original_reconnect"),
     )
     .unwrap();
     assert_eq!(physical.participation, rig.participation);
     assert_eq!(physical.generation, n(2));
-    assert!(physical.participation_cursor.is_none());
+    assert_eq!(physical.resume_revision, 0);
     assert!(!close_pending(rig, n(2)));
     assert_eq!(*second.result.lock().unwrap(), None);
     let original = ParticipationConvergenceReceipt::new(

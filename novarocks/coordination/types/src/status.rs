@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_contract::{IdentityMismatch, TaskStatus, TaskStatusCursor};
+use novarocks_execution_contract::{IdentityMismatch, TaskIdentity, TaskStatus};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StatusObservation {
@@ -43,36 +43,36 @@ impl StatusObservation {
 }
 
 pub fn classify_observation(
-    cursor: TaskStatusCursor,
+    identity: TaskIdentity,
     held: Option<&TaskStatus>,
     observed: &TaskStatus,
 ) -> StatusObservation {
-    if let Err(mismatch) = cursor.identity().verify_matches(observed.identity()) {
+    if let Err(mismatch) = identity.verify_matches(observed.identity()) {
         return StatusObservation::IdentityMismatch(mismatch);
     }
-    let Some(current) = cursor.current_version() else {
+    let Some(current) = held else {
         return StatusObservation::Accept;
     };
-    if observed.version() == current {
-        return match held {
-            Some(held) if held == observed => StatusObservation::Idempotent,
-            Some(_) => StatusObservation::VersionConflict,
-            None => StatusObservation::Idempotent,
+    if observed.version() == current.version() {
+        return if current == observed {
+            StatusObservation::Idempotent
+        } else {
+            StatusObservation::VersionConflict
         };
     }
-    if observed.version() < current {
+    if observed.version() < current.version() {
         return StatusObservation::Ignore;
     }
-    if held.is_some_and(|held| held.installed() && !observed.installed()) {
+    if current.installed() && !observed.installed() {
         return StatusObservation::InstallationRegression;
     }
-    if held.is_some_and(TaskStatus::is_terminal) {
+    if current.is_terminal() {
         return StatusObservation::TerminalOverwrite;
     }
     // A catch-up snapshot may skip lifecycle states, but cannot skip the
     // already accepted cause. This semantic check is independent of adjacent
     // version shape validation. Only a derived peer placeholder may refine.
-    if let Some(existing) = held.and_then(TaskStatus::termination)
+    if let Some(existing) = current.termination()
         && observed.termination() != Some(existing)
     {
         use novarocks_execution_contract::{ConclusionDecision, TaskConclusion, decide_conclusion};
@@ -207,12 +207,11 @@ mod accepted_cause_observation_tests {
             failure("original"),
         ] {
             let held = snapshot(identity, 2, Some(first.clone()), false);
-            let cursor = TaskStatusCursor::at(identity, held.version());
             for version in [3, 9] {
                 for terminal in [false, true] {
                     let same = snapshot(identity, version, Some(first.clone()), terminal);
                     assert_eq!(
-                        classify_observation(cursor, Some(&held), &same),
+                        classify_observation(identity, Some(&held), &same),
                         StatusObservation::Accept
                     );
                     for later in [
@@ -227,7 +226,7 @@ mod accepted_cause_observation_tests {
                             continue;
                         }
                         let observed = snapshot(identity, version, later, terminal);
-                        let rejected = classify_observation(cursor, Some(&held), &observed);
+                        let rejected = classify_observation(identity, Some(&held), &observed);
                         assert_eq!(rejected, StatusObservation::ConclusionOverwrite);
                         assert!(rejected.is_fatal());
                     }
@@ -244,7 +243,6 @@ mod accepted_cause_observation_tests {
             Some(TerminationDetail::Aborted(AbortCause::PeerTaskFailed)),
             false,
         );
-        let cursor = TaskStatusCursor::at(identity, held.version());
         for version in [3, 9] {
             for terminal in [false, true] {
                 let original = snapshot(
@@ -254,7 +252,7 @@ mod accepted_cause_observation_tests {
                     terminal,
                 );
                 assert_eq!(
-                    classify_observation(cursor, Some(&held), &original),
+                    classify_observation(identity, Some(&held), &original),
                     StatusObservation::Accept
                 );
                 for later in [
@@ -266,7 +264,7 @@ mod accepted_cause_observation_tests {
                 ] {
                     assert_eq!(
                         classify_observation(
-                            cursor,
+                            identity,
                             Some(&held),
                             &snapshot(identity, version, later, terminal)
                         ),
@@ -283,7 +281,7 @@ mod accepted_cause_observation_tests {
         let accepted_terminal = snapshot(identity, 3, held.termination().cloned(), true);
         assert_eq!(
             classify_observation(
-                TaskStatusCursor::at(identity, accepted_terminal.version()),
+                identity,
                 Some(&accepted_terminal),
                 &snapshot(identity, 9, failure.termination().cloned(), true)
             ),

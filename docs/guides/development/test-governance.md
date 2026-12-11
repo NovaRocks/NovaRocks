@@ -301,6 +301,7 @@ G2 的范围限于既有测试入口。RWM-10c 的 owner 交接与最终候选�
 |---|---|---|
 | result support、FS corpus、MV owner | 对应 Rust crate；本地、无集群 | 模块/helper/输入改动必跑，沿已有 Rust CI |
 | 慢端、并发结果与原查询期限 | system 精确 selector；1FE+3BE、显式 | writer/buffer/ACK/取消/helper 改动必跑；领域维护者每周手工轮次 |
+| 官方客户端、普通 Iceberg 视图与 MySQL 入口 | System 精确 selector；1FE+3BE、发行客户端，按场景使用 REST | 协议/结果呈现、客户端接线及相关 Provider 改动按影响运行；领域维护者每周手工轮次 |
 | range/delete/planning/DOP | system 显式功能组；真实 fixture 和 1FE+3BE，成本较高 | provider/cache/delete/range/admission/fixture 改动必跑；每周相关领域轮次，缺输入如实记录 |
 | MV/OPTIMIZE | SQL correctness 的具体 case | publication/maintenance 改动必跑，沿既有 suite |
 | SSB/TPC-H/TPC-DS | 原生 SQL 三套 `explicit_only`，需独立供给 READY 输入 | 选择、分批和证据改动用 TPC-H `q2` 验证混合批次。READY 解析、publication/ETag、物理 warehouse/fixture 或原输入绑定作者改动须完整跑三套。维护者每周手工完整轮次 |

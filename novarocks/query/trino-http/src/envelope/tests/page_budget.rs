@@ -70,7 +70,13 @@ fn maximal_frozen_envelope_fits_reserve_without_geometric_growth_or_message_tree
     );
     assert!(expected.len() <= crate::paging::PAGE_ENVELOPE_RESERVE_BYTES);
     let scratch = BoundedJsonBytes::new(PAGE_ENVELOPE_RESERVE_BYTES).unwrap();
-    let chunks = page_chunks(value, None, None, None, Some(scratch));
+    let chunks = page_chunks(
+        value,
+        None,
+        None,
+        None,
+        PageEnvelopeStorage::Terminal(scratch),
+    );
     let actual = chunks
         .iter()
         .flat_map(|chunk| chunk.iter().copied())
@@ -116,7 +122,7 @@ fn admitted_tree_uses_its_original_chunk_and_omission_preserves_the_minimum_page
             Some(&Bytes::from_static(br#"[{"name":"rows"}]"#)),
             Some(Bytes::from_static(b"[5]")),
             tree,
-            None,
+            PageEnvelopeStorage::Control,
         )
     };
     let chunks = build(Some(tree.clone()));

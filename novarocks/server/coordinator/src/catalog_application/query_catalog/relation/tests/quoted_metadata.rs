@@ -20,7 +20,7 @@
 
 use super::*;
 use crate::catalog_application::{
-    CatalogRuntimeProjection, MvCatalogReferenceReader, query_bindings::QueryTableBindingKey,
+    CatalogRuntimeProjection, query_bindings::QueryTableBindingKey,
     query_catalog::QueryCatalogService, query_materializer::OriginalCatalogLookup,
 };
 use novarocks_catalog::{
@@ -179,7 +179,6 @@ impl InstalledIcebergCatalog {
             controls.clone(),
             projection.publisher(),
             tokio::runtime::Handle::current(),
-            Arc::new(MvCatalogReferenceReader),
         ));
         let application = projection.bind_application(owner.clone());
         owner.reconcile(1).await.unwrap();

@@ -80,8 +80,6 @@ pub(crate) struct NodeParticipationConfig {
     pub core: ParticipationConfig,
     pub policy: ControlRuntimePolicy,
     pub storage: AdmissionStorage,
-    pub max_live_tasks: usize,
-    pub max_live_roots: usize,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ParticipationRoute {
@@ -276,6 +274,29 @@ pub(crate) struct WorkerNodeHost {
     rows: Mutex<ParticipationRows>,
 }
 impl WorkerNodeHost {
+    #[cfg(test)]
+    pub(crate) fn set_status_handoff_hold_for_test(
+        &self,
+        participation: ParticipationRef,
+        task: Option<novarocks_execution_contract::TaskIdentity>,
+    ) -> Option<()> {
+        if let Some(task) = task {
+            task.verify_participation(participation).ok()?;
+        }
+        let address = self.directory.participation(participation)?;
+        address.lock()?.set_status_handoff_hold_for_test(task);
+        Some(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status_and_fence_waiting_for_test(
+        &self,
+        participation: ParticipationRef,
+    ) -> Option<(bool, bool, Option<u64>)> {
+        let address = self.directory.participation(participation)?;
+        let host = address.lock()?;
+        Some(host.status_and_fence_waiting_for_test())
+    }
     #[cfg(test)]
     pub(crate) fn hold_normal_retire_handoff_for_test(
         &self,
@@ -568,6 +589,19 @@ impl WorkerNodeHost {
     ) -> Option<ParticipationRef> {
         self.directory.task_participation(task)
     }
+    pub(crate) fn release_filter_declaration_frozen(
+        &self,
+        participation: ParticipationRef,
+    ) -> bool {
+        let Some(address) = self.directory.participation(participation) else {
+            return false;
+        };
+        let Some(host) = address.lock() else {
+            return false;
+        };
+        host.release_filter_declaration_frozen()
+    }
+
     pub(crate) fn released_evidence(
         &self,
         participation: ParticipationRef,
@@ -1299,8 +1333,7 @@ impl WorkerNodeHost {
         clock: Arc<dyn Clock>,
         initial_serving: WorkerServingState,
     ) -> Result<Self, NodeHostRefusal> {
-        if config.max_live_tasks != config.core.max_tasks
-            || config.core.step_budget != ParticipationCore::MAX_STEP_WORK
+        if config.core.step_budget != ParticipationCore::MAX_STEP_WORK
             || tasks.lifecycle.is_none()
             || tasks.capacity.is_none()
             || tasks.observation.is_none()
@@ -1481,7 +1514,7 @@ impl WorkerNodeHost {
         operation: TaskOperationId,
         deadline: MonotonicInstant,
         generation: u64,
-        position: novarocks_worker_decisions::observation::CoveredSubscriptionRequest,
+        resume_revision: u64,
     ) -> Result<
         super::participation_host::requests::observation::ParticipationObservationStream,
         NodeHostRefusal,
@@ -1489,13 +1522,13 @@ impl WorkerNodeHost {
         let Some(address) = self.directory.participation(participation) else {
             return Err(NodeHostRefusal::new(
                 "status subscription Participation address",
-                position,
+                resume_revision,
             ));
         };
         let Some(mut host) = address.lock() else {
             return Err(NodeHostRefusal::new(
                 "status subscription Participation owner",
-                position,
+                resume_revision,
             ));
         };
         let (work, handle) = host
@@ -1505,7 +1538,7 @@ impl WorkerNodeHost {
                 operation,
                 deadline,
                 generation,
-                position,
+                resume_revision,
             )
             .map_err(|original| {
                 NodeHostRefusal::new("status subscription original R handoff", original)
@@ -2247,8 +2280,6 @@ impl WorkerNodeHost {
                         core,
                         policy: self.config.policy,
                         storage: self.config.storage.clone(),
-                        max_live_tasks: self.config.max_live_tasks,
-                        max_live_roots: self.config.max_live_roots,
                     },
                 ) {
                     return Err(NodeHostRefusal::new(
@@ -2759,6 +2790,7 @@ impl WorkerNodeHost {
         super::node_metrics::WorkerNodeMetricsSnapshot::sample(
             &self.metrics_ledger,
             self.directory.len(),
+            self.directory.live_tasks(),
         )
     }
 }
@@ -2844,6 +2876,7 @@ impl WorkerNodeHost {
             &self.metrics_ledger,
             active_participations,
             addresses.len(),
+            self.directory.live_tasks(),
             roots,
         )?;
         self.directory

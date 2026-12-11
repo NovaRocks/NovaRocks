@@ -87,6 +87,8 @@ runtime-inputs = [
     "docker/fixture-inputs/*.sh",
     "docker/fixture-inputs/*.py",
     "docker/fixture-inputs/versions.json",
+    "docker/mysql-state-store/compose.yml",
+    "docker/mysql-state-store/resolve-image.sh",
     "tests/fixtures/iceberg-rest-publication/Dockerfile",
     "tests/fixtures/iceberg-rest-publication/src/**",
 ]

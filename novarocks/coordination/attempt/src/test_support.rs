@@ -172,8 +172,6 @@ pub(crate) fn execution_with_graph(graph: TaskGraph) -> crate::execution::QueryT
         max_query_backend_queued_bytes: 1_048_576,
         max_backend_queued_operations: 4096,
         max_backend_queued_bytes: 4_194_304,
-        max_tasks_per_participation: 1024,
-        max_active_tasks_per_backend: 1024,
         coordinator_queue_residence: std::time::Duration::from_secs(5),
     };
     crate::execution::QueryTaskExecution::new(

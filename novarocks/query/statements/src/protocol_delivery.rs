@@ -172,6 +172,11 @@ pub enum QuerySessionOutput {
     /// Application-local command output. Protocol adapters must refuse this
     /// until the application wraps it with the original governed owner.
     Query(QueryResult),
+    /// A paid Local result returning to its original command coordinator.
+    Local(
+        OwnedLocalResult,
+        Option<crate::api::StatementExternalEffectDisposition>,
+    ),
     GovernedQuery(GovernedImmediateStatementResult),
     StreamingQuery(Box<StreamingStatementResult>),
     GovernedCompletion(GovernedCompletionStatementResult),
@@ -191,6 +196,7 @@ impl QuerySessionOutput {
                 result.protocol.external_effect_disposition(),
                 result.error.external_effect_disposition(),
             ),
+            Self::Local(_, effect) => *effect,
             Self::Query(_) | Self::Ok => None,
         }
     }
@@ -204,6 +210,10 @@ impl QuerySessionOutput {
             Self::StreamingQuery(result) => &mut result.protocol,
             Self::GovernedCompletion(result) => &mut result.protocol,
             Self::GovernedError(result) => &mut result.protocol,
+            Self::Local(_, original) => {
+                *original = effect;
+                return;
+            }
             Self::Query(_) | Self::Ok => return,
         };
         protocol.external_effect = effect;
@@ -214,6 +224,7 @@ impl std::fmt::Debug for QuerySessionOutput {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Query(result) => formatter.debug_tuple("Query").field(result).finish(),
+            Self::Local(..) => formatter.write_str("Local(..)"),
             Self::GovernedQuery(_) => formatter.write_str("GovernedQuery(..)"),
             Self::StreamingQuery(_) => formatter.write_str("StreamingQuery(..)"),
             Self::GovernedCompletion(_) => formatter.write_str("GovernedCompletion(..)"),
@@ -232,6 +243,26 @@ pub struct GovernedImmediateStatementResult {
 }
 
 impl GovernedImmediateStatementResult {
+    pub fn from_owned_local(
+        result: OwnedLocalResult,
+        statement: GovernedQueryStatementOwner,
+        effect: Option<crate::api::StatementExternalEffectDisposition>,
+    ) -> Result<Self, (QueryServiceError, GovernedQueryStatementOwner)> {
+        if !result.is_for_scope(statement.scope()) {
+            let mut error = QueryServiceError::new(
+                crate::session_error::QueryServiceErrorKind::Internal,
+                "Local result belongs to another statement",
+            );
+            if let Some(effect) = effect {
+                error = error.attach_external_effect_disposition(effect);
+            }
+            return Err((error, statement));
+        }
+        let mut result = Self::from_verified_owned_local(result, statement);
+        result.protocol.external_effect = effect;
+        Ok(result)
+    }
+
     pub(crate) fn from_verified_owned_local(
         result: OwnedLocalResult,
         statement: GovernedQueryStatementOwner,

@@ -408,6 +408,9 @@ pub(super) async fn send_operations_in(
             tracing::warn!(
                 method = ?method,
                 channel_slot = ?acquired.slot(),
+                worker = ?client.worker_process_id(),
+                response_max_bytes = client.method_message_limits(method).1,
+                dispatch = ?outcome,
                 h2_source = ?task_operation_h2_source(&status),
                 code = ?status.code(),
                 detail = status.message(),

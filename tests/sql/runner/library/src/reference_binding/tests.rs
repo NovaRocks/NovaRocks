@@ -16,7 +16,9 @@
 // under the License.
 
 use super::*;
-use novarocks_cluster_harness::reference_inputs::{ArtifactRef, TrinoImageRef};
+use novarocks_cluster_harness::reference_inputs::{
+    ArtifactRef, MysqlClientImageRef, PythonEnvironmentRef, TrinoImageRef,
+};
 
 fn reference() -> ResolvedReference {
     ResolvedReference {
@@ -30,6 +32,16 @@ fn reference() -> ResolvedReference {
             name: "driver.jar".into(),
             path: "/resolved/driver.jar".into(),
             sha256: "hash".into(),
+        }),
+        trino_python_client: Some(PythonEnvironmentRef {
+            path: "/resolved/bin/python".into(),
+            version: "declared-version".into(),
+            platform: "linux/amd64".into(),
+            abi: "test-abi".into(),
+        }),
+        mysql_client_image: Some(MysqlClientImageRef {
+            alias: "pinned-alias".into(),
+            image_id: "exact-image".into(),
         }),
     }
 }

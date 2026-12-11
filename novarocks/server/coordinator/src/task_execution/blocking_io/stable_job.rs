@@ -20,42 +20,28 @@
 
 use super::*;
 use novarocks_query::cpu::{
-    QueryBlockingExecutor, QueryBlockingPreparedJob, QueryBlockingReceipt,
-    QueryBlockingReservation, QueryCpuPreparedJob, QueryCpuReceipt,
+    DispatchExecutor, ElasticExecutor, ElasticPreparedJob, ExecutorJobReceipt,
 };
-use novarocks_workload_control::joint_admission::{
-    BlockingActionAdmission, BlockingActionSource, JointLocalGrant,
-};
-use std::{
-    num::NonZeroU64,
-    task::{Context, Poll},
-};
+use novarocks_workload_control::joint_admission::JointClaimView;
+use std::task::{Context, Poll};
 
-/// Known source-owned metadata and original physical call/row layout. Reading
-/// it is not payment; fixed-role header/final-alias coverage remains necessary.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ConnectorBlockingIoActionQuote {
-    metadata: NonZeroU64,
-    physical_queue: NonZeroU64,
-}
-impl ConnectorBlockingIoActionQuote {
-    pub(crate) const fn metadata_bytes(self) -> NonZeroU64 {
-        self.metadata
-    }
-    pub(crate) const fn physical_queue_bytes(self) -> NonZeroU64 {
-        self.physical_queue
-    }
-}
 trait OriginalCall<T>: Send {
     fn run(&mut self, result: &ConnectorSourceCloseResult<'_>) -> Option<T>;
+    fn withdraw(&mut self) -> Option<T>;
 }
 struct OriginalInput<I, T> {
     input: I,
     apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
+    return_unpublished: Option<fn(&mut I) -> Option<T>>,
 }
 impl<I: Send, T> OriginalCall<T> for OriginalInput<I, T> {
     fn run(&mut self, result: &ConnectorSourceCloseResult<'_>) -> Option<T> {
         (self.apply)(&mut self.input, result)
+    }
+
+    fn withdraw(&mut self) -> Option<T> {
+        self.return_unpublished
+            .and_then(|recover| recover(&mut self.input))
     }
 }
 type Call<T> = Box<dyn OriginalCall<T>>;
@@ -79,7 +65,7 @@ struct Header<T: Send + 'static> {
     call: Mutex<Option<Call<T>>>,
     value: Mutex<Option<T>>,
     source_close_failure: Mutex<Option<Arc<novarocks_spi::connector::ConnectorError>>>,
-    callback_failure: Mutex<Option<novarocks_query::cpu::QueryBlockingFailure>>,
+    callback_failure: Mutex<Option<novarocks_query::cpu::ExecutorJobFailure>>,
     source_drop_unproven: AtomicBool,
     pins: Box<[ConnectorBlockingIoJoinPin]>,
     poisoned: AtomicBool,
@@ -126,30 +112,14 @@ fn make_work<T: Send + 'static>(header: Arc<Header<T>>) -> impl FnOnce() + Send 
         drop(lease.call.take());
     }
 }
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Dispatch stays inline in the original ConnectorOperationJob slot; its blocking quote includes that complete row, avoiding a second allocation for the call phase."
-)]
-enum Dispatch {
-    Cpu {
-        prepared: Option<QueryCpuPreparedJob>,
-        receipt: Option<QueryCpuReceipt<()>>,
-    },
-    Blocking {
-        source: Option<BlockingActionSource>,
-        admission: Option<BlockingActionAdmission>,
-        grant: Option<JointLocalGrant<QueryBlockingReservation>>,
-        prepared: Option<QueryBlockingPreparedJob>,
-        receipt: Option<QueryBlockingReceipt<()>>,
-        quote: ConnectorBlockingIoActionQuote,
-    },
-}
-/// Kept directly in the original initializer/pump. F wait cancellation borrows
-/// it; the only original input is in Header.call until actual worker entry.
+/// Kept in the original serial owner. Borrowing this receipt never owns the
+/// input or releases its original responsibility before actual worker exit.
 pub(crate) struct ConnectorOperationJob<T: Send + 'static> {
     header: Option<Arc<Header<T>>>,
-    supervisor: ConnectorBlockingIoSupervisor,
-    dispatch: Dispatch,
+    executor: ElasticExecutor,
+    direct_source: Option<PaidDispatchSource>,
+    prepared: Option<ElasticPreparedJob>,
+    receipt: Option<ExecutorJobReceipt<()>>,
     published: bool,
     result_observed: bool,
     actual_exited: bool,
@@ -157,10 +127,27 @@ pub(crate) struct ConnectorOperationJob<T: Send + 'static> {
     failure: Option<ConnectorBlockingIoError>,
     secondary: [Option<ConnectorBlockingIoError>; 2],
 }
+
+struct PaidDispatchSource {
+    paid_child: ConnectorBlockingIoBacking,
+    control: JointClaimView,
+}
+
+impl PaidDispatchSource {
+    fn check(&self) -> Result<(), WorkError> {
+        let parent = &self.paid_child.0;
+        let child = parent.owner.as_ref().ok_or(WorkError::Released)?;
+        let window = parent._window.as_ref().ok_or(WorkError::Released)?;
+        if !window.is_for_scope(&child.scope()) {
+            return Err(WorkError::Conflict);
+        }
+        child.validate_local_action_control(&self.control)
+    }
+}
+
 impl ConnectorBlockingIoSupervisor {
-    /// Production uses a closed function item borrowing its same original
-    /// input Box. The sole assignment/source never moves into a FnOnce F.
-    pub(crate) fn prepare_cpu_owned<I, T>(
+    #[cfg(test)]
+    pub(crate) fn prepare_split_enumeration<I, T>(
         &self,
         pins: Vec<ConnectorBlockingIoJoinPin>,
         input: I,
@@ -170,85 +157,126 @@ impl ConnectorBlockingIoSupervisor {
         I: Send + 'static,
         T: Send + 'static,
     {
-        self.prepare_operation(pins, Box::new(OriginalInput { input, apply }), None)
+        ConnectorOperationJob::new(self.executor.clone(), pins, input, apply)
     }
-    pub(crate) fn prepare_cpu_retirement<I, T>(
+
+    /// Enumeration lends its source out of the original assignment. A
+    /// pre-publication refusal returns that input for normal source close.
+    pub(crate) fn prepare_lent_split_enumeration<I, T>(
         &self,
         pins: Vec<ConnectorBlockingIoJoinPin>,
         input: I,
         apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
+        return_unpublished: fn(&mut I) -> Option<T>,
     ) -> ConnectorOperationJob<T>
     where
         I: Send + 'static,
         T: Send + 'static,
     {
-        self.prepare_operation(pins, Box::new(OriginalInput { input, apply }), None)
-    }
-    /// Same original responsibility is both the full-D source and the pin;
-    /// an unrelated source/pin vector cannot be paired with this job.
-    pub(crate) fn prepare_blocking_owned_in<I, T>(
-        &self,
-        responsibility: &ConnectorBlockingIoResponsibility,
-        input: &mut Option<I>,
-        apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
-        destination: &mut Option<ConnectorOperationJob<T>>,
-    ) -> Result<(), WorkError>
-    where
-        I: Send + 'static,
-        T: Send + 'static,
-    {
-        self.prepare_genuine_in(
-            responsibility,
-            input,
-            apply,
-            destination,
-            novarocks_workload_control::joint_admission::JointLane::Foreground,
+        ConnectorOperationJob::with_original_call(
+            self.executor.clone(),
+            pins,
+            Box::new(OriginalInput {
+                input,
+                apply,
+                return_unpublished: Some(return_unpublished),
+            }),
         )
     }
-    fn prepare_genuine_in<I, T>(
+
+    pub(crate) fn prepare_split_source_close<I, T>(
         &self,
-        responsibility: &ConnectorBlockingIoResponsibility,
-        input: &mut Option<I>,
+        pins: Vec<ConnectorBlockingIoJoinPin>,
+        input: I,
         apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
-        destination: &mut Option<ConnectorOperationJob<T>>,
-        lane: novarocks_workload_control::joint_admission::JointLane,
-    ) -> Result<(), WorkError>
+    ) -> ConnectorOperationJob<T>
     where
         I: Send + 'static,
         T: Send + 'static,
     {
+        ConnectorOperationJob::new(self.executor.clone(), pins, input, apply)
+    }
+
+    pub(crate) fn prepare_split_assignment_close<I, T>(
+        &self,
+        pins: Vec<ConnectorBlockingIoJoinPin>,
+        input: I,
+        apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
+    ) -> ConnectorOperationJob<T>
+    where
+        I: Send + 'static,
+        T: Send + 'static,
+    {
+        ConnectorOperationJob::new(self.executor.clone(), pins, input, apply)
+    }
+}
+
+impl<T: Send + 'static> ConnectorOperationJob<T> {
+    pub(crate) fn prepare_planning_round<I: Send + 'static>(
+        executor: &DispatchExecutor,
+        input: I,
+        apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
+    ) -> Self {
+        Self::new(executor.submitter().clone(), Vec::new(), input, apply)
+    }
+
+    /// The exact paid child supplies both the original authority check and its
+    /// join pin. An unpublished refusal leaves custody with that same child.
+    pub(crate) fn prepare_metadata_delete_in<I: Send + 'static>(
+        executor: &DispatchExecutor,
+        responsibility: &ConnectorBlockingIoResponsibility,
+        input: &mut Option<I>,
+        apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
+        destination: &mut Option<Self>,
+    ) -> Result<(), WorkError> {
         if input.is_none() || destination.is_some() {
             return Err(WorkError::Conflict);
         }
-        if self.executors.get().is_none() {
-            return Err(WorkError::NotReady);
-        }
-        let source = responsibility
+        let control = responsibility
             .0
             .owner
             .as_ref()
             .ok_or(WorkError::Released)?
-            .blocking_action_source(lane)?;
-        let quote = Self::blocking_action_quote_for_input::<I, T>()?;
-        let pins = vec![responsibility.join_pin()];
-        let original = input.take().unwrap();
-        *destination = Some(self.prepare_operation(
-            pins,
-            Box::new(OriginalInput {
-                input: original,
-                apply,
-            }),
-            Some((source, quote)),
-        ));
+            .control_claim_view()?;
+        let source = PaidDispatchSource {
+            paid_child: responsibility.retain_backing(),
+            control,
+        };
+        source.check()?;
+        let mut job = Self::new(
+            executor.submitter().clone(),
+            vec![responsibility.join_pin()],
+            input.take().expect("checked original DELETE input"),
+            apply,
+        );
+        job.direct_source = Some(source);
+        *destination = Some(job);
         Ok(())
     }
-    fn prepare_operation<T: Send + 'static>(
-        &self,
+
+    fn new<I: Send + 'static>(
+        executor: ElasticExecutor,
+        pins: Vec<ConnectorBlockingIoJoinPin>,
+        input: I,
+        apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
+    ) -> Self {
+        Self::with_original_call(
+            executor,
+            pins,
+            Box::new(OriginalInput {
+                input,
+                apply,
+                return_unpublished: None,
+            }),
+        )
+    }
+
+    fn with_original_call(
+        executor: ElasticExecutor,
         pins: Vec<ConnectorBlockingIoJoinPin>,
         call: Call<T>,
-        blocking: Option<(BlockingActionSource, ConnectorBlockingIoActionQuote)>,
-    ) -> ConnectorOperationJob<T> {
-        ConnectorOperationJob {
+    ) -> Self {
+        Self {
             header: Some(Arc::new(Header {
                 call: Mutex::new(Some(call)),
                 value: Mutex::new(None),
@@ -258,21 +286,10 @@ impl ConnectorBlockingIoSupervisor {
                 pins: pins.into_boxed_slice(),
                 poisoned: AtomicBool::new(false),
             })),
-            supervisor: self.clone(),
-            dispatch: match blocking {
-                Some((source, quote)) => Dispatch::Blocking {
-                    source: Some(source),
-                    admission: None,
-                    grant: None,
-                    prepared: None,
-                    receipt: None,
-                    quote,
-                },
-                None => Dispatch::Cpu {
-                    prepared: None,
-                    receipt: None,
-                },
-            },
+            executor,
+            direct_source: None,
+            prepared: None,
+            receipt: None,
             published: false,
             result_observed: false,
             actual_exited: false,
@@ -281,58 +298,8 @@ impl ConnectorBlockingIoSupervisor {
             secondary: [None, None],
         }
     }
-    /// Same original call factory. Arbitrary input/result pointees, platform
-    /// channel/Mutex backing and Wakers remain their actual creators' obligation.
-    pub(crate) fn blocking_action_quote_for_input<I, T>()
-    -> Result<ConnectorBlockingIoActionQuote, WorkError>
-    where
-        I: Send + 'static,
-        T: Send + 'static,
-    {
-        fn call_layout<I, O>(_: fn(I) -> O) -> std::alloc::Layout {
-            std::alloc::Layout::new::<O>()
-        }
-        fn quote_for_header<T: Send + 'static, F: FnOnce() + Send + 'static>(
-            _: fn(Arc<Header<T>>) -> F,
-        ) -> std::alloc::Layout {
-            QueryBlockingExecutor::preserving_call_layout::<(), F>()
-        }
-        let queue = QueryBlockingExecutor::queue_geometry_for_composition()
-            .map_err(|_| WorkError::ArithmeticOverflow)?;
-        let worker = quote_for_header(make_work::<T>);
-        let original_call = std::alloc::Layout::new::<OriginalInput<I, T>>();
-        let header = novarocks_type_contract::owned_resources::layout::arc_layout(
-            std::alloc::Layout::new::<Header<T>>(),
-        )
-        .map_err(|_| WorkError::ArithmeticOverflow)?;
-        let metadata = [
-            header.size(),
-            std::mem::size_of::<ConnectorOperationJob<T>>(),
-            original_call.size(),
-            queue.actual_exit_header.size(),
-        ]
-        .into_iter()
-        .try_fold(0usize, |sum, n| sum.checked_add(n))
-        .ok_or(WorkError::ArithmeticOverflow)?;
-        let physical = queue
-            .queue_record_inline
-            .size()
-            .checked_add(worker.size())
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        let nz = |n: usize| {
-            u64::try_from(n)
-                .ok()
-                .and_then(NonZeroU64::new)
-                .ok_or(WorkError::ArithmeticOverflow)
-        };
-        // Keep the same function item instantiated above; no fake unit call is constructed.
-        let _ = call_layout(make_work::<T>);
-        Ok(ConnectorBlockingIoActionQuote {
-            metadata: nz(metadata)?,
-            physical_queue: nz(physical)?,
-        })
-    }
 }
+
 impl<T: Send + 'static> ConnectorOperationJob<T> {
     fn header(&self) -> &Arc<Header<T>> {
         self.header.as_ref().expect("original job header retained")
@@ -351,7 +318,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
             }),
         }
     }
-    fn remember_worker_failure(&mut self, cause: novarocks_query::cpu::QueryBlockingFailure) {
+    fn remember_worker_failure(&mut self, cause: novarocks_query::cpu::ExecutorJobFailure) {
         let same = |error: &ConnectorBlockingIoError| match &error.original.cause {
             OriginalFailureCause::Preserving(old) => old.shares_original_with(&cause),
             _ => false,
@@ -390,133 +357,40 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
             if let Some(error) = &self.failure {
                 return Poll::Ready(Err(error.clone()));
             }
-            let Some(executors) = self.supervisor.executors.get().cloned() else {
-                let error = self.error(
-                    OriginalFailureCause::Admission(WorkError::NotReady),
-                    "original Connector executors are not installed",
+            let result = (|| {
+                if let Some(source) = &self.direct_source {
+                    source.check().map_err(OriginalFailureCause::Admission)?;
+                }
+                let mut claim = self.executor.claim_worker().map_err(|error| {
+                    OriginalFailureCause::Publication(
+                        novarocks_query::cpu::ElasticPublishRefusal::Claim(error),
+                    )
+                })?;
+                let header = Arc::clone(self.header());
+                self.prepared = Some(
+                    self.executor
+                        .prepare_cpu_preserving_in(
+                            make_work(Arc::clone(&header)),
+                            &header,
+                            &mut self.receipt,
+                        )
+                        .map_err(|_| OriginalFailureCause::Admission(WorkError::Conflict))?,
                 );
+                if let Some(source) = &self.direct_source {
+                    source.check().map_err(OriginalFailureCause::Admission)?;
+                }
+                let publication = self
+                    .executor
+                    .publish_claimed_in(&mut claim, &mut self.prepared)
+                    .map_err(OriginalFailureCause::Publication)?;
+                self.published = true;
+                publication.notify();
+                Ok::<(), OriginalFailureCause>(())
+            })();
+            if let Err(cause) = result {
+                let error = self.error(cause, "original Connector admission/publication failed");
                 self.failure = Some(error.clone());
                 return Poll::Ready(Err(error));
-            };
-            let header = Arc::clone(self.header());
-            let result: Result<bool, OriginalFailureCause> = (|| match &mut self.dispatch {
-                Dispatch::Cpu { prepared, receipt } => {
-                    if prepared.is_none() {
-                        *prepared = Some(
-                            executors
-                                .cpu
-                                .prepare_cpu_preserving_in(
-                                    make_work(Arc::clone(&header)),
-                                    &header,
-                                    receipt,
-                                )
-                                .map_err(|_| {
-                                    OriginalFailureCause::Admission(WorkError::Conflict)
-                                })?,
-                        );
-                    }
-                    executors
-                        .cpu
-                        .publish_cpu_preserving_in(prepared)
-                        .map_err(|refusal| OriginalFailureCause::CpuPublication {
-                            _refusal: refusal,
-                        })?;
-                    self.published = true;
-                    Ok(true)
-                }
-                Dispatch::Blocking {
-                    source,
-                    admission,
-                    grant,
-                    prepared,
-                    receipt,
-                    quote,
-                } => {
-                    if admission.is_none() {
-                        *admission = Some(
-                            source
-                                .take()
-                                .expect("same blocking source")
-                                .begin(quote.metadata_bytes(), quote.physical_queue_bytes())
-                                .map_err(|e| OriginalFailureCause::Admission(e.error))?,
-                        );
-                    }
-                    if grant.is_none() {
-                        let mut offer = match admission.as_mut().unwrap().poll_local_offer(cx) {
-                            Poll::Pending => return Ok(false),
-                            Poll::Ready(Err(e)) => {
-                                return Err(OriginalFailureCause::Admission(e.error));
-                            }
-                            Poll::Ready(Ok(offer)) => offer,
-                        };
-                        let mut raw = match executors.blocking.try_reserve() {
-                            Ok(raw) => Some(raw),
-                            Err(novarocks_query::cpu::QueryBlockingReserveRefusal::Full) => {
-                                let mut absent: Option<QueryBlockingReservation> = None;
-                                offer
-                                    .reobserve_after_drop(&mut absent)
-                                    .map_err(OriginalFailureCause::Admission)?
-                                    .notify();
-                                return Ok(false);
-                            }
-                            Err(novarocks_query::cpu::QueryBlockingReserveRefusal::Closed) => {
-                                return Err(OriginalFailureCause::Admission(WorkError::Closed));
-                            }
-                            Err(other) => {
-                                return Err(OriginalFailureCause::BlockingReserve {
-                                    _refusal: other,
-                                });
-                            }
-                        };
-                        let notification = match offer.accept_in(&mut raw, grant) {
-                            Ok(notification) => notification,
-                            Err(error) => {
-                                offer
-                                    .reobserve_after_drop(&mut raw)
-                                    .map_err(OriginalFailureCause::Admission)?
-                                    .notify();
-                                return Err(OriginalFailureCause::Admission(error));
-                            }
-                        };
-                        // The original accepted guard is already stable before wake.
-                        notification.notify();
-                    }
-                    if prepared.is_none() {
-                        *prepared = Some(
-                            executors
-                                .blocking
-                                .prepare_preserving_in(
-                                    grant.as_mut().unwrap(),
-                                    make_work(Arc::clone(&header)),
-                                    receipt,
-                                )
-                                .map_err(|refusal| OriginalFailureCause::BlockingPublication {
-                                    _refusal: refusal.reason(),
-                                })?,
-                        );
-                    }
-                    let notification = executors
-                        .blocking
-                        .publish_joint_in(grant, prepared)
-                        .map_err(|refusal| OriginalFailureCause::BlockingPublication {
-                            _refusal: refusal,
-                        })?;
-                    self.published = true;
-                    notification.notify();
-                    Ok(true)
-                }
-            })();
-            match result {
-                Ok(false) => return Poll::Pending,
-                Ok(true) => {}
-                Err(cause) => {
-                    if self.failure.is_none() {
-                        self.failure = Some(
-                            self.error(cause, "original Connector admission/publication failed"),
-                        );
-                    }
-                    return Poll::Ready(Err(self.failure.as_ref().unwrap().clone()));
-                }
             }
         }
         let callback_failure = self
@@ -529,10 +403,11 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
             self.remember_worker_failure(error);
         }
         if !self.result_observed {
-            let result = match &mut self.dispatch {
-                Dispatch::Cpu { receipt, .. } => receipt.as_mut().unwrap().poll_result(cx),
-                Dispatch::Blocking { receipt, .. } => receipt.as_mut().unwrap().poll_result(cx),
-            };
+            let result = self
+                .receipt
+                .as_mut()
+                .expect("original result receiver")
+                .poll_result(cx);
             if let Poll::Ready(result) = result {
                 self.result_observed = true;
                 if let Err(error) = result {
@@ -540,16 +415,8 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
                 }
             }
         }
-        let (exit, failure) = match &self.dispatch {
-            Dispatch::Cpu { receipt, .. } => {
-                let receipt = receipt.as_ref().unwrap();
-                (receipt.poll_actual_exit(cx), receipt.actual_exit_failure())
-            }
-            Dispatch::Blocking { receipt, .. } => {
-                let receipt = receipt.as_ref().unwrap();
-                (receipt.poll_actual_exit(cx), receipt.actual_exit_failure())
-            }
-        };
+        let receipt = self.receipt.as_ref().expect("original exit receiver");
+        let (exit, failure) = (receipt.poll_actual_exit(cx), receipt.actual_exit_failure());
         if let Some(error) = failure {
             self.remember_worker_failure(error);
         }
@@ -558,7 +425,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
             Poll::Ready(Err(_)) => {
                 if self.failure.is_none() {
                     self.remember_worker_failure(
-                        novarocks_query::cpu::QueryBlockingFailure::ExecutorClosed,
+                        novarocks_query::cpu::ExecutorJobFailure::ExecutorClosed,
                     );
                 }
                 Poll::Ready(Err(self.failure.as_ref().unwrap().clone()))
@@ -645,37 +512,33 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
                 .unwrap_or_else(|e| e.into_inner())
                 .is_some()
     }
-    /// Dispose the same original blocking call only while it has never reached
-    /// the worker queue. A successful withdrawal includes the input and all
-    /// unpublished reservations. It does not create a physical exit receipt.
-    pub(crate) fn withdraw_unpublished_blocking(&mut self) -> bool {
-        if self.published || self.withdrawn {
+    /// Disposes the same unstarted input. A withdrawn job has no worker exit.
+    pub(crate) fn withdraw_unpublished(&mut self) -> bool {
+        let mut returned = None;
+        let withdrawn = self.withdraw_unpublished_in(&mut returned);
+        assert!(
+            returned.is_none(),
+            "the original source must receive the returned input"
+        );
+        withdrawn
+    }
+
+    pub(crate) fn withdraw_unpublished_in(&mut self, destination: &mut Option<T>) -> bool {
+        if self.published || self.withdrawn || destination.is_some() {
             return false;
         }
-        let Dispatch::Blocking {
-            prepared, receipt, ..
-        } = &mut self.dispatch
-        else {
-            return false;
-        };
-        drop(prepared.take());
-        drop(receipt.take());
+        drop(self.receipt.take());
+        drop(self.prepared.take());
         let header = self.header();
-        let call = header.call.lock().unwrap_or_else(|p| p.into_inner()).take();
-        drop(call.expect("unpublished call still has its original input"));
-        let Dispatch::Blocking {
-            source,
-            admission,
-            grant,
-            ..
-        } = &mut self.dispatch
-        else {
-            unreachable!()
-        };
-        drop(grant.take());
-        drop(admission.take());
-        drop(source.take());
-        for pin in &self.header().pins {
+        let mut call = header
+            .call
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+            .expect("unpublished call still has its original input");
+        *destination = call.withdraw();
+        drop(call);
+        for pin in &header.pins {
             pin.joined.store(true, Ordering::Release);
         }
         self.withdrawn = true;

@@ -50,9 +50,16 @@ impl PureCompileControl for Control {
         }
     }
 }
+#[derive(Clone, Copy)]
+enum FrozenDefect {
+    Preparation,
+    Evaluation,
+}
+
 struct CountedOwner {
     original: Arc<dyn InstalledPureOwner>,
     calls: Arc<AtomicUsize>,
+    frozen_defect: Option<FrozenDefect>,
 }
 impl InstalledPureOwner for CountedOwner {
     fn accepts_installed_abi(&self, abi: PureKernelAbi) -> bool {
@@ -67,10 +74,67 @@ impl InstalledPureOwner for CountedOwner {
         control: &dyn PureCompileControl,
     ) -> Result<PreparedPureCallDraft, FunctionSpecializationFailure> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        self.original
-            .prepare(input, selected, frozen, options, control)
+        let defect = self.frozen_defect.filter(|_| frozen.is_some());
+        if matches!(defect, Some(FrozenDefect::Preparation)) {
+            return Err(FunctionSpecializationFailure::InvalidInput(
+                "fixture frozen preparation refusal",
+            ));
+        }
+        let mut draft = self
+            .original
+            .prepare(input, selected, frozen, options, control)?;
+        if matches!(defect, Some(FrozenDefect::Evaluation)) {
+            let PreparedPureKernel::Scalar(original) = &draft.prepared else {
+                panic!("expected the original ABS scalar kernel");
+            };
+            draft.prepared = PreparedPureKernel::Scalar(Arc::new(WrongFrozenKernel(Arc::clone(
+                original.contract(),
+            ))));
+        }
+        Ok(draft)
     }
 }
+
+#[derive(Debug)]
+struct WrongFrozenKernel(Arc<ScalarCallContract>);
+
+impl PreparedScalarKernel for WrongFrozenKernel {
+    fn contract(&self) -> &Arc<ScalarCallContract> {
+        &self.0
+    }
+
+    fn instance_retained_upper_bound(&self) -> usize {
+        size_of::<WrongFrozenInstance>()
+    }
+
+    fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        Ok(Box::new(WrongFrozenInstance))
+    }
+}
+
+struct WrongFrozenInstance;
+
+impl ScalarKernelInstance for WrongFrozenInstance {
+    fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+    }
+
+    fn evaluate<'a>(
+        &mut self,
+        input: ScalarCallInput<'_, 'a>,
+        _: &dyn KernelEvaluationControl,
+    ) -> Result<SelectedValues<'a>, KernelFailure> {
+        let selection = input.selection();
+        SelectedValues::try_new(
+            selection,
+            input.contract().result_type().data_type(),
+            Arc::new(Int32Array::from(vec![99; selection.len()])),
+            Box::default(),
+        )
+        .map_err(KernelFailure::from)
+    }
+}
+
 struct Fixture {
     catalog: EngineFunctionCatalog,
     function: FunctionId,
@@ -82,6 +146,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::with_frozen_defect(None)
+    }
+
+    fn with_frozen_defect(frozen_defect: Option<FrozenDefect>) -> Self {
         let original = crate::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let mut builder = EngineFunctionCatalogBuilder::new();
@@ -92,6 +160,7 @@ impl Fixture {
                 attachment.owner = Arc::new(CountedOwner {
                     original: Arc::clone(&attachment.owner),
                     calls: Arc::clone(&calls),
+                    frozen_defect,
                 });
             }
             builder.register(definition).unwrap();
@@ -153,6 +222,34 @@ impl Fixture {
             calls,
         }
     }
+    fn seal_abs(&self) -> PureEngineFunctionCatalog {
+        let definition = self
+            .catalog
+            .definition("abs", FunctionKind::Scalar)
+            .unwrap()
+            .clone();
+        let binding = definition.binding.as_ref().unwrap();
+        // This local inventory comes from the original installed ABS attachment;
+        // it makes no claim of an independently closed Server manifest.
+        let installed = binding
+            .pure
+            .as_ref()
+            .unwrap()
+            .implementations
+            .iter()
+            .cloned()
+            .map(|implementation| InstalledPureKernel {
+                function: self.function.clone(),
+                kind: FunctionKind::Scalar,
+                implementation,
+                aggregate_state_format: None,
+            })
+            .collect::<Vec<_>>();
+        let mut builder = EngineFunctionCatalogBuilder::new();
+        builder.register(definition).unwrap();
+        builder.seal_pure(installed).unwrap()
+    }
+
     fn context(&self) -> ExpressionEffectContext {
         ExpressionEffectContext {
             use_id: ExpressionUseId::new(41),
@@ -553,31 +650,7 @@ fn selected_fresh_original_controls_cover_success_and_pre_failure_prefixes() {
 #[test]
 fn sealed_frozen_route_keeps_frozen_facts_mandatory_and_never_retries_fresh() {
     let fixture = Fixture::new();
-    let definition = fixture
-        .catalog
-        .definition("abs", FunctionKind::Scalar)
-        .unwrap()
-        .clone();
-    let binding = definition.binding.as_ref().unwrap();
-    // This local inventory comes from the original installed ABS attachment;
-    // it makes no claim of an independently closed Server manifest.
-    let installed = binding
-        .pure
-        .as_ref()
-        .unwrap()
-        .implementations
-        .iter()
-        .cloned()
-        .map(|implementation| InstalledPureKernel {
-            function: fixture.function.clone(),
-            kind: FunctionKind::Scalar,
-            implementation,
-            aggregate_state_format: None,
-        })
-        .collect::<Vec<_>>();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder.register(definition).unwrap();
-    let sealed = builder.seal_pure(installed).unwrap();
+    let sealed = fixture.seal_abs();
     let fresh = sealed
         .prepare_fresh(
             fixture.input(),
@@ -714,4 +787,75 @@ fn selected_fresh_wrong_abi_and_unknown_identity_keep_real_semantic_failure_with
         assert_eq!(fixture.calls.load(Ordering::Relaxed), before);
         assert_eq!(Arc::strong_count(&fixture.selected), owners);
     }
+}
+
+#[test]
+fn scalar_testkit_reports_frozen_only_preparation_refusal() {
+    use crate::testkit::scalar::{CheckFailure, CheckIssue, CheckOperation};
+
+    let failure = check_frozen_abs("frozen preparation failure", FrozenDefect::Preparation);
+    let CheckFailure::Check { context, issue } = failure else {
+        panic!("expected a frozen preparation failure, got {failure:?}");
+    };
+    assert_eq!(context.sample, "frozen preparation failure");
+    assert_eq!(context.operation, CheckOperation::Prepare);
+    assert_eq!(context.source, Some(PurePreparationSource::Frozen));
+    assert!(
+        matches!(
+            *issue,
+            CheckIssue::Preparation(FunctionSpecializationFailure::InvalidInput(
+                "fixture frozen preparation refusal"
+            ))
+        ),
+        "{issue:?}"
+    );
+}
+
+#[test]
+fn scalar_testkit_detects_frozen_only_value_drift_with_an_equal_contract() {
+    use crate::testkit::scalar::{CheckFailure, CheckIssue, CheckOperation, RowLocation};
+
+    let failure = check_frozen_abs("frozen evaluation drift", FrozenDefect::Evaluation);
+    let CheckFailure::Check { context, issue } = failure else {
+        panic!("expected a comparison failure, got {failure:?}");
+    };
+    assert_eq!(context.sample, "frozen evaluation drift");
+    assert_eq!(context.operation, CheckOperation::Compare);
+    assert_eq!(context.source, Some(PurePreparationSource::Frozen));
+    assert_eq!(context.selected_rows, [0, 1, 2, 3]);
+    let CheckIssue::Comparison { location, detail } = *issue else {
+        panic!("expected a frozen value comparison, got {issue:?}");
+    };
+    assert_eq!(
+        location,
+        Some(RowLocation {
+            selected_ordinal: 0,
+            original_row: 0
+        })
+    );
+    assert!(detail.contains("99"), "{detail}");
+}
+
+fn check_frozen_abs(name: &str, defect: FrozenDefect) -> crate::testkit::scalar::CheckFailure {
+    use crate::testkit::scalar::{ExpectedRow, ScalarCase, check_scalar};
+    use crate::testkit::{CallBinding, CallCase};
+    use arrow_array::ArrayRef;
+
+    let fixture = Fixture::with_frozen_defect(Some(defect));
+    let catalog = fixture.seal_abs();
+    let call = CallCase::scalar(name, &catalog, CallBinding::User("abs"), &fixture.arguments);
+    let input: ArrayRef = Arc::new(Int32Array::from(vec![-2, -3, 7, 11]));
+    let expected: ArrayRef = Arc::new(Int32Array::from(vec![2, 3, 7, 11]));
+    let evaluations = [EvaluatedArgument::Column(&input)];
+    let ty = FunctionValueType::new(DataType::Int32, false);
+    let rows = [const { ExpectedRow::Value }; 4];
+    check_scalar(&ScalarCase::new(
+        call,
+        input.len(),
+        &evaluations,
+        &ty,
+        Some(&expected),
+        &rows,
+    ))
+    .unwrap_err()
 }

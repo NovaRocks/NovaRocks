@@ -1114,6 +1114,23 @@ fn small_control_method_has_a_closed_input_schema() {
         "novarocks.ApplyTaskOperationsResponse"
     );
 
+    let fields = method
+        .input()
+        .fields()
+        .map(|field| (field.number(), field.name().to_owned()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            (1, "operations".to_owned()),
+            (2, "response_max_bytes".to_owned())
+        ]
+    );
+    assert_eq!(
+        method.input().get_field(2).unwrap().kind(),
+        prost_reflect::Kind::Uint64
+    );
+
     let control = pool
         .get_message_by_name("novarocks.TaskControlOperation")
         .expect("closed control item");
@@ -1276,13 +1293,9 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
             "event",
             &[
                 "task_status",
-                "task_gone",
                 "participation_convergence",
                 "task_convergence",
                 "quiesce",
-                "task_status_unchanged",
-                "task_convergence_unchanged",
-                "task_unknown",
                 "catch_up_complete",
                 "bookmark",
             ][..],
@@ -1339,18 +1352,61 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
     let subscription = pool
         .get_message_by_name("novarocks.SubscribeTaskStatusRequest")
         .expect("SubscribeTaskStatusRequest descriptor");
-    let convergence_cursor = subscription
-        .get_field_by_name("participation_convergence_cursor")
-        .expect("a status subscription must carry an optional context convergence cursor");
-    assert_eq!(convergence_cursor.number(), 3);
+    let resume = subscription.get_field_by_name("resume_revision").unwrap();
+    assert_eq!(resume.number(), 8);
+    assert_eq!(resume.kind(), prost_reflect::Kind::Uint64);
     assert_eq!(
-        convergence_cursor
-            .kind()
-            .as_message()
-            .expect("context convergence cursor message")
-            .full_name(),
-        "novarocks.ParticipationConvergenceCursor"
+        subscription
+            .fields()
+            .map(|field| field.number())
+            .collect::<Vec<_>>(),
+        [1, 4, 8],
     );
+    for (tag, name) in [
+        (2, "cursors"),
+        (3, "participation_convergence_cursor"),
+        (5, "task_convergence_cursors"),
+        (6, "required_identities"),
+        (7, "quiesce_cursor"),
+    ] {
+        assert!(
+            subscription
+                .reserved_ranges()
+                .any(|range| range.contains(&tag))
+        );
+        assert!(
+            subscription
+                .reserved_names()
+                .any(|reserved| reserved == name)
+        );
+    }
+    let event = pool
+        .get_message_by_name("novarocks.TaskStatusStreamEvent")
+        .unwrap();
+    for (tag, name) in [
+        (2, "task_gone"),
+        (6, "task_status_unchanged"),
+        (7, "task_convergence_unchanged"),
+        (8, "task_unknown"),
+    ] {
+        assert!(event.reserved_ranges().any(|range| range.contains(&tag)));
+        assert!(event.reserved_names().any(|reserved| reserved == name));
+    }
+    for message_name in [
+        "novarocks.QuiesceParticipationAck",
+        "novarocks.QuiesceParticipationObservation",
+    ] {
+        let quiesce = pool.get_message_by_name(message_name).unwrap();
+        for (name, tag) in [("fence_revision", 5), ("accepted_count", 6)] {
+            let field = quiesce.get_field_by_name(name).unwrap();
+            assert_eq!(field.number(), tag);
+            assert_eq!(field.kind(), prost_reflect::Kind::Uint64);
+        }
+        for (tag, name) in [(2, "fence_version"), (3, "accepted_tasks")] {
+            assert!(quiesce.reserved_ranges().any(|range| range.contains(&tag)));
+            assert!(quiesce.reserved_names().any(|reserved| reserved == name));
+        }
+    }
 }
 
 /// A frozen exchange endpoint carries both addresses. The task identity is the
@@ -1698,6 +1754,13 @@ fn the_operation_outcome_enum_reserves_the_client_only_category() {
             "{expected} must exist"
         );
     }
+    assert_eq!(
+        outcome
+            .get_value_by_name("TASK_OPERATION_OUTCOME_REPLY_CAPACITY_EXCEEDED")
+            .unwrap()
+            .number(),
+        22,
+    );
     // A create replay is decided by identity and lifecycle, so a differing
     // body is not a category a backend can report. The retired value and name
     // stay reserved so neither can come back with another meaning.
@@ -1727,7 +1790,10 @@ fn an_operation_batch_has_no_batch_global_outcome() {
         .fields()
         .map(|field| field.name().to_owned())
         .collect::<Vec<_>>();
-    assert_eq!(request_fields, vec!["operations".to_owned()]);
+    assert_eq!(request_fields, ["operations", "response_max_bytes"]);
+    let limit = request.get_field_by_name("response_max_bytes").unwrap();
+    assert_eq!(limit.number(), 2);
+    assert_eq!(limit.kind(), prost_reflect::Kind::Uint64);
 
     let response = pool
         .get_message_by_name("novarocks.ApplyTaskOperationsResponse")

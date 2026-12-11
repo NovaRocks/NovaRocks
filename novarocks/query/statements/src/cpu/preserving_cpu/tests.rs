@@ -21,15 +21,16 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
-    task::{Wake, Waker},
+    task::{Context, Poll, Wake, Waker},
     time::Duration,
 };
 
-fn owner() -> QueryCpuExecutorOwner {
-    QueryCpuExecutorOwner::try_new(QueryCpuExecutorConfig::with_idle_keepalive(
+fn owner() -> ElasticExecutorOwner {
+    ElasticExecutorOwner::with_keepalive(
+        ExecutorKind::Dispatcher,
+        "dispatcher-query",
         Duration::from_secs(1),
-    ))
-    .unwrap()
+    )
 }
 struct Notice(Arc<AtomicUsize>);
 impl Drop for Notice {
@@ -128,14 +129,14 @@ async fn close_and_foreign_pool_leave_the_same_unexecuted_prepared_input() {
     );
     assert!(matches!(
         second.executor().publish_cpu_preserving_in(&mut prepared),
-        Err(QueryCpuPublishRefusal::ForeignPool)
+        Err(ElasticPublishRefusal::ForeignPool)
     ));
     assert!(prepared.is_some());
     assert_eq!(ran.load(Ordering::Acquire), 0);
     first.request_shutdown_for_process_exit();
     assert!(matches!(
         executor.publish_cpu_preserving_in(&mut prepared),
-        Err(QueryCpuPublishRefusal::Closed)
+        Err(ElasticPublishRefusal::Claim(WorkerClaimError::Closed(_)))
     ));
     assert!(prepared.is_some());
     assert_eq!(ran.load(Ordering::Acquire), 0);
@@ -228,7 +229,7 @@ async fn notification_panic_stays_in_original_failed_worker_after_its_join() {
     executor.publish_cpu_preserving_in(&mut prepared).unwrap();
     assert_eq!(
         std::future::poll_fn(|cx| receipt.as_ref().unwrap().poll_actual_exit(cx)).await,
-        Err(QueryBlockingActualExitFailure::FailedUnproven)
+        Err(JobExitFailure::FailedUnproven)
     );
     let original = receipt.as_ref().unwrap().actual_exit_failure().unwrap();
     assert!(original.original_payload_is::<Original>());

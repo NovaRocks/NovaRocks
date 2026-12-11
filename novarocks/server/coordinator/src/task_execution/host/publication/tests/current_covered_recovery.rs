@@ -106,7 +106,7 @@ use novarocks_logical_execution::{
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::operation::{
     CoveredCatchUpComplete, CoveredObservationBookmark, CoveredStatusStreamEvent,
-    CoveredStatusStreamFact, decode_covered_subscribe_task_status, encode_covered_status_event,
+    CoveredStatusStreamFact, decode_revision_status_subscription, encode_revision_status_event,
 };
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::{
@@ -375,8 +375,7 @@ impl TestActor for CurrentCore {
                             PublicationApplied::ProtocolBatch { published: true },
                         ));
                     }
-                    EffectBody::OpenSubscription(request)
-                    | EffectBody::AdjustReadWindow(request) => {
+                    EffectBody::OpenSubscription(request) => {
                         self.trace
                             .lock()
                             .unwrap()
@@ -667,7 +666,10 @@ impl Rig {
         work.start().unwrap();
         lp_work.start().unwrap();
         let runtime = ActorRuntime::new();
-        let trace = Arc::new(Mutex::new(Trace::default()));
+        let trace = Arc::new(Mutex::new(Trace {
+            deadline: core.next_deadline(),
+            ..Trace::default()
+        }));
         for effect in preissued {
             if let EffectBody::OpenSubscription(request) = &effect.body {
                 trace
@@ -896,12 +898,15 @@ impl Rig {
         Tick(u64::try_from(self.clock.now().since_origin().as_nanos()).unwrap())
     }
     fn advance_original_deadline(&mut self) {
-        let at = self
-            .trace
-            .lock()
-            .unwrap()
-            .deadline
-            .expect("same original Core deadline");
+        let at = {
+            let trace = self.trace.lock().unwrap();
+            trace.deadline.unwrap_or_else(|| {
+                panic!(
+                    "same original Core deadline: turns={:?}, effects={:?}",
+                    trace.turns, trace.effects
+                )
+            })
+        };
         let now = self.clock.now();
         assert!(at >= now);
         self.clock.advance(at.since_origin() - now.since_origin());
@@ -944,32 +949,6 @@ impl Rig {
                 AttemptInput::Executor(ExecutorFact::ReadState(snapshot)),
             );
             drop(original);
-        }
-    }
-    fn sync_source(&mut self, source: &Arc<SubscriptionSource<CoordinatorActor>>) {
-        let updates = {
-            let mut trace = self.trace.lock().unwrap();
-            let mut updates = Vec::new();
-            let mut index = 0;
-            while index < trace.effects.len() {
-                if matches!(&trace.effects[index].body, EffectBody::AdjustReadWindow(_)) {
-                    updates.push(trace.effects.remove(index).unwrap());
-                } else {
-                    index += 1;
-                }
-            }
-            updates
-        };
-        for effect in updates {
-            let EffectBody::AdjustReadWindow(request) = effect.body else {
-                unreachable!()
-            };
-            if request.generation == n(1) {
-                assert_eq!(request.participation, self.participation);
-                // The preinstalled metadata-only generation has no Backend Source row.
-                continue;
-            }
-            source.adjust_read_window(request).unwrap();
         }
     }
     fn refuse<T: std::any::Any + Send>(&self, original: T) -> ! {
@@ -1353,15 +1332,15 @@ fn preinstalled_protocol(
     let activation = start.activation.identity;
     let required = start.plan.graph.tasks.len();
     let root = start.plan.graph.root;
-    let tasks = start
+    let middle = start
         .plan
         .graph
-        .tasks
+        .edges
         .values()
-        .map(|task| task.identity)
-        .collect::<Vec<_>>();
+        .find(|edge| edge.destinations.as_ref() == [root])
+        .expect("the original chain has one edge into the Root")
+        .producers[0];
     let participation = start.plan.graph.tasks[&root.task_id()].participation;
-    let leaf = *tasks.iter().find(|task| **task != root).unwrap();
     let mut core = Core::new(start).unwrap();
     // Pure metadata from the same public Core output, before any actual
     // Actor, Work or Backend source exists. This grants no physical capacity.
@@ -1469,43 +1448,35 @@ fn preinstalled_protocol(
             }
             if !prefix {
                 use novarocks_attempt::input::{ObservationBatch, ObservationOpening};
-                let facts = tasks
-                    .iter()
-                    .filter(|task| **task != leaf)
-                    .map(|task| {
-                        ObservationFact::Status(
-                            TaskStatus::try_new(
-                                *task,
-                                TaskStatusVersion::new(4).unwrap(),
-                                TaskState::Finished,
-                                None,
-                                TaskOutputFacts::new(true),
-                            )
-                            .unwrap(),
-                        )
-                    })
-                    .chain([
-                        ObservationFact::Gone(leaf),
-                        ObservationFact::CatchUpComplete {
-                            generation: 1,
-                            initial_cut: 1,
-                        },
-                    ]);
-                let items = facts
-                    .map(|fact| ReceivedObservation {
-                        participation,
-                        generation: n(1),
-                        received_at: MonotonicInstant::ORIGIN,
-                        opening: ObservationOpening {
-                            started_at: MonotonicInstant::ORIGIN,
-                            opened_at: Some(MonotonicInstant::ORIGIN),
-                        },
-                        event: ObservationEvent::Fact {
-                            source_revision: None,
-                            fact,
-                        },
-                    })
-                    .collect();
+                // Settle the middle Task's original exchange close in this
+                // prefix. The real successor still owes the Root's terminal.
+                let middle_status = TaskStatus::try_new(
+                    middle,
+                    TaskStatusVersion::new(4).unwrap(),
+                    TaskState::Finished,
+                    None,
+                    TaskOutputFacts::new(true),
+                )
+                .unwrap();
+                let items = [
+                    ObservationEvent::Fact {
+                        source_revision: None,
+                        fact: ObservationFact::Status(middle_status),
+                    },
+                    ObservationEvent::Closed,
+                ]
+                .into_iter()
+                .map(|event| ReceivedObservation {
+                    participation,
+                    generation: n(1),
+                    received_at: MonotonicInstant::ORIGIN,
+                    opening: ObservationOpening {
+                        started_at: MonotonicInstant::ORIGIN,
+                        opened_at: Some(MonotonicInstant::ORIGIN),
+                    },
+                    event,
+                })
+                .collect();
                 pending.push_back((
                     sources.observation,
                     AttemptInput::Executor(ExecutorFact::Observations(
@@ -1907,7 +1878,7 @@ fn preinstalled_protocol(
                 );
             }
             EffectBody::PrepareLocalConvergence if mode.failure().is_some() => {}
-            EffectBody::AdjustReadWindow(_) | EffectBody::ReleaseCreationPayload { .. } => {}
+            EffectBody::ReleaseCreationPayload { .. } => {}
             other => panic!("unexpected pristine preinstalled effect: {other:?}"),
         }
     }
@@ -2130,7 +2101,7 @@ fn frame(
     fact: CoveredStatusStreamFact,
     revision: Option<u64>,
 ) -> novarocks_proto::novarocks::TaskStatusStreamEvent {
-    encode_covered_status_event(&CoveredStatusStreamEvent {
+    encode_revision_status_event(&CoveredStatusStreamEvent {
         fact,
         source_revision: revision,
     })
@@ -2138,7 +2109,7 @@ fn frame(
 }
 async fn drive_until(
     rig: &mut Rig,
-    source: &Arc<SubscriptionSource<CoordinatorActor>>,
+    _source: &Arc<SubscriptionSource<CoordinatorActor>>,
     phases: &[&SubscriptionPhasePublisher<CoordinatorActor>],
     ready: impl Fn(&Rig) -> bool,
 ) {
@@ -2146,7 +2117,6 @@ async fn drive_until(
         loop {
             rig.drain(phases);
             rig.service_confirmations().await;
-            rig.sync_source(source);
             if ready(rig) {
                 break;
             }
@@ -2208,7 +2178,6 @@ async fn settle_original(
     rig.drain(&[&original.phase]);
     rig.service_confirmations().await;
     rig.drain(&[&original.phase]);
-    rig.sync_source(source);
     assert!(!original.panic.has_panic());
     assert!(original.role.take_join_failure().is_none());
     assert!(
@@ -2501,7 +2470,7 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
     assert_eq!(
         rig.seal_count(),
         0,
-        "Gone's missing terminal blocks the same real Seal row"
+        "the same Seal waits for exact root terminal status"
     );
     assert_eq!(
         rig.roots.as_ref().unwrap().fixture_seal_state(),
@@ -2522,13 +2491,7 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
     let (effect, request) = rig
         .take_open(n(3))
         .expect("Core generation three after actual original exit");
-    assert!(
-        request
-            .status_cursors
-            .iter()
-            .any(|cursor| cursor.identity() == leaf
-                && cursor.current_version() == Some(TaskStatusVersion::new(2).unwrap()))
-    );
+    assert_eq!(request.resume, 2);
     *second_slot = Some(rig.start(source, effect, request, client));
     let second = second_slot.as_mut().unwrap();
     drive_until(rig, source, &[&second.phase], |_| {
@@ -2536,19 +2499,49 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
     })
     .await;
     let requests = peer.subscription_requests();
-    let replay = decode_covered_subscribe_task_status(
+    let replay = decode_revision_status_subscription(
         &requests[1],
         FieldPath::root("same_ap_applied_replay"),
     )
     .unwrap();
     assert_eq!(replay.generation, n(3));
-    assert!(
-        replay
-            .status_cursors
-            .iter()
-            .any(|cursor| cursor.identity() == leaf
-                && cursor.current_version() == Some(TaskStatusVersion::new(2).unwrap()))
+    assert_eq!(replay.resume_revision, 2);
+    // Exercise a delayed old-generation marker at the Core input seam.
+    let mut stale = rig
+        .trace
+        .lock()
+        .unwrap()
+        .observations
+        .iter()
+        .find(|row| {
+            matches!(
+                &row.event,
+                ObservationEvent::Fact {
+                    fact: ObservationFact::Bookmark { generation: 2, .. },
+                    ..
+                }
+            )
+        })
+        .expect("the original physical generation's applied Bookmark")
+        .clone();
+    // Reuse the earlier opening witness to model a marker already in
+    // transit. Generation three must still accept its lower source cut.
+    stale.event = ObservationEvent::Fact {
+        source_revision: None,
+        fact: ObservationFact::Bookmark {
+            generation: 2,
+            sequence: 2,
+            covered_prefix: 9,
+            source_cut: 9,
+        },
+    };
+    rig.post(
+        rig.sources.observation,
+        AttemptInput::Executor(ExecutorFact::Observations(
+            novarocks_attempt::input::ObservationBatch::new(vec![stale]).unwrap(),
+        )),
     );
+    rig.drain(&[&second.phase]);
     for (version, state) in [(3, TaskState::Canceling), (4, TaskState::Canceled)] {
         peer.publish_held_covered_event(frame(
             CoveredStatusStreamFact::Status(
@@ -2568,32 +2561,32 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
         .await;
     }
     peer.publish_held_covered_event(frame(
-        CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new(
+        CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new_with_fence(
             rig.participation,
-            1,
-            rig.tasks.clone(),
+            n(5),
+            rig.tasks.len() as u64,
             ParticipationState::Quiescing,
         )),
         None,
     ))
     .await;
     drive_until(rig, source, &[&second.phase], |rig| {
-        rig.trace
-            .lock()
-            .unwrap()
-            .last
-            .get(&n(3))
-            .is_some_and(|request| {
-                request
-                    .quiesce_cursor
-                    .is_some_and(|cursor| cursor.fence_version.is_some())
-            })
+        rig.trace.lock().unwrap().observations.iter().any(|row| {
+            row.generation == n(3)
+                && matches!(
+                    &row.event,
+                    ObservationEvent::Fact {
+                        fact: ObservationFact::Quiesce(_),
+                        ..
+                    }
+                )
+        })
     })
     .await;
     assert_eq!(
         rig.seal_count(),
         0,
-        "terminal and Quiesce do not complete an initial cut"
+        "leaf terminal and Quiesce cannot supply exact root terminal status"
     );
     assert_eq!(
         rig.roots.as_ref().unwrap().fixture_seal_state(),
@@ -2605,6 +2598,30 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
             initial_cut: 5,
         }),
         None,
+    ))
+    .await;
+    peer.publish_held_covered_event(frame(
+        CoveredStatusStreamFact::Bookmark(CoveredObservationBookmark {
+            generation: 3,
+            sequence: 1,
+            covered_prefix: 5,
+            source_cut: 5,
+        }),
+        None,
+    ))
+    .await;
+    peer.publish_held_covered_event(frame(
+        CoveredStatusStreamFact::Status(
+            TaskStatus::try_new(
+                rig.root,
+                TaskStatusVersion::new(4).unwrap(),
+                TaskState::Finished,
+                None,
+                TaskOutputFacts::new(true),
+            )
+            .unwrap(),
+        ),
+        Some(6),
     ))
     .await;
     drive_until(rig, source, &[&second.phase], |rig| rig.seal_count() == 1).await;

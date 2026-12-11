@@ -23,6 +23,7 @@ use novarocks_failpoint::scope::{ProcessBinding, SessionScope};
 use novarocks_types::WorkerProcessId;
 use std::sync::Arc;
 
+pub type WriterFragmentPathDigest = fn(&[u8]) -> Option<String>;
 pub type ProviderCloseHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 pub type ProviderBindHook =
     Arc<dyn Fn(&SessionScope) -> Result<Option<ProviderCloseHook>, String> + Send + Sync>;
@@ -31,18 +32,25 @@ pub type ProviderBindHook =
 pub struct BackendTestSessionConfig {
     prepared: PreparedRoleSession,
     provider_bind: Option<ProviderBindHook>,
+    writer_fragment_path_digest: Option<WriterFragmentPathDigest>,
 }
 impl BackendTestSessionConfig {
     pub fn new(prepared: PreparedRoleSession) -> Self {
         Self {
             prepared,
             provider_bind: None,
+            writer_fragment_path_digest: None,
         }
     }
     pub fn with_provider_bind(mut self, bind: ProviderBindHook) -> Self {
         self.provider_bind = Some(bind);
         self
     }
+    pub fn with_writer_fragment_path_digest(mut self, digest: WriterFragmentPathDigest) -> Self {
+        self.writer_fragment_path_digest = Some(digest);
+        self
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "The authorized development session owns its liveness carrier; see ADR-0218."
@@ -75,7 +83,8 @@ impl BackendTestSessionConfig {
             Some(Arc::new(
                 crate::test_observation_controls::WorkerObservationControls::from_grants(
                     observation_grants,
-                )?,
+                )?
+                .with_writer_fragment_path_digest(self.writer_fragment_path_digest),
             ))
         };
         let participation_output = match &observation {

@@ -36,6 +36,7 @@ pub use execution::*;
 pub use internal_result::*;
 pub use local_owned::*;
 pub use local_result::*;
+pub use local_result_buffer::{LocalResultBuffer, PreparedLocalArrow};
 pub use plan_scheduling::*;
 pub use result::*;
 pub use root_delivery::*;

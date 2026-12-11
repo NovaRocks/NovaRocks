@@ -422,44 +422,67 @@ impl MvCommandExecutor {
     pub(crate) fn owns_typed_call(_name: &novarocks_sql_parser::ast::ObjectName) -> bool {
         #[cfg(novarocks_dev_controls)]
         {
-            _name.parts.last().is_some_and(|part| {
-                part.value
-                    .eq_ignore_ascii_case(crate::mv::domain::document_expiry::PROCEDURE)
-                    || part
-                        .value
+            crate::mv::domain::document_expiry::is_document_expiry(_name)
+                || _name.parts.last().is_some_and(|part| {
+                    part.value
                         .eq_ignore_ascii_case(crate::mv::domain::stateless_rebuild::PROCEDURE_NAME)
-            })
+                })
         }
         #[cfg(not(novarocks_dev_controls))]
         false
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn prepare_document_expiry_call(
+        &self,
+        statement: &PreparedMaintenanceCall,
+        request: &RequestContext,
+        command: &CommandContext,
+    ) -> Result<
+        Option<Box<dyn novarocks_query::session_control::GovernedStatementAction>>,
+        CommandError,
+    > {
+        use crate::query::mv_action::{MvCommandRequest, MvControlRequest};
+
+        let Some(expiry) = crate::mv::domain::document_expiry::decode_call(statement)? else {
+            return Ok(None);
+        };
+        let target = novarocks_sql::planning::mv::SqlMvTarget {
+            catalog: Some(expiry.catalog),
+            database: expiry.namespace,
+            name: expiry.mv,
+        };
+        self.prepare_command_request(
+            MvCommandRequest::Control(MvControlRequest::DocumentExpiry {
+                target,
+                keep_last: expiry.keep_last,
+                token: expiry.token,
+            }),
+            request,
+            command,
+        )
+        .map(Some)
+    }
+
     pub fn try_execute_typed_call(
         &self,
         statement: &PreparedMaintenanceCall,
-        current_database: &str,
+        request: &RequestContext,
         connector_context: &novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Result<Option<StatementResult>, String> {
-        #[cfg(novarocks_dev_controls)]
-        if let Some(result) = crate::mv::domain::document_expiry::try_execute_document_expiry(
-            &self.ports,
-            statement,
-            connector_context,
-        )? {
-            return Ok(Some(result));
-        }
+    ) -> Result<Option<StatementResult>, novarocks_query::api::CommandError> {
         #[cfg(novarocks_dev_controls)]
         return crate::mv::domain::execute_typed_novarocks_imv_stateless_rebuild(
             self.ports.connector_control(),
             self.ports.readiness().as_ref(),
             self.refresh_service.product_service(),
             statement,
-            current_database,
+            request,
             connector_context.clone(),
-        );
+        )
+        .map_err(crate::query::procedure_command_error);
         #[cfg(not(novarocks_dev_controls))]
         {
-            let _ = (statement, current_database, connector_context);
+            let _ = (statement, request, connector_context);
             Ok(None)
         }
     }

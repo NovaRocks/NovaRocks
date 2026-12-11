@@ -263,3 +263,45 @@ RESET SESSION query_max_memory_per_node;
 -- @result_contains=enable_dynamic_filtering
 -- @result_contains=Enable dynamic filtering for joins
 SHOW SESSION LIKE 'enable!_dynamic!_filtering' ESCAPE '!';
+
+-- query 63
+SET SESSION max_recursion_depth = 2;
+
+-- query 64
+-- The current recursion contract rejects overflow at the session depth.
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+WITH RECURSIVE numbers(n) AS (
+    SELECT 1
+    UNION ALL
+    SELECT n + 1 FROM numbers WHERE n < 5
+)
+SELECT n FROM numbers ORDER BY n;
+
+-- query 65
+-- A retired SET_VAR comment leaves the session depth at 2.
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+WITH RECURSIVE numbers(n) AS (
+    SELECT 1
+    UNION ALL
+    SELECT n + 1 FROM numbers WHERE n < 5
+)
+SELECT /*+ SET_VAR(max_recursion_depth = 4) */ n FROM numbers ORDER BY n;
+
+-- query 66
+-- The Trino statement override lets the same recursion finish.
+WITH SESSION max_recursion_depth = 4 WITH RECURSIVE numbers(n) AS (
+    SELECT 1
+    UNION ALL
+    SELECT n + 1 FROM numbers WHERE n < 5
+)
+SELECT n FROM numbers ORDER BY n;
+
+-- query 67
+-- The next statement still observes the original session limit.
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+WITH RECURSIVE numbers(n) AS (
+    SELECT 1
+    UNION ALL
+    SELECT n + 1 FROM numbers WHERE n < 5
+)
+SELECT n FROM numbers ORDER BY n;

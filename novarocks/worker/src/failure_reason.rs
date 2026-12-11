@@ -85,7 +85,7 @@ pub(crate) enum WorkerFailureReason {
     CompletionShuttingDown = 120,
     CompletionUnavailable = 121,
     CompletionDuplicate = 122,
-    CompletionSlotCapacity = 123,
+    // 123 was CompletionSlotCapacity.
     CompletionStatusIdentity = 124,
     CatalogExecutionLeaseUnavailable = 140,
     CatalogExecutionReadUnavailable = 141,

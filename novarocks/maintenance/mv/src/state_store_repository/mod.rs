@@ -56,10 +56,9 @@ use self::codec::{
     DecodedMvRecord, MvRecordKind, MvSequence, decode_dependency, decode_record, encode_record,
 };
 use self::key::{
-    dependency_by_downstream_key, dependency_by_downstream_prefix,
-    dependency_by_upstream_catalog_prefixes, dependency_by_upstream_key,
+    dependency_by_downstream_key, dependency_by_downstream_prefix, dependency_by_upstream_key,
     dependency_by_upstream_prefix, projection_by_id_key, projection_prefix, sequence_key,
-    target_lookup_catalog_prefix, target_lookup_key,
+    target_lookup_key,
 };
 
 /// StateStore owner for the single current MV Accelerator family.
@@ -111,141 +110,6 @@ async fn scan_transaction_range<T: ReadAccess + ?Sized>(
             return Ok(records);
         }
     }
-}
-
-async fn scan_read_prefix(
-    store: &dyn StateStore,
-    prefix: Key,
-    page_size: usize,
-) -> Result<Vec<StateRecord>, StateStoreError> {
-    let range = KeyRange::for_prefix(prefix)?;
-    let mut transaction = store.begin_read().await?;
-    let records = scan_transaction_range(transaction.as_mut(), range, page_size).await?;
-    transaction.abort().await?;
-    Ok(records)
-}
-
-/// How the current Accelerator names a catalog.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MvCatalogReference {
-    /// A current MV writes its projection into this catalog.
-    Target,
-    /// A current MV reads an upstream object out of this catalog.
-    UpstreamDependency,
-}
-
-impl MvCatalogReference {
-    pub const fn describe(self) -> &'static str {
-        match self {
-            Self::Target => "a materialized view target",
-            Self::UpstreamDependency => "materialized view upstream dependencies",
-        }
-    }
-}
-
-/// Reads whether the current Accelerator still names `catalog` as an MV target
-/// or upstream dependency.  Only current keys are consulted; historical MV
-/// families are intentionally not compatibility data.
-///
-/// This is a plain read path, and deliberately so.  The same two prefixes used
-/// to be scanned inside the catalog attachment delete transaction, which read
-/// like a cross-family serializability fence between `DROP CATALOG` and MV DDL.
-/// It never was one: the family scanned here is a rebuildable Accelerator that
-/// may legitimately be wiped in whole, so the "guarantee" evaporated exactly
-/// when the cache was cleared, and the parties that actually race — concurrent
-/// MV DDL and an external catalog desired-state controller — were never
-/// participants in that transaction anyway.  Keeping the scan transactional
-/// only advertised a tool that does not exist.  The caller therefore treats
-/// this as an observation, not a fence; see
-/// `CatalogAttachmentRepository::observe_materialized_view_references`.
-pub async fn observe_catalog_references(
-    store: &dyn StateStore,
-    catalog: &str,
-    page_size: usize,
-) -> Result<Option<MvCatalogReference>, StateStoreError> {
-    observe_catalog_references_with(&LegacyCatalogRead { store, page_size }, catalog).await
-}
-
-/// Borrow the exact installed execution owner. Unsupported original providers
-/// refuse; this never dispatches through the legacy transaction API.
-pub async fn observe_catalog_references_in(
-    store: &dyn StateStore,
-    catalog: &str,
-    page_size: usize,
-    execution: &novarocks_state_store::StateStoreExecutionContext,
-) -> Result<Option<MvCatalogReference>, MvRepositoryError> {
-    observe_catalog_references_with(
-        &OriginalCatalogRead {
-            store,
-            page_size,
-            execution,
-        },
-        catalog,
-    )
-    .await
-}
-
-#[async_trait::async_trait]
-trait CatalogRead: Sync {
-    type Error: Send;
-    fn invalid_prefix(message: String) -> Self::Error;
-    async fn scan(&self, prefix: Key) -> Result<Vec<StateRecord>, Self::Error>;
-}
-struct LegacyCatalogRead<'a> {
-    store: &'a dyn StateStore,
-    page_size: usize,
-}
-#[async_trait::async_trait]
-impl CatalogRead for LegacyCatalogRead<'_> {
-    type Error = StateStoreError;
-    fn invalid_prefix(message: String) -> Self::Error {
-        invalid_state_store(message)
-    }
-    async fn scan(&self, prefix: Key) -> Result<Vec<StateRecord>, Self::Error> {
-        scan_read_prefix(self.store, prefix, self.page_size).await
-    }
-}
-struct OriginalCatalogRead<'a> {
-    store: &'a dyn StateStore,
-    page_size: usize,
-    execution: &'a novarocks_state_store::StateStoreExecutionContext,
-}
-#[async_trait::async_trait]
-impl CatalogRead for OriginalCatalogRead<'_> {
-    type Error = MvRepositoryError;
-    fn invalid_prefix(message: String) -> Self::Error {
-        operation::state_store_error(invalid_state_store(message))
-    }
-    async fn scan(&self, prefix: Key) -> Result<Vec<StateRecord>, Self::Error> {
-        let range = KeyRange::for_prefix(prefix).map_err(operation::state_store_error)?;
-        let mut transaction = ReadSession::Original(
-            self.store
-                .begin_original_read_in(self.execution)
-                .await
-                .map_err(operation::original_failure)?,
-        );
-        let result = scan_transaction_range(&mut transaction, range, self.page_size).await;
-        let close = transaction.read_close().await;
-        settle_read(result, close)
-    }
-}
-async fn observe_catalog_references_with<T: CatalogRead>(
-    read: &T,
-    catalog: &str,
-) -> Result<Option<MvCatalogReference>, T::Error> {
-    if !read
-        .scan(target_lookup_catalog_prefix(catalog).map_err(T::invalid_prefix)?)
-        .await?
-        .is_empty()
-    {
-        return Ok(Some(MvCatalogReference::Target));
-    }
-    for prefix in dependency_by_upstream_catalog_prefixes(catalog).map_err(T::invalid_prefix)? {
-        if !read.scan(prefix).await?.is_empty() {
-            return Ok(Some(MvCatalogReference::UpstreamDependency));
-        }
-    }
-    Ok(None)
 }
 
 /// One record per provider call, one continuation, no retained raw stream.

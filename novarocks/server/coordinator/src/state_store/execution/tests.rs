@@ -16,8 +16,8 @@
 // under the License.
 
 use super::*;
+use crate::state_store::executor::StateStoreExecutor;
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryBlockingExecutorOwner};
 use novarocks_state_store::StateStoreProviderId;
 use novarocks_workload_control::{
     CancellationReason, ControlStorageConfig, WorkClass, WorkRequest, WorkloadConfig,
@@ -42,16 +42,12 @@ fn original_failure() -> Failure {
         "original fixture stopped",
     )
 }
-fn worker() -> (QueryBlockingExecutorOwner, QueryBlockingExecutor) {
-    let owner = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
-        NonZeroUsize::new(1).unwrap(),
-        NonZeroUsize::new(1).unwrap(),
-    ))
-    .unwrap();
+fn worker() -> (StateStoreExecutor, StateStoreJobSubmitter) {
+    let owner = StateStoreExecutor::new();
     let executor = owner.executor();
     (owner, executor)
 }
-async fn shutdown(owner: &mut QueryBlockingExecutorOwner) {
+async fn shutdown(owner: &mut StateStoreExecutor) {
     owner
         .shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
@@ -144,6 +140,9 @@ struct TestOriginal {
     input: Arc<[u8]>,
     output: Mutex<Option<usize>>,
     gate: Option<Arc<Gate>>,
+    release_gate: Option<Arc<Gate>>,
+    publication_checks: AtomicUsize,
+    stop_at_publication_check: usize,
     stop: AtomicBool,
     stop_cause: Failure,
     prepared: AtomicUsize,
@@ -165,6 +164,9 @@ impl TestOriginal {
             input: Arc::from(&b"the same original input"[..]),
             output: Mutex::new(None),
             gate,
+            release_gate: None,
+            publication_checks: AtomicUsize::new(0),
+            stop_at_publication_check: 0,
             stop: AtomicBool::new(false),
             stop_cause: original_failure(),
             prepared: AtomicUsize::new(0),
@@ -205,6 +207,10 @@ impl StateStoreBlockingOriginal for TestOriginal {
     }
     fn publication_refusal(&self, request: Request) -> Option<Failure> {
         assert_eq!(request, self.request);
+        let check = self.publication_checks.fetch_add(1, Ordering::AcqRel) + 1;
+        if check == self.stop_at_publication_check {
+            self.stop.store(true, Ordering::Release);
+        }
         self.stop
             .load(Ordering::Acquire)
             .then(|| self.stop_cause.clone())
@@ -219,12 +225,21 @@ impl StateStoreBlockingOriginal for TestOriginal {
         Ok(())
     }
     fn run_original_phase(&self, request: Request) {
+        assert!(
+            std::thread::current()
+                .name()
+                .unwrap()
+                .starts_with("state-store-")
+        );
         assert_eq!(request, self.request);
         assert_eq!(self.runs.fetch_add(1, Ordering::AcqRel), 0);
         if let Some(gate) = &self.gate {
             gate.wait();
         }
         *self.output.lock().unwrap() = Some(self.input.len());
+        if let Some(gate) = &self.release_gate {
+            gate.release();
+        }
     }
     fn receive_result(&self, request: Request, result: Result<(), Failure>) {
         assert_eq!(request, self.request);
@@ -301,8 +316,7 @@ async fn selected_closed_vocabulary_rejects_foreign_type_and_origin_before_insta
         &executor,
         vocabulary(),
         novarocks_state_store_runtime::StateStoreRunPolicy::default(),
-    )
-    .unwrap();
+    );
     let source = TestOriginal::new(
         StateStoreBlockingOrigin::Opening(PROVIDER),
         Phase::Open,
@@ -387,37 +401,22 @@ impl TaskWake for ReadOnWake {
     }
 }
 #[tokio::test(flavor = "current_thread")]
-async fn full_source_stop_withdraws_without_capacity_and_wakes_only_restored_borrower() {
+async fn post_claim_stop_withdraws_before_publication_and_wakes_only_restored_borrower() {
     let (mut workers, executor) = worker();
     let owner = StateStoreOriginalOwner::opening(
         &executor,
         vocabulary(),
         novarocks_state_store_runtime::StateStoreRunPolicy::default(),
-    )
-    .unwrap();
-    let held = owner.port.executor.try_reserve().unwrap();
-    let source = TestOriginal::new(
+    );
+    let mut source = TestOriginal::new(
         StateStoreBlockingOrigin::Opening(PROVIDER),
         Phase::Open,
         None,
     );
+    Arc::get_mut(&mut source).unwrap().stop_at_publication_check = 2;
     let input = source.input.as_ptr();
     source.install(&owner);
     let original_cell = cell(&owner);
-    assert!(!poll_once(&owner).unwrap()); // Actual same queue reserve F is Pending.
-    assert!(
-        original_cell
-            .body
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .phase
-            .as_ref()
-            .unwrap()
-            .reservation
-            .is_none()
-    );
     let (sender, observed) = mpsc::channel();
     source.register(&Waker::from(Arc::new(ReadOnWake {
         cell: Arc::downgrade(&original_cell),
@@ -425,7 +424,6 @@ async fn full_source_stop_withdraws_without_capacity_and_wakes_only_restored_bor
         request: source.request,
         sender: Mutex::new(sender),
     })));
-    source.stop.store(true, Ordering::Release);
     owner.port.request_progress();
     assert!(poll_once(&owner).unwrap());
     let snapshot = observed
@@ -447,12 +445,7 @@ async fn full_source_stop_withdraws_without_capacity_and_wakes_only_restored_bor
     assert_eq!(source.prepared.load(Ordering::Acquire), 0);
     assert_eq!(source.runs.load(Ordering::Acquire), 0);
     assert_eq!(source.input.as_ptr(), input);
-    assert!(
-        owner.port.executor.try_reserve().is_err(),
-        "the original queue slot is still independently held"
-    );
-    drop(held);
-    drop(owner.port.executor.try_reserve().unwrap());
+    assert_eq!(source.publication_checks.load(Ordering::Acquire), 2);
     drop(owner);
     shutdown(&mut workers).await;
 }
@@ -518,12 +511,7 @@ async fn accepted_root_cancel_interrupts_once_but_keeps_original_until_actual_ex
     let original_cell = cell(&owner);
     assert!(!poll_once(&owner).unwrap());
     gate.reached().await;
-    // Queue pop and physical exit are different frontiers.
-    let held = owner
-        .port
-        .executor
-        .try_reserve()
-        .expect("pop returned original queue position");
+    assert_eq!(workers.observation().snapshot().running_jobs, 1);
     root.owner.cancel(CancellationReason::Requested);
     assert!(!poll_once(&owner).unwrap());
     assert!(!poll_once(&owner).unwrap());
@@ -552,11 +540,260 @@ async fn accepted_root_cancel_interrupts_once_but_keeps_original_until_actual_ex
     );
     assert_eq!(source.runs.load(Ordering::Acquire), 1);
     assert_eq!(*source.output.lock().unwrap(), Some(source.input.len()));
-    drop(held);
     drop(owner);
     root.owner.complete_after_terminal_cancel_settled();
     drop(root.business);
     shutdown(&mut workers).await;
+}
+
+#[tokio::test]
+async fn another_original_starts_while_the_first_waits_on_the_same_executor() {
+    let (mut workers, submitter) = worker();
+    let mut owner = StateStoreOriginalOwner::opening(&submitter, vocabulary(), Default::default());
+    let first_gate = Gate::new();
+    let _rescue = Rescue(first_gate.clone());
+    let first = TestOriginal::new(
+        StateStoreBlockingOrigin::Opening(PROVIDER),
+        Phase::Open,
+        Some(first_gate.clone()),
+    );
+    first.install(&owner);
+    assert!(!poll_once(&owner).unwrap());
+    first_gate.reached().await;
+    assert_eq!(workers.observation().snapshot().running_jobs, 1);
+
+    let second_gate = Gate::new();
+    let _rescue = Rescue(second_gate.clone());
+    let mut second = TestOriginal::new(
+        StateStoreBlockingOrigin::Opening(PROVIDER),
+        Phase::Open,
+        Some(second_gate.clone()),
+    );
+    Arc::get_mut(&mut second).unwrap().release_gate = Some(first_gate);
+    second.install(&owner);
+    assert!(!poll_once(&owner).unwrap());
+    second_gate.reached().await;
+    assert_eq!(workers.observation().snapshot().running_jobs, 2);
+    second_gate.release();
+
+    // Let both original Open phases complete before closing their intake.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        std::future::poll_fn(|cx| match owner.poll_progress(cx) {
+            Ok(true) => Poll::Ready(Ok(())),
+            Ok(false) => Poll::Pending,
+            Err(error) => Poll::Ready(Err(error)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    for source in [&first, &second] {
+        assert_eq!(source.prepared.load(Ordering::Acquire), 1);
+        assert_eq!(source.runs.load(Ordering::Acquire), 1);
+        assert_eq!(
+            *source.events.lock().unwrap(),
+            [Event::Result(true), Event::Exit(Exit::ActualExited)]
+        );
+    }
+    closed(&mut owner).await;
+    shutdown(&mut workers).await;
+    assert_eq!(workers.observation().snapshot().threads, 0);
+}
+
+#[cfg(novarocks_dev_controls)]
+fn temporary_spawn_error() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::WouldBlock,
+        "original StateStore spawn fixture",
+    )
+}
+
+#[cfg(novarocks_dev_controls)]
+#[tokio::test]
+async fn spawn_refusal_returns_unpublished_begin_and_commit_with_original_cause() {
+    use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
+    let (control, driver, _) = cohort::fixture();
+    let root = control
+        .try_begin_root(WorkRequest::new(WorkClass::Query))
+        .unwrap();
+    let instance = InstanceScope::new();
+    let (mut workers, submitter) = worker();
+    let mut owner = StateStoreOriginalOwner::for_root(
+        &submitter,
+        vocabulary(),
+        instance,
+        root.owner.scope(),
+        Default::default(),
+    )
+    .unwrap();
+
+    for (index, phase) in [Phase::BeginWrite, Phase::Commit].into_iter().enumerate() {
+        let source = TestOriginal::new(StateStoreBlockingOrigin::Instance(instance), phase, None);
+        let input = source.input.as_ptr();
+        source.install(&owner);
+        submitter.fail_next_thread_spawn_for_test(temporary_spawn_error());
+        assert!(poll_once(&owner).unwrap());
+        assert_eq!(source.prepared.load(Ordering::Acquire), 0);
+        assert_eq!(source.runs.load(Ordering::Acquire), 0);
+        assert_eq!(source.input.as_ptr(), input);
+        assert_eq!(
+            *source.events.lock().unwrap(),
+            [
+                Event::Result(false),
+                Event::Exit(Exit::NeverPublishedReturned)
+            ]
+        );
+        let result = source.result_failure.lock().unwrap();
+        let cause = result.as_ref().unwrap();
+        assert_eq!(
+            cause.failure_fact(),
+            novarocks_query::execution_error::QueryFailureReason::ExecutorThreadSpawnFailed
+                .failure_fact()
+        );
+        let error = cause.downcast_ref::<WorkerClaimError>().unwrap();
+        let source = std::error::Error::source(error).unwrap();
+        assert_eq!(
+            source.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(cause.detail().contains("state_store"));
+        assert_eq!(
+            workers.observation().snapshot().spawn_failures,
+            u64::try_from(index + 1).unwrap()
+        );
+    }
+    closed(&mut owner).await;
+    drop(owner);
+    cohort::finish(control, root, driver);
+    shutdown(&mut workers).await;
+}
+
+#[cfg(novarocks_dev_controls)]
+#[tokio::test(start_paused = true)]
+async fn four_settlement_phases_retry_same_unpublished_request_after_original_cancel() {
+    for phase in [
+        Phase::Rollback,
+        Phase::Close,
+        Phase::EvidenceRead,
+        Phase::EvidenceRelease,
+    ] {
+        let (mut workers, submitter) = worker();
+        let instance = InstanceScope::new();
+        // A one-attempt business policy cannot erase an existing obligation.
+        let policy = StateStoreRunPolicy::new(1, Duration::from_millis(100)).unwrap();
+        let mut owner = match phase {
+            Phase::Close => StateStoreOriginalOwner::closing_instance(
+                &submitter,
+                vocabulary(),
+                instance,
+                policy,
+            ),
+            Phase::Rollback => {
+                StateStoreOriginalOwner::bootstrap_read(&submitter, vocabulary(), instance, policy)
+            }
+            _ => StateStoreOriginalOwner::instance_evidence(
+                &submitter,
+                vocabulary(),
+                instance,
+                policy,
+            ),
+        };
+        let source = TestOriginal::new(StateStoreBlockingOrigin::Instance(instance), phase, None);
+        let input = source.input.as_ptr();
+        source.install(&owner);
+        source.request_interrupt();
+        let original_cell = cell(&owner);
+        submitter.fail_next_thread_spawn_for_test(temporary_spawn_error());
+        assert!(!poll_once(&owner).unwrap());
+        let first = owner.pending_settlement_spawn_failure().unwrap();
+
+        let interrupted_wait = tokio::time::timeout(
+            Duration::from_millis(5),
+            std::future::poll_fn(|cx| owner.poll_closed(cx)),
+        )
+        .await;
+        assert!(interrupted_wait.is_err());
+        assert_eq!(owner.pending_settlement_spawn_failure(), Some(first));
+
+        submitter.fail_next_thread_spawn_for_test(temporary_spawn_error());
+        assert!(!poll_once(&owner).unwrap());
+        assert_eq!(workers.observation().snapshot().spawn_failures, 1);
+        tokio::time::advance(Duration::from_millis(7)).await;
+        assert!(!poll_once(&owner).unwrap());
+        assert_eq!(workers.observation().snapshot().spawn_failures, 2);
+
+        submitter.fail_next_thread_spawn_for_test(temporary_spawn_error());
+        tokio::time::advance(Duration::from_millis(19)).await;
+        assert!(!poll_once(&owner).unwrap());
+        assert_eq!(workers.observation().snapshot().spawn_failures, 2);
+        tokio::time::advance(Duration::from_millis(3)).await;
+        assert!(!poll_once(&owner).unwrap());
+        assert_eq!(workers.observation().snapshot().spawn_failures, 3);
+        {
+            let body = original_cell.body.lock().unwrap();
+            let phase = body.as_ref().unwrap().phase.as_ref().unwrap();
+            assert_eq!(phase.request, source.request);
+            assert_eq!(phase.retry_round, 3);
+            assert!(!phase.published);
+            assert!(phase.receipt.is_none());
+            assert!(phase.result.is_none());
+            assert!(phase.exit.is_none());
+        }
+        assert!(source.events.lock().unwrap().is_empty());
+        assert_eq!(source.prepared.load(Ordering::Acquire), 0);
+        assert_eq!(source.runs.load(Ordering::Acquire), 0);
+        assert_eq!(source.input.as_ptr(), input);
+
+        tokio::time::advance(Duration::from_millis(39)).await;
+        assert!(!poll_once(&owner).unwrap());
+        assert_eq!(source.prepared.load(Ordering::Acquire), 0);
+        tokio::time::advance(Duration::from_millis(3)).await;
+        // Await the actual OS worker using real time.
+        tokio::time::resume();
+        closed(&mut owner).await;
+        assert!(owner.pending_settlement_spawn_failure().is_none());
+        assert_eq!(source.prepared.load(Ordering::Acquire), 1);
+        assert_eq!(source.runs.load(Ordering::Acquire), 1);
+        assert_eq!(
+            *source.events.lock().unwrap(),
+            [Event::Result(true), Event::Exit(Exit::ActualExited)]
+        );
+        shutdown(&mut workers).await;
+        tokio::time::pause();
+    }
+}
+
+#[tokio::test]
+async fn closed_state_store_executor_retains_original_settlement_as_source_failure() {
+    let (mut workers, submitter) = worker();
+    let instance = InstanceScope::new();
+    let mut owner = StateStoreOriginalOwner::closing_instance(
+        &submitter,
+        vocabulary(),
+        instance,
+        Default::default(),
+    );
+    let source = TestOriginal::new(
+        StateStoreBlockingOrigin::Instance(instance),
+        Phase::Close,
+        None,
+    );
+    source.install(&owner);
+    shutdown(&mut workers).await;
+    let result = std::future::poll_fn(|cx| owner.poll_closed(cx))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        result.failure_fact(),
+        novarocks_query::execution_error::QueryFailureReason::ExecutorSourceContract.failure_fact()
+    );
+    let error = result.downcast_ref::<WorkerClaimError>().unwrap();
+    assert!(matches!(error, WorkerClaimError::Closed(kind) if kind.label() == "state_store"));
+    assert!(source.events.lock().unwrap().is_empty());
+    assert_eq!(source.prepared.load(Ordering::Acquire), 0);
+    assert_eq!(source.runs.load(Ordering::Acquire), 0);
+    assert_eq!(owner.port.inventory.lock().unwrap().entries.len(), 1);
 }
 
 struct PauseWake {
@@ -580,8 +817,7 @@ async fn stable_result_is_received_before_exit_and_does_not_retire_paused_worker
         &executor,
         vocabulary(),
         novarocks_state_store_runtime::StateStoreRunPolicy::default(),
-    )
-    .unwrap();
+    );
     let call_gate = Gate::new();
     let exit_gate = Gate::new();
     let _call_rescue = Rescue(call_gate.clone());
@@ -695,8 +931,7 @@ async fn settlement_health_waits_for_same_published_footer_before_outward_failur
                 SettlementHealthOriginal,
             >(PROVIDER),
             novarocks_state_store_runtime::StateStoreRunPolicy::default(),
-        )
-        .unwrap();
+        );
         let call_gate = Gate::new();
         let exit_gate = Gate::new();
         let _call_rescue = Rescue(call_gate.clone());
@@ -743,7 +978,7 @@ async fn settlement_health_waits_for_same_published_footer_before_outward_failur
             .unwrap();
         assert!(
             cause
-                .downcast_ref::<QueryBlockingFailure>()
+                .downcast_ref::<ExecutorJobFailure>()
                 .unwrap()
                 .original_payload_is::<PanicTag>()
         );
@@ -852,16 +1087,13 @@ async fn observer_wake_panic_preserves_same_original_cause_and_cell_after_withdr
         &executor,
         vocabulary(),
         novarocks_state_store_runtime::StateStoreRunPolicy::default(),
-    )
-    .unwrap();
-    let held = owner.port.executor.try_reserve().unwrap();
+    );
     let source = TestOriginal::new(
         StateStoreBlockingOrigin::Opening(PROVIDER),
         Phase::Open,
         None,
     );
     source.install(&owner);
-    assert!(!poll_once(&owner).unwrap());
     let original_cell = cell(&owner);
     let panic_wake = Arc::new(PanicWake(AtomicUsize::new(0)));
     source.register(&Waker::from(panic_wake.clone()));
@@ -869,7 +1101,7 @@ async fn observer_wake_panic_preserves_same_original_cause_and_cell_after_withdr
     let first = poll_once(&owner).expect_err("observer panic is retained as original health");
     assert!(
         first
-            .downcast_ref::<QueryBlockingFailure>()
+            .downcast_ref::<ExecutorJobFailure>()
             .unwrap()
             .original_payload_is::<PanicTag>()
     );
@@ -898,7 +1130,6 @@ async fn observer_wake_panic_preserves_same_original_cause_and_cell_after_withdr
         "business withdrawal does not erase notification health"
     );
     assert_eq!(source.runs.load(Ordering::Acquire), 0);
-    drop(held);
     drop(owner); // Test teardown after proving the unpublished physical tuple returned.
     shutdown(&mut workers).await;
 }
@@ -913,8 +1144,7 @@ async fn host_evidence_accepts_only_its_actual_instance_author_and_settlement_ph
         selected,
         instance,
         novarocks_state_store_runtime::StateStoreRunPolicy::default(),
-    )
-    .unwrap();
+    );
     let context = owner.context(Instant::now() - Duration::from_secs(1));
     for phase in [
         Phase::Open,
@@ -997,8 +1227,7 @@ async fn bootstrap_read_port_has_exact_instance_type_and_read_only_phases() {
         selected,
         instance,
         novarocks_state_store_runtime::StateStoreRunPolicy::default(),
-    )
-    .unwrap();
+    );
     let context = owner.context(Instant::now() + Duration::from_secs(5));
     for phase in [
         Phase::Open,
@@ -1107,8 +1336,7 @@ async fn bootstrap_close_keeps_published_call_until_its_same_actual_footer() {
         selected,
         instance,
         novarocks_state_store_runtime::StateStoreRunPolicy::default(),
-    )
-    .unwrap();
+    );
     let gate = Gate::new();
     let _rescue = Rescue(gate.clone());
     let source = TestOriginal::new(
@@ -1229,8 +1457,7 @@ async fn actual_quiescence_separates_idle_obligation_from_complete_and_new_reque
         selected,
         instance,
         novarocks_state_store_runtime::StateStoreRunPolicy::default(),
-    )
-    .unwrap();
+    );
     let gate = Gate::new();
     let _rescue = Rescue(gate.clone());
     let source = IdleObligation::new(instance, gate.clone());
@@ -1300,8 +1527,7 @@ async fn read_request_uses_independent_transaction_time_but_absolute_context_nev
         vocabulary(),
         instance,
         novarocks_state_store_runtime::StateStoreRunPolicy::default(),
-    )
-    .unwrap();
+    );
     let limit = Duration::from_secs(4);
     let request = owner.read_execution(limit).unwrap();
     let first_before = Instant::now();
@@ -1497,8 +1723,7 @@ async fn bootstrap_read_owner_cannot_export_business_write_requests() {
         vocabulary(),
         InstanceScope::new(),
         novarocks_state_store_runtime::StateStoreRunPolicy::default(),
-    )
-    .unwrap();
+    );
     assert!(
         owner
             .execution_requests(Duration::from_secs(3), None)
@@ -1539,7 +1764,7 @@ fn admitted_metadata(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn existing_metadata_obligation_uses_same_root_queue_and_receives_post_stop_footer() {
+async fn existing_metadata_obligation_uses_same_root_and_receives_post_stop_footer() {
     use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
     use novarocks_spi::connector::{
         ConnectorIoAdmissionPort, ConnectorOperationControl, ConnectorRequestContext,
@@ -1719,11 +1944,10 @@ async fn existing_metadata_obligation_uses_same_root_queue_and_receives_post_sto
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn obligation_stop_wakes_full_queue_and_normally_returns_same_unpublished_input() {
+async fn obligation_stop_wakes_owner_and_retains_the_already_accepted_call() {
     use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
     use novarocks_spi::connector::{
-        ConnectorIoAdmissionPort, ConnectorOperationControl, ConnectorRequestContext,
-        ConnectorStopOwner,
+        ConnectorIoAdmissionPort, ConnectorRequestContext, ConnectorStopOwner,
     };
     struct Notified(AtomicUsize);
     impl TaskWake for Notified {
@@ -1766,11 +1990,12 @@ async fn obligation_stop_wakes_full_queue_and_normally_returns_same_unpublished_
         .existing_obligation_requests(Duration::from_secs(31), token)
         .unwrap();
     let request = requests.write_operation_context().unwrap();
-    let held = owner.port.executor.try_reserve().unwrap();
+    let gate = Gate::new();
+    let _rescue = Rescue(gate.clone());
     let source = TestOriginal::new(
         StateStoreBlockingOrigin::Instance(instance),
         Phase::Put,
-        None,
+        Some(gate.clone()),
     );
     let original: Arc<dyn StateStoreBlockingOriginal> = source.clone();
     let input = source.input.as_ptr();
@@ -1786,37 +2011,28 @@ async fn obligation_stop_wakes_full_queue_and_normally_returns_same_unpublished_
             .poll_progress(&mut Context::from_waker(&wake))
             .unwrap()
     );
-    assert_eq!(source.prepared.load(Ordering::Acquire), 0);
+    gate.reached().await;
+    assert_eq!(source.prepared.load(Ordering::Acquire), 1);
     assert!(source.events.lock().unwrap().is_empty());
     let before_stop = notice.0.load(Ordering::Acquire);
     stop.request_stop();
     assert!(
         notice.0.load(Ordering::Acquire) > before_stop,
-        "the same control wakes the existing queue waiter without a retry timer"
+        "the original stop wakes the owner without retrying the accepted call"
     );
-    assert!(poll_once(&owner).unwrap());
+    assert!(!poll_once(&owner).unwrap());
+    assert_eq!(source.interrupted.load(Ordering::Acquire), 1);
+    assert!(source.events.lock().unwrap().is_empty());
+    gate.release();
+    closed(&mut owner).await;
     assert_eq!(
         source.events.lock().unwrap().as_slice(),
-        &[
-            Event::Result(false),
-            Event::Exit(Exit::NeverPublishedReturned)
-        ]
+        &[Event::Result(true), Event::Exit(Exit::ActualExited)]
     );
-    assert_eq!(source.runs.load(Ordering::Acquire), 0);
-    assert_eq!(source.prepared.load(Ordering::Acquire), 0);
+    assert_eq!(source.runs.load(Ordering::Acquire), 1);
+    assert_eq!(source.prepared.load(Ordering::Acquire), 1);
     assert_eq!(source.input.as_ptr(), input);
-    let first = source.result_failure.lock().unwrap().clone().unwrap();
-    assert_eq!(
-        first.failure_fact(),
-        context.check_active().unwrap_err().failure_fact()
-    );
     assert!(owner.local_health_failure().is_none());
-    assert!(
-        owner.port.executor.try_reserve().is_err(),
-        "no new physical capacity"
-    );
-    drop(held);
-    closed(&mut owner).await;
     let mut refused = None;
     assert!(request.bind_original_in(&original, &mut refused).is_err());
     assert!(refused.is_none());

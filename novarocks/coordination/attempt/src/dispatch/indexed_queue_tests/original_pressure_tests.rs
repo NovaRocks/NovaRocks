@@ -109,7 +109,6 @@ fn original_sixty_six_create_burst_preserves_lifecycle_in_the_same_rotation() {
     let mut dispatcher = OperationDispatcher::new(budget, limits);
     let backend = crate::test_support::backend(1);
     for index in 1..=66 {
-        dispatcher.register_task(backend).unwrap();
         dispatcher
             .enqueue_reserved(
                 original_create(index, backend, 1, 256),
@@ -173,7 +172,6 @@ fn original_ten_hundred_thousand_leaf_fanout_keeps_four_backend_bounds_and_paral
             } else {
                 (crate::test_support::backend(1), 3)
             };
-            dispatcher.register_task(backend).unwrap();
             dispatcher
                 .enqueue_reserved(
                     original_create(index, backend, stage, 256),
@@ -236,7 +234,6 @@ fn original_sixty_six_large_quotes_wait_at_the_target_bound_and_drain_without_du
                     let id = operation.operation_id();
                     assert!(admitted.insert(id));
                     let input = grant(u64::try_from(admitted.len()).unwrap());
-                    dispatcher.register_task(backend).unwrap();
                     dispatcher
                         .enqueue_reserved(operation, at(0), input)
                         .unwrap();

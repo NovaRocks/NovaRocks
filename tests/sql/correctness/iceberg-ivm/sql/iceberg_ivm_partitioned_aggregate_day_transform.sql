@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: Iceberg-backed partitioned aggregate MV using day(ts) transform on a
 -- DATE group key refreshes incrementally with partition-pruned target state lookup.

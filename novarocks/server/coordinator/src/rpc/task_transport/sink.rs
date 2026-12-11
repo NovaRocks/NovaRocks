@@ -364,12 +364,13 @@ impl TaskOperationSink for RpcTaskOperationSink {
                     WorkError::Conflict
                 }
             })?;
-            if bytes
-                > self
-                    .transport
-                    .message_limits()
-                    .request_max_bytes(request.requires_control_progress())
-            {
+            let method = apply_method(request.requires_control_progress());
+            let limit = crate::rpc::transport::apply_operations_max_bytes(
+                self.transport.message_limits(),
+                method,
+            )
+            .ok_or(WorkError::InvalidConfig("Apply request limit"))?;
+            if bytes > limit {
                 return Err(WorkError::Capacity("RPC operation message length"));
             }
             let windows =
@@ -578,6 +579,9 @@ impl TaskOperationSink for RpcTaskOperationSink {
             .encoding
             .take()
             .expect("same original encoding reservation");
+        let response_max = client
+            .method_message_limits(apply_method(batch_requires_control))
+            .1;
         let send = ApplySend {
             client,
             receipts: AcceptedOperationReceipts::new_canonical(acks, sent, publisher),
@@ -586,9 +590,7 @@ impl TaskOperationSink for RpcTaskOperationSink {
             reply_plan:
                 novarocks_task_codec::resource_preflight::OperationReplyDecodePlan::for_response(
                     items,
-                    self.transport
-                        .message_limits()
-                        .response_max_bytes(batch_requires_control),
+                    response_max,
                 )
                 .expect("the same original reply layout was registered before admission"),
         };

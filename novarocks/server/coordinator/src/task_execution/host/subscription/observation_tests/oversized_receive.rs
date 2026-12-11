@@ -19,10 +19,7 @@ use super::*;
 use crate::task_execution::host::subscriptions::{
     SubscriptionFailureCustody, SubscriptionFailureRecord,
 };
-use novarocks_execution_contract::{ParticipationState, QuiesceParticipationReceipt, TaskIdentity};
-use novarocks_task_codec::operation::{
-    CoveredStatusStreamEvent, CoveredStatusStreamFact, encode_covered_status_event,
-};
+use novarocks_execution_contract::{ParticipationState, QuiesceParticipationReceipt};
 use std::error::Error;
 
 #[test]
@@ -32,34 +29,27 @@ fn oversized_received_frame_keeps_its_original_cut_until_failure_retires_and_cre
     let original = std::mem::ManuallyDrop::new(Fixture::new(1, 1));
     let f = &*original;
     let max_frame_bytes = f.bank.budget.max_frame_bytes;
-    let tasks = (1..=64)
-        .map(|id| {
-            TaskIdentity::new(
-                f.key.participation.query_execution_id(),
-                StageId::new(1).unwrap(),
-                TaskId::new(id).unwrap(),
-                f.key.participation.worker_process_id(),
-            )
-        })
-        .collect();
-    let quiesce = QuiesceParticipationReceipt::new(
+    let quiesce = QuiesceParticipationReceipt::new_with_fence(
         f.key.participation,
-        1,
-        tasks,
+        NonZeroU64::MIN,
+        64,
         ParticipationState::Quiescing,
     );
-    let retained_task_bytes = std::mem::size_of_val(quiesce.accepted_tasks());
-    let wire = encode_covered_status_event(&CoveredStatusStreamEvent {
-        fact: CoveredStatusStreamFact::Quiesce(quiesce.clone()),
+    let small = ObservationEvent::Fact {
         source_revision: Some(1),
-    })
-    .unwrap();
-    let encoded = prost::Message::encoded_len(&wire);
-    drop(wire);
+        fact: ObservationFact::Quiesce(Arc::new(QuiesceParticipationReceipt::new_with_fence(
+            f.key.participation,
+            NonZeroU64::MIN,
+            1,
+            ParticipationState::Quiescing,
+        ))),
+    };
+    let encoded = max_frame_bytes + 1;
     let event = ObservationEvent::Fact {
         source_revision: Some(1),
         fact: ObservationFact::Quiesce(Arc::new(quiesce)),
     };
+    assert_eq!(observation_charge(&small, 0), observation_charge(&event, 0));
     let mut credit = Some(f.bank.credit(false, Some(f.key)).unwrap());
     let mut network = ready(());
     let receipt = match f.input.poll_receive(
@@ -80,7 +70,7 @@ fn oversized_received_frame_keeps_its_original_cut_until_failure_retires_and_cre
         }
     };
     let oversized = matches!(error, ObservationError::Oversized {charged,reserved}
-        if reserved == max_frame_bytes && charged > reserved && charged >= retained_task_bytes);
+        if reserved == max_frame_bytes && charged > reserved);
     let pending_original = {
         let state = f.input.0.state.lock().unwrap();
         state.in_flight.is_none()
@@ -152,7 +142,6 @@ fn oversized_received_frame_keeps_its_original_cut_until_failure_retires_and_cre
     drop((retained, failures));
     std::mem::ManuallyDrop::into_inner(original).finish();
 
-    assert!(retained_task_bytes > max_frame_bytes && encoded != 0);
     assert!(oversized && pending_original && typed && original_error && once);
     assert!(blocked_before_failure && consumed_keeps_credit);
     assert!(before_retirement && failure_before_control && loanable);

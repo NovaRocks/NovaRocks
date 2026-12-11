@@ -352,11 +352,7 @@ pub(super) async fn source_open_poison() {
     let request = Arc::new(SubscriptionRequest {
         participation: f.key.participation,
         generation,
-        status_cursors: Box::new([]),
-        task_convergence_cursors: Box::new([]),
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: Box::new([]),
+        resume: 0,
     });
     let job = source.prepare(request.clone(), &phase).unwrap();
     let hold = Hold::new();

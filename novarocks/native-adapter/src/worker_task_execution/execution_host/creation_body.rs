@@ -479,6 +479,10 @@ impl Body {
         body
     }
     pub(crate) fn bounded_statistics() -> Self {
+        Self::bounded_statistics_with_field_id(7)
+    }
+
+    pub(crate) fn bounded_statistics_with_field_id(field_id: i32) -> Self {
         use arrow::array::{
             BinaryArray, Int32Array, ListArray, MapArray, StringArray, StructArray,
         };
@@ -495,7 +499,7 @@ impl Body {
             Arc::new(ListArray::new(
                 Arc::new(Field::new("item", DataType::Int32, false)),
                 OffsetBuffer::new(vec![0_i32, 1].into()),
-                Arc::new(Int32Array::from(vec![7])),
+                Arc::new(Int32Array::from(vec![field_id])),
                 None,
             )),
             false,

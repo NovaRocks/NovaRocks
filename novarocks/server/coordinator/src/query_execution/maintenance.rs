@@ -34,7 +34,6 @@ pub(crate) mod rewrite_preparation;
 pub use action_state::MaintenanceActionState;
 pub(crate) mod iceberg;
 
-use novarocks_query::api::QueryResult;
 use novarocks_spi::connector::{
     ConnectorRewriteCohortRead, ConnectorWriteCohortId, ConnectorWriteInputShape,
 };
@@ -98,7 +97,7 @@ pub struct MaintenanceRequestContext<'a> {
 #[derive(Clone, Debug)]
 pub enum MaintenanceStatementResult {
     Ok,
-    Query(QueryResult),
+    Procedure(Option<novarocks_table_maintenance::ProcedureMetrics>),
 }
 
 /// CLS-R2 boundary: the implementation moves to the coordinator with the rest of

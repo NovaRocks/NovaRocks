@@ -458,8 +458,6 @@ mod tests {
             target_bytes,
             items,
             bytes,
-            1,
-            2,
             Duration::from_secs(1),
         )
         .unwrap()

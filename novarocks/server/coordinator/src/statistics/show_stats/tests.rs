@@ -19,7 +19,6 @@
 //! The oracle is Trino 484's captured A03/A07/E03/F03/F06/F09/X04/X06/X10
 //! results, not a candidate output. These local tests need no external fixture.
 use super::*;
-use arrow::array::Array;
 use novarocks_type_contract::FunctionValueType;
 
 fn column(
@@ -229,39 +228,86 @@ fn non_finite_or_incomplete_ranges_and_unordered_types_render_no_bounds() {
 #[test]
 fn result_has_seven_typed_columns_and_a_last_summary_row() {
     let value = column(Kind::Integer, Some(0), Some(3), None, Some((1.0, 3.0)));
-    let batch = render_show_stats(&TableStatisticsSummary {
-        row_count: 3,
-        columns: vec![value],
-    })
+    use novarocks_query::api::LocalColumnKind;
+    use novarocks_result_render::RenderTurnStatus;
+    use novarocks_result_types::ClientPresentationFamily;
+    use novarocks_workload_control::{
+        ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
+        WorkloadConfig, WorkloadControl,
+    };
+
+    let host = WorkloadControl::try_new(
+        WorkloadConfig::default(),
+        ResourceConfig {
+            total_bytes: 1024 * 1024,
+            control_bytes: 1024,
+            per_scope_bytes: 1024 * 1024 - 1024,
+        },
+    )
     .unwrap();
-    assert_eq!(batch.num_rows(), 2);
+    host.configure_result_capacity(ResultCapacityConfig::V1)
+        .unwrap();
+    host.mark_ready().unwrap();
+    let (root, window) = host
+        .root_admission()
+        .try_begin_root_with_result(
+            WorkRequest::new(WorkClass::Management),
+            ResultWindowClass::Local,
+        )
+        .unwrap();
+    let window = window.retain_alias();
+    let producer = LocalResultProducer::try_new_with_error(
+        &root.owner.scope(),
+        window.clone(),
+        ClientPresentationFamily::TrinoJson(Default::default()),
+    )
+    .unwrap();
+    let result = render_local(
+        producer,
+        &TableStatisticsSummary {
+            row_count: 3,
+            columns: vec![value],
+        },
+    )
+    .unwrap();
+    assert_eq!(result.row_count(), 2);
     assert_eq!(
-        batch
-            .schema()
-            .fields()
-            .iter()
-            .map(|field| (field.name().as_str(), field.data_type()))
+        result
+            .columns()
+            .map(|field| (field.name, field.kind))
             .collect::<Vec<_>>(),
         vec![
-            ("column_name", &DataType::Utf8),
-            ("data_size", &DataType::Float64),
-            ("distinct_values_count", &DataType::Float64),
-            ("nulls_fraction", &DataType::Float64),
-            ("row_count", &DataType::Float64),
-            ("low_value", &DataType::Utf8),
-            ("high_value", &DataType::Utf8)
-        ]
+            ("column_name", LocalColumnKind::Utf8),
+            ("data_size", LocalColumnKind::Float64),
+            ("distinct_values_count", LocalColumnKind::Float64),
+            ("nulls_fraction", LocalColumnKind::Float64),
+            ("row_count", LocalColumnKind::Float64),
+            ("low_value", LocalColumnKind::Utf8),
+            ("high_value", LocalColumnKind::Utf8),
+        ],
     );
-    let counts = batch
-        .column(4)
-        .as_any()
-        .downcast_ref::<Float64Array>()
-        .unwrap();
-    assert!(counts.is_null(0));
-    assert_eq!(counts.value(1), 3.0);
-    for ordinal in [0, 1, 2, 3, 5, 6] {
-        assert!(batch.column(ordinal).is_null(1));
+    let mut cursor = result.into_cursor();
+    let mut bytes = [0u8; 512];
+    let turn = cursor.step(&mut bytes).unwrap();
+    assert_eq!(turn.status, RenderTurnStatus::InputComplete);
+    let mut bytes = &bytes[..turn.emitted_bytes];
+    let mut rows = Vec::new();
+    while !bytes.is_empty() {
+        let len = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        rows.push(serde_json::from_slice::<serde_json::Value>(&bytes[4..4 + len]).unwrap());
+        bytes = &bytes[4 + len..];
     }
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][0].as_str(), Some("k"));
+    assert!(rows[0][4].is_null());
+    assert_eq!(rows[1][4].as_f64(), Some(3.0));
+    for ordinal in [0, 1, 2, 3, 5, 6] {
+        assert!(rows[1][ordinal].is_null());
+    }
+    drop(cursor);
+    assert_eq!(window.retained_payload_bytes(), 0);
+    root.owner.complete();
+    root.business.release();
 }
 
 #[test]

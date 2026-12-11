@@ -40,13 +40,13 @@ use novarocks_attempt::{
 };
 use novarocks_control_runtime::history::HistoryCapture;
 use novarocks_execution_contract::{
-    ParticipationConvergenceCursor, ParticipationConvergenceReceipt, ParticipationConvergenceState,
-    ParticipationConvergenceVersion, TaskStatus, TaskStatusCursor, TaskStatusVersion,
+    ParticipationConvergenceReceipt, ParticipationConvergenceState,
+    ParticipationConvergenceVersion, TaskStatus,
 };
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::operation::{
-    CoveredStatusStreamEvent, CoveredStatusStreamFact, decode_covered_subscribe_task_status,
-    encode_covered_status_event,
+    CoveredCatchUpComplete, CoveredObservationBookmark, CoveredStatusStreamEvent,
+    CoveredStatusStreamFact, decode_revision_status_subscription, encode_revision_status_event,
 };
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::{future::poll_fn, time::Duration};
@@ -55,11 +55,11 @@ use tokio::runtime::Handle;
 #[derive(Clone, Copy)]
 enum Case {
     LatestApplied,
-    ParticipationCursor,
+    ParticipationFact,
     TaskReconciliation,
     DroppedStatus,
 }
-async fn actual_cursor_reopen(case: Case) {
+async fn actual_revision_reopen(case: Case) {
     let capture: BatchCapture = Arc::new(Mutex::new(Vec::with_capacity(8)));
     let original_key = key();
     let f = Fixture::make_with_captures(
@@ -76,31 +76,51 @@ async fn actual_cursor_reopen(case: Case) {
     let mut peer = Loopback::start().await;
     let participation = f.key.participation;
     let task = f.input.root_binding().root();
-    let has_status = !matches!(case, Case::ParticipationCursor);
-    let has_participation = matches!(case, Case::ParticipationCursor | Case::TaskReconciliation);
-    let eof = matches!(case, Case::ParticipationCursor | Case::DroppedStatus);
+    let has_status = !matches!(case, Case::ParticipationFact);
+    let has_participation = matches!(case, Case::ParticipationFact | Case::TaskReconciliation);
+    let eof = matches!(case, Case::ParticipationFact | Case::DroppedStatus);
     let original_status = TaskStatus::created(task);
     let original_receipt = ParticipationConvergenceReceipt::new(
         participation,
         ParticipationConvergenceVersion::FIRST,
         ParticipationConvergenceState::WorkerStoppedAndParticipationFenced,
     );
+    let first_generation = NonZeroU64::new(3).unwrap();
+    let initial_cut = if has_participation { 2 } else { 1 };
     let mut events = Vec::new();
     if has_status {
         events.push(CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::Status(original_status.clone()),
-            source_revision: Some(1),
+            source_revision: None,
         });
     }
     if has_participation {
         events.push(CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::ParticipationConvergence(original_receipt),
-            source_revision: Some(2),
+            source_revision: None,
         });
     }
+    events.extend([
+        CoveredStatusStreamEvent {
+            fact: CoveredStatusStreamFact::CatchUpComplete(CoveredCatchUpComplete {
+                generation: first_generation.get(),
+                initial_cut,
+            }),
+            source_revision: None,
+        },
+        CoveredStatusStreamEvent {
+            fact: CoveredStatusStreamFact::Bookmark(CoveredObservationBookmark {
+                generation: first_generation.get(),
+                sequence: 1,
+                covered_prefix: initial_cut,
+                source_cut: initial_cut,
+            }),
+            source_revision: None,
+        },
+    ]);
     let wire = events
         .iter()
-        .map(|event| encode_covered_status_event(event).unwrap())
+        .map(|event| encode_revision_status_event(event).unwrap())
         .collect();
     if eof {
         peer.expect_covered_frames_then_close(wire);
@@ -121,24 +141,10 @@ async fn actual_cursor_reopen(case: Case) {
     let source =
         SubscriptionSource::from_cohort(participation, &scope, &cohort, f.input.clone()).unwrap();
     let source_scope = source.scope().unwrap();
-    let first_generation = NonZeroU64::new(3).unwrap();
     let request = Arc::new(SubscriptionRequest {
         participation,
         generation: first_generation,
-        status_cursors: if has_status {
-            Box::new([TaskStatusCursor::unobserved(task)])
-        } else {
-            Box::new([])
-        },
-        task_convergence_cursors: Box::new([]),
-        participation_cursor: has_participation
-            .then(|| ParticipationConvergenceCursor::unobserved(participation)),
-        quiesce_cursor: None,
-        required_identities: if has_status {
-            Box::new([task])
-        } else {
-            Box::new([])
-        },
+        resume: 0,
     });
     let mut policy = CoveredSubscription::new(participation, IdSeed::new(32, 1), 4).unwrap();
     policy.activate();
@@ -172,26 +178,16 @@ async fn actual_cursor_reopen(case: Case) {
     })
     .await
     .unwrap();
-    let physical = decode_covered_subscribe_task_status(
+    let physical = decode_revision_status_subscription(
         &peer.subscription_requests()[0],
         FieldPath::root("first_original_subscription"),
     )
     .unwrap();
     assert_eq!(physical.participation, participation);
     assert_eq!(physical.generation, first_generation);
-    if has_status {
-        assert_eq!(physical.status_cursors[0].identity(), task);
-        assert_eq!(physical.status_cursors[0].current_version(), None);
-    } else {
-        assert!(physical.status_cursors.is_empty());
-    }
-    assert_eq!(
-        physical
-            .participation_cursor
-            .and_then(|c| c.current_version()),
-        None
-    );
+    assert_eq!(physical.resume_revision, 0);
     assert_eq!(observed.len(), events.len() + usize::from(eof));
+    let mut applied_resume = 0;
     for (row, expected) in observed.iter().zip(events.iter()) {
         assert_eq!(row.participation, participation);
         assert_eq!(row.generation, first_generation);
@@ -204,7 +200,7 @@ async fn actual_cursor_reopen(case: Case) {
                 CoveredStatusStreamFact::Status(expected),
             ) => {
                 assert_eq!(actual, expected);
-                assert_eq!(*source_revision, Some(1));
+                assert_eq!(*source_revision, None);
             }
             (
                 ObservationEvent::Fact {
@@ -214,7 +210,31 @@ async fn actual_cursor_reopen(case: Case) {
                 CoveredStatusStreamFact::ParticipationConvergence(expected),
             ) => {
                 assert_eq!(actual, expected);
-                assert_eq!(*source_revision, Some(2));
+                assert_eq!(*source_revision, None);
+            }
+            (
+                ObservationEvent::Fact {
+                    fact:
+                        ObservationFact::CatchUpComplete {
+                            generation,
+                            initial_cut,
+                        },
+                    source_revision: None,
+                },
+                CoveredStatusStreamFact::CatchUpComplete(expected),
+            ) => assert_eq!(
+                (*generation, *initial_cut),
+                (expected.generation, expected.initial_cut)
+            ),
+            (
+                ObservationEvent::Fact {
+                    fact: ObservationFact::Bookmark { covered_prefix, .. },
+                    source_revision: None,
+                },
+                CoveredStatusStreamFact::Bookmark(expected),
+            ) => {
+                assert_eq!(*covered_prefix, expected.covered_prefix);
+                applied_resume = *covered_prefix;
             }
             _ => panic!("the exact original real RPC facts must reach their one ordered route"),
         }
@@ -223,30 +243,14 @@ async fn actual_cursor_reopen(case: Case) {
             ObservationDisposition::ApplyEntity(_)
         ));
     }
-    let applied = Arc::new(SubscriptionRequest {
-        status_cursors: if has_status {
-            Box::new([TaskStatusCursor::at(task, TaskStatusVersion::FIRST)])
-        } else {
-            Box::new([])
-        },
-        participation_cursor: has_participation.then(|| {
-            ParticipationConvergenceCursor::at(
-                participation,
-                ParticipationConvergenceVersion::FIRST,
-            )
-        }),
-        ..(*request).clone()
-    });
-    source.adjust_read_window(applied.clone()).unwrap();
+    // The executor retains the initial wire request even when the policy
+    // reads the complete revision boundary for the next generation.
     assert!(Arc::ptr_eq(
-        &source.applied_request(first_generation).unwrap(),
-        &applied
+        &source.opening_request(first_generation).unwrap(),
+        &request
     ));
-    assert_eq!(
-        peer.subscription_requests().len(),
-        1,
-        "applied cursor update cannot start another actual RPC"
-    );
+    assert_eq!(applied_resume, initial_cut);
+    assert_eq!(peer.subscription_requests().len(), 1);
     if eof {
         let closed = observed.last().unwrap();
         assert_eq!(closed.event, ObservationEvent::Closed);
@@ -311,7 +315,7 @@ async fn actual_cursor_reopen(case: Case) {
     retire_actual_work(&f, &first);
     assert!(Arc::ptr_eq(
         &source.reap_generation(first_generation).unwrap(),
-        &applied
+        &request
     ));
     policy.observe_actual_exit(first_generation).unwrap();
     let at = policy.next_deadline(MonotonicInstant::ORIGIN).unwrap();
@@ -325,7 +329,8 @@ async fn actual_cursor_reopen(case: Case) {
     assert_eq!(second_generation.get(), 4);
     let replay = Arc::new(SubscriptionRequest {
         generation: second_generation,
-        ..(*applied).clone()
+        resume: applied_resume,
+        ..*request
     });
     let mut second = start_generation(&f, &source, replay.clone(), client);
     let second_join = original_transport_join_id(&second.role).unwrap();
@@ -351,31 +356,16 @@ async fn actual_cursor_reopen(case: Case) {
     })
     .await
     .unwrap();
-    let second_physical = decode_covered_subscribe_task_status(
+    let second_physical = decode_revision_status_subscription(
         &peer.subscription_requests()[1],
         FieldPath::root("same_applied_cursor_successor"),
     )
     .unwrap();
     assert_eq!(second_physical.participation, participation);
     assert_eq!(second_physical.generation, second_generation);
-    if has_status {
-        assert_eq!(second_physical.status_cursors.len(), 1);
-        assert_eq!(second_physical.status_cursors[0].identity(), task);
-        assert_eq!(
-            second_physical.status_cursors[0].current_version(),
-            Some(TaskStatusVersion::FIRST)
-        );
-    } else {
-        assert!(second_physical.status_cursors.is_empty());
-    }
-    assert_eq!(
-        second_physical
-            .participation_cursor
-            .and_then(|c| c.current_version()),
-        has_participation.then_some(ParticipationConvergenceVersion::FIRST)
-    );
+    assert_eq!(second_physical.resume_revision, applied_resume);
     assert!(Arc::ptr_eq(
-        &source.applied_request(second_generation).unwrap(),
+        &source.opening_request(second_generation).unwrap(),
         &replay
     ));
     assert_eq!(peer.subscription_requests().len(), 2);
@@ -424,7 +414,6 @@ async fn actual_cursor_reopen(case: Case) {
         first,
         second,
         request,
-        applied,
         replay,
         source,
         source_scope,
@@ -448,18 +437,18 @@ async fn actual_cursor_reopen(case: Case) {
     f.finish();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn covered_automatic_reconnect_uses_the_latest_applied_cursor_without_restarting_early() {
-    actual_cursor_reopen(Case::LatestApplied).await;
+async fn covered_automatic_reconnect_uses_the_applied_revision_without_restarting_early() {
+    actual_revision_reopen(Case::LatestApplied).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_participation_aware_stream_retains_convergence_and_reconnects_from_its_cursor() {
-    actual_cursor_reopen(Case::ParticipationCursor).await;
+async fn a_participation_aware_stream_retains_convergence_and_reconnects_from_its_revision() {
+    actual_revision_reopen(Case::ParticipationFact).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_reconciliation_reopens_one_stream_and_preserves_the_participation_cursor() {
-    actual_cursor_reopen(Case::TaskReconciliation).await;
+async fn task_reconciliation_reopens_one_stream_and_uses_the_applied_participation_revision() {
+    actual_revision_reopen(Case::TaskReconciliation).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_dropped_status_stream_resubscribes_from_its_cursors() {
-    actual_cursor_reopen(Case::DroppedStatus).await;
+async fn a_dropped_status_stream_resubscribes_from_its_revisions() {
+    actual_revision_reopen(Case::DroppedStatus).await;
 }

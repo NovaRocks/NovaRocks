@@ -160,6 +160,86 @@ fn create(source: &Source) -> Box<WriterFinalStep> {
     operator
 }
 #[test]
+fn prepared_grouped_statistics_emits_a_legal_first_row_above_the_grouping_target() {
+    use arrow::array::BinaryArray;
+    use arrow::record_batch::RecordBatch;
+    use novarocks_spi::connector::write_stack::ROOT_WRITE_RESULT_BODY_INDEX;
+
+    let (program, _, state) = compiled_statistics_finish_fixture();
+    let construction = try_runtime_input_construction_factory(
+        crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+        MemTracker::new_root("writer statistics grouping"),
+        state.error_state(),
+    )
+    .unwrap();
+    let node = program.graph().root();
+    let ProgramNodeKind::TableFinish {
+        writer_multiplex_layout,
+        ..
+    } = program.graph().nodes()[node.index()].kind()
+    else {
+        panic!("fixture must bind the prepared TableFinish");
+    };
+    let (_, statistics) = CompiledFinishStatistics::try_new(&program, node, state.error_state())
+        .unwrap()
+        .unwrap();
+    assert_eq!(statistics.plan.max_output_bytes, 1 << 20);
+
+    // The compiled layout supplies the original writer relation to the
+    // final aggregate. Build its actual grouped output declaration here.
+    let owner = construction
+        .begin_compiled_layout_construction(&statistics.final_layout)
+        .unwrap();
+    let input = final_statistics_schema(
+        PartialCallIter::Compiled(statistics.calls.iter()),
+        statistics.final_slots.iter().copied(),
+        owner.as_ref(),
+    )
+    .unwrap();
+    let writer = construction
+        .create_compiled_chunk_schema(writer_multiplex_layout)
+        .unwrap();
+    let root = construction
+        .create_compiled_chunk_schema(&statistics.root_port)
+        .unwrap();
+    // Supply the physical final values at the original grouped source boundary.
+    let wide = vec![0xae; (1 << 20) + 1];
+    let bodies = [wide.as_slice(), b"second artifact"];
+    let mut arrays: Vec<ArrayRef> = vec![Arc::new(Int32Array::from(vec![0]))];
+    arrays.extend(
+        bodies
+            .iter()
+            .map(|&body| Arc::new(BinaryArray::from_iter_values([body])) as ArrayRef),
+    );
+    let batch = RecordBatch::try_new(input.arrow_schema_ref(), arrays).unwrap();
+    let chunk = Chunk::try_new_with_chunk_schema(batch, input).unwrap();
+    let mut operator = statistics
+        .grouped_unpivot(
+            &RuntimeKernelControl::new(state.error_state()),
+            chunk,
+            &writer,
+            root,
+            None,
+            construction,
+        )
+        .unwrap();
+
+    for (index, body) in bodies.into_iter().enumerate() {
+        let step = operator.drive_for_test(&state).unwrap();
+        let chunk = step.output.expect("one complete artifact");
+        assert_eq!(chunk.len(), 1);
+        let actual = chunk
+            .record_batch()
+            .column(ROOT_WRITE_RESULT_BODY_INDEX)
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .unwrap();
+        assert_eq!(actual.value(0), body);
+        assert_eq!(matches!(step.next, NextStep::Finished), index == 1);
+    }
+}
+
+#[test]
 fn plan_tree_prepared_final_schema_and_last_independent_child_keep_actual_creation() {
     let source = source();
     let mut operator = create(&source);

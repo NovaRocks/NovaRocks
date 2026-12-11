@@ -2934,8 +2934,8 @@ pub fn statistics_provider_read_need(
 ///
 /// and the long-form Root relation is exactly
 /// `(input_fields List<Int32>, blob_type Utf8, body Binary,
-/// properties Map<Utf8, Utf8>)`. The generic Unpivot constants carry the
-/// frozen identity without giving Execution any statistics semantics.
+/// properties Map<Utf8, Utf8>)`. The frozen internal Root purpose selects
+/// statistics materialization and the Unpivot byte field is its grouping target.
 pub fn build_final_statistics_connector_plan(
     scan: StatisticsConnectorScan,
     required: &[novarocks_spi::connector::StatisticsRequiredAggregation],
@@ -4428,6 +4428,77 @@ mod tests {
             .unwrap();
         assert_eq!(edge.partitioning.destination, Distribution::Singleton);
         assert!(scan.nodes().values().any(|node| matches!(node.kind, NodeKind::Scan { occurrence, .. } if occurrence == novarocks_physical_plan::ProviderReadOccurrenceId::new(37))));
+    }
+
+    #[test]
+    fn analyze_statistics_authors_mappings_just_below_the_constant_boundary() {
+        use novarocks_spi::connector::{
+            StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
+        };
+
+        let label = "x".repeat(65_520);
+        let scan_column = StatisticsScanColumn::try_new(
+            0,
+            "id",
+            novarocks_type_contract::FunctionValueType::new(
+                arrow::datatypes::DataType::Int64,
+                true,
+            ),
+        )
+        .unwrap();
+        let requirements = (1..=256)
+            .map(|id| {
+                StatisticsRequiredAggregation::try_new(
+                    scan_column.clone(),
+                    novarocks_iceberg_functions::ICEBERG_THETA_AGGREGATE_NAME,
+                    StatisticsArtifactIdentity::try_new(vec![id], label.clone()).unwrap(),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let scan = super::StatisticsConnectorScan {
+            binding: crate::binding::SqlTableBindingId::new_for_test(1),
+            catalog: "iceberg".into(),
+            namespace: "db".into(),
+            table: "t".into(),
+            version_ordinal: 42,
+            columns: vec![scan_column],
+        };
+        let authored = super::build_final_statistics_connector_plan(
+            scan,
+            &requirements,
+            &crate::functions::test_installed_blob_aggregate_catalog(),
+            crate::functions::test_installed_blob_aggregate_seal(),
+            &SessionOptimizerSettings::default(),
+            statistics_final_context(),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            crate::constant::test_constant_policy(),
+            &crate::compiler::SqlCompileControl::unbounded(),
+        )
+        .expect("actual SQL authoring accepts the legal mapping constants");
+        let plan = authored.plan();
+        let result = plan.result_port().unwrap();
+        let fragment = &plan.fragments()[&result.fragment];
+        let node = fragment
+            .nodes()
+            .values()
+            .find_map(|node| match &node.kind {
+                novarocks_physical_plan::NodeKind::Unpivot { spec } => Some(spec),
+                _ => None,
+            })
+            .expect("ANALYZE has an Unpivot root");
+        assert_eq!(node.mappings.len(), 256);
+        assert_eq!(
+            node.max_output_bytes,
+            novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES as u64
+        );
+        let constant_bytes = requirements
+            .iter()
+            .map(|required| {
+                required.artifact().blob_type().len() + 4 * required.artifact().input_fields().len()
+            })
+            .sum::<usize>();
+        assert_eq!(constant_bytes, (16 << 20) - 3072);
     }
 
     #[test]

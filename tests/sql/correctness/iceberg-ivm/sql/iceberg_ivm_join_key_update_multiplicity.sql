@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: Join IMV preserves multiplicity across join-key updates and both-side changes.
 -- Method: Refresh a two-base join MV after one-to-many and many-to-many changes on both bases.

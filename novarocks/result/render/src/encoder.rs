@@ -465,33 +465,43 @@ struct Budget {
 /// Render a session SQL double with the same Java-compatible decimal author
 /// used for Trino result values. Session effects carry text, without JSON quotes.
 pub fn render_session_double(value: f64) -> Result<String, RenderError> {
+    with_java_double_text(value, str::to_owned)
+}
+
+pub fn with_java_double_text<T>(
+    value: f64,
+    use_text: impl FnOnce(&str) -> T,
+) -> Result<T, RenderError> {
     let atom = trino_json::float64(value, &mut Budget::new())?;
-    let bytes = &atom.data[..atom.len];
-    let bytes = if value.is_finite() {
-        bytes
-    } else {
-        &bytes[1..bytes.len() - 1]
-    };
-    std::str::from_utf8(bytes)
-        .map(str::to_owned)
-        .map_err(|_| RenderError {
-            kind: crate::RenderErrorKind::CursorInvariant,
-            output_ordinal: None,
-            required: None,
-        })
+    java_number_text(&atom, value.is_finite(), use_text)
 }
 /// Render a SQL real using the same Java-compatible author as Trino JSON.
 /// Non-finite values have their Java text spelling, without JSON quotes.
 pub fn java_float_text(value: f32) -> Result<String, RenderError> {
+    with_java_float_text(value, str::to_owned)
+}
+
+pub fn with_java_float_text<T>(
+    value: f32,
+    use_text: impl FnOnce(&str) -> T,
+) -> Result<T, RenderError> {
     let atom = trino_json::float32(value, &mut Budget::new())?;
+    java_number_text(&atom, value.is_finite(), use_text)
+}
+
+fn java_number_text<T>(
+    atom: &Atom,
+    finite: bool,
+    use_text: impl FnOnce(&str) -> T,
+) -> Result<T, RenderError> {
     let bytes = &atom.data[..atom.len];
-    let bytes = if value.is_finite() {
+    let bytes = if finite {
         bytes
     } else {
         &bytes[1..bytes.len() - 1]
     };
     std::str::from_utf8(bytes)
-        .map(str::to_owned)
+        .map(use_text)
         .map_err(|_| RenderError {
             kind: crate::RenderErrorKind::CursorInvariant,
             output_ordinal: None,

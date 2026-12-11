@@ -395,6 +395,8 @@ Writer placement, partition routing, batching, and result delivery
 - `system-scenario:connector/distributed-writer-faults` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:connector/distributed-writer-wide-fragment` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:connector/distributed-writer-wide-fragment-refusal` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 
 **System secondary**
 
@@ -1014,7 +1016,7 @@ Materialized view creation, discovery, administration, and dependency lifecycle
 
 **System primary**
 
-- `system-scenario:catalog-state/drop-blocked-by-mv` · [definition](../system-test-runner/src/scenarios/catalog_state.rs)
+- `system-scenario:catalog-state/drop-with-mv-reference` · [definition](../system-test-runner/src/scenarios/catalog_state.rs)
 - `system-scenario:mv/base-identity-replacement` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 
 ### `mv.publication`
@@ -1254,6 +1256,7 @@ Native request bounds, admission, and concurrent control
 
 **System primary**
 
+- `system-scenario:rpc-ingress/apply-reply-capacity-refusal` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:rpc-ingress/async-scheduling-pressure` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:rpc-ingress/blocking-saturation-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:rpc-ingress/current-gate-observation` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
@@ -2022,10 +2025,12 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:query-concurrency/remote-cleanup-retires` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:rpc-ingress/registry-contention-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:task-creation/accepted-preparation-control-races` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
+- `system-scenario:task-creation/backend-cumulative-beyond-former-count` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/foreign-task-receipt` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:task-creation/frozen-replay-and-membership` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/normal-close-byte-capacity` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/normal-close-count-capacity` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
+- `system-scenario:task-creation/participation-beyond-former-count` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/rejected-after-apply` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:task-lifecycle/distributed-baseline` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:task-status/foreign-process` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
@@ -2066,8 +2071,11 @@ Compatibility with Trino clients and independent Trino oracles
 **System primary**
 
 - `system-scenario:trino-interop/encoding-conformance` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
+- `system-scenario:trino-interop/iceberg-view-roundtrip` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 - `system-scenario:trino-interop/jdbc-probe` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
+- `system-scenario:trino-interop/mysql-client-refusal` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 - `system-scenario:trino-interop/official-cli` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
+- `system-scenario:trino-interop/python-dbapi` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 
 ### `trino.protocol`
 

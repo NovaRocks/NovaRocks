@@ -187,11 +187,50 @@ const QUERY_COLUMNS: [&str; 15] = [
     "error_type",
     "error_code",
 ];
-type QueryRow = BTreeMap<&'static str, Value>;
+pub(in crate::scenarios) type QueryRow = BTreeMap<&'static str, Value>;
 
-fn observe(actor: &TrinoClient, id: &str) -> Result<Option<QueryRow>> {
+pub(in crate::scenarios) fn observe(actor: &TrinoClient, id: &str) -> Result<Option<QueryRow>> {
+    let row = observe_where(actor, &format!("query_id = {}", sql_string(id)))?;
+    if let Some(row) = &row {
+        ensure!(
+            row["query_id"] == id,
+            "observation returned another query: {row:?}"
+        );
+    }
+    Ok(row)
+}
+
+pub(in crate::scenarios) fn observe_client_statement(
+    actor: &TrinoClient,
+    user: &str,
+    source: &str,
+    statement: &str,
+) -> Result<Option<QueryRow>> {
+    let row = observe_where(
+        actor,
+        &format!(
+            "\"user\" = {} AND source = {} AND query = {}",
+            sql_string(user),
+            sql_string(source),
+            sql_string(statement)
+        ),
+    )?;
+    if let Some(row) = &row {
+        ensure!(
+            row["user"] == user && row["source"] == source && row["query"] == statement,
+            "observation returned another client statement: {row:?}"
+        );
+    }
+    Ok(row)
+}
+
+fn sql_string(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn observe_where(actor: &TrinoClient, predicate: &str) -> Result<Option<QueryRow>> {
     let select = QUERY_COLUMNS.map(|name| format!(r#""{name}""#)).join(", ");
-    let sql = format!("SELECT {select} FROM system.runtime.queries WHERE query_id = '{id}'");
+    let sql = format!("SELECT {select} FROM system.runtime.queries WHERE {predicate}");
     let (columns, mut rows) = temporal_result(actor, &sql)?;
     let contents = columns
         .as_array()
@@ -217,14 +256,17 @@ fn observe(actor: &TrinoClient, id: &str) -> Result<Option<QueryRow>> {
             );
         }
     }
-    ensure!(rows.len() < 2, "query ID selected multiple runtime rows");
+    ensure!(
+        rows.len() < 2,
+        "query observation selected multiple runtime rows"
+    );
     let Some(row) = rows.pop() else {
         return Ok(None);
     };
     let values = row.as_array().context("invalid observed query row")?;
     ensure!(
-        values.len() == QUERY_COLUMNS.len() && values[0] == id,
-        "query table did not return the exact projection and identity: {row}"
+        values.len() == QUERY_COLUMNS.len() && values[0].as_str().is_some_and(|id| !id.is_empty()),
+        "query table did not return the exact projection with an identity: {row}"
     );
     Ok(Some(
         QUERY_COLUMNS
@@ -259,7 +301,11 @@ fn await_state(
     }
 }
 
-fn expect_terminal(row: &QueryRow, state: &str, error: Option<&str>) -> Result<()> {
+pub(in crate::scenarios) fn expect_terminal(
+    row: &QueryRow,
+    state: &str,
+    error: Option<&str>,
+) -> Result<()> {
     ensure!(row["state"] == state && row["end"].is_string(), "{row:?}");
     let kind = error.map(|_| "USER_ERROR");
     ensure!(

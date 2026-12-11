@@ -163,7 +163,7 @@ impl Host {
     pub(super) fn opaque_attempts(&self) -> usize {
         self.ledger.lock().unwrap().opaque_attempts
     }
-    fn opaque_bytes(&self) -> usize {
+    pub(super) fn opaque_bytes(&self) -> usize {
         self.ledger.lock().unwrap().opaque
     }
 }
@@ -174,14 +174,13 @@ impl Host {
     }
 }
 
-/// Exercise the actual catalogue-owned preparation and original scalar wrapper
-/// at the same sparse selection. Depend on the row's value, not on how its
-/// source backing was repeated.
+/// Compare broadcast combinations through the real scalar wrapper and source
+/// allocator. Return the opaque bytes retained by the baseline output.
 pub(super) fn assert_scalar_broadcast_equivalent(
     name: &str,
     inputs: &[(&arrow_array::ArrayRef, usize)],
     expect_row_error: bool,
-) {
+) -> usize {
     use crate::selected_copy::{CopyIndices, CopyOperationError, take_copy_in};
     use crate::{
         CallArgumentUses, CallEffectInput, EvaluatedArgument, FunctionArgument,
@@ -380,4 +379,5 @@ pub(super) fn assert_scalar_broadcast_equivalent(
     drop(baseline_errors);
     baseline_host.released();
     baseline_copy_host.released();
+    retained
 }

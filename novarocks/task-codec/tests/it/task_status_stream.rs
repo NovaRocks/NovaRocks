@@ -32,7 +32,9 @@ use novarocks_proto::novarocks::task_status_stream_event::Event;
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::operation::{
     CoveredCatchUpComplete, CoveredObservationBookmark, CoveredStatusStreamEvent,
-    CoveredStatusStreamFact, decode_covered_status_event, encode_covered_status_event,
+    CoveredStatusStreamFact, RevisionStatusSubscription, decode_revision_status_event,
+    decode_revision_status_subscription, encode_revision_status_event,
+    encode_revision_status_subscription,
 };
 use novarocks_task_codec::status::{
     decode_final_task_info, decode_task_status, encode_final_task_info, encode_task_status,
@@ -41,6 +43,7 @@ use novarocks_types::identity::{
     AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 use prost::Message;
+use std::num::NonZeroU64;
 
 fn participation_and_task() -> (ParticipationRef, TaskIdentity) {
     let execution =
@@ -155,11 +158,11 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
     ];
     let path = FieldPath::root("frame");
     for frame in &frames {
-        let wire = encode_covered_status_event(frame).unwrap();
+        let wire = encode_revision_status_event(frame).unwrap();
         let payload = wire.encode_to_vec();
         let wire =
             novarocks_proto::novarocks::TaskStatusStreamEvent::decode(payload.as_slice()).unwrap();
-        let decoded = decode_covered_status_event(&wire, path.clone()).unwrap();
+        let decoded = decode_revision_status_event(&wire, path.clone()).unwrap();
         assert_eq!(&decoded, frame);
     }
 
@@ -167,9 +170,9 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
         source_revision: None,
         ..frames[1].clone()
     };
-    let mut wire = encode_covered_status_event(&replay).unwrap();
+    let mut wire = encode_revision_status_event(&replay).unwrap();
     assert_eq!(
-        decode_covered_status_event(&wire, path.clone()).unwrap(),
+        decode_revision_status_event(&wire, path.clone()).unwrap(),
         replay
     );
 
@@ -177,7 +180,7 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
         panic!("expected task convergence");
     };
     receipt.final_counters = None;
-    let error = decode_covered_status_event(&wire, path).unwrap_err();
+    let error = decode_revision_status_event(&wire, path).unwrap_err();
     assert!(error.to_string().contains("final_counters"));
 }
 
@@ -240,29 +243,13 @@ fn covered_frame_roundtrip_and_nonzero_rejections() {
             source_revision: Some(3),
         },
         CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new(
+            fact: CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new_with_fence(
                 participation,
+                NonZeroU64::new(4).unwrap(),
                 1,
-                vec![task],
                 ParticipationState::Quiescing,
             )),
             source_revision: Some(4),
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::StatusUnchanged(task),
-            source_revision: None,
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::TaskConvergenceUnchanged(task),
-            source_revision: None,
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::Unknown(task),
-            source_revision: None,
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::Gone(task),
-            source_revision: Some(5),
         },
         CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::CatchUpComplete(CoveredCatchUpComplete {
@@ -282,16 +269,16 @@ fn covered_frame_roundtrip_and_nonzero_rejections() {
         },
     ];
     for frame in &frames {
-        let wire = encode_covered_status_event(frame).unwrap();
-        let decoded = decode_covered_status_event(&wire, FieldPath::root("frame")).unwrap();
+        let wire = encode_revision_status_event(frame).unwrap();
+        let decoded = decode_revision_status_event(&wire, FieldPath::root("frame")).unwrap();
         assert_eq!(&decoded, frame);
     }
-    let mut zero_revision = encode_covered_status_event(&frames[0]).unwrap();
+    let mut zero_revision = encode_revision_status_event(&frames[0]).unwrap();
     zero_revision.source_revision = Some(0);
-    assert!(decode_covered_status_event(&zero_revision, FieldPath::root("zero_rev")).is_err());
-    let mut bad_bookmark = encode_covered_status_event(frames.last().unwrap()).unwrap();
+    assert!(decode_revision_status_event(&zero_revision, FieldPath::root("zero_rev")).is_err());
+    let mut bad_bookmark = encode_revision_status_event(frames.last().unwrap()).unwrap();
     bad_bookmark.source_revision = Some(6);
-    assert!(decode_covered_status_event(&bad_bookmark, FieldPath::root("bad_bookmark")).is_err());
+    assert!(decode_revision_status_event(&bad_bookmark, FieldPath::root("bad_bookmark")).is_err());
     let bad_prefix = CoveredStatusStreamEvent {
         fact: CoveredStatusStreamFact::Bookmark(CoveredObservationBookmark {
             generation: 7,
@@ -301,5 +288,88 @@ fn covered_frame_roundtrip_and_nonzero_rejections() {
         }),
         source_revision: None,
     };
-    assert!(encode_covered_status_event(&bad_prefix).is_err());
+    assert!(encode_revision_status_event(&bad_prefix).is_err());
+}
+
+#[test]
+fn revision_subscription_is_exactly_participation_generation_and_revision() {
+    use novarocks_proto::novarocks as wire;
+
+    // Derive an independent encoding for just the three permitted fields.
+    #[derive(Clone, PartialEq, Message)]
+    struct Subscription {
+        #[prost(message, optional, tag = "1")]
+        participation: Option<wire::ParticipationRef>,
+        #[prost(uint64, tag = "4")]
+        generation: u64,
+        #[prost(uint64, tag = "8")]
+        resume_revision: u64,
+    }
+
+    let (participation, _) = participation_and_task();
+    let path = FieldPath::root("subscribe");
+    for resume_revision in [0, 127, 128, u64::MAX] {
+        let request = RevisionStatusSubscription {
+            participation,
+            generation: NonZeroU64::new(10).unwrap(),
+            resume_revision,
+        };
+        let wire = encode_revision_status_subscription(request);
+        let bytes = wire.encode_to_vec();
+        let independent = Subscription {
+            participation: Some(novarocks_task_codec::identity::encode_participation_ref(
+                participation,
+            )),
+            generation: 10,
+            resume_revision,
+        };
+        assert_eq!(bytes, independent.encode_to_vec());
+        let mut decoded = wire::SubscribeTaskStatusRequest::decode(bytes.as_slice()).unwrap();
+        assert_eq!(
+            decode_revision_status_subscription(&decoded, path.clone()).unwrap(),
+            request
+        );
+        decoded.generation = 0;
+        assert!(decode_revision_status_subscription(&decoded, path.clone()).is_err());
+    }
+}
+
+#[test]
+fn revision_quiesce_frames_preserve_the_original_fence_on_state_changes() {
+    use novarocks_proto::novarocks as wire;
+
+    let (participation, _) = participation_and_task();
+    let path = FieldPath::root("frame");
+    let fence_revision = NonZeroU64::new(41).unwrap();
+    let receipt = QuiesceParticipationReceipt::new_with_fence(
+        participation,
+        fence_revision,
+        u64::MAX,
+        ParticipationState::Releasing,
+    );
+    // Catch-up has no live revision. A live state change occurs after the fence.
+    for source_revision in [None, Some(41), Some(43)] {
+        let frame = CoveredStatusStreamEvent {
+            fact: CoveredStatusStreamFact::Quiesce(receipt.clone()),
+            source_revision,
+        };
+        let encoded = encode_revision_status_event(&frame).unwrap();
+        let bytes = encoded.encode_to_vec();
+        let mut decoded = wire::TaskStatusStreamEvent::decode(bytes.as_slice()).unwrap();
+        assert_eq!(
+            decode_revision_status_event(&decoded, path.clone()).unwrap(),
+            frame
+        );
+        decoded.source_revision = Some(40);
+        assert!(decode_revision_status_event(&decoded, path.clone()).is_err());
+        decoded.source_revision = source_revision;
+        let Some(Event::Quiesce(mut observation)) = decoded.event.take() else {
+            panic!("expected a Quiesce observation");
+        };
+        assert_eq!(observation.fence_revision, 41);
+        assert_eq!(observation.accepted_count, u64::MAX);
+        observation.fence_revision = 0;
+        decoded.event = Some(Event::Quiesce(observation));
+        assert!(decode_revision_status_event(&decoded, path.clone()).is_err());
+    }
 }

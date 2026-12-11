@@ -1164,7 +1164,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                     );
                     continue;
                 }
-                EffectBody::ReleaseCreationPayload { .. } | EffectBody::AdjustReadWindow(_) => {}
+                EffectBody::ReleaseCreationPayload { .. } => {}
                 other => panic!("unexpected startup effect {other:?}"),
             }
         }

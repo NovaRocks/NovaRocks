@@ -15,117 +15,111 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Complete one immutable Quiesce fence before releasing its input barrier.
+//! Infer immutable Quiesce membership at the applied observation fence.
 
 use super::QueryTaskExecution;
 use crate::{capacity::StepContext, error::TaskExecutionError};
-use novarocks_coordination_types::MonotonicInstant;
-use novarocks_execution_contract::{ParticipationRef, QuiesceParticipationReceipt, TaskIdentity};
-use std::{
-    collections::BTreeSet,
-    ops::Bound::{Excluded, Unbounded},
-    sync::Arc,
-};
+use novarocks_execution_contract::{ParticipationRef, QuiesceParticipationReceipt};
+use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug)]
-enum Source {
-    Ack,
-    Observed {
-        gap_before: bool,
-        deadline_before: Option<MonotonicInstant>,
-    },
-}
-
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 enum Phase {
-    CompareOwner(usize),
-    CompareObservation(usize),
-    Collect(usize),
-    Verify(Option<TaskIdentity>),
+    Validate { index: usize, observed: u64 },
     Apply(usize),
-    Clear,
 }
 
 #[derive(Debug)]
 pub(super) struct QuiescePass {
     participation: ParticipationRef,
-    receipt: Arc<QuiesceParticipationReceipt>,
-    source: Source,
+    expected_count: u64,
     phase: Phase,
-    accepted: BTreeSet<TaskIdentity>,
-    error: Option<TaskExecutionError>,
 }
 
 impl QueryTaskExecution {
-    pub(super) fn begin_ack_quiesce(
+    pub(super) fn observe_quiesce_fence(
         &mut self,
         participation: ParticipationRef,
         receipt: Arc<QuiesceParticipationReceipt>,
-        install: bool,
     ) -> Result<(), TaskExecutionError> {
-        self.begin_quiesce(
-            participation,
-            receipt,
-            Source::Ack,
-            if install {
-                Phase::CompareOwner(0)
-            } else {
-                Phase::Collect(0)
-            },
-        )
+        participation.verify_matches(receipt.participation())?;
+        self.owners[&participation].verify_observed_quiesce()?;
+        self.record_quiesce_fence(participation, receipt)
     }
 
-    pub(super) fn begin_observed_quiesce(
+    pub(super) fn record_quiesce_fence(
         &mut self,
         participation: ParticipationRef,
         receipt: Arc<QuiesceParticipationReceipt>,
-        gap_before: bool,
-        deadline_before: Option<MonotonicInstant>,
     ) -> Result<(), TaskExecutionError> {
-        if receipt.participation() != participation {
-            return Err(TaskExecutionError::Schedule(
-                "Quiesce observation names another participation".to_owned(),
-            ));
+        let fence = receipt.fence_revision().ok_or_else(|| {
+            TaskExecutionError::DomainReceipt("Quiesce did not carry a published fence".into())
+        })?;
+        let owner = self
+            .owners
+            .get_mut(&participation)
+            .ok_or(TaskExecutionError::UnknownOperation)?;
+        if let Some(previous) = owner.quiesce_receipt() {
+            let expected = (
+                previous
+                    .fence_revision()
+                    .expect("recorded fence is published"),
+                previous.accepted_count(),
+            );
+            let observed = (fence, receipt.accepted_count());
+            if expected != observed {
+                return Err(TaskExecutionError::QuiesceFenceConflict {
+                    participation,
+                    expected,
+                    observed,
+                });
+            }
+        } else {
+            owner.install_quiesce(receipt);
         }
-        self.begin_quiesce(
-            participation,
-            receipt,
-            Source::Observed {
-                gap_before,
-                deadline_before,
-            },
-            Phase::CompareObservation(0),
-        )
+        self.begin_covered_quiesce(participation);
+        Ok(())
     }
 
-    fn begin_quiesce(
-        &mut self,
-        participation: ParticipationRef,
-        receipt: Arc<QuiesceParticipationReceipt>,
-        source: Source,
-        phase: Phase,
-    ) -> Result<(), TaskExecutionError> {
-        if self.quiesce_pass.is_some() {
-            return Err(TaskExecutionError::Schedule(
-                "Quiesce crossed its original input barrier".to_owned(),
-            ));
+    /// A fence awaiting coverage holds no input continuation: the next
+    /// observation batch can carry the Bookmark that makes it runnable.
+    pub(super) fn begin_covered_quiesce(&mut self, participation: ParticipationRef) {
+        let state = self
+            .covered_observation
+            .get_mut(&participation)
+            .expect("frozen participation");
+        if state.quiesce_membership_started {
+            return;
         }
+        let Some(receipt) = self.owners[&participation].quiesce_receipt() else {
+            return;
+        };
+        if receipt
+            .fence_revision()
+            .is_none_or(|fence| fence.get() > state.applied_prefix)
+        {
+            return;
+        }
+        assert!(
+            self.quiesce_pass.is_none(),
+            "Quiesce crossed its original input barrier"
+        );
+        state.quiesce_membership_started = true;
         self.quiesce_pass = Some(QuiescePass {
             participation,
-            receipt,
-            source,
-            phase,
-            accepted: BTreeSet::new(),
-            error: None,
+            expected_count: receipt.accepted_count(),
+            phase: Phase::Validate {
+                index: 0,
+                observed: 0,
+            },
         });
-        Ok(())
     }
 
     pub(crate) fn has_pending_quiesce(&self) -> bool {
         self.quiesce_pass.is_some()
     }
 
-    /// None means that this same primary input still owns the continuation.
+    /// The ACK or observation that completed the fence keeps its original
+    /// input position until the full membership pass has finished.
     pub(crate) fn advance_quiesce(
         &mut self,
         context: &mut dyn StepContext,
@@ -137,11 +131,8 @@ impl QueryTaskExecution {
         while context.charge(1) {
             match self.advance_quiesce_row(&mut pass) {
                 Ok(false) => {}
-                Ok(true) => return Some(pass.error.map_or(Ok(()), Err)),
-                Err(error) => {
-                    pass.error = Some(error);
-                    pass.phase = Phase::Clear;
-                }
+                Ok(true) => return Some(Ok(())),
+                Err(error) => return Some(Err(error)),
             }
         }
         self.quiesce_pass = Some(pass);
@@ -150,106 +141,45 @@ impl QueryTaskExecution {
 
     fn advance_quiesce_row(&mut self, pass: &mut QuiescePass) -> Result<bool, TaskExecutionError> {
         let participation = pass.participation;
+        let tasks = &self.tasks_by_participation[&participation];
         match pass.phase {
-            Phase::CompareOwner(index) => {
-                let owner = self
-                    .owners
-                    .get_mut(&participation)
-                    .expect("original participation");
-                let changed = match pass.source {
-                    Source::Ack => "a replayed Quiesce changed its cumulative accepted set",
-                    Source::Observed { .. } => "observed Quiesce conflicts with the settled fence",
-                };
-                if compare_member(owner.quiesce_receipt(), &pass.receipt, index)
-                    .map_err(|()| TaskExecutionError::DomainReceipt(changed.to_owned()))?
-                {
-                    if matches!(pass.source, Source::Observed { .. }) {
-                        owner.verify_observed_quiesce()?;
+            Phase::Validate { index, observed } => {
+                if let Some(&identity) = tasks.get(index) {
+                    let task = self.task_by_identity_ref(identity).expect("frozen task");
+                    let has_status = task.status().is_some();
+                    if !has_status && task.create_ownership_proven() {
+                        return Err(TaskExecutionError::QuiesceAcceptedWithoutStatus {
+                            task: identity,
+                        });
                     }
-                    owner.install_quiesce(Arc::clone(&pass.receipt));
-                    match pass.source {
-                        Source::Ack => pass.phase = Phase::Collect(0),
-                        Source::Observed {
-                            gap_before,
-                            deadline_before,
-                        } => {
-                            self.covered_observation
-                                .get_mut(&participation)
-                                .expect("original participation")
-                                .quiesce = Some(Arc::clone(&pass.receipt));
-                            self.finish_covered_frame(participation, gap_before, deadline_before);
-                            pass.phase = Phase::Clear;
-                        }
-                    }
-                } else {
-                    pass.phase = Phase::CompareOwner(index + 1);
-                }
-            }
-            Phase::CompareObservation(index) => {
-                let previous = self.covered_observation[&participation].quiesce.as_ref();
-                if compare_member(previous, &pass.receipt, index).map_err(|()| {
-                    TaskExecutionError::Schedule(
-                        "Quiesce observation changed its accepted membership".to_owned(),
-                    )
-                })? {
-                    pass.phase = Phase::Collect(0);
-                } else {
-                    pass.phase = Phase::CompareObservation(index + 1);
-                }
-            }
-            Phase::Collect(index) => {
-                if let Some(&identity) = pass.receipt.accepted_tasks().get(index) {
-                    if !pass.accepted.insert(identity) {
-                        return Err(TaskExecutionError::DomainReceipt(
-                            "quiesce membership contains duplicate task identities".to_owned(),
-                        ));
-                    }
-                    pass.phase = Phase::Collect(index + 1);
-                } else {
-                    pass.phase = Phase::Verify(None);
-                }
-            }
-            Phase::Verify(after) => {
-                let next = match after {
-                    Some(after) => pass.accepted.range((Excluded(after), Unbounded)).next(),
-                    None => pass.accepted.first(),
-                };
-                if let Some(&identity) = next {
-                    let Some(task) = self.task_by_identity_ref(identity) else {
-                        return Err(TaskExecutionError::DomainReceipt(format!(
-                            "quiesce membership names an unscheduled task {identity}"
-                        )));
+                    pass.phase = Phase::Validate {
+                        index: index + 1,
+                        observed: observed + u64::from(has_status),
                     };
-                    if task.participation() != participation {
-                        return Err(TaskExecutionError::DomainReceipt(format!(
-                            "quiesce membership names task {identity} in another participation"
-                        )));
-                    }
-                    pass.phase = Phase::Verify(Some(identity));
                 } else {
+                    if observed != pass.expected_count {
+                        return Err(TaskExecutionError::QuiesceAcceptedCount {
+                            participation,
+                            expected: pass.expected_count,
+                            observed,
+                        });
+                    }
                     pass.phase = Phase::Apply(0);
                 }
             }
             Phase::Apply(index) => {
-                let tasks = self
-                    .tasks_by_participation
-                    .get(&participation)
-                    .ok_or(TaskExecutionError::UnknownOperation)?;
                 if let Some(&identity) = tasks.get(index) {
-                    self.apply_quiesce_task(
-                        participation,
-                        identity,
-                        pass.accepted.contains(&identity),
-                    )?;
+                    let task = self.task_by_identity_ref(identity).expect("frozen task");
+                    self.apply_quiesce_task(participation, identity, task.status().is_some())?;
                     pass.phase = Phase::Apply(index + 1);
                 } else {
-                    pass.phase = match pass.source {
-                        Source::Ack => Phase::Clear,
-                        Source::Observed { .. } => Phase::CompareOwner(0),
-                    };
+                    self.owners
+                        .get_mut(&participation)
+                        .expect("frozen participation")
+                        .resolve_quiesce_membership();
+                    return Ok(true);
                 }
             }
-            Phase::Clear => return Ok(pass.accepted.pop_first().is_none()),
         }
         Ok(false)
     }
@@ -279,27 +209,4 @@ impl QueryTaskExecution {
             Ok(())
         }
     }
-}
-
-/// The original comparison is ordered and ignores only the later state.
-fn compare_member(
-    previous: Option<&Arc<QuiesceParticipationReceipt>>,
-    current: &Arc<QuiesceParticipationReceipt>,
-    index: usize,
-) -> Result<bool, ()> {
-    let Some(previous) = previous else {
-        return Ok(true);
-    };
-    if Arc::ptr_eq(previous, current) {
-        return Ok(true);
-    }
-    let left = previous.accepted_tasks();
-    let right = current.accepted_tasks();
-    if previous.fence_version() != current.fence_version()
-        || left.len() != right.len()
-        || left.get(index) != right.get(index)
-    {
-        return Err(());
-    }
-    Ok(index >= left.len())
 }

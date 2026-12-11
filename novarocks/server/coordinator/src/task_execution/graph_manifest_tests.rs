@@ -756,24 +756,103 @@ fn a_static_plan_beyond_the_old_descriptor_bound_is_built() {
 }
 
 #[test]
-fn graph_checks_the_topology_limit_before_building_task_creations() {
-    use novarocks_task_codec::descriptor::MAX_TOPOLOGY_ENTRIES;
-
-    let processes = backends(1);
+fn graph_freezes_257_outbound_edges_and_inbound_nodes() {
     let schedule = chain_schedule(&[0], &[0]);
-    let edges = |width| {
-        let mut edges = chain_edges();
-        edges.pop();
-        edges.extend((0..width).map(|node| stream_edge(MIDDLE_FRAGMENT, ROOT_FRAGMENT, node)));
-        edges
-    };
-    let width = i32::try_from(MAX_TOPOLOGY_ENTRIES).unwrap();
-    let accepted = edges(width);
-    let graph = build_graph(&schedule, &accepted, &processes, 0).expect("task topology boundary");
-    assert_eq!(graph.edges().len(), MAX_TOPOLOGY_ENTRIES + 1);
-    let error = build_graph(&schedule, &edges(width + 1), &processes, 0).unwrap_err();
-    assert!(matches!(error, TaskExecutionError::Schedule(message)
-        if message.contains("task topology has 257 ") && message.contains("limit of 256")));
+    let mut edges = chain_edges();
+    edges.pop();
+    edges.extend((0..257).map(|node| stream_edge(MIDDLE_FRAGMENT, ROOT_FRAGMENT, node)));
+
+    let graph = build_graph(&schedule, &edges, &backends(1), 0).unwrap();
+    assert_eq!(graph.edges().len(), 258);
+    let producer = graph
+        .tasks()
+        .find(|task| task.fragment_id() == MIDDLE_FRAGMENT)
+        .unwrap()
+        .task_id();
+    let consumer = graph
+        .tasks()
+        .find(|task| task.fragment_id() == ROOT_FRAGMENT)
+        .unwrap()
+        .task_id();
+    let metadata = frozen_metadata(graph);
+    let producer_meta = &metadata[&producer];
+    assert_eq!(
+        producer_meta
+            .descriptor
+            .as_ref()
+            .unwrap()
+            .topology
+            .as_ref()
+            .unwrap()
+            .outbound
+            .len(),
+        257
+    );
+    assert_eq!(sink_edge_ids(producer_meta).len(), 257);
+    assert!(producer_meta.initial_domains.is_empty());
+    let consumer_meta = &metadata[&consumer];
+    assert_eq!(
+        consumer_meta
+            .descriptor
+            .as_ref()
+            .unwrap()
+            .topology
+            .as_ref()
+            .unwrap()
+            .inbound
+            .len(),
+        257
+    );
+}
+
+#[test]
+fn graph_binds_wide_membership_and_freezes_scan_nodes() {
+    let mut schedule = chain_schedule(&[0], &vec![0; 4_097]);
+    schedule.by_fragment.get_mut(&LEAF_FRAGMENT).unwrap()[0].scan_ranges =
+        (0..1_025).map(|node| (node, Vec::new())).collect();
+    let graph = build_graph(&schedule, &chain_edges(), &backends(1), 0).unwrap();
+    assert_eq!(graph.tasks().len(), 4_099);
+    let leaf = graph
+        .tasks()
+        .find(|task| task.fragment_id() == LEAF_FRAGMENT)
+        .unwrap()
+        .task_id();
+    let root = graph
+        .tasks()
+        .find(|task| task.fragment_id() == ROOT_FRAGMENT)
+        .unwrap()
+        .task_id();
+    let root_descriptor = descriptor_of(&graph, root);
+    assert_eq!(
+        root_descriptor.topology().inbound()[0].sources().len(),
+        4_097
+    );
+
+    let (_, mut seeds) = graph.into_seeds();
+    let seed = seeds.remove(&leaf).unwrap();
+    let lengths = seed.size_without_projection().unwrap().lengths;
+    let parts = seed.freeze(lengths).unwrap();
+    let raw = parts.metadata().bytes().clone();
+    novarocks_task_codec::resource_preflight::check_creation_metadata(&raw).unwrap();
+    let metadata = wire::CreationMetadata::decode(raw).unwrap();
+    let descriptor = novarocks_task_codec::descriptor::decode_task_descriptor(
+        metadata.descriptor.as_ref().unwrap(),
+        novarocks_proto_codec::FieldPath::root("descriptor"),
+    )
+    .unwrap();
+    assert_eq!(
+        descriptor.topology().outbound()[0].destinations().len(),
+        4_097
+    );
+    assert_eq!(descriptor.split_plan_nodes().len(), 1_025);
+    let assignment = metadata.assignment.unwrap();
+    assert_eq!(assignment.initial_scan_ranges.len(), 1_025);
+    novarocks_task_codec::creation::decode_task_assignment(
+        assignment,
+        &descriptor,
+        novarocks_proto_codec::FieldPath::root("assignment"),
+    )
+    .unwrap();
 }
 
 fn protocol_frozen_fragments(

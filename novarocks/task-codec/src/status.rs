@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Task status, cursor, subscription, and final task info codec.
+//! Task status and final task info codec.
 
 use novarocks_execution_contract::TaskExecutionCounters;
 use novarocks_execution_contract::failure::{
@@ -30,7 +30,7 @@ use novarocks_execution_contract::task_execution::status::{
     AbortCause, CancelReason, DynamicFilterAdvertisement, FINAL_TASK_INFO_MAX_OPERATORS,
     FinalTaskInfo, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStatistics,
     SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskFailure, TaskFailurePhase, TaskOutputFacts,
-    TaskResourceFacts, TaskState, TaskStatus, TaskStatusCursor, TaskStatusVersion, TaskWriterFacts,
+    TaskResourceFacts, TaskState, TaskStatus, TaskStatusVersion, TaskWriterFacts,
     TerminationDetail,
 };
 use novarocks_execution_contract::{FinalTaskInfoKey, TaskConvergenceVersion};
@@ -40,9 +40,6 @@ use novarocks_proto_codec::{FieldPath, ProtocolError};
 
 use crate::identity::{decode_task_identity, encode_task_identity};
 use crate::{inconsistent, invalid, invalid_enum, missing, out_of_range};
-
-/// Largest number of per-task cursors one subscription may carry.
-pub const MAX_SUBSCRIPTION_CURSORS: usize = 4096;
 
 fn decode_state(value: i32, path: FieldPath) -> Result<TaskState, ProtocolError> {
     match novarocks::TaskState::try_from(value) {
@@ -656,31 +653,6 @@ pub fn encode_task_status(value: &TaskStatus) -> novarocks::TaskStatus {
         }),
         installed: Some(value.installed()),
         execution_counters: value.execution_counters().map(encode_execution_counters),
-    }
-}
-
-/// Decodes one observation cursor. Version zero means never observed.
-pub fn decode_task_status_cursor(
-    src: &novarocks::TaskStatusCursor,
-    path: FieldPath,
-) -> Result<TaskStatusCursor, ProtocolError> {
-    let identity = src.identity.as_ref().ok_or_else(|| {
-        missing(
-            path.clone().field("identity"),
-            "status cursor requires an identity",
-        )
-    })?;
-    let identity = decode_task_identity(identity, path.field("identity"))?;
-    Ok(match TaskStatusVersion::new(src.current_version) {
-        Ok(version) => TaskStatusCursor::at(identity, version),
-        Err(_) => TaskStatusCursor::unobserved(identity),
-    })
-}
-
-pub fn encode_task_status_cursor(value: TaskStatusCursor) -> novarocks::TaskStatusCursor {
-    novarocks::TaskStatusCursor {
-        identity: Some(encode_task_identity(value.identity())),
-        current_version: value.current_version().map_or(0, TaskStatusVersion::get),
     }
 }
 

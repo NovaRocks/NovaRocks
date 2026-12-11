@@ -1202,67 +1202,59 @@ fn table_finish_streams_a_large_prepared_set_in_byte_bounded_batches() {
     let state = RuntimeState::default();
     let fragments = 34u8;
     let fragment_size = 2 * 1024 * 1024;
+    let wide = ROOT_FRAGMENT_BATCH_TARGET_BYTES + 1024;
     for index in 0..fragments {
+        let width = if index == 0 { wide } else { fragment_size };
         complete_input(
             operator.as_mut(),
             &state,
-            writer_rows(vec![fragment_row(0, vec![index; fragment_size])]),
+            writer_rows(vec![fragment_row(0, vec![index; width])]),
         )
         .expect("bounded prepared fragment");
     }
     operator.finish_for_test(&state).expect("gather EOS");
-    let mut outputs = Vec::new();
-    for output in TestDriver::new(operator.as_mut(), &state)
+    let outputs = TestDriver::new(operator.as_mut(), &state)
         .collect_until_finished()
-        .expect("stream prefix")
-    {
-        {
-            assert!(
-                root_output_size(output.record_batch(), None).expect("output size")
-                    <= MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
-            );
-            outputs.push(output);
+        .expect("stream prefix");
+    let mut fragment_batches = 0;
+    let mut seen = 0;
+    for (index, output) in outputs.iter().enumerate() {
+        let kinds = output.columns()[0]
+            .as_any()
+            .downcast_ref::<Int8Array>()
+            .unwrap();
+        if index == 0 {
+            assert_eq!(kinds.len(), 1);
+            assert_eq!(kinds.value(0), RootRowKind::RowCount.to_wire());
+            continue;
+        }
+        fragment_batches += 1;
+        let payloads = output.columns()[3]
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .unwrap();
+        if index == 1 {
+            assert_eq!(output.len(), 1);
+            assert!(output.logical_bytes() > ROOT_FRAGMENT_BATCH_TARGET_BYTES);
+        } else {
+            assert!(output.logical_bytes() <= ROOT_FRAGMENT_BATCH_TARGET_BYTES);
+        }
+        for (row, payload) in payloads.iter().enumerate() {
+            assert_eq!(kinds.value(row), RootRowKind::PreparedFragment.to_wire());
+            let payload = payload.unwrap();
+            assert_eq!(payload.len(), if seen == 0 { wide } else { fragment_size });
+            assert!(payload.iter().all(|&byte| byte == seen));
+            seen += 1;
         }
     }
-    let fragment_batches = outputs
-        .iter()
-        .filter(|output| {
-            output.columns()[0]
-                .as_any()
-                .downcast_ref::<Int8Array>()
-                .expect("kind")
-                .value(0)
-                == RootRowKind::PreparedFragment.to_wire()
-        })
-        .count();
-    assert!(fragment_batches >= 2, "large prefix must be multi-batch");
-    let fragment_rows = outputs
-        .iter()
-        .flat_map(|output| {
-            let kinds = output.columns()[0]
-                .as_any()
-                .downcast_ref::<Int8Array>()
-                .expect("kind");
-            (0..output.len()).map(move |row| kinds.value(row))
-        })
-        .filter(|kind| *kind == RootRowKind::PreparedFragment.to_wire())
-        .count();
-    assert_eq!(fragment_rows, usize::from(fragments));
+    assert_eq!(seen, fragments);
     assert_eq!(
-        outputs
-            .iter()
-            .map(|output| output.columns()[0]
-                .as_any()
-                .downcast_ref::<Int8Array>()
-                .expect("kind"))
-            .flat_map(|kinds| (0..kinds.len()).map(|row| kinds.value(row)))
-            .filter(|kind| *kind == RootRowKind::RowCount.to_wire())
-            .count(),
-        1
+        fragment_batches, 4,
+        "wide row then the longest fitting prefixes"
     );
     drop(outputs);
     assert_eq!(tracker.current(), 0, "all prefix/output leases released");
-    assert!(tracker.peak() >= (usize::from(fragments) * fragment_size) as i64);
+    assert!(tracker.peak() >= (wide + usize::from(fragments - 1) * fragment_size) as i64);
 }
 
 #[test]

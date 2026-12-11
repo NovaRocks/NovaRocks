@@ -21,7 +21,11 @@ use novarocks_functions::builtin::catalogue::{
 };
 use novarocks_functions::{
     ConstantPolicy, ConstantValue, FunctionArgument, FunctionBindingRequest, FunctionKind,
-    FunctionResultType, FunctionSpecializationFailure,
+    FunctionResultType, PureKernelAbi, PurePreparationSource,
+    testkit::{
+        CallBinding, CallCase, ControlEvent, PreparedCallPair, check_compile,
+        shared_installed_builtin_owner_catalogue,
+    },
 };
 use novarocks_type_contract::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
@@ -37,13 +41,6 @@ impl PureCompileControl for Control {
 
 #[test]
 fn scalar_invocation_three_compile_causes_remain_typed_at_actual_declaration_loan() {
-    struct Stop(CompileControlError);
-    impl PureCompileControl for Stop {
-        fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-            Err(self.0.clone())
-        }
-    }
-
     let policy = ConstantPolicy {
         max_rows: 16,
         max_array_nodes: 128,
@@ -107,35 +104,115 @@ fn scalar_invocation_three_compile_causes_remain_typed_at_actual_declaration_loa
         },
     ];
     let functions = array_projection_diagnostic_private_test_catalog();
-    let bound = functions
-        .resolve_bound_user(
-            "__array_struct_subfield",
-            FunctionKind::Scalar,
-            FunctionBindingRequest {
-                arguments: &arguments,
-                logical_argument_count: arguments.len(),
-                expected_result_type: None,
-            },
-            &Control,
-        )
-        .unwrap();
+    let request = FunctionBindingRequest {
+        arguments: &arguments,
+        logical_argument_count: arguments.len(),
+        expected_result_type: None,
+    };
+    let binding = check_compile(
+        |control| {
+            CallBinding::User("__array_struct_subfield").bind(
+                &functions,
+                FunctionKind::Scalar,
+                request,
+                control,
+            )
+        },
+        succeeds,
+    )
+    .unwrap();
+    assert!(!binding.baseline.events.is_empty());
+    let bound = binding.outcome.unwrap();
     assert_eq!(
         bound.function_id.as_str(),
         "builtin.scalar/__array_struct_subfield/v1"
     );
-    for cause in [
-        CompileControlError::Cancelled,
-        CompileControlError::DeadlineExceeded,
-        CompileControlError::ResourceExhausted,
-    ] {
-        let result = functions.pure_overload_declaration_observed(
-            &bound.function_id,
-            FunctionKind::Scalar,
-            &bound.selected.overload,
-            &Stop(cause.clone()),
-        );
-        assert!(
-            matches!(result, Err(FunctionSpecializationFailure::Control(actual)) if actual == cause)
+    let report = check_compile(
+        |control| {
+            functions.pure_overload_declaration_observed(
+                &bound.function_id,
+                FunctionKind::Scalar,
+                &bound.selected.overload,
+                control,
+            )
+        },
+        |outcome| {
+            let declaration = outcome
+                .as_ref()
+                .map_err(|error| format!("expected the selected declaration, got {error}"))?;
+            assert_eq!(
+                declaration.implementation().abi,
+                PureKernelAbi::ScalarInvocationV1
+            );
+            assert_eq!(
+                declaration.implementation().overload,
+                bound.selected.overload
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(!report.baseline.events.is_empty());
+    assert!(report.baseline.events.iter().all(|event| matches!(
+        event,
+        ControlEvent::Compile {
+            phase: CompilePhase::FunctionSpecialization,
+            ..
+        }
+    )));
+    assert_eq!(report.replays.len(), report.baseline.events.len() * 3);
+}
+
+fn succeeds<T, E: std::fmt::Debug>(outcome: &Result<T, E>) -> Result<(), String> {
+    outcome
+        .as_ref()
+        .map(|_| ())
+        .map_err(|error| format!("expected the compile operation to succeed, got {error:?}"))
+}
+
+#[test]
+fn call_case_keeps_one_bound_signature_through_both_production_preparations() {
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let arguments = [FunctionArgument::Value {
+        value_type: FunctionValueType::new(DataType::Int64, false),
+        constant: None,
+    }];
+    let call = CallCase::scalar(
+        "abs routes",
+        &catalogue,
+        CallBinding::User("abs"),
+        &arguments,
+    );
+    let binding = check_compile(|control| call.bind(control), succeeds).unwrap();
+    assert!(!binding.baseline.events.is_empty());
+    let bound = binding.outcome.unwrap();
+    assert_eq!(bound.function_id.as_str(), "builtin.scalar/abs/v1");
+    let fresh = check_compile(|control| call.prepare_fresh(&bound, control), succeeds).unwrap();
+    assert!(!fresh.baseline.events.is_empty());
+    let fresh = fresh.outcome.unwrap();
+    let frozen = check_compile(
+        |control| call.prepare_frozen(&bound, fresh.call_contract().effects(), control),
+        succeeds,
+    )
+    .unwrap();
+    assert!(!frozen.baseline.events.is_empty());
+    let pair = PreparedCallPair::try_new(bound, fresh, frozen.outcome.unwrap()).unwrap();
+
+    assert_eq!(pair.fresh().source(), PurePreparationSource::Fresh);
+    assert_eq!(pair.frozen().source(), PurePreparationSource::Frozen);
+    assert_eq!(pair.fresh().call_contract(), pair.frozen().call_contract());
+    assert_eq!(
+        pair.fresh().implementation(),
+        pair.frozen().implementation()
+    );
+    for prepared in [pair.fresh(), pair.frozen()] {
+        assert!(Arc::ptr_eq(
+            &pair.bound().selected,
+            prepared.call_contract().selected_owner()
+        ));
+        assert_eq!(
+            prepared.call_contract().selected().result_type,
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Int64, false))
         );
     }
 }

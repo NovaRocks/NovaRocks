@@ -48,3 +48,13 @@ remaining_namespaces
 id
 1
 2
+
+-- query 20
+-- types	bigint
+visible_relations
+0
+
+-- query 21
+-- types	varchar	boolean	varchar
+name	public_schema_matches	storage_kind
+private_probe_mv	true	RESULT

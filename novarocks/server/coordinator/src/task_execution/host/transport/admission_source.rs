@@ -403,7 +403,12 @@ impl AdmissionSource {
             })
         })?;
         let control = operation.requires_control_progress();
-        let limit = transport.message_limits().request_max_bytes(control);
+        let method = crate::rpc::task_transport::wire::apply_method(control);
+        let limit =
+            crate::rpc::transport::apply_operations_max_bytes(transport.message_limits(), method)
+                .ok_or(TaskExecutionError::Workload(WorkError::InvalidConfig(
+                "Apply request limit",
+            )))?;
         if encoded > limit {
             return Err(CapacityBound::OperationBytes {
                 limit,
@@ -960,8 +965,6 @@ mod tests {
             256 * 1024 * 1024,
             2,
             512 * 1024 * 1024,
-            1,
-            2,
             std::time::Duration::from_secs(1),
         )
         .unwrap()
@@ -971,16 +974,20 @@ mod tests {
     fn queued_input_preflight_checks_method_bytes_separately_from_queue_shape() {
         let transport = transport();
         let request = operation(512);
+        let method = crate::rpc::task_transport::wire::apply_method(false);
+        let message_bytes =
+            crate::rpc::transport::apply_operations_max_bytes(transport.message_limits(), method)
+                .unwrap();
         assert_eq!(
-            AdmissionSource::validate_request(&request, Ok(1024), transport),
-            Ok(1024)
+            AdmissionSource::validate_request(&request, Ok(message_bytes), transport),
+            Ok(message_bytes)
         );
         assert_eq!(
-            AdmissionSource::validate_request(&request, Ok(1025), transport),
+            AdmissionSource::validate_request(&request, Ok(message_bytes + 1), transport),
             Err(TaskExecutionError::Capacity(
                 CapacityBound::OperationBytes {
-                    limit: 1024,
-                    actual: 1025,
+                    limit: message_bytes,
+                    actual: message_bytes + 1,
                 }
             ))
         );
@@ -988,7 +995,7 @@ mod tests {
             .unwrap()
             .empty_queue_capacity(false);
         assert_eq!(
-            AdmissionSource::validate_request(&operation(limit + 1), Ok(1024), transport),
+            AdmissionSource::validate_request(&operation(limit + 1), Ok(message_bytes), transport),
             Err(TaskExecutionError::Capacity(
                 CapacityBound::OperationBytes {
                     limit,

@@ -99,6 +99,10 @@ pub const DDL_MATERIALIZED_VIEW_ALREADY_EXISTS: FailureReason =
 pub const DDL_NOT_SUPPORTED: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(70).unwrap());
 
+/// A schema could not be dropped because it has registered members.
+pub const DDL_SCHEMA_NOT_EMPTY: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(72).unwrap());
+
 #[derive(Debug)]
 pub enum CatalogDdlFailure {
     RelationNotFound(String),
@@ -108,6 +112,7 @@ pub enum CatalogDdlFailure {
     DropMaterializedViewNotFound(String),
     MaterializedViewAlreadyExists(String),
     NotSupported(String),
+    SchemaNotEmpty(String),
 }
 
 impl std::fmt::Display for CatalogDdlFailure {
@@ -119,7 +124,8 @@ impl std::fmt::Display for CatalogDdlFailure {
             | Self::ColumnNotFound(detail)
             | Self::DropMaterializedViewNotFound(detail)
             | Self::MaterializedViewAlreadyExists(detail)
-            | Self::NotSupported(detail) => detail,
+            | Self::NotSupported(detail)
+            | Self::SchemaNotEmpty(detail) => detail,
         };
         formatter.write_str(detail)
     }
@@ -137,6 +143,7 @@ impl FailureProjection for CatalogDdlFailure {
             Self::DropMaterializedViewNotFound(_) => DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND,
             Self::MaterializedViewAlreadyExists(_) => DDL_MATERIALIZED_VIEW_ALREADY_EXISTS,
             Self::NotSupported(_) => DDL_NOT_SUPPORTED,
+            Self::SchemaNotEmpty(_) => DDL_SCHEMA_NOT_EMPTY,
         };
         FailureFact::new(FailureClass::Data, reason)
     }

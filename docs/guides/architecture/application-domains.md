@@ -139,8 +139,9 @@ RPC 适配器在 `novarocks/native-adapter/src/backend_task_execution/{compiled_
 Worker 的 `Accepted` 只证明接管，昂贵准备在有界公平 FIFO 中继续；`Installed` 是本地
 运行资源安装完成的独立历史事实。准备失败保留已接管实体，不能伪造 Installed。
 Exchange 只有在冻结 destination 已 Installed 或准确正常撤回输入需求后才可开放；
-失败不能伪装成正常撤回。Task 状态生产入口只接受 covered subscription 的非零
-generation，不再接入旧 cursor-only 模式。
+失败不能伪装成正常撤回。每个 Participation 使用一条服务端覆盖观察流。订阅携带非零
+generation 与源续接修订号，跨代沿用原协调者已应用的覆盖前缀。
+见 [ADR-0315](../../adr/ADR-0315-resume-task-observation-by-source-revision.md)。
 
 `novarocks/worker/src/control_runtime/{preparation,node_geometry}.rs` 的准备数量、bytes 和 per-participation position 预算
 在 job 实际退出后归还；发布 Installed 或 terminal 本身不能证明 job 已释放输入与临时

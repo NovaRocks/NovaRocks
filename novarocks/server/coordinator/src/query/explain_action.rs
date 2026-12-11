@@ -56,7 +56,7 @@ type PreparationFuture = Pin<
     >,
 >;
 type DiagnosticFuture =
-    Pin<Box<dyn Future<Output = Result<QueryResult, QueryServiceError>> + Send>>;
+    Pin<Box<dyn Future<Output = Result<Vec<String>, QueryServiceError>> + Send>>;
 
 use super::{
     compiler::ExplainInput,
@@ -173,8 +173,11 @@ fn delete_explain_identifier(value: &str) -> String {
     novarocks_sql_parser::printer::print_object_name(&name)
 }
 
-pub(super) fn explain_lines_result(lines: Vec<String>) -> Result<QueryResult, QueryServiceError> {
-    build_string_query_result("Explain String", lines).map_err(internal_error)
+#[cfg(test)]
+pub(super) fn explain_lines_result(
+    lines: Vec<String>,
+) -> Result<novarocks_query::api::QueryResult, QueryServiceError> {
+    novarocks_query::api::build_string_query_result("Explain String", lines).map_err(internal_error)
 }
 
 #[cfg(test)]
@@ -392,7 +395,7 @@ struct ProfileDiagnosticInput {
 }
 async fn make_profile_diagnostics(
     mut input: ProfileDiagnosticInput,
-) -> Result<QueryResult, QueryServiceError> {
+) -> Result<Vec<String>, QueryServiceError> {
     let snapshot = input.ready.wait_diagnostics().await;
     input
         .completion
@@ -421,7 +424,7 @@ struct ExplainStatementAction {
     original: OriginalComputationStart,
     execution: Option<Result<ExecutionOutputObligation, QueryExecutionError>>,
     diagnostics: Option<DiagnosticFuture>,
-    raw_result: Option<Result<QueryResult, QueryServiceError>>,
+    raw_result: Option<Result<Vec<String>, QueryServiceError>>,
     local: Option<OwnedLocalResult>,
     launcher: Arc<dyn LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
@@ -576,7 +579,7 @@ impl ExplainStatementAction {
                 Ok(PreparedExplain {
                     value: PreparedAsyncExplain::Lines(lines),
                 }) => {
-                    self.raw_result = Some(explain_lines_result(lines));
+                    self.raw_result = Some(Ok(lines));
                 }
                 Ok(PreparedExplain {
                     value: PreparedAsyncExplain::Profile(profile),
@@ -727,12 +730,13 @@ impl ExplainStatementAction {
                         .result_window_alias()
                         .ok_or_else(|| internal_error("EXPLAIN has no original result window"))
                         .and_then(|window| {
-                            LocalResultProducer::try_new(owner.scope(), window, self.family)
-                                .map_err(internal_error)
+                            LocalResultProducer::try_new_with_error(
+                                owner.scope(),
+                                window,
+                                self.family,
+                            )
                         })
-                        .and_then(|producer| {
-                            producer.produce(|| Ok(result)).map_err(internal_error)
-                        });
+                        .and_then(|producer| producer.string_result("Explain String", &result));
                     match local {
                         Ok(local) => self.local = Some(local),
                         Err(error) => self.error = Some(error),
@@ -1305,7 +1309,10 @@ mod tests {
             .unwrap();
         (workload, capacity, owner, session)
     }
-    fn action(preparation: PreparationFuture) -> ExplainStatementAction {
+    fn action(
+        dispatcher: &novarocks_query::cpu::DispatchExecutorOwner,
+        preparation: PreparationFuture,
+    ) -> ExplainStatementAction {
         ExplainStatementAction {
             family: novarocks_result_types::ClientPresentationFamily::TrinoJson(
                 novarocks_result_types::TrinoJsonFacts {
@@ -1318,11 +1325,7 @@ mod tests {
             ),
             provider_source:
                 crate::query_execution::completion_facts::CoordinatorCompletionCustody::new(),
-            planning_cpu: CoordinatorPlanningCpuSource::new(
-                crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor::new(
-                    tokio::runtime::Handle::current(),
-                ),
-            ),
+            planning_cpu: CoordinatorPlanningCpuSource::new(dispatcher.executor()),
             preparation_health: None,
             prefix: None,
             provider_close: None,
@@ -1351,12 +1354,16 @@ mod tests {
     async fn prepared_explain_wait_leaves_backend_runtime_free_to_poll_first_send() {
         let (_workload, capacity, mut owner, _session) = statement().await;
         let (send, receive) = futures::channel::oneshot::channel();
-        let mut action = action(Box::pin(async move {
-            receive.await.unwrap();
-            Ok(Ok(PreparedExplain {
-                value: PreparedAsyncExplain::Lines(vec!["observed".into()]),
-            }))
-        }));
+        let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
+        let mut action = action(
+            &dispatcher,
+            Box::pin(async move {
+                receive.await.unwrap();
+                Ok(Ok(PreparedExplain {
+                    value: PreparedAsyncExplain::Lines(vec!["observed".into()]),
+                }))
+            }),
+        );
         let produce = futures::future::poll_fn(|cx| {
             let window = owner.result_window_alias();
             action.poll_action(&mut owner.action_context(window.as_ref()), cx)
@@ -1382,10 +1389,14 @@ mod tests {
         let (_workload, capacity, mut owner, _session) = statement().await;
         let polls = Arc::new(AtomicUsize::new(0));
         let inside = Arc::clone(&polls);
-        let mut action = action(Box::pin(futures::future::poll_fn(move |_| {
-            inside.fetch_add(1, Ordering::SeqCst);
-            Poll::Pending
-        })));
+        let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
+        let mut action = action(
+            &dispatcher,
+            Box::pin(futures::future::poll_fn(move |_| {
+                inside.fetch_add(1, Ordering::SeqCst);
+                Poll::Pending
+            })),
+        );
         owner
             .execution_owner_slot()
             .as_ref()

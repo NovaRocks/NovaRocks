@@ -111,24 +111,9 @@ struct OriginalRun {
     original: Option<OriginalFixture>,
     cleanup: Option<CleanupOriginals>,
     data: CoordinatorDataRuntime,
-    executors: Box<dyn OriginalConnectorExecutorOwners>,
     peer: Option<Loopback>,
 }
-// A closed local capability keeps the SAME concrete CPU/blocking owners in
-// one Box. It splits the whole-run Send proof without erasing resources or
-// requiring the enclosing fixture's complete structural Send recursion here.
-trait OriginalConnectorExecutorOwners: Send {
-    fn shutdown(&mut self) -> std::pin::Pin<Box<dyn Future<Output = ()> + '_>>;
-}
-impl OriginalConnectorExecutorOwners
-    for crate::task_execution::blocking_io::tests::OriginalExecutorsFixture
-{
-    fn shutdown(&mut self) -> std::pin::Pin<Box<dyn Future<Output = ()> + '_>> {
-        Box::pin(
-            crate::task_execution::blocking_io::tests::OriginalExecutorsFixture::shutdown(self),
-        )
-    }
-}
+
 type CleanupAliases = (
     crate::fixtures::recipe::ActualLogicalCase,
     crate::query_execution::internal_consumer::profile::ProfileComputationOutput,
@@ -276,14 +261,10 @@ async fn drive<F: Future>(
 #[tokio::test]
 async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_original_child_exit() {
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
-    let executors = crate::task_execution::blocking_io::tests::OriginalExecutorsFixture::install(
-        data.connector_blocking_io(),
-    );
     let mut retained = RetainedRun(Some(Box::new(OriginalRun {
         original: None,
         cleanup: None,
         data,
-        executors: Box::new(executors),
         peer: None,
     })));
     let run = retained.0.as_mut().unwrap();
@@ -754,6 +735,9 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
         .await
         .unwrap();
     assert!(run.peer.as_mut().unwrap().settle().await);
-    run.executors.shutdown().await;
+    run.data
+        .shutdown_connector_io_until(std::time::Instant::now() + std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
     retained.0.take();
 }

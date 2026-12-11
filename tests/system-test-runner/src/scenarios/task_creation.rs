@@ -28,7 +28,8 @@
 //! markers it prints; the coordinator half through the task-creation gauges it
 //! exports, which fall only when a payload's last holder drops it.
 
-use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
+use crate::scenario::{ScenarioDeclaration, ScenarioHeavyReason, ScenarioObservation};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -38,6 +39,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{QueryLifecycleStatementObservation, TestClusterOwner};
 use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence;
+use novarocks_execution_contract::{MaxWait, OperationKind};
 use novarocks_proto::{common, novarocks as proto};
 use novarocks_rpc_trust::RpcEndpointConnector;
 use novarocks_test_trino_client::{
@@ -55,9 +57,10 @@ use super::query_lifecycle::{
     await_token_scoped_marker, resource_snapshot,
 };
 use super::rpc::{
-    HEARTBEAT_PATH, RawUnaryResponse, authorization_header, heartbeat_catalog_mode,
-    only_successful_receipt, raw_acquire_admission_ticket, raw_apply_task_operations_until,
-    raw_establish, raw_operation_envelope, raw_unary, raw_unary_response, raw_unary_until,
+    HEARTBEAT_PATH, RawUnaryConnection, RawUnaryResponse, authorization_header,
+    combine_raw_cleanup, heartbeat_catalog_mode, only_successful_receipt,
+    raw_acquire_admission_ticket, raw_apply_task_operations_until, raw_establish,
+    raw_operation_envelope, raw_unary, raw_unary_response, raw_unary_until,
 };
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 
@@ -94,6 +97,8 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(NormalCloseRetainedAdmission { byte_corpus: false }),
         Box::new(NormalCloseRetainedAdmission { byte_corpus: true }),
         Box::new(AcceptedPreparationControlRaces),
+        Box::new(CumulativeTaskCreation { explicit: false }),
+        Box::new(CumulativeTaskCreation { explicit: true }),
     ];
     scenarios.extend(constant_capacity::scenarios());
     scenarios.extend(replacement_memory::scenarios());
@@ -109,6 +114,976 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     );
     context.action("verified 1FE+3BE topology");
     Ok(())
+}
+
+struct CumulativeTaskCreation {
+    explicit: bool,
+}
+
+fn default_cumulative_wait_millis(kind: OperationKind) -> u64 {
+    u64::try_from(MaxWait::default_for(kind).get().as_millis())
+        .expect("the production operation default fits the wire")
+}
+
+const CUMULATIVE_CREATION_WINDOW: u32 = 256;
+const CUMULATIVE_RECEIVER_STAGE: u32 = 1;
+const CUMULATIVE_SENDER_STAGE: u32 = 2;
+const CUMULATIVE_RECEIVER_NODE: i32 = 10;
+
+struct CumulativeLease {
+    next_renewal: Instant,
+    sequence: u64,
+}
+
+impl CumulativeLease {
+    fn new() -> Self {
+        Self {
+            next_renewal: Instant::now() + Duration::from_secs(10),
+            sequence: 0,
+        }
+    }
+
+    fn renew_if_due(
+        &mut self,
+        context: &mut ScenarioContext,
+        session: &RawBackendSession,
+        next_create: &str,
+    ) -> Result<()> {
+        if Instant::now() < self.next_renewal {
+            return Ok(());
+        }
+        let next = self
+            .sequence
+            .checked_add(1)
+            .context("raw lease sequence overflow")?;
+        let wait = default_cumulative_wait_millis(OperationKind::UpdateParticipation);
+        let renewal = format!(
+            "cumulative RenewLease sequence {next} on BE[{}] before {next_create} (max_wait_ms={wait})",
+            session.index,
+        );
+        context.action(format!("started {renewal}"));
+        let renew_started = Instant::now();
+        let renewed = session_control_with_wait(
+            session,
+            proto::task_control_operation::Control::RenewLease(
+                proto::RenewParticipationLeaseRequest {
+                    participation: Some(session.participation_under(session.coordinator, 1)),
+                    lease: Some(proto::ParticipationLeaseGrant {
+                        sequence: next,
+                        valid_for_millis: 30_000,
+                    }),
+                },
+            ),
+            wait,
+            &renewal,
+        )?;
+        ensure!(
+            outcome(&renewed)? == proto::TaskOperationOutcome::Accepted,
+            "{renewal} was refused: {renewed:?}"
+        );
+        let Some(proto::task_operation_verdict::Ack::Participation(ack)) =
+            receipt_verdict(&renewed)?.ack.as_ref()
+        else {
+            bail!("{renewal} omitted its Participation acknowledgement");
+        };
+        let lease = ack
+            .lease
+            .as_ref()
+            .with_context(|| format!("{renewal} omitted its lease"))?;
+        ensure!(
+            lease.sequence == next,
+            "{renewal} changed the accepted lease sequence"
+        );
+        context.action(format!(
+            "acknowledged {renewal} in {} ms with effective lease {} ms",
+            renew_started.elapsed().as_millis(),
+            lease.effective_valid_for_millis,
+        ));
+        self.sequence = next;
+        self.next_renewal = Instant::now() + Duration::from_secs(10);
+        Ok(())
+    }
+}
+
+struct CumulativeExchange<'a> {
+    receiver: &'a RawBackendSession,
+    receiver_lease: CumulativeLease,
+    receiver_count: u32,
+    endpoint: proto::QueryControlEndpoint,
+    sender_fragment: bytes::Bytes,
+    receiver_fragment: proto::FrozenFragment,
+    edge: u32,
+}
+
+impl<'a> CumulativeExchange<'a> {
+    fn new(context: &mut ScenarioContext, receiver: &'a RawBackendSession) -> Result<Self> {
+        use prost::Message;
+        let endpoint = context.handle().rpc_be_endpoint(receiver.index)?;
+        let physical_edge = 1;
+        let edge =
+            novarocks_execution_contract::task_execution::domain::ExchangeEdgeId::from_physical_ordinal(physical_edge)
+                .context("project the cumulative physical exchange edge")?
+                .get();
+        Ok(Self {
+            receiver,
+            receiver_lease: CumulativeLease::new(),
+            receiver_count: 0,
+            endpoint: proto::QueryControlEndpoint {
+                host: endpoint.host().into(),
+                port: u32::from(endpoint.port()),
+            },
+            sender_fragment: compiled_fragment(
+                CUMULATIVE_SENDER_STAGE,
+                1,
+                None,
+                RawSink::Stream { multicast: false },
+                &[],
+            )
+            .encode_to_vec()
+            .into(),
+            receiver_fragment: compiled_fragment(
+                CUMULATIVE_RECEIVER_STAGE,
+                1,
+                Some((physical_edge, false)),
+                RawSink::CountOnly,
+                &[],
+            ),
+            edge,
+        })
+    }
+
+    fn install_receiver(
+        &mut self,
+        context: &mut ScenarioContext,
+        sender: &RawBackendSession,
+        tasks: &std::ops::RangeInclusive<u32>,
+    ) -> Result<CumulativeExchangeRoute> {
+        let first = *tasks.start();
+        let last = *tasks.end();
+        let id = self.receiver_count + 1;
+        self.receiver_lease
+            .renew_if_due(context, self.receiver, &format!("receiver {id}"))?;
+        let mut receiver = RawCreate::values(self.receiver, id);
+        receiver.pipeline_dop = 1;
+        receiver.exchange_input = true;
+        let mut metadata = receiver.metadata();
+        let descriptor = metadata.descriptor.as_mut().expect("fixture descriptor");
+        let destination = proto::TaskExchangeDestination {
+            task: descriptor.identity.clone(),
+            task_key: descriptor.task_key,
+            destination_node_id: CUMULATIVE_RECEIVER_NODE,
+            endpoint: Some(self.endpoint.clone()),
+        };
+        descriptor
+            .topology
+            .as_mut()
+            .expect("fixture topology")
+            .inbound[0]
+            .sources = tasks
+            .clone()
+            .map(|task_id| {
+                let task = RawCreate::values(sender, task_id);
+                proto::TaskExchangeSource {
+                    task: Some(proto::TaskIdentity {
+                        query_execution_id: task.participation.query_execution_id,
+                        stage_id: CUMULATIVE_SENDER_STAGE,
+                        task_id,
+                        worker_process_id: task.participation.worker_process_id.clone(),
+                    }),
+                    task_key: Some(task.task_key()),
+                    sender_ordinal: task_id - first,
+                }
+            })
+            .collect();
+        super::exchange_normal_close::install_prepared_exchange_task(
+            context,
+            self.receiver,
+            self.receiver_fragment.clone(),
+            metadata,
+        )
+        .with_context(|| {
+            format!(
+                "install BE[{}] receiver {id} for cumulative Tasks {first} through {last}",
+                self.receiver.index
+            )
+        })?;
+        self.receiver_count = id;
+        Ok(CumulativeExchangeRoute {
+            destination,
+            fragment: self.sender_fragment.clone(),
+            edge: self.edge,
+            first,
+            sender_count: last - first + 1,
+        })
+    }
+}
+
+struct CumulativeExchangeRoute {
+    destination: proto::TaskExchangeDestination,
+    fragment: bytes::Bytes,
+    edge: u32,
+    first: u32,
+    sender_count: u32,
+}
+
+impl CumulativeExchangeRoute {
+    fn sender_operation(&self, session: &RawBackendSession, task_id: u32) -> proto::TaskOperation {
+        use prost::Message;
+        let mut sender = RawCreate::values(session, task_id);
+        sender.pipeline_dop = 1;
+        sender.initial_domains.push(proto::TaskDomainUpdate {
+            domain: Some(proto::task_domain_update::Domain::OpenExchangeEdges(
+                proto::OpenExchangeEdgesDomain {
+                    version: 1,
+                    edge_ids: vec![self.edge],
+                },
+            )),
+        });
+        let mut metadata = sender.metadata();
+        let descriptor = metadata.descriptor.as_mut().expect("fixture descriptor");
+        descriptor
+            .identity
+            .as_mut()
+            .expect("fixture identity")
+            .stage_id = CUMULATIVE_SENDER_STAGE;
+        descriptor
+            .topology
+            .as_mut()
+            .expect("fixture topology")
+            .outbound = vec![proto::TaskExchangeEdge {
+            edge_id: self.edge,
+            destination_node_id: CUMULATIVE_RECEIVER_NODE,
+            partitioning: proto::ExchangePartitioning::Unpartitioned as i32,
+            destinations: vec![self.destination.clone()],
+            sender_ordinal: task_id - self.first,
+            sender_count: self.sender_count,
+        }];
+        metadata
+            .assignment
+            .as_mut()
+            .expect("fixture assignment")
+            .sink_edge_ids = vec![self.edge];
+        proto::TaskOperation {
+            envelope: Some(raw_operation_envelope(sender.max_wait_millis)),
+            operation: Some(proto::task_operation::Operation::CreateTask(
+                proto::CreateTaskRequest {
+                    frozen_fragment: self.fragment.clone(),
+                    creation_metadata: metadata.encode_to_vec().into(),
+                },
+            )),
+        }
+    }
+}
+
+fn create_cumulative_tasks(
+    context: &mut ScenarioContext,
+    session: &RawBackendSession,
+    client: &super::rpc::RawUnaryClient,
+    tasks: std::ops::RangeInclusive<u32>,
+    lease: &mut CumulativeLease,
+    exchange: &mut CumulativeExchange<'_>,
+) -> Result<()> {
+    let route = exchange.install_receiver(context, session, &tasks)?;
+    let mut tasks = tasks;
+    let mut batch_index = 0;
+    while !tasks.is_empty() {
+        let batch_first = *tasks.start();
+        let operations = tasks
+            .by_ref()
+            .take(novarocks_task_codec::operation::MAX_APPLY_BATCH_ITEMS)
+            .map(|task| route.sender_operation(session, task))
+            .collect::<Vec<_>>();
+        let batch_last = batch_first + u32::try_from(operations.len())? - 1;
+        lease.renew_if_due(
+            context,
+            session,
+            &format!("Create Tasks {batch_first} through {batch_last}"),
+        )?;
+        let operation_ids = operations
+            .iter()
+            .map(|op| {
+                op.envelope
+                    .as_ref()
+                    .and_then(|env| env.operation_id.clone())
+                    .context("missing Create operation ID")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> = client
+            .response_with_hold_until(
+                "/novarocks.NovaRocksGrpc/ApplyTaskOperations",
+                &session.authorization,
+                proto::ApplyTaskOperationsRequest {
+                    operations,
+                    response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
+                },
+                None,
+                session.original_deadline,
+            )
+            .with_context(|| format!("cumulative Apply for Tasks {batch_first}–{batch_last}"))?;
+        ensure!(
+            response.grpc_status == 0,
+            "cumulative Apply for Tasks {batch_first}–{batch_last} returned grpc-status={} message={:?}",
+            response.grpc_status,
+            response.grpc_message,
+        );
+        let replies = response
+            .message
+            .context("cumulative Apply omitted its reply payload")?
+            .receipts;
+        ensure!(
+            replies.len() == operation_ids.len(),
+            "cumulative Apply omitted a Task reply"
+        );
+        for (reply, expected) in replies.iter().zip(operation_ids) {
+            ensure!(
+                reply.operation_id.as_ref() == Some(&expected),
+                "cumulative Apply changed the original operation ID"
+            );
+            ensure!(
+                outcome(reply)? == proto::TaskOperationOutcome::Accepted,
+                "cumulative Apply for Tasks {batch_first}–{batch_last} did not accept an original identity: {reply:?}"
+            );
+        }
+        batch_index += 1usize;
+        if batch_index.is_multiple_of(16) || tasks.is_empty() {
+            context.action(format!(
+                "accepted cumulative Create Tasks through {batch_last}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn create_paced_cumulative_tasks(
+    context: &mut ScenarioContext,
+    session: &RawBackendSession,
+    client: &super::rpc::RawUnaryClient,
+    first: u32,
+    count: u32,
+    lease: &mut CumulativeLease,
+    exchange: &mut CumulativeExchange<'_>,
+) -> Result<()> {
+    context.action(format!(
+        "start an independent pacing stream with at most {CUMULATIVE_CREATION_WINDOW} unfinished Tasks"
+    ));
+    thread::scope(|scope| {
+        let (confirm, confirmations) = mpsc::sync_channel(1);
+        let (cancel, canceled) = tokio::sync::oneshot::channel::<()>();
+        let stream = scope.spawn(move || {
+            let mut tasks = BTreeMap::new();
+            let mut pacing = CumulativeTaskPacing {
+                confirm,
+                stopped_prefix: 0,
+                confirmed: 0,
+                previously_created: first - 1,
+            };
+            tokio::runtime::Runtime::new()?.block_on(async {
+                let observation = read_cumulative_tasks(
+                    session,
+                    cumulative_subscription(session, 2, 0),
+                    count,
+                    CUMULATIVE_SENDER_STAGE,
+                    None,
+                    &mut tasks,
+                    Some(&mut pacing),
+                );
+                tokio::select! {
+                    biased;
+                    result = observation => result.map(|_| ()),
+                    _ = canceled => Ok(()),
+                }
+            })
+        });
+        let wait_for_stopped = |context: &mut ScenarioContext,
+                                lease: &mut CumulativeLease,
+                                exchange: &mut CumulativeExchange<'_>,
+                                through|
+         -> Result<()> {
+            let subject = format!("a pacing Bookmark with actual Task stops through {through}");
+            loop {
+                let until = session
+                    .original_deadline
+                    .min(lease.next_renewal)
+                    .min(exchange.receiver_lease.next_renewal);
+                match confirmations.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(confirmed) => {
+                        ensure!(
+                            confirmed == through,
+                            "pacing expected actual Task stops through {through}, observed through {confirmed}"
+                        );
+                        return Ok(());
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                        if Instant::now() < session.original_deadline =>
+                    {
+                        exchange.receiver_lease.renew_if_due(
+                            context,
+                            exchange.receiver,
+                            &subject,
+                        )?;
+                        lease.renew_if_due(context, session, &subject)?;
+                    }
+                    Err(error) => return Err(error).with_context(|| format!("wait for {subject}")),
+                }
+            }
+        };
+        let creation = (|| {
+            if first > 1 {
+                wait_for_stopped(context, lease, exchange, first - 1)?;
+            }
+            for start in (first..=count).step_by(CUMULATIVE_CREATION_WINDOW as usize) {
+                let through = count.min(start + CUMULATIVE_CREATION_WINDOW - 1);
+                create_cumulative_tasks(
+                    context,
+                    session,
+                    client,
+                    start..=through,
+                    lease,
+                    exchange,
+                )?;
+                wait_for_stopped(context, lease, exchange, through)?;
+            }
+            Ok(())
+        })();
+        if creation.is_err() {
+            drop(cancel);
+        }
+        let observation = stream
+            .join()
+            .map_err(|_| anyhow::anyhow!("cumulative Task pacing stream panicked"))
+            .and_then(|result| result)
+            .context("read the independent cumulative Task pacing stream");
+        combine_raw_cleanup(creation, observation)
+    })?;
+    context.action(format!(
+        "confirmed actual Task stops through {count} in the pacing stream"
+    ));
+    Ok(())
+}
+
+struct CumulativeTaskPacing {
+    confirm: mpsc::SyncSender<u32>,
+    stopped_prefix: u32,
+    confirmed: u32,
+    previously_created: u32,
+}
+
+impl CumulativeTaskPacing {
+    fn confirm_bookmark(
+        &mut self,
+        tasks: &BTreeMap<u32, CumulativeTaskObservation>,
+        count: u32,
+    ) -> Result<()> {
+        while self.stopped_prefix < count
+            && tasks
+                .get(&(self.stopped_prefix + 1))
+                .is_some_and(|task| task.ready(true))
+        {
+            self.stopped_prefix += 1;
+        }
+        let through = if self.confirmed < self.previously_created {
+            self.previously_created
+        } else {
+            (self.confirmed + CUMULATIVE_CREATION_WINDOW).min(count)
+        };
+        if self.confirmed < through && through <= self.stopped_prefix {
+            self.confirm
+                .try_send(through)
+                .context("confirm the current cumulative Task pacing window")?;
+            self.confirmed = through;
+        }
+        Ok(())
+    }
+}
+
+fn cumulative_subscription(
+    session: &RawBackendSession,
+    generation: u64,
+    resume_revision: u64,
+) -> proto::SubscribeTaskStatusRequest {
+    proto::SubscribeTaskStatusRequest {
+        participation: Some(session.participation_under(session.coordinator, 1)),
+        generation,
+        resume_revision,
+    }
+}
+
+#[derive(Default, Debug, Eq, PartialEq)]
+struct CumulativeTaskObservation {
+    status: Option<novarocks_execution_contract::TaskState>,
+    stopped_version: Option<u64>,
+}
+
+impl CumulativeTaskObservation {
+    fn ready(&self, require_stop: bool) -> bool {
+        use novarocks_execution_contract::TaskState;
+        if require_stop {
+            self.stopped_version.is_some()
+                && matches!(self.status, Some(TaskState::Finished | TaskState::Canceled))
+        } else {
+            self.status.is_some()
+        }
+    }
+
+    fn observe(&mut self, require_stop: bool, ready: &mut usize, update: impl FnOnce(&mut Self)) {
+        *ready -= usize::from(self.ready(require_stop));
+        update(self);
+        *ready += usize::from(self.ready(require_stop));
+    }
+}
+
+fn observe_cumulative_tasks(
+    session: &RawBackendSession,
+    request: proto::SubscribeTaskStatusRequest,
+    expected: u32,
+    stage: u32,
+    fence: Option<&proto::QuiesceParticipationAck>,
+    tasks: &mut BTreeMap<u32, CumulativeTaskObservation>,
+) -> Result<u64> {
+    tokio::runtime::Runtime::new()?.block_on(read_cumulative_tasks(
+        session, request, expected, stage, fence, tasks, None,
+    ))
+}
+
+async fn read_cumulative_tasks(
+    session: &RawBackendSession,
+    request: proto::SubscribeTaskStatusRequest,
+    expected: u32,
+    stage: u32,
+    fence: Option<&proto::QuiesceParticipationAck>,
+    tasks: &mut BTreeMap<u32, CumulativeTaskObservation>,
+    mut pacing: Option<&mut CumulativeTaskPacing>,
+) -> Result<u64> {
+    use bytes::{Buf, Bytes, BytesMut};
+    use novarocks_proto_codec::FieldPath;
+    use novarocks_task_codec::identity::decode_participation_ref;
+    use novarocks_task_codec::operation::{CoveredStatusStreamFact, decode_revision_status_event};
+    use prost::Message;
+
+    let participation = decode_participation_ref(
+        request
+            .participation
+            .as_ref()
+            .context("missing cumulative Participation")?,
+        FieldPath::root("cumulative_participation"),
+    )?;
+    let require_stop = stage == CUMULATIVE_RECEIVER_STAGE || fence.is_some() || pacing.is_some();
+    let mut ready = tasks
+        .values()
+        .filter(|task| task.ready(require_stop))
+        .count();
+    let mut last_bookmark = None;
+    tokio::time::timeout_at(session.original_deadline.into(), async {
+        let stream = session
+            .connector
+            .connect()
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let (mut sender, connection) = h2::client::handshake(stream).await?;
+        let connection_job = tokio::spawn(connection);
+        let result = async {
+            let headers = http::Request::builder()
+                .method("POST")
+                .uri("/novarocks.NovaRocksGrpc/SubscribeTaskStatus")
+                .header(http::header::CONTENT_TYPE, "application/grpc")
+                .header("te", "trailers")
+                .header(http::header::AUTHORIZATION, &session.authorization)
+                .body(())?;
+            let (response, mut send) = sender.send_request(headers, false)?;
+            let payload = request.encode_to_vec();
+            let mut frame = vec![0];
+            frame.extend_from_slice(&u32::try_from(payload.len())?.to_be_bytes());
+            frame.extend_from_slice(&payload);
+            send.send_data(Bytes::from(frame), true)?;
+            let response = response.await?;
+            ensure!(
+                response.status().as_u16() == 200,
+                "cumulative stream HTTP {}",
+                response.status()
+            );
+            let mut body = response.into_body();
+            let mut pending = BytesMut::new();
+            let mut initial_complete = false;
+            let mut fence_seen = fence.is_none();
+            while let Some(chunk) = body.data().await {
+                let chunk = chunk?;
+                body.flow_control().release_capacity(chunk.len())?;
+                pending.extend_from_slice(&chunk);
+                while pending.len() >= 5 {
+                    ensure!(
+                        pending[0] == 0,
+                        "cumulative stream returned compressed data"
+                    );
+                    let length = u32::from_be_bytes(pending[1..5].try_into()?) as usize;
+                    ensure!(
+                        length <= 8 * 1024 * 1024,
+                        "cumulative stream frame exceeds fixture capacity"
+                    );
+                    if pending.len() < length + 5 {
+                        break;
+                    }
+                    let frame = proto::TaskStatusStreamEvent::decode(&pending[5..length + 5])?;
+                    pending.advance(length + 5);
+                    let event =
+                        decode_revision_status_event(&frame, FieldPath::root("cumulative_stream"))?;
+                    let task_index =
+                        |task: novarocks_execution_contract::TaskIdentity| -> Result<u32> {
+                            task.verify_participation(participation)?;
+                            let id = task.task_id().get();
+                            ensure!(
+                                task.stage_id().get() == stage && (1..=expected).contains(&id),
+                                "cumulative stream named unexpected Task {task:?}"
+                            );
+                            Ok(id)
+                        };
+                    match event.fact {
+                        CoveredStatusStreamFact::Status(value) => {
+                            use novarocks_execution_contract::TaskState;
+                            ensure!(
+                                !matches!(value.state(), TaskState::Failed | TaskState::Aborted),
+                                "cumulative Task reached an unexpected terminal state: {value:?}"
+                            );
+                            tasks
+                                .entry(task_index(value.identity())?)
+                                .or_default()
+                                .observe(require_stop, &mut ready, |task| {
+                                    task.status = Some(value.state())
+                                });
+                        }
+                        CoveredStatusStreamFact::TaskConvergence(value) => {
+                            tasks
+                                .entry(task_index(value.identity())?)
+                                .or_default()
+                                .observe(require_stop, &mut ready, |task| {
+                                    task.stopped_version = Some(value.version().get())
+                                });
+                        }
+                        CoveredStatusStreamFact::Quiesce(value) => {
+                            let expected =
+                                fence.context("cumulative stream fenced before Quiesce")?;
+                            ensure!(
+                                value.participation() == participation
+                                    && value.fence_revision().is_some_and(|revision| revision
+                                        .get()
+                                        == expected.fence_revision)
+                                    && value.accepted_count() == expected.accepted_count,
+                                "cumulative stream changed the committed Quiesce facts"
+                            );
+                            fence_seen = true;
+                        }
+                        CoveredStatusStreamFact::CatchUpComplete(value) => {
+                            ensure!(
+                                value.generation == request.generation && !initial_complete,
+                                "cumulative stream returned an invalid catch-up boundary"
+                            );
+                            initial_complete = true;
+                        }
+                        CoveredStatusStreamFact::Bookmark(value) => {
+                            last_bookmark = Some((value.covered_prefix, value.source_cut));
+                            ensure!(
+                                value.generation == request.generation
+                                    && value.covered_prefix >= request.resume_revision,
+                                "cumulative stream returned an invalid bookmark"
+                            );
+                            if initial_complete
+                                && fence_seen
+                                && value.covered_prefix == value.source_cut
+                                && fence.is_none_or(|fence| {
+                                    value.covered_prefix >= fence.fence_revision
+                                })
+                            {
+                                if let Some(pacing) = pacing.as_deref_mut() {
+                                    pacing.confirm_bookmark(tasks, expected)?;
+                                }
+                                if ready == expected as usize {
+                                    return Ok(value.covered_prefix);
+                                }
+                            }
+                        }
+                        CoveredStatusStreamFact::ParticipationConvergence(_) => {}
+                    }
+                }
+            }
+            bail!(
+                "cumulative stream ended with {} of {expected} Tasks: {:?}",
+                tasks.len(),
+                body.trailers().await?
+            )
+        }
+        .await;
+        connection_job.abort();
+        let _ = connection_job.await;
+        result
+    })
+    .await
+    .with_context(|| {
+        let first_missing = (1..=expected).find(|id| {
+            !tasks.get(id).is_some_and(|task| task.ready(require_stop))
+        });
+        format!(
+            "cumulative observation exhausted the original scenario deadline: \
+             ready={ready}/{expected}, first_missing={first_missing:?}, last_bookmark={last_bookmark:?}"
+        )
+    })?
+}
+
+impl Scenario for CumulativeTaskCreation {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.lifecycle")
+    }
+
+    fn declaration(&self) -> ScenarioDeclaration {
+        let declaration = ScenarioDeclaration::container(file!()).with_workers(REQUIRED_BACKENDS);
+        if self.explicit {
+            declaration.with_heavy(ScenarioHeavyReason {
+                reason: "scale",
+                detail: "Exercises 32,769 actual Task admissions on one Worker Participation",
+            })
+        } else {
+            declaration
+        }
+    }
+
+    fn is_explicit_stage(&self) -> bool {
+        self.explicit
+    }
+
+    fn name(&self) -> &'static str {
+        if self.explicit {
+            "task-creation/backend-cumulative-beyond-former-count"
+        } else {
+            "task-creation/participation-beyond-former-count"
+        }
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        use prost::Message;
+
+        require_three_backends(context)?;
+        let started = Instant::now();
+        context.action("establish the original cumulative Task Participation on BE[0]");
+        let session = RawBackendSession::establish(context, 0)?;
+        let count = if self.explicit { 32_769 } else { 4_096 };
+        let mut receiver_session = None;
+        let result = (|| {
+            let memory_before = self
+                .explicit
+                .then(|| super::result_delivery_support::observe_process_memory(context, 0))
+                .transpose()?;
+            receiver_session = Some(
+                RawBackendSession::establish_declared(
+                    context,
+                    1,
+                    session.query_id,
+                    session.coordinator,
+                )
+                .context("establish the matching cumulative exchange Participation on BE[1]")?,
+            );
+            let receiver = receiver_session
+                .as_ref()
+                .expect("cumulative receiver Participation");
+            let mut exchange = CumulativeExchange::new(context, receiver)?;
+            let mut connection =
+                RawUnaryConnection::connect_until(&session.connector, session.original_deadline)?;
+            let client = connection.client();
+            let creation = (|| {
+                let mut lease = CumulativeLease::new();
+                let mut observed = BTreeMap::new();
+                let mut resume = 0;
+                let mut request_bytes = None;
+                if !self.explicit {
+                    create_cumulative_tasks(
+                        context,
+                        &session,
+                        &client,
+                        1..=10,
+                        &mut lease,
+                        &mut exchange,
+                    )?;
+                    let request = cumulative_subscription(&session, 1, 0);
+                    context
+                        .action("observe the first ten cumulative Tasks with generation 1 and R=0");
+                    resume = observe_cumulative_tasks(
+                        &session,
+                        request,
+                        10,
+                        CUMULATIVE_SENDER_STAGE,
+                        None,
+                        &mut observed,
+                    )
+                    .context(
+                        "apply the generation 1 Bookmark for the first ten cumulative Tasks",
+                    )?;
+                    context.action(format!(
+                        "applied the generation 1 Bookmark and disconnected at R={resume}"
+                    ));
+                    request_bytes =
+                        Some(cumulative_subscription(&session, 3, resume).encoded_len());
+                }
+                let first = if request_bytes.is_some() { 11 } else { 1 };
+                create_paced_cumulative_tasks(
+                    context,
+                    &session,
+                    &client,
+                    first,
+                    count,
+                    &mut lease,
+                    &mut exchange,
+                )?;
+                Ok((observed, resume, request_bytes))
+            })();
+            drop(client);
+            let (mut observed, resume, request_bytes) =
+                combine_raw_cleanup(creation, connection.close())?;
+            let mut receiver_facts = BTreeMap::new();
+            let drained = observe_cumulative_tasks(
+                receiver,
+                cumulative_subscription(receiver, 1, 0),
+                exchange.receiver_count,
+                CUMULATIVE_RECEIVER_STAGE,
+                None,
+                &mut receiver_facts,
+            )
+            .context("observe each cumulative exchange receiver finish after native EOF")?;
+            ensure!(
+                receiver_facts
+                    .values()
+                    .all(|task| task.status
+                        == Some(novarocks_execution_contract::TaskState::Finished)),
+                "a cumulative exchange receiver stopped without successful EOF"
+            );
+            context.action(format!(
+                "BE[1] drained {} exact exchange receiver rosters and stopped at covered revision {drained}",
+                exchange.receiver_count,
+            ));
+            let quiesce_wait = default_cumulative_wait_millis(OperationKind::QuiesceParticipation);
+            let receiver_fence = quiesce_session_with_wait(
+                receiver,
+                quiesce_wait,
+                "cumulative BE[1] receiver Quiesce",
+            )?;
+            ensure!(
+                receiver_fence.fence_revision != 0
+                    && receiver_fence.accepted_count == u64::from(exchange.receiver_count),
+                "receiver Quiesce did not count its accepted exchange Tasks: {receiver_fence:?}"
+            );
+            let fence_subject = format!(
+                "cumulative Quiesce after {count} accepted Tasks (max_wait_ms={quiesce_wait})"
+            );
+            context.action(format!("started {fence_subject}"));
+            let fence = quiesce_session_with_wait(&session, quiesce_wait, &fence_subject)?;
+            ensure!(
+                fence.fence_revision != 0 && fence.accepted_count == u64::from(count),
+                "Quiesce did not count all accepted Tasks: {fence:?}"
+            );
+            context.action(format!(
+                "acknowledged cumulative Quiesce with F={} and N={}",
+                fence.fence_revision, fence.accepted_count
+            ));
+            let generation = 3;
+            let subscription = cumulative_subscription(&session, generation, resume);
+            if let Some(bytes) = request_bytes {
+                ensure!(
+                    subscription.encoded_len() == bytes,
+                    "Task count changed the resume request size"
+                );
+            }
+            context.action(format!("observe cumulative terminal facts with generation {generation}, R={resume}, and F={}", fence.fence_revision));
+            let covered = observe_cumulative_tasks(
+                &session,
+                subscription,
+                count,
+                CUMULATIVE_SENDER_STAGE,
+                Some(&fence),
+                &mut observed,
+            )
+            .with_context(|| {
+                format!("apply cumulative terminal facts for generation {generation} at R={resume}")
+            })?;
+            context.action(format!("applied cumulative terminal Bookmark at {covered}"));
+            if !self.explicit {
+                let mut unbroken = BTreeMap::new();
+                observe_cumulative_tasks(
+                    &session,
+                    cumulative_subscription(&session, 4, 0),
+                    count,
+                    CUMULATIVE_SENDER_STAGE,
+                    Some(&fence),
+                    &mut unbroken,
+                )
+                .context(
+                    "compare cumulative terminal facts against a generation 4 replay from R=0",
+                )?;
+                ensure!(
+                    observed == unbroken,
+                    "resumed and full streams disagree on terminal Task evidence"
+                );
+                let late = session.apply(
+                    RawCreate::values(&session, count + 1).operation(),
+                    "late Create after the applied fence",
+                )?;
+                ensure!(
+                    outcome(&late)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt,
+                    "late Task crossed the Quiesce fence: {late:?}"
+                );
+            }
+            context.action(format!(
+                "BE[0] accepted {count} Tasks; applied revision {covered} covers fence {} with resume revision {resume}",
+                fence.fence_revision
+            ));
+            let memory = self
+                .explicit
+                .then(|| super::result_delivery_support::observe_process_memory(context, 0))
+                .transpose()?;
+            Ok((fence.fence_revision, covered, memory_before, memory))
+        })();
+        let cleanup_quiesce_wait =
+            default_cumulative_wait_millis(OperationKind::QuiesceParticipation);
+        let cleanup_release_wait =
+            default_cumulative_wait_millis(OperationKind::ReleaseParticipation);
+        context.action(format!(
+            "start cumulative cleanup with Quiesce max_wait_ms={cleanup_quiesce_wait} and Release max_wait_ms={cleanup_release_wait}",
+        ));
+        let mut release = |session: &RawBackendSession| {
+            let receipt = session
+                .release_when_ready_with_waits(context, cleanup_quiesce_wait, cleanup_release_wait)
+                .with_context(|| format!("settle cumulative cleanup on BE[{}]", session.index))?;
+            ensure!(
+                receipt == proto::ReleaseParticipationOutcome::Released,
+                "cumulative session on BE[{}] did not release: {receipt:?}",
+                session.index
+            );
+            context.action(format!(
+                "released cumulative Participation on BE[{}]",
+                session.index
+            ));
+            Ok(())
+        };
+        let sender_cleanup = release(&session);
+        let receiver_cleanup = receiver_session.as_ref().map_or(Ok(()), release);
+        let cleanup = combine_raw_cleanup(sender_cleanup, receiver_cleanup);
+        let (fence, covered, memory_before, memory_before_release) =
+            combine_raw_cleanup(result, cleanup)?;
+        if self.explicit {
+            let memory_after_release =
+                super::result_delivery_support::observe_process_memory(context, 0)?;
+            std::fs::write(
+                context
+                    .scenario_root()
+                    .join("cumulative-task-creation.json"),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "accepted_count": count,
+                    "fence_revision": fence,
+                    "covered_prefix": covered,
+                    "elapsed_millis": started.elapsed().as_millis(),
+                    "worker_memory_before": memory_before,
+                    "worker_memory_before_release": memory_before_release,
+                    "worker_memory_after_release": memory_after_release,
+                }))?,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -700,13 +1675,23 @@ impl RawBackendSession {
         &self,
         context: &mut ScenarioContext,
     ) -> Result<proto::ReleaseParticipationOutcome> {
+        self.release_when_ready_with_waits(context, 999, 1_000)
+    }
+
+    fn release_when_ready_with_waits(
+        &self,
+        context: &mut ScenarioContext,
+        quiesce_wait: u64,
+        release_wait: u64,
+    ) -> Result<proto::ReleaseParticipationOutcome> {
         let quiesce: RawUnaryResponse<proto::ApplyTaskOperationsResponse> = raw_unary_response(
             &self.control_connector,
             CONTROL_PATH,
             &self.authorization,
             proto::ApplyTaskControlOperationsRequest {
+                response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
                 operations: vec![proto::TaskControlOperation {
-                    envelope: Some(raw_operation_envelope(999)),
+                    envelope: Some(raw_operation_envelope(quiesce_wait)),
                     control: Some(
                         proto::task_control_operation::Control::QuiesceParticipation(
                             proto::QuiesceParticipationRequest {
@@ -725,12 +1710,12 @@ impl RawBackendSession {
             bail!("normal context fence returned no Quiesce acknowledgement: {receipt:?}");
         };
         ensure!(
-            fence.fence_version != 0,
-            "normal context fence returned a zero version"
+            fence.fence_revision != 0,
+            "normal context fence returned a zero revision"
         );
         context.action(format!(
-            "normal context fence froze {} accepted task identities",
-            fence.accepted_tasks.len()
+            "normal context fence counted {} accepted Tasks",
+            fence.accepted_count
         ));
         loop {
             let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> =
@@ -739,8 +1724,9 @@ impl RawBackendSession {
                     CONTROL_PATH,
                     &self.authorization,
                     proto::ApplyTaskControlOperationsRequest {
+                        response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
                         operations: vec![proto::TaskControlOperation {
-                            envelope: Some(raw_operation_envelope(1_000)),
+                            envelope: Some(raw_operation_envelope(release_wait)),
                             control: Some(
                                 proto::task_control_operation::Control::ReleaseParticipation(
                                     proto::ReleaseParticipationRequest {
@@ -1113,6 +2099,32 @@ impl RawCreate {
     pub(super) fn operation(&self) -> proto::TaskOperation {
         use prost::Message;
 
+        let frozen = compiled_fragment(
+            1,
+            self.pipeline_dop,
+            self.exchange_input.then_some((1, false)),
+            self.sink,
+            &[],
+        );
+        proto::TaskOperation {
+            envelope: Some(raw_operation_envelope(self.max_wait_millis)),
+            operation: Some(proto::task_operation::Operation::CreateTask(
+                proto::CreateTaskRequest {
+                    frozen_fragment: frozen.encode_to_vec().into(),
+                    creation_metadata: self.metadata().encode_to_vec().into(),
+                },
+            )),
+        }
+    }
+
+    fn task_key(&self) -> common::UniqueId {
+        common::UniqueId {
+            hi: 0x5b,
+            lo: self.kernel_key_low,
+        }
+    }
+
+    fn metadata(&self) -> proto::CreationMetadata {
         let execution = self
             .participation
             .query_execution_id
@@ -1131,14 +2143,7 @@ impl RawCreate {
                 .clone()
                 .expect("a raw context carries its backend"),
         };
-        let frozen = compiled_fragment(
-            1,
-            self.pipeline_dop,
-            self.exchange_input.then_some((1, false)),
-            self.sink,
-            &[],
-        );
-        let metadata = proto::CreationMetadata {
+        proto::CreationMetadata {
             participation: Some(participation),
             descriptor: Some(proto::TaskDescriptor {
                 catalog_handles: Some(Default::default()),
@@ -1148,10 +2153,7 @@ impl RawCreate {
                     task_id: self.task_id,
                     worker_process_id: Some(backend),
                 }),
-                task_key: Some(common::UniqueId {
-                    hi: 0x5b,
-                    lo: self.kernel_key_low,
-                }),
+                task_key: Some(self.task_key()),
                 pipeline_dop: self.pipeline_dop,
                 split_plan_nodes: Vec::new(),
                 topology: Some(proto::TaskExchangeTopology {
@@ -1191,15 +2193,6 @@ impl RawCreate {
                 initial_scan_ranges: Vec::new(),
                 sink_edge_ids: Vec::new(),
             }),
-        };
-        proto::TaskOperation {
-            envelope: Some(raw_operation_envelope(self.max_wait_millis)),
-            operation: Some(proto::task_operation::Operation::CreateTask(
-                proto::CreateTaskRequest {
-                    frozen_fragment: frozen.encode_to_vec().into(),
-                    creation_metadata: metadata.encode_to_vec().into(),
-                },
-            )),
         }
     }
 }
@@ -2545,7 +3538,7 @@ impl Scenario for AcceptedPreparationControlRaces {
             outcome(&replay)? == proto::TaskOperationOutcome::Idempotent,
             "a failed accepted identity was replaced: {replay:?}"
         );
-        context.action("an invalid initial domain was Accepted, then retained an explicit preparation failure; a later legal body replay was Idempotent for the spent identity");
+        context.action("an invalid initial domain was Accepted, then retained an explicit preparation failure; a later legal body replay was Idempotent for the retained identity");
 
         let receiver = |id| {
             let mut create = RawCreate::values(&session, id);
@@ -2581,14 +3574,14 @@ impl Scenario for AcceptedPreparationControlRaces {
             raw_create_identity(&racing),
         ];
         ensure!(
-            fence.fence_version != 0 && fence.accepted_tasks == expected,
+            fence.fence_revision != 0 && fence.accepted_count == expected.len() as u64,
             "Quiesce did not freeze the exact accumulated Accepted membership: {fence:?}"
         );
         let replay_fence = quiesce_session(&session)?;
         ensure!(
             replay_fence.participation == fence.participation
-                && replay_fence.fence_version == fence.fence_version
-                && replay_fence.accepted_tasks == expected,
+                && replay_fence.fence_revision == fence.fence_revision
+                && replay_fence.accepted_count == fence.accepted_count,
             "Quiesce replay changed its cut or membership: {fence:?} -> {replay_fence:?}"
         );
         context.action("exact normal Cancel progressed; a third receiver's Accepted receipt was immediately followed by Quiesce, which froze and replayed all three exact identities without a Preparing hold");
@@ -2634,7 +3627,7 @@ impl Scenario for AcceptedPreparationControlRaces {
         }
         context.action("late Create returned ParticipationTerminalReceipt; two original Establish replays left the Participation fenced and could not reopen admission");
         observe_terminal_stop_and_fence(context, &session, &fence, &expected)?;
-        reject_invalid_covered_subscriptions(context, &session, &expected)?;
+        reject_invalid_covered_subscriptions(context, &session)?;
         let released = session.release_when_ready(context)?;
         ensure!(
             released == proto::ReleaseParticipationOutcome::Released,
@@ -2659,8 +3652,8 @@ impl Scenario for AcceptedPreparationControlRaces {
         );
         let after_release = quiesce_session(&session)?;
         ensure!(
-            after_release.fence_version == fence.fence_version
-                && after_release.accepted_tasks == expected,
+            after_release.fence_revision == fence.fence_revision
+                && after_release.accepted_count == fence.accepted_count,
             "Release discarded the retained exact admission cut: {after_release:?}"
         );
         context.action("real covered stream provided terminal status and actual_stopped for each exact Task plus the exact fence, CatchUpComplete and covered Bookmark; normal Release then completed and retained the fence");
@@ -2681,33 +3674,54 @@ pub(super) fn session_control(
     session: &RawBackendSession,
     control: proto::task_control_operation::Control,
 ) -> Result<proto::TaskOperationReceipt> {
+    session_control_with_wait(session, control, 1_000, "control probe")
+}
+
+fn session_control_with_wait(
+    session: &RawBackendSession,
+    control: proto::task_control_operation::Control,
+    max_wait_millis: u64,
+    subject: &str,
+) -> Result<proto::TaskOperationReceipt> {
     only_successful_receipt(
         raw_unary_response(
             &session.control_connector,
             CONTROL_PATH,
             &session.authorization,
             proto::ApplyTaskControlOperationsRequest {
+                response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
                 operations: vec![proto::TaskControlOperation {
-                    envelope: Some(raw_operation_envelope(1_000)),
+                    envelope: Some(raw_operation_envelope(max_wait_millis)),
                     control: Some(control),
                 }],
             },
             session.original_deadline,
-        )?,
-        "control probe",
+        )
+        .with_context(|| format!("{subject} transport"))?,
+        subject,
     )
 }
 
 pub(super) fn quiesce_session(
     session: &RawBackendSession,
 ) -> Result<proto::QuiesceParticipationAck> {
-    let receipt = session_control(
+    quiesce_session_with_wait(session, 1_000, "control probe")
+}
+
+fn quiesce_session_with_wait(
+    session: &RawBackendSession,
+    max_wait_millis: u64,
+    subject: &str,
+) -> Result<proto::QuiesceParticipationAck> {
+    let receipt = session_control_with_wait(
         session,
         proto::task_control_operation::Control::QuiesceParticipation(
             proto::QuiesceParticipationRequest {
                 participation: Some(session.participation_under(session.coordinator, 1)),
             },
         ),
+        max_wait_millis,
+        subject,
     )?;
     let Some(proto::task_operation_verdict::Ack::QuiesceParticipation(ack)) =
         receipt_verdict(&receipt)?.ack.clone()
@@ -2723,45 +3737,29 @@ pub(super) fn quiesce_session(
 fn reject_invalid_covered_subscriptions(
     context: &mut ScenarioContext,
     session: &RawBackendSession,
-    identities: &[proto::TaskIdentity],
 ) -> Result<()> {
     use prost::Message;
-    let target_participation = session.participation_under(session.coordinator, 1);
     let base = proto::SubscribeTaskStatusRequest {
-        participation: Some(target_participation.clone()),
+        participation: Some(session.participation_under(session.coordinator, 1)),
         generation: 1,
-        required_identities: identities.to_vec(),
-        ..Default::default()
+        resume_revision: 0,
     };
     let mut missing_generation = base.clone();
     missing_generation.generation = 0;
-    let cursor_only = proto::SubscribeTaskStatusRequest {
-        participation: Some(target_participation.clone()),
-        ..Default::default()
-    };
-    let mut future_task = base.clone();
-    future_task.task_convergence_cursors = vec![proto::TaskConvergenceCursor {
-        identity: Some(identities[0].clone()),
-        current_version: u64::MAX,
-    }];
-    let mut future_participation = base.clone();
-    future_participation.participation_convergence_cursor =
-        Some(proto::ParticipationConvergenceCursor {
-            participation: Some(target_participation),
-            current_version: u64::MAX,
-        });
-    let mut foreign_participation = base;
-    foreign_participation.participation_convergence_cursor =
-        Some(proto::ParticipationConvergenceCursor {
-            participation: Some(session.participation_under(session.coordinator, 2)),
-            current_version: 0,
-        });
+    let mut missing_participation = base.clone();
+    missing_participation.participation = None;
+    let mut future = base.clone();
+    future.resume_revision = u64::MAX;
+    let mut retired_cursor = base.encode_to_vec();
+    retired_cursor.extend([0x12, 0]);
     let requests = [
-        ("missing generation", missing_generation),
-        ("cursor-only legacy mode", cursor_only),
-        ("future Task convergence cursor", future_task),
-        ("future Context convergence cursor", future_participation),
-        ("cross-Context convergence cursor", foreign_participation),
+        ("missing generation", missing_generation.encode_to_vec()),
+        (
+            "missing participation",
+            missing_participation.encode_to_vec(),
+        ),
+        ("future resume revision", future.encode_to_vec()),
+        ("retired cursor field", retired_cursor),
     ];
     let connector = session.connector.clone();
     let authorization = session.authorization.clone();
@@ -2781,7 +3779,7 @@ fn reject_invalid_covered_subscriptions(
                         .header(http::header::AUTHORIZATION, &authorization)
                         .body(())?;
                     let (response, mut send) = sender.send_request(headers, false)?;
-                    let payload = request.encode_to_vec();
+                    let payload = request;
                     let mut frame = vec![0];
                     frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
                     frame.extend_from_slice(&payload);
@@ -2834,7 +3832,7 @@ fn reject_invalid_covered_subscriptions(
             "invalid covered subscription was admitted or did not settle within its deadline",
         )?
     })?;
-    context.action("authenticated SubscribeTaskStatus rejected missing generation, legacy cursor-only mode, future Task/Context convergence cursors and cross-Context cursor, without producing stream facts");
+    context.action("authenticated SubscribeTaskStatus rejected missing identity or generation, a future resume revision, and a retired cursor field without producing stream facts");
     Ok(())
 }
 
@@ -2906,8 +3904,7 @@ fn observe_terminal_stop_and_fence_with_failure(
     let request = proto::SubscribeTaskStatusRequest {
         participation: Some(session.participation_under(session.coordinator, 1)),
         generation: 1,
-        required_identities: expected.clone(),
-        ..Default::default()
+        resume_revision: 0,
     };
     let budget = context.remaining("observe real covered terminal and actual-stop facts")?;
     tokio::runtime::Runtime::new()?.block_on(async move {
@@ -2948,7 +3945,10 @@ fn observe_terminal_stop_and_fence_with_failure(
                         pending.drain(..length + 5);
                         match event.event.context("covered stream omitted event")? {
                             proto::task_status_stream_event::Event::TaskStatus(status) => {
-                                let index = expected.iter().position(|identity| status.identity.as_ref() == Some(identity)).context("covered status named another identity")?;
+                                let Some(index) = expected.iter().position(|identity| status.identity.as_ref() == Some(identity)) else {
+                                    ensure!(fence.is_none(), "covered status named an unexpected accepted Task: {status:?}");
+                                    continue;
+                                };
                                 if matches!(proto::TaskState::try_from(status.state)?, proto::TaskState::Finished | proto::TaskState::Canceled | proto::TaskState::Aborted | proto::TaskState::Failed) {
                                     if let Some(states) = &expected_states {
                                         ensure!(status.state == states[index], "exact Task terminal changed: {status:?}");
@@ -2961,13 +3961,16 @@ fn observe_terminal_stop_and_fence_with_failure(
                                 }
                             }
                             proto::task_status_stream_event::Event::TaskConvergence(receipt) => {
-                                let index = expected.iter().position(|identity| receipt.identity.as_ref() == Some(identity)).context("covered actual-stop named another identity")?;
+                                let Some(index) = expected.iter().position(|identity| receipt.identity.as_ref() == Some(identity)) else {
+                                    ensure!(fence.is_none(), "covered actual stop named an unexpected accepted Task: {receipt:?}");
+                                    continue;
+                                };
                                 ensure!(receipt.version != 0, "covered actual-stop version was zero");
                                 stopped[index] = true;
                             }
                             proto::task_status_stream_event::Event::Quiesce(receipt) => {
                                 if let Some(fence) = &fence {
-                                    ensure!(receipt.participation == fence.participation && receipt.fence_version == fence.fence_version && receipt.accepted_tasks == expected, "covered Quiesce changed the exact fence: {receipt:?}");
+                                    ensure!(receipt.participation == fence.participation && receipt.fence_revision == fence.fence_revision && receipt.accepted_count == fence.accepted_count, "covered Quiesce changed the exact fence: {receipt:?}");
                                     fence_seen = true;
                                 }
                             }
@@ -2977,13 +3980,10 @@ fn observe_terminal_stop_and_fence_with_failure(
                             }
                             proto::task_status_stream_event::Event::Bookmark(receipt) => {
                                 ensure!(receipt.generation == 1 && receipt.sequence != 0 && receipt.covered_prefix <= receipt.source_cut, "covered bookmark is invalid: {receipt:?}");
-                                if complete && fence_seen && terminal.iter().all(|fact| *fact) && stopped.iter().all(|fact| *fact) && receipt.covered_prefix == receipt.source_cut {
+                                if complete && fence_seen && terminal.iter().all(|fact| *fact) && stopped.iter().all(|fact| *fact) && fence.as_ref().is_none_or(|fence| receipt.covered_prefix >= fence.fence_revision) {
                                     return Ok(());
                                 }
                             }
-                            proto::task_status_stream_event::Event::TaskGone(receipt) => bail!("required terminal/stop evidence was reclaimed: {receipt:?}"),
-                            proto::task_status_stream_event::Event::TaskUnknown(receipt) => bail!("required accepted identity was unknown: {receipt:?}"),
-                            proto::task_status_stream_event::Event::TaskStatusUnchanged(_) | proto::task_status_stream_event::Event::TaskConvergenceUnchanged(_) => bail!("zero-cursor probe unexpectedly received Unchanged"),
                             proto::task_status_stream_event::Event::ParticipationConvergence(_) => {}
                         }
                     }

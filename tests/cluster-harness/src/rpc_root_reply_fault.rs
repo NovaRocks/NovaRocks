@@ -32,7 +32,7 @@ use novarocks_result_types::{
     ClientRowProfile, ClientRowStreamCursor, RootOutputKind, RootProfileId, RootProfileV1,
 };
 use novarocks_rpc_trust::{RpcCallerSubject, RpcProcessIdentity, RpcServerAdmission};
-use novarocks_task_codec::operation::decode_covered_subscribe_task_status;
+use novarocks_task_codec::operation::decode_revision_status_subscription;
 use novarocks_task_codec::root_result::{decode_read, decode_response};
 use novarocks_types::CoordinatorProcessId;
 use prost::Message;
@@ -2927,9 +2927,11 @@ fn authenticated_normal_coordinator<T>(
 }
 
 fn validate_covered_status(body: &Bytes, caller: CoordinatorProcessId) -> Result<()> {
-    let wire = wire::SubscribeTaskStatusRequest::decode(single_message(body)?)
+    let payload = single_message(body)?;
+    novarocks_task_codec::resource_preflight::check_status_subscription(&payload)?;
+    let wire = wire::SubscribeTaskStatusRequest::decode(payload)
         .context("covered status request protobuf")?;
-    let decoded = decode_covered_subscribe_task_status(
+    let decoded = decode_revision_status_subscription(
         &wire,
         FieldPath::root("root_fault_covered_status_request"),
     )?;
@@ -4676,10 +4678,9 @@ mod tests {
         let status_participation =
             ParticipationRef::new(task.query_execution_id(), caller, task.worker_process_id());
         let wire = wire::SubscribeTaskStatusRequest {
+            resume_revision: 0,
             participation: Some(encode_participation_ref(status_participation)),
             generation: 1,
-            required_identities: vec![novarocks_task_codec::identity::encode_task_identity(task)],
-            ..Default::default()
         };
         let mut frame = OwnedBuffer::new(BufferContext::standalone(core.clone()), REQUEST_BYTES)?;
         frame.append(&[0])?;
@@ -4715,13 +4716,18 @@ mod tests {
         assert!(authenticated_normal_coordinator(&request, &core).is_none());
         let mut wire = wire::SubscribeTaskStatusRequest::decode(single_message(&body)?)?;
         wire.generation = 0;
-        assert!(decode_covered_subscribe_task_status(&wire, FieldPath::root("test")).is_err());
+        assert!(decode_revision_status_subscription(&wire, FieldPath::root("test")).is_err());
         wire.generation = 1;
-        wire.required_identities
-            .push(novarocks_task_codec::identity::encode_task_identity(
-                expected().root_task(),
-            ));
-        assert!(decode_covered_subscribe_task_status(&wire, FieldPath::root("test")).is_err());
+        wire.resume_revision = u64::MAX;
+        assert_eq!(
+            decode_revision_status_subscription(&wire, FieldPath::root("test"))?.resume_revision,
+            u64::MAX
+        );
+        let mut repeated = wire.encode_to_vec();
+        repeated.extend([0x20, 1]);
+        assert!(
+            novarocks_task_codec::resource_preflight::check_status_subscription(&repeated).is_err()
+        );
         drop(body);
         assert_eq!(core.bytes.load(Ordering::Acquire), 0);
         Ok(())

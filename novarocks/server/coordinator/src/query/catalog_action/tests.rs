@@ -94,10 +94,11 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let (executors, supervisor) = crate::task_execution::blocking_io::tests::original_executors(
-            tokio::runtime::Handle::current(),
-        );
-        let cpu = CoordinatorPlanningCpuSource::new(supervisor);
+        let (executors, _supervisor) =
+            crate::task_execution::blocking_io::tests::original_executors(
+                tokio::runtime::Handle::current(),
+            );
+        let cpu = CoordinatorPlanningCpuSource::new(executors.dispatcher());
         let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
             .unwrap()
             .owner;

@@ -174,6 +174,122 @@ impl Fixture {
 }
 
 #[test]
+fn live_members_extend_input_and_batch_capacity_until_their_permits_exit() {
+    let (fixture, ticket) = Fixture::independent();
+    let first = ActorId::new(3).unwrap();
+    let second = ActorId::new(4).unwrap();
+    let grant = |source| {
+        fixture
+            .runtime
+            .grant_member_inputs(&fixture.registration, source, [2, 0, 1, 0])
+            .unwrap()
+    };
+    let limits = || {
+        let node = fixture.runtime.node(actor()).unwrap();
+        let inbox = node.inbox.lock().unwrap();
+        (inbox.input_limits, inbox.max_batches)
+    };
+    let baseline = limits();
+    let first_grant = grant(first);
+    let second_grant = grant(second);
+    assert_eq!(limits(), ([5, 1, 3, 1], baseline.1 + 6));
+
+    let first_permit = fixture
+        .runtime
+        .reserve_input(actor(), first, InputClass::Lifecycle)
+        .unwrap();
+    let mut standing = first_permit.into_standing_input().unwrap();
+    let (why, first_grant) = first_grant.return_after_exit().unwrap_err();
+    assert_eq!(why, ActorTurnError::ActorNotRetired);
+    second_grant.return_after_exit().ok().unwrap();
+    assert_eq!(limits(), ([3, 1, 2, 1], baseline.1 + 3));
+    standing.close_after_exit().unwrap();
+    first_grant.return_after_exit().ok().unwrap();
+    assert_eq!(limits(), baseline);
+
+    fixture.finish(ticket);
+}
+
+#[test]
+fn process_request_keeps_base_credit_when_its_members_route_retires() {
+    let (fixture, ticket) = Fixture::independent();
+    let process = fixture
+        .ledger
+        .open_scope_next(None, Generation::new(1).unwrap())
+        .unwrap();
+    let mut resources = request_resources();
+    resources.quota = ResourceVector::default();
+    let (mut request, mut capacity) = process
+        .reserve_next(
+            Generation::new(1).unwrap(),
+            resources,
+            WorkKind::Business,
+            WorkAdmission::External,
+        )
+        .unwrap()
+        .bind(WorkKind::Business)
+        .unwrap();
+    request.start().unwrap();
+    let member = ActorId::new(3).unwrap();
+    let grant = fixture
+        .runtime
+        .grant_member_inputs(&fixture.registration, member, [1, 0, 0, 0])
+        .unwrap();
+
+    let mut request_position = fixture
+        .runtime
+        .reserve_admitted_input_for(
+            &fixture.registration,
+            member,
+            InputClass::Lifecycle,
+            &request,
+        )
+        .unwrap()
+        .into_standing_input()
+        .unwrap();
+    let mut task_position = fixture
+        .runtime
+        .reserve_admitted_input_for(
+            &fixture.registration,
+            member,
+            InputClass::Lifecycle,
+            &fixture.work,
+        )
+        .unwrap()
+        .into_standing_input()
+        .unwrap();
+
+    let (why, grant) = grant.return_after_exit().unwrap_err();
+    assert_eq!(why, ActorTurnError::ActorNotRetired);
+    task_position.close_after_exit().unwrap();
+    grant
+        .return_after_exit()
+        .ok()
+        .expect("the live process request keeps its base position");
+
+    let node = fixture.runtime.node(actor()).unwrap();
+    {
+        let inbox = node.inbox.lock().unwrap();
+        let standing = &inbox.standing_inputs[&request_position.standing_input_id];
+        assert_eq!(standing.source, member, "the original input lane survives");
+        assert_eq!(
+            standing.producer.as_ref().unwrap().work,
+            request.reference()
+        );
+        assert_eq!(standing.member, None);
+        assert_eq!(inbox.available_input_credit(InputClass::Lifecycle), 0);
+    }
+    request_position.close_after_exit().unwrap();
+    request.body_exited().unwrap();
+    request.captures_exited().unwrap();
+    fixture.ledger.reap_scope_ready(process.id(), 1).unwrap();
+    capacity.finish().unwrap();
+    process.close_external().unwrap();
+    fixture.ledger.remove_scope(process.id()).unwrap();
+    fixture.finish(ticket);
+}
+
+#[test]
 fn retired_registration_cannot_complete_reused_actor_in_the_same_runtime() {
     let ledger = RuntimeLedger::new(paid());
     let runtime = ActorRuntime::new();

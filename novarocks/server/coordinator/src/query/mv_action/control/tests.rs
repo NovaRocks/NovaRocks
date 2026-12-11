@@ -17,11 +17,11 @@
 
 use super::*;
 use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
+use crate::state_store::executor::StateStoreExecutor;
 use novarocks_mv::{
     process_runtime::ProcessRuntime,
     readiness::{MvDropReadiness, MvKeyedProjectionInstallOutcome, MvKeyedReadinessService},
 };
-use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryBlockingExecutorOwner};
 use novarocks_spi::connector::{
     ConnectorIoAdmissionPort, ConnectorRequestContext, ConnectorStopOwner,
 };
@@ -34,7 +34,6 @@ use novarocks_workload_control::{CancellationReason, WorkClass, WorkRequest};
 use source::call::tests::Fixture;
 use std::{
     future::Future,
-    num::NonZeroUsize,
     task::Waker,
     time::{Duration, Instant},
 };
@@ -82,11 +81,7 @@ async fn same_nonclone_drop_guard_uses_only_applied_finite_requests_after_root_c
     .await
     .unwrap();
     let store = instance.state_store().unwrap();
-    let mut workers = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
-        NonZeroUsize::new(1).unwrap(),
-        NonZeroUsize::new(1).unwrap(),
-    ))
-    .unwrap();
+    let mut workers = StateStoreExecutor::new();
     let (control, mut driver, _) = cohort::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -113,7 +108,7 @@ async fn same_nonclone_drop_guard_uses_only_applied_finite_requests_after_root_c
         Default::default(),
     )
     .unwrap();
-    let requests = Arc::new(requests::DropProjectionRequests::new(Arc::new(
+    let requests = Arc::new(requests::ControlProjectionRequests::new(Arc::new(
         original
             .execution_requests(store.limits().transaction_deadline, None)
             .unwrap(),

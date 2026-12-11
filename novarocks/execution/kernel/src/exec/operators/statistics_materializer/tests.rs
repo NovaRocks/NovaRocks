@@ -24,6 +24,7 @@ use novarocks_execution_contract::TaskIdentity;
 use novarocks_result_types::{
     FrozenRootOutput, InternalResultDomain, RootOutputContract, RootProfileId,
 };
+use novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
 use novarocks_types::arrow_metadata_owner::{
     ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnedField, MetadataOwnerLimits,
 };
@@ -108,6 +109,18 @@ fn factory(
     max_rows: usize,
     mappings: usize,
 ) -> ExecutionResult<StatisticsMaterializerFactory> {
+    fixture_factory(
+        vec![(SlotId::new(99), ids, blob); mappings],
+        &[SlotId::new(99)],
+        max_rows,
+    )
+}
+
+fn fixture_factory(
+    mappings: Vec<(SlotId, Vec<i32>, String)>,
+    input_slots: &[SlotId],
+    max_rows: usize,
+) -> ExecutionResult<StatisticsMaterializerFactory> {
     use crate::exec::operators::family_fixture::{self, constant_sources};
     use novarocks_expression_types::RootScope;
     use novarocks_physical_plan::{ConstantPools, FragmentId, NodeId, ValueOrigin};
@@ -121,32 +134,34 @@ fn factory(
     let project = NodeId::new(1);
     let ty = FunctionValueType::new(DataType::Utf8, false);
     family_fixture::values(&mut builder, source, &[], &[vec![]]);
-    let definition = builder.constant(
-        project,
-        ty.clone(),
-        constant_sources::utf8(blob.into_boxed_str()),
-    );
-    let root = builder
-        .unit(project)
-        .unwrap()
-        .root(definition, EvaluationDemand::Value, RootScope::Port(0))
-        .unwrap();
-    let output = builder
-        .add_value(
-            ty,
-            ValueOrigin::Expr {
-                node: project,
-                root,
-            },
-        )
-        .unwrap();
-    builder
-        .add_project(
+    let mut bindings = Vec::with_capacity(mappings.len());
+    let mut assignments = Vec::with_capacity(mappings.len());
+    for (slot, ids, blob) in mappings {
+        let definition = builder.constant(
             project,
-            source,
-            Box::from([(root, output)]),
-            Box::from([output]),
-        )
+            ty.clone(),
+            constant_sources::utf8(blob.into_boxed_str()),
+        );
+        let root = builder
+            .unit(project)
+            .unwrap()
+            .root(definition, EvaluationDemand::Value, RootScope::Port(0))
+            .unwrap();
+        let output = builder
+            .add_value(
+                ty.clone(),
+                ValueOrigin::Expr {
+                    node: project,
+                    root,
+                },
+            )
+            .unwrap();
+        bindings.push((slot, ids));
+        assignments.push((root, output));
+    }
+    let outputs = assignments.iter().map(|&(_, value)| value).collect();
+    builder
+        .add_project(project, source, assignments.into_boxed_slice(), outputs)
         .unwrap();
     let program = family_fixture::compile(
         family_fixture::package(builder, project, ConstantPools::empty(), 1),
@@ -157,24 +172,28 @@ fn factory(
     else {
         panic!("the label author is Project");
     };
-    let expr_id = exprs[0];
-    let mapping = UnpivotValueMapping {
-        input_value_slot_id: SlotId::new(99),
-        constants: vec![
-            UnpivotConstant::Int32List(ids),
-            UnpivotConstant::Scalar {
-                expr_id,
-                nullable: false,
-            },
-            UnpivotConstant::Utf8Map(Vec::new()),
-        ],
-    };
+    assert_eq!(bindings.len(), exprs.len());
+    let mappings = bindings
+        .into_iter()
+        .zip(exprs)
+        .map(|((slot, ids), &expr_id)| UnpivotValueMapping {
+            input_value_slot_id: slot,
+            constants: vec![
+                UnpivotConstant::Int32List(ids),
+                UnpivotConstant::Scalar {
+                    expr_id,
+                    nullable: false,
+                },
+                UnpivotConstant::Utf8Map(Vec::new()),
+            ],
+        })
+        .collect();
     StatisticsMaterializerFactory::from_test_facts(
         program,
         SlotId::new(3),
         vec![SlotId::new(1), SlotId::new(2), SlotId::new(4)],
-        vec![mapping; mappings],
-        &[SlotId::new(99)],
+        mappings,
+        input_slots,
         schema(),
         0,
         max_rows,
@@ -197,7 +216,6 @@ fn operator(factory: StatisticsMaterializerFactory) -> StatisticsMaterializer {
         input: None,
         workspace: None,
         cursor: 0,
-        metadata_bytes: 0,
         finishing: false,
     }
 }
@@ -299,11 +317,9 @@ fn unicode_large_body_continues_without_growth_and_finalizes_on_a_separate_turn(
         covered(&mut source, &state, &permit).unwrap(),
         RootStep::Pending(RootPending::Runnable)
     ));
-    let reserved = source
-        .workspace
-        .as_ref()
+    let reserved = Sizes::default()
+        .add(3, label.len(), body.len())
         .unwrap()
-        .sizes
         .capacity(1, source.fixed_capacity)
         .unwrap();
     let capacities = |w: &Workspace| {
@@ -777,6 +793,331 @@ fn real_compiled_builder_selects_the_protected_source_only_for_statistics_root()
     }
 }
 
+fn sql_authored_statistics_materializer(
+    label: &str,
+    artifact_count: i32,
+    construction: &dyn InputConstructionFactory,
+) -> (StatisticsMaterializerFactory, Chunk) {
+    use novarocks_functions::{ConstantValidation, EngineFunctionCatalogBuilder};
+    use novarocks_local_compiler::compile_fragment;
+    use novarocks_local_program::ProgramNodeKind;
+    use novarocks_physical_plan::{
+        ExactInputVersion, PipelineDopDomain, PlanVersionId, ProviderColumnReference,
+        ProviderReadReference,
+    };
+    use novarocks_plan_codec::physical_package_v2::{
+        PackageDecodeLimits, decode_fragment_package, encode_fragment_package,
+    };
+    use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
+    use novarocks_spi::connector::{
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId, ConnectorReadRelationPayload, StatisticsArtifactIdentity,
+        StatisticsRequiredAggregation, StatisticsScanColumn, read_stack::ConnectorReadBinding,
+    };
+    use novarocks_sql::{
+        binding::SqlTableBindingAllocator,
+        compiler::{
+            ProviderReadColumnFact, ProviderReadFact, ProviderReadLimitFact,
+            ProviderReadProperties, ProviderReadRequestBinding, ProviderReadStaticContract,
+            SessionOptimizerSettings, SqlCompileControl,
+        },
+        planning::dml::{
+            DmlFinalPlanContext, DmlFinalizedProviderReadSet, StatisticsConnectorScan,
+            build_final_statistics_connector_plan, statistics_provider_read_need,
+        },
+    };
+    use novarocks_test_compile_to_execute::compiler_results::{
+        compile_options, source_packages, validate_package,
+    };
+    use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType};
+    use prost::Message;
+
+    let control = SqlCompileControl::unbounded();
+    let builtin = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let mut catalog = EngineFunctionCatalogBuilder::new();
+    catalog
+        .register(novarocks_iceberg_functions::iceberg_theta_pure_definition().unwrap())
+        .unwrap();
+    let theta = catalog.seal_bound().unwrap();
+    let mut combined = EngineFunctionCatalogBuilder::new();
+    for definition in builtin
+        .metadata()
+        .definitions()
+        .iter()
+        .chain(theta.definitions())
+    {
+        combined.register(definition.clone()).unwrap();
+    }
+    let functions = Arc::new(
+        combined
+            .seal_checked_pure(
+                builtin
+                    .metadata()
+                    .checked_pure_installations()
+                    .chain(theta.checked_pure_installations()),
+            )
+            .unwrap(),
+    );
+    let column =
+        StatisticsScanColumn::try_new(0, "id", FunctionValueType::new(DataType::Int64, true))
+            .unwrap();
+    let requirements = (1..=artifact_count)
+        .map(|id| {
+            StatisticsRequiredAggregation::try_new(
+                column.clone(),
+                novarocks_iceberg_functions::ICEBERG_THETA_AGGREGATE_NAME,
+                StatisticsArtifactIdentity::try_new(vec![id], label).unwrap(),
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let sql_binding = SqlTableBindingAllocator::new_unique()
+        .unwrap()
+        .allocate()
+        .unwrap();
+    let scan = StatisticsConnectorScan {
+        binding: sql_binding,
+        catalog: "iceberg".into(),
+        namespace: "test".into(),
+        table: "statistics".into(),
+        version_ordinal: 42,
+        columns: vec![column],
+    };
+    let need = statistics_provider_read_need(&scan).unwrap();
+    let instance = ConnectorInstanceId::parse("iceberg").unwrap();
+    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let catalog_handle = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([3; 32]));
+    let encoded = |category| {
+        ConnectorEncodedPayload::new(
+            ConnectorEnvelopeHeader::new(provider.clone(), catalog_handle.clone(), category),
+            vec![category as u8 + 1].into(),
+        )
+    };
+    let provider_read = ProviderReadFact::negotiated(
+        &need,
+        ProviderReadStaticContract {
+            sql_binding,
+            request: ProviderReadRequestBinding::from_need(&need),
+            read: ProviderReadReference {
+                binding: ConnectorReadBinding::new(
+                    ConnectorInstanceDescriptor {
+                        provider_id: provider.clone(),
+                        instance_id: instance,
+                    },
+                    catalog_handle.clone(),
+                ),
+                input_version: ExactInputVersion::try_new([9]).unwrap(),
+                relation: ConnectorReadRelationPayload::new(
+                    need.relation().relation_kind(),
+                    encoded(ConnectorCodecCategory::ReadTable),
+                    encoded(ConnectorCodecCategory::ReadView),
+                ),
+            },
+            metadata_kind: None,
+            selection_digest: [8; 32],
+            schema: Box::from([ProviderReadColumnFact::new(
+                0,
+                ProviderColumnReference {
+                    column_payload: encoded(ConnectorCodecCategory::ReadColumn),
+                },
+                need.columns()[0].engine_type().clone(),
+            )]),
+            predicates: Box::default(),
+            limit: ProviderReadLimitFact::NotRequested,
+            provided_properties: ProviderReadProperties::unconstrained(),
+            coverage_evidence: Box::default(),
+        },
+    )
+    .unwrap();
+    let context = DmlFinalPlanContext::new(
+        PlanVersionId::try_new([31; 16]).unwrap(),
+        PipelineDopDomain {
+            min: 1,
+            max: 1,
+            requires_power_of_two: true,
+        },
+        DmlFinalizedProviderReadSet::try_new([provider_read]).unwrap(),
+    );
+    let source = build_final_statistics_connector_plan(
+        scan,
+        &requirements,
+        &theta,
+        Arc::clone(&functions),
+        &SessionOptimizerSettings::default(),
+        context,
+        DecimalOverflowPolicy::OutputNull,
+        ConstantValidation::INPUT_DERIVED,
+        &control,
+    )
+    .unwrap()
+    .with_root_output(RootOutputContract::new(
+        RootProfileId::V1,
+        FrozenRootOutput::InternalFacts(InternalResultDomain::StatisticsArtifactV1),
+    ))
+    .unwrap();
+    let target = source.plan().result_port().unwrap().fragment;
+    let original = source_packages(&source).remove(&target).unwrap();
+    let frozen = encode_fragment_package(&original, &control)
+        .unwrap()
+        .encode_to_vec();
+    let decode = FragmentDecodeResourceModel::try_new(&control).unwrap();
+    let package =
+        decode_fragment_package(&frozen, &decode, &PackageDecodeLimits::FROZEN, &control).unwrap();
+    let mut options = compile_options();
+    options.constants = ConstantValidation::INPUT_DERIVED;
+    let local = Arc::new(
+        compile_fragment(
+            validate_package(Arc::new(package)),
+            &functions,
+            options,
+            &control,
+        )
+        .unwrap(),
+    );
+    let root = &local.graph().nodes()[local.graph().root().index()];
+    let ProgramNodeKind::Unpivot {
+        input,
+        passthrough_columns,
+        value_output_slot_id,
+        literal_output_slot_ids,
+        value_mappings,
+        max_output_rows,
+        max_output_bytes,
+    } = root.kind()
+    else {
+        panic!("SQL-authored statistics must lower its original Unpivot arm");
+    };
+    let input = local.graph().nodes()[input.index()].output_layout();
+    let mappings = value_mappings
+        .iter()
+        .map(|mapping| {
+            let constants = mapping
+                .constants
+                .iter()
+                .map(|literal| match literal {
+                    novarocks_local_program::UnpivotConstant::Scalar { expr_id, nullable } => {
+                        UnpivotConstant::Scalar {
+                            expr_id: *expr_id,
+                            nullable: *nullable,
+                        }
+                    }
+                    novarocks_local_program::UnpivotConstant::Int32List(values) => {
+                        UnpivotConstant::Int32List(values.clone())
+                    }
+                    novarocks_local_program::UnpivotConstant::Utf8Map(entries) => {
+                        assert!(entries.is_empty(), "ANALYZE must use empty properties");
+                        UnpivotConstant::Utf8Map(Vec::new())
+                    }
+                })
+                .collect();
+            UnpivotValueMapping {
+                input_value_slot_id: mapping.input_value_slot_id,
+                constants,
+            }
+        })
+        .collect();
+
+    // Isolate the materializer by supplying the original compiled final
+    // aggregate port. The bound fields and constants come from the same
+    // frozen package; the short body is this fixture's independent input.
+    let schema = construction.create_compiled_chunk_schema(input).unwrap();
+    let arrays: Vec<ArrayRef> = input
+        .schema()
+        .fields()
+        .iter()
+        .map(|field| {
+            assert_eq!(field.data_type(), &DataType::Binary);
+            Arc::new(BinaryArray::from_iter_values([
+                b"actual decoded aggregate".as_slice()
+            ])) as ArrayRef
+        })
+        .collect();
+    let chunk = Chunk::try_new_with_chunk_schema(
+        RecordBatch::try_new(schema.arrow_schema_ref(), arrays).unwrap(),
+        schema,
+    )
+    .unwrap();
+    let factory = StatisticsMaterializerFactory::try_new_compiled(
+        Arc::clone(&local),
+        *value_output_slot_id,
+        literal_output_slot_ids.clone(),
+        mappings,
+        input.slots(),
+        root.output_layout().clone(),
+        passthrough_columns.len(),
+        *max_output_rows,
+        *max_output_bytes,
+    )
+    .unwrap();
+    (factory, chunk)
+}
+
+#[test]
+fn frozen_statistics_mappings_emit_all_artifacts_past_the_old_metadata_limit() {
+    let state = RuntimeState::default();
+    let label = "x".repeat(65_520);
+    let tracker = crate::runtime::mem_tracker::MemTracker::new_root("statistics mappings");
+    let construction = actual_factory(&tracker, &state.error_state());
+    let (factory, input) = sql_authored_statistics_materializer(&label, 256, construction.as_ref());
+    assert_eq!(
+        factory.0.batch_target_bytes,
+        novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
+    );
+    let mut materializer = factory.create(0, 0);
+    materializer.set_construction_factory(construction);
+    materializer.prepare().unwrap();
+    push(materializer.as_mut(), &state, input).unwrap();
+    finish(materializer.as_mut(), &state).unwrap();
+
+    let mut next_id = 1;
+    let mut metadata_bytes = 0;
+    let mut batches = 0;
+    while next_id <= 256 {
+        let permit = permit();
+        loop {
+            match covered(materializer.as_mut(), &state, &permit).unwrap() {
+                RootStep::Pending(RootPending::Runnable) => {}
+                RootStep::Complete(StepResult {
+                    output: Some(chunk),
+                    ..
+                }) => {
+                    batches += 1;
+                    let columns = chunk.record_batch().columns();
+                    let ids = columns[0].as_any().downcast_ref::<ListArray>().unwrap();
+                    let labels = columns[1].as_any().downcast_ref::<StringArray>().unwrap();
+                    let bodies = columns[2].as_any().downcast_ref::<BinaryArray>().unwrap();
+                    let properties = columns[3].as_any().downcast_ref::<MapArray>().unwrap();
+                    for row in 0..chunk.len() {
+                        let id = ids.value(row);
+                        let id = id.as_any().downcast_ref::<Int32Array>().unwrap();
+                        assert_eq!(id.values().as_ref(), &[next_id]);
+                        assert_eq!(labels.value(row), label);
+                        assert_eq!(bodies.value(row), b"actual decoded aggregate");
+                        assert_eq!(properties.value_length(row), 0);
+                        metadata_bytes += 24 + 4 * id.len() + labels.value(row).len();
+                        next_id += 1;
+                    }
+                    break;
+                }
+                _ => panic!("frozen statistics did not reach the materializer output"),
+            }
+        }
+    }
+    assert_eq!(next_id, 257);
+    assert!(batches > 1);
+    assert_eq!(metadata_bytes, (16 << 20) + 3072);
+    let last = permit();
+    assert!(matches!(
+        covered(materializer.as_mut(), &state, &last).unwrap(),
+        RootStep::Complete(StepResult {
+            output: None,
+            next: NextStep::Finished,
+            ..
+        })
+    ));
+}
+
 #[test]
 fn a_completed_copy_always_yields_before_arrow_finalization() {
     let state = RuntimeState::default();
@@ -804,10 +1145,10 @@ fn a_completed_copy_always_yields_before_arrow_finalization() {
     ));
 }
 #[test]
-fn one_bounded_artifact_per_batch_does_not_shrink_the_upstream_aggregate() {
+fn one_large_artifact_per_batch_does_not_shrink_the_upstream_aggregate() {
     let state = RuntimeState::default();
     let mut source = operator(factory(vec![1], "theta".into(), 4096, 1).unwrap());
-    let bytes = vec![0xff; MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES];
+    let bytes = vec![0xff; 33 << 20];
     let (chunk, weak) = input(&[&bytes, &bytes]);
     push(&mut source, &state, chunk).unwrap();
     finish(&mut source, &state).unwrap();
@@ -835,7 +1176,7 @@ fn one_bounded_artifact_per_batch_does_not_shrink_the_upstream_aggregate() {
                         borrowed_root_chunk_storage(
                             &chunk,
                             RootArrayStorageLimits {
-                                bytes: 32 << 20,
+                                bytes: permit.original_backing_bytes(),
                                 nodes: 8192,
                                 depth: 64
                             }
@@ -845,12 +1186,114 @@ fn one_bounded_artifact_per_batch_does_not_shrink_the_upstream_aggregate() {
                     break;
                 }
                 RootStep::Complete(StepResult { output: None, .. }) => {
-                    panic!("expected bounded artifact")
+                    panic!("expected wide artifact")
                 }
                 RootStep::Pending(other) => panic!("unexpected continuation: {other:?}"),
             }
         }
         assert_eq!(weak.upgrade().is_some(), index == 0);
+    }
+    assert!(matches!(source.data_next(), NextStep::Finished));
+}
+
+#[test]
+fn one_36_mib_input_is_grouped_by_its_actual_output_layout() {
+    let state = RuntimeState::default();
+    // Use the exact fixture also consumed directly by the Native Root session.
+    let rows = [
+        (11, "first", vec![0x35; 12 << 20]),
+        (21, "second", vec![0xa7; 12 << 20]),
+        (31, "third", vec![0x01; 12 << 20]),
+    ];
+    let slots = [SlotId::new(99), SlotId::new(100), SlotId::new(101)];
+    let mappings = slots
+        .into_iter()
+        .zip(&rows)
+        .map(|(slot, (id, blob, _))| (slot, vec![*id], (*blob).to_owned()))
+        .collect();
+    let mut source = operator(fixture_factory(mappings, &slots, 4096).unwrap());
+
+    // Each statistics mapping consumes its corresponding final aggregate
+    // column. This single input batch owns all three distinct bodies.
+    let schema = Arc::new(
+        ChunkSchema::try_new(
+            slots
+                .into_iter()
+                .enumerate()
+                .map(|(index, slot)| {
+                    crate::exec::chunk::ChunkSlotSchema::new_with_field(
+                        slot,
+                        arrow::datatypes::Field::new(
+                            format!("aggregate_{index}"),
+                            DataType::Binary,
+                            false,
+                        ),
+                        None,
+                        None,
+                    )
+                })
+                .collect(),
+        )
+        .unwrap(),
+    );
+    let arrays = rows
+        .each_ref()
+        .map(|(_, _, bytes)| Arc::new(BinaryArray::from_iter_values([bytes.as_slice()])));
+    let weak = arrays.each_ref().map(Arc::downgrade);
+    let columns = arrays.into_iter().map(|array| array as ArrayRef).collect();
+    let chunk = Chunk::try_new_with_chunk_schema(
+        RecordBatch::try_new(schema.arrow_schema_ref(), columns).unwrap(),
+        schema,
+    )
+    .unwrap();
+    push(&mut source, &state, chunk).unwrap();
+    finish(&mut source, &state).unwrap();
+    for (window, expected) in [&rows[..2], &rows[2..]].into_iter().enumerate() {
+        let permit = permit();
+        loop {
+            match covered(&mut source, &state, &permit).unwrap() {
+                RootStep::Pending(RootPending::Runnable) => {}
+                RootStep::Complete(StepResult {
+                    output: Some(chunk),
+                    ..
+                }) => {
+                    assert_eq!(chunk.len(), expected.len());
+                    let columns = chunk.record_batch().columns();
+                    let ids = columns[0].as_any().downcast_ref::<ListArray>().unwrap();
+                    let labels = columns[1].as_any().downcast_ref::<StringArray>().unwrap();
+                    let bodies = columns[2].as_any().downcast_ref::<BinaryArray>().unwrap();
+                    let properties = columns[3].as_any().downcast_ref::<MapArray>().unwrap();
+                    for (row, (id, label, bytes)) in expected.iter().enumerate() {
+                        let fields = ids.value(row);
+                        let fields = fields.as_any().downcast_ref::<Int32Array>().unwrap();
+                        assert_eq!(fields.values().as_ref(), &[*id]);
+                        assert_eq!(labels.value(row), *label);
+                        assert_eq!(bodies.value(row), bytes.as_slice());
+                        assert_eq!(properties.value_length(row), 0);
+                    }
+                    assert!(
+                        borrowed_root_chunk_storage(
+                            &chunk,
+                            RootArrayStorageLimits {
+                                bytes: MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES,
+                                nodes: 8192,
+                                depth: 64
+                            }
+                        )
+                        .is_ok()
+                    );
+                    break;
+                }
+                RootStep::Complete(StepResult { output: None, .. }) => {
+                    panic!("expected bounded artifacts")
+                }
+                RootStep::Pending(other) => panic!("unexpected continuation: {other:?}"),
+            }
+        }
+        assert!(
+            weak.iter()
+                .all(|backing| backing.upgrade().is_some() == (window == 0))
+        );
     }
     assert!(matches!(source.data_next(), NextStep::Finished));
 }
@@ -900,7 +1343,7 @@ fn per_node_row_limit_preserves_mapping_major_order_across_original_grants() {
     assert!(matches!(source.data_next(), NextStep::Finished));
 }
 #[test]
-fn invalid_static_ids_fail_before_materialization_and_dynamic_limits_before_workspace() {
+fn invalid_static_ids_and_unfunded_backing_fail_before_workspace() {
     for ids in [vec![-1], vec![1, 1], Vec::new()] {
         use novarocks_failure_types::FailureProjection;
         let error = match factory(ids, "theta".into(), 1, 1) {
@@ -915,17 +1358,19 @@ fn invalid_static_ids_fail_before_materialization_and_dynamic_limits_before_work
     }
     let state = RuntimeState::default();
     let mut source = operator(factory(vec![1], "theta".into(), 1, 1).unwrap());
-    source.metadata_bytes = 16 * 1024 * 1024;
+    let grant = permit();
+    let original_bytes = grant.original_backing_bytes();
+    source.fixed_capacity = original_bytes;
     let (chunk, weak) = input(&[b"body"]);
     push(&mut source, &state, chunk).unwrap();
-    let failure = covered(&mut source, &state, &permit()).err().unwrap();
+    let failure = covered(&mut source, &state, &grant).err().unwrap();
     use novarocks_failure_types::{FailureClass, FailureProjection, ResourceDimension};
-    assert!(failure.to_string().contains("metadata"));
+    assert!(failure.to_string().contains("statistics artifact backing"));
     assert_eq!(failure.failure_fact().class(), FailureClass::Resource);
     let facts = failure.failure_fact().resource().unwrap();
     assert_eq!(facts.dimension, ResourceDimension::Bytes);
-    assert_eq!(facts.requested, Some(16 * 1024 * 1024 + 33));
-    assert_eq!(facts.limit, Some(16 * 1024 * 1024));
+    assert!(facts.requested.unwrap() > original_bytes as u64);
+    assert_eq!(facts.limit, Some(original_bytes as u64));
     assert_eq!(facts.live, None);
     assert_eq!(facts.committed, None);
     assert!(source.workspace.is_none());

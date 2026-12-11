@@ -103,7 +103,6 @@ impl Fixture {
                 initial_establishment(),
                 ParticipationConfig {
                     request_horizon: crate::RequestHorizon::DEFAULT,
-                    max_tasks: 1,
                     max_creation_waiters: 2,
                     max_pending_requests: 2,
                     max_preparing: 1,

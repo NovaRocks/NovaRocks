@@ -39,7 +39,6 @@ pub struct TaskRecord {
     pub identity: TaskIdentity,
     pub phase: CreationPhase,
     pub payload: PayloadId,
-    pub active_reservation: ReservationId,
     pub preparation_reservation: Option<ReservationId>,
     pub waiting_replies: std::collections::BTreeSet<InputId>,
     pub pending_reply_outcome: Option<OperationOutcome>,
@@ -111,7 +110,6 @@ impl TaskRecord {
     pub fn loading(
         identity: TaskIdentity,
         payload: PayloadId,
-        reservation: ReservationId,
         request: InputId,
         generation: Generation,
     ) -> Self {
@@ -119,7 +117,6 @@ impl TaskRecord {
             identity,
             phase: CreationPhase::Loading,
             payload,
-            active_reservation: reservation,
             preparation_reservation: None,
             waiting_replies: [request].into_iter().collect(),
             pending_reply_outcome: None,

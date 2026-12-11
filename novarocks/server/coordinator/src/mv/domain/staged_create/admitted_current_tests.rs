@@ -17,7 +17,7 @@
 
 //! Cross-layer Current-source regression tests using retained leases.
 
-use super::{ManagedTargetCurrentSource, MvConvergence};
+use super::{CurrentProjectionCapture, MvConvergence, OriginalManagedTargetCurrentSource};
 use bytes::Bytes;
 use novarocks_mv::management::{
     DeploymentOwner, ManagedMvTarget, ManagementEntrance, MvManagementPhase, ProcessIncarnation,
@@ -515,15 +515,26 @@ impl Fixture {
         convergence: MvConvergence,
         request: MvCurrentProjectionRequest,
     ) -> CurrentResult {
-        ManagedTargetCurrentSource {
+        let mut cpu = CurrentCpuFixture::new();
+        let registration = CurrentProjectionCapture::new();
+        let source = OriginalManagedTargetCurrentSource {
             entrance: &self.entrance,
             connector_control: &self.resolver,
-            public: &self.public,
+            public: Some(&self.public),
             published: None,
             convergence,
-        }
-        .observe_current_keyed(request)
-        .await
+            metadata_cpu: &cpu.factory,
+            registration: &registration,
+        };
+        let result = current_with_driver(
+            &cpu.control,
+            &mut cpu.driver,
+            source.observe_current_keyed(request),
+        )
+        .await;
+        drop(registration);
+        cpu.close().await;
+        result
     }
 
     fn assert_manageable(&self) {
@@ -561,7 +572,7 @@ async fn named_current_refuses_documents_for_a_different_captured_object() {
     );
     assert_eq!(
         *fixture.caps.events.lock().unwrap(),
-        vec!["capture", "project-current"]
+        vec!["async-capture", "capture", "project-current"]
     );
 }
 
@@ -677,7 +688,6 @@ async fn current_with_driver<F: std::future::Future>(
 
 #[tokio::test]
 async fn original_current_source_borrows_the_same_pending_capture_and_exact_admission() {
-    use super::{CurrentProjectionCapture, OriginalManagedTargetCurrentSource};
     use std::future::Future;
     let fixture = Fixture::new();
     let mut cpu = CurrentCpuFixture::new();
@@ -738,7 +748,6 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
 
 #[tokio::test]
 async fn original_current_source_keeps_the_actual_keyed_provider_cause() {
-    use super::{CurrentProjectionCapture, OriginalManagedTargetCurrentSource};
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
     let fixture = Fixture::new();
     let mut cpu = CurrentCpuFixture::new();

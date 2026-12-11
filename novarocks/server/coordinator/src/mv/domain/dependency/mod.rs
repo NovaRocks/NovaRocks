@@ -17,4 +17,3 @@
 
 #[cfg(test)]
 pub(crate) mod graph;
-pub(crate) mod scope;

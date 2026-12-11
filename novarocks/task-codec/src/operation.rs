@@ -27,7 +27,6 @@ pub mod wire_size;
 use novarocks_execution_contract::operation::{
     DomainFailureOutcome, OperationDomainFailure, OperationResult,
 };
-use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -51,12 +50,10 @@ use novarocks_execution_contract::task_execution::operation::{
     QuiesceParticipation, QuiesceParticipationReceipt, ReleaseOutcome, ReleaseParticipation,
     RenewParticipationLease, TaskDomainReceipt, UpdateParticipation, UpdateTask, UpdateTaskReceipt,
 };
-use novarocks_execution_contract::task_execution::participation_convergence::{
-    ParticipationConvergenceCursor, ParticipationConvergenceReceipt,
-};
-use novarocks_execution_contract::task_execution::status::{TaskStatus, TaskStatusCursor};
+use novarocks_execution_contract::task_execution::participation_convergence::ParticipationConvergenceReceipt;
+use novarocks_execution_contract::task_execution::status::TaskStatus;
 use novarocks_execution_contract::task_execution::task_convergence::{
-    FinalTaskInfoKey, TaskConvergenceCursor, TaskConvergenceReceipt, TaskConvergenceVersion,
+    FinalTaskInfoKey, TaskConvergenceReceipt, TaskConvergenceVersion,
 };
 use novarocks_execution_contract::task_execution::transition::ParticipationState;
 use novarocks_proto::{catalog, novarocks};
@@ -81,13 +78,6 @@ pub const ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG: &[u8] =
 
 pub use novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
 
-/// Largest root-result payload the current GRPC envelope can carry.
-///
-/// Both RPC client and server configure a 64 MiB decoded-message ceiling.
-/// The payload stays below it by a fixed envelope reserve so protobuf tags,
-/// lengths, sequence and status fields cannot turn a legal payload into an
-/// oversized decoded message.
-pub const MAX_ROOT_RESULT_PAYLOAD_BYTES: u64 = (RPC_GRPC_DECODED_MESSAGE_MAX_BYTES - 1024) as u64;
 use crate::identity::{
     decode_admission_ticket_id, decode_participation_ref, decode_task_identity,
     decode_task_operation_id, encode_admission_ticket_id, encode_participation_ref,
@@ -900,6 +890,13 @@ fn decode_update_participation(
     }
 }
 
+/// Maximum number of operations carried by one Apply RPC.
+pub const MAX_APPLY_BATCH_ITEMS: usize = 32;
+
+fn apply_batch_fits(budget: TransportBudget, items: usize, encoded_len: usize) -> bool {
+    items <= MAX_APPLY_BATCH_ITEMS && budget.batch_fits(items, encoded_len)
+}
+
 /// Decodes a per-backend operation batch.
 pub fn decode_operation_batch(
     src: &novarocks::ApplyTaskOperationsRequest,
@@ -907,7 +904,7 @@ pub fn decode_operation_batch(
     path: FieldPath,
 ) -> Result<Vec<DecodedOperation>, ProtocolError> {
     let encoded_len = src.encoded_len();
-    if !budget.batch_fits(src.operations.len(), encoded_len) {
+    if !apply_batch_fits(budget, src.operations.len(), encoded_len) {
         return Err(out_of_range(
             path.clone().field("operations"),
             "operation batch exceeds its item bound",
@@ -959,7 +956,7 @@ pub fn decode_ordinary_operation_batch_with_skip(
             "skip count does not match batch",
         ));
     }
-    if !budget.batch_fits(src.operations.len(), src.encoded_len()) {
+    if !apply_batch_fits(budget, src.operations.len(), src.encoded_len()) {
         return Err(out_of_range(
             path.field("operations"),
             "operation batch exceeds its item bound",
@@ -1078,7 +1075,7 @@ pub fn decode_control_operation_batch(
     budget: TransportBudget,
     path: FieldPath,
 ) -> Result<Vec<DecodedOperation>, ProtocolError> {
-    if !budget.batch_fits(src.operations.len(), src.encoded_len()) {
+    if !apply_batch_fits(budget, src.operations.len(), src.encoded_len()) {
         return Err(out_of_range(
             path.clone().field("operations"),
             "control batch exceeds its item or byte budget",
@@ -1189,6 +1186,9 @@ fn decode_outcome(value: i32, path: FieldPath) -> Result<OperationOutcome, Proto
         Ok(novarocks::TaskOperationOutcome::ResourceExhausted) => {
             Ok(OperationOutcome::ResourceExhausted)
         }
+        Ok(novarocks::TaskOperationOutcome::ReplyCapacityExceeded) => {
+            Ok(OperationOutcome::ReplyCapacityExceeded)
+        }
         Ok(novarocks::TaskOperationOutcome::NotReady) => Ok(OperationOutcome::NotReady),
         Ok(novarocks::TaskOperationOutcome::PreparationBusy) => {
             Ok(OperationOutcome::PreparationBusy)
@@ -1232,6 +1232,9 @@ fn encode_outcome(value: OperationOutcome) -> i32 {
         OperationOutcome::TerminalRejected => novarocks::TaskOperationOutcome::TerminalRejected,
         OperationOutcome::Gone => novarocks::TaskOperationOutcome::Gone,
         OperationOutcome::ResourceExhausted => novarocks::TaskOperationOutcome::ResourceExhausted,
+        OperationOutcome::ReplyCapacityExceeded => {
+            novarocks::TaskOperationOutcome::ReplyCapacityExceeded
+        }
         OperationOutcome::NotReady => novarocks::TaskOperationOutcome::NotReady,
         OperationOutcome::PreparationBusy => novarocks::TaskOperationOutcome::PreparationBusy,
         OperationOutcome::AdmissionTicketStillActive => {
@@ -1371,6 +1374,16 @@ pub fn decode_receipt_header(
         novarocks::task_operation_receipt::Result::Verdict(verdict) => {
             let p = path.field("verdict");
             let outcome = decode_outcome(verdict.outcome, p.clone().field("outcome"))?;
+            if outcome == OperationOutcome::ReplyCapacityExceeded
+                && (verdict.ack.is_some()
+                    || !verdict.safe_detail.is_empty()
+                    || verdict.safe_field_path.is_some())
+            {
+                return Err(invalid(
+                    p,
+                    "reply capacity refusal must carry only the outcome",
+                ));
+            }
             let detail = crate::status::decode_safe_detail(
                 &verdict.safe_detail,
                 p.clone().field("safe_detail"),
@@ -1534,153 +1547,105 @@ pub fn encode_credential_receipt(
     }
 }
 
-/// The shared fixed scalar header for a Quiesce acknowledgement or fact.
-/// Membership is encoded only by the external wire projection below.
-fn encode_quiesce_scalar(
-    value: &QuiesceParticipationReceipt,
-) -> Option<novarocks::QuiesceParticipationAck> {
-    Some(novarocks::QuiesceParticipationAck {
-        participation: Some(encode_participation_ref(value.participation())),
-        fence_version: value.fence_version(),
-        accepted_tasks: Vec::new(),
-        state: encode_participation_state_body(value.state())?,
-    })
-}
-
-pub fn encode_quiesce_ack(
-    value: &QuiesceParticipationReceipt,
-) -> Option<novarocks::QuiesceParticipationAck> {
-    let mut wire = encode_quiesce_scalar(value)?;
-    wire.accepted_tasks = value
-        .accepted_tasks()
-        .iter()
-        .copied()
-        .map(encode_task_identity)
-        .collect();
-    Some(wire)
-}
-
-/// Constant-time conservative encoded size of a live covered Quiesce fact.
-/// This never clones or traverses accepted_tasks. It bounds every legal typed
-/// identity, including foreign-participation members; membership validation remains
-/// with the actual encoder/decoder and the original Core author.
-pub fn covered_quiesce_fact_size_bound(value: &QuiesceParticipationReceipt) -> Option<usize> {
-    use novarocks_execution_contract::ParticipationState;
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
-    use prost::encoding::{encoded_len_varint, key_len};
-
-    if value.fence_version() == 0
-        || value.accepted_tasks().len() > TransportBudget::DEFAULT.max_tasks_per_participation()
-        || !matches!(
-            value.state(),
-            ParticipationState::Quiescing
-                | ParticipationState::Releasing
-                | ParticipationState::Aborting
-                | ParticipationState::TerminalRetained
-        )
-    {
-        return None;
-    }
-    // int64 uses ten bytes for negative values, more than positive i64::MAX.
-    // Attempt/Stage/Task use their actual maximum legal unsigned widths. The
-    // fixed UUID is a valid non-nil v7, and every UUID encodes sixteen bytes.
-    let mut uuid = [u8::MAX; 16];
-    uuid[6] = 0x7f;
-    uuid[8] = 0xbf;
-    let maximum = TaskIdentity::new(
-        QueryExecutionId::new(
-            QueryId::new(i64::MIN, i64::MIN),
-            AttemptId::new(u64::MAX).ok()?,
-        )
-        .ok()?,
-        StageId::new(u32::MAX).ok()?,
-        TaskId::new(u32::MAX).ok()?,
-        WorkerProcessId::try_from_bytes(uuid).ok()?,
-    );
-    let identity_bytes = encode_task_identity(maximum).encoded_len();
-    // Quiesce Ack and Observation share scalar tags 1/2/4 and repeated Task
-    // tag3. Header encoding comes from the same scalar projection as the wire.
-    let per_member = key_len(3)
-        .checked_add(encoded_len_varint(u64::try_from(identity_bytes).ok()?))?
-        .checked_add(identity_bytes)?;
-    let payload = encode_quiesce_scalar(value)?
-        .encoded_len()
-        .checked_add(value.accepted_tasks().len().checked_mul(per_member)?)?;
-    // TaskStatusStreamEvent oneof Quiesce is field5. Optional live revision
-    // field11 is present, at its largest actual uint64 value (not guessed).
-    key_len(5)
-        .checked_add(encoded_len_varint(u64::try_from(payload).ok()?))?
-        .checked_add(payload)?
-        .checked_add(key_len(11))?
-        .checked_add(encoded_len_varint(u64::MAX))
-}
-
-pub fn decode_quiesce_ack(
-    src: &novarocks::QuiesceParticipationAck,
-    path: FieldPath,
-) -> Result<QuiesceParticipationReceipt, ProtocolError> {
-    let participation = src.participation.as_ref().ok_or_else(|| {
-        missing(
-            path.clone().field("participation"),
-            "quiesce acknowledgement requires a participation reference",
-        )
-    })?;
-    let participation =
-        decode_participation_ref(participation, path.clone().field("participation"))?;
-    if src.fence_version == 0 {
-        return Err(out_of_range(
-            path.clone().field("fence_version"),
-            "quiesce fence version must be positive",
-        ));
-    }
-    if src.accepted_tasks.len() > TransportBudget::DEFAULT.max_tasks_per_participation() {
-        return Err(out_of_range(
-            path.clone().field("accepted_tasks"),
-            "quiesce membership exceeds the participation task bound",
-        ));
-    }
-    let tasks = src
-        .accepted_tasks
-        .iter()
-        .enumerate()
-        .map(|(index, value)| {
-            decode_task_identity(value, path.clone().field("accepted_tasks").index(index))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if tasks.iter().any(|identity| {
-        identity.query_execution_id() != participation.query_execution_id()
-            || identity.worker_process_id() != participation.worker_process_id()
-    }) {
-        return Err(invalid(
-            path.clone().field("accepted_tasks"),
-            "quiesce task identity belongs to another participation",
-        ));
-    }
-    if tasks.windows(2).any(|pair| pair[0] >= pair[1]) {
-        return Err(invalid(
-            path.clone().field("accepted_tasks"),
-            "quiesce membership must be sorted and unique",
-        ));
-    }
-    let state = decode_participation_state(src.state, path.clone().field("state"))?;
-    if !matches!(
+fn closing_quiesce_state(state: ParticipationState) -> bool {
+    matches!(
         state,
         ParticipationState::Quiescing
             | ParticipationState::Releasing
             | ParticipationState::Aborting
             | ParticipationState::TerminalRetained
-    ) {
-        return Err(invalid(
-            path.field("state"),
-            "quiesce acknowledgement requires a closing state",
-        ));
+    )
+}
+
+fn decode_quiesce_state(raw: i32, path: FieldPath) -> Result<ParticipationState, ProtocolError> {
+    let state = decode_participation_state(raw, path.clone())?;
+    if !closing_quiesce_state(state) {
+        return Err(invalid(path, "Quiesce requires a closing state"));
     }
-    Ok(QuiesceParticipationReceipt::new(
+    Ok(state)
+}
+
+fn decode_revision_quiesce(
+    participation: Option<&novarocks::ParticipationRef>,
+    fence_revision: u64,
+    accepted_count: u64,
+    state: i32,
+    path: FieldPath,
+) -> Result<QuiesceParticipationReceipt, ProtocolError> {
+    let participation_path = path.clone().field("participation");
+    let participation = participation.ok_or_else(|| {
+        missing(
+            participation_path.clone(),
+            "Quiesce requires a participation reference",
+        )
+    })?;
+    let participation = decode_participation_ref(participation, participation_path)?;
+    let fence_revision = NonZeroU64::new(fence_revision).ok_or_else(|| {
+        out_of_range(
+            path.clone().field("fence_revision"),
+            "Quiesce fence revision must be positive",
+        )
+    })?;
+    let state = decode_quiesce_state(state, path.field("state"))?;
+    Ok(QuiesceParticipationReceipt::new_with_fence(
         participation,
-        src.fence_version,
-        tasks,
+        fence_revision,
+        accepted_count,
         state,
     ))
+}
+
+/// Projects the sealed fence revision and accepted count to an Apply acknowledgement.
+pub fn encode_revision_quiesce_ack(
+    value: &QuiesceParticipationReceipt,
+) -> Option<novarocks::QuiesceParticipationAck> {
+    if !closing_quiesce_state(value.state()) {
+        return None;
+    }
+    Some(novarocks::QuiesceParticipationAck {
+        participation: Some(encode_participation_ref(value.participation())),
+        state: encode_participation_state_body(value.state())?,
+        fence_revision: value.fence_revision()?.get(),
+        accepted_count: value.accepted_count(),
+    })
+}
+
+pub fn decode_revision_quiesce_ack(
+    src: &novarocks::QuiesceParticipationAck,
+    path: FieldPath,
+) -> Result<QuiesceParticipationReceipt, ProtocolError> {
+    decode_revision_quiesce(
+        src.participation.as_ref(),
+        src.fence_revision,
+        src.accepted_count,
+        src.state,
+        path,
+    )
+}
+
+pub fn encode_revision_quiesce_observation(
+    value: &QuiesceParticipationReceipt,
+) -> Option<novarocks::QuiesceParticipationObservation> {
+    let wire = encode_revision_quiesce_ack(value)?;
+    Some(novarocks::QuiesceParticipationObservation {
+        participation: wire.participation,
+        state: wire.state,
+        fence_revision: wire.fence_revision,
+        accepted_count: wire.accepted_count,
+    })
+}
+
+pub fn decode_revision_quiesce_observation(
+    src: &novarocks::QuiesceParticipationObservation,
+    path: FieldPath,
+) -> Result<QuiesceParticipationReceipt, ProtocolError> {
+    decode_revision_quiesce(
+        src.participation.as_ref(),
+        src.fence_revision,
+        src.accepted_count,
+        src.state,
+        path,
+    )
 }
 
 pub fn encode_release_ack(
@@ -2014,11 +1979,35 @@ pub fn encode_operation_batch(
     operations: Vec<novarocks::TaskOperation>,
     budget: TransportBudget,
 ) -> Result<novarocks::ApplyTaskOperationsRequest, ProtocolError> {
-    let request = novarocks::ApplyTaskOperationsRequest { operations };
+    encode_operation_batch_request(operations, budget, None)
+}
+
+/// Encodes an Apply request with the coordinator's decoded response limit.
+pub fn encode_operation_batch_with_response_limit(
+    operations: Vec<novarocks::TaskOperation>,
+    budget: TransportBudget,
+    response_max_bytes: NonZeroU64,
+) -> Result<novarocks::ApplyTaskOperationsRequest, ProtocolError> {
+    encode_operation_batch_request(operations, budget, Some(response_max_bytes))
+}
+
+fn encode_operation_batch_request(
+    operations: Vec<novarocks::TaskOperation>,
+    budget: TransportBudget,
+    response_max_bytes: Option<NonZeroU64>,
+) -> Result<novarocks::ApplyTaskOperationsRequest, ProtocolError> {
+    let path = FieldPath::root("apply_task_operations");
+    let response_max_bytes = response_max_bytes
+        .map(|limit| decode_apply_response_limit(limit.get(), path.clone()))
+        .transpose()?;
+    let request = novarocks::ApplyTaskOperationsRequest {
+        response_max_bytes: response_max_bytes.map_or(0, NonZeroU64::get),
+        operations,
+    };
     let encoded_len = request.encoded_len();
-    if !budget.batch_fits(request.operations.len(), encoded_len) {
+    if !apply_batch_fits(budget, request.operations.len(), encoded_len) {
         return Err(out_of_range(
-            FieldPath::root("apply_task_operations").field("operations"),
+            path.field("operations"),
             "operation batch exceeds its item bound",
         ));
     }
@@ -2031,7 +2020,31 @@ pub fn encode_control_operation_batch(
     operations: Vec<novarocks::TaskOperation>,
     budget: TransportBudget,
 ) -> Result<novarocks::ApplyTaskControlOperationsRequest, ProtocolError> {
-    let path = FieldPath::root("apply_task_control_operations").field("operations");
+    encode_control_operation_batch_request(operations, budget, None)
+}
+
+/// Encodes a control Apply request with the coordinator's decoded response limit.
+pub fn encode_control_operation_batch_with_response_limit(
+    operations: Vec<novarocks::TaskOperation>,
+    budget: TransportBudget,
+    response_max_bytes: NonZeroU64,
+) -> Result<novarocks::ApplyTaskControlOperationsRequest, ProtocolError> {
+    encode_control_operation_batch_request(operations, budget, Some(response_max_bytes))
+}
+
+fn encode_control_operation_batch_request(
+    operations: Vec<novarocks::TaskOperation>,
+    budget: TransportBudget,
+    response_max_bytes: Option<NonZeroU64>,
+) -> Result<novarocks::ApplyTaskControlOperationsRequest, ProtocolError> {
+    let path = FieldPath::root("apply_task_control_operations");
+    let response_max_bytes = response_max_bytes
+        .map(|limit| decode_apply_response_limit(limit.get(), path.clone()))
+        .transpose()?;
+    let path = path.field("operations");
+    if !apply_batch_fits(budget, operations.len(), 0) {
+        return Err(out_of_range(path, "control batch exceeds its item bound"));
+    }
     let mut controls = Vec::with_capacity(operations.len());
     for (index, operation) in operations.into_iter().enumerate() {
         let control = match operation.operation {
@@ -2103,16 +2116,24 @@ pub fn encode_control_operation_batch(
             control: Some(control),
         });
     }
-    let request = novarocks::ApplyTaskControlOperationsRequest {
+    Ok(novarocks::ApplyTaskControlOperationsRequest {
+        response_max_bytes: response_max_bytes.map_or(0, NonZeroU64::get),
         operations: controls,
-    };
-    if !budget.batch_fits(request.operations.len(), request.encoded_len()) {
+    })
+}
+
+/// Validates the advertised decoded-message limit on either Apply method.
+pub fn decode_apply_response_limit(raw: u64, path: FieldPath) -> Result<NonZeroU64, ProtocolError> {
+    let path = path.field("response_max_bytes");
+    let limit = NonZeroU64::new(raw)
+        .ok_or_else(|| missing(path.clone(), "Apply requires a nonzero response limit"))?;
+    if u32::try_from(raw).is_err() {
         return Err(out_of_range(
             path,
-            "control batch exceeds its item or byte budget",
+            "response limit exceeds the gRPC frame representation",
         ));
     }
-    Ok(request)
+    Ok(limit)
 }
 
 /// Encodes the progression of one *accepted* domain.
@@ -2666,6 +2687,20 @@ pub fn encode_receipt(
     }
 }
 
+/// Encodes the minimum refusal for an operation left unapplied by the reply budget.
+pub fn encode_reply_capacity_refusal(
+    operation_id: TaskOperationId,
+) -> novarocks::TaskOperationReceipt {
+    encode_receipt(
+        operation_id,
+        OperationResult::Verdict {
+            outcome: OperationOutcome::ReplyCapacityExceeded,
+            detail: None,
+            acknowledgement: None,
+        },
+    )
+}
+
 /// Encodes one status stream event.
 pub fn encode_status_event(
     value: &novarocks_execution_contract::task_execution::status::TaskStatus,
@@ -2692,462 +2727,47 @@ pub fn encode_participation_convergence_event(
     }
 }
 
-/// Encodes a task-gone event.
-pub fn encode_task_gone_event(identity: TaskIdentity) -> novarocks::TaskStatusStreamEvent {
-    novarocks::TaskStatusStreamEvent {
-        event: Some(novarocks::task_status_stream_event::Event::TaskGone(
-            novarocks::TaskGone {
-                identity: Some(crate::identity::encode_task_identity(identity)),
-            },
-        )),
-        source_revision: None,
-    }
-}
-
-/// Decodes one status stream event.
-pub fn decode_status_event(
-    src: &novarocks::TaskStatusStreamEvent,
-    path: FieldPath,
-) -> Result<StatusStreamEvent, ProtocolError> {
-    if src.source_revision.is_some() {
-        return Err(invalid(
-            path.clone().field("source_revision"),
-            "covered observations require the covered decoder",
-        ));
-    }
-    let event = src
-        .event
-        .as_ref()
-        .ok_or_else(|| missing(path.clone(), "a status event requires a body"))?;
-    match event {
-        novarocks::task_status_stream_event::Event::TaskStatus(status) => {
-            Ok(StatusStreamEvent::Status(
-                crate::status::decode_task_status(status, path.field("task_status"))?,
-            ))
-        }
-        novarocks::task_status_stream_event::Event::TaskGone(gone) => {
-            let gone_path = path.field("task_gone");
-            let identity = decode_identity_field(
-                gone.identity.as_ref(),
-                gone_path,
-                "a task-gone event requires a task identity",
-            )?;
-            Ok(StatusStreamEvent::Gone(identity))
-        }
-        novarocks::task_status_stream_event::Event::ParticipationConvergence(_) => Err(invalid(
-            path.field("participation_convergence"),
-            "participation convergence events require the convergence-aware decoder",
-        )),
-        _ => Err(invalid(
-            path,
-            "covered observations require the covered decoder",
-        )),
-    }
-}
-
-/// One observed status event.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Status events carry frozen TaskStatus snapshots by value; boxing would change the consumer contract and allocate per event."
-)]
-#[derive(Clone, Debug)]
-pub enum StatusStreamEvent {
-    Status(novarocks_execution_contract::task_execution::status::TaskStatus),
-    Gone(TaskIdentity),
-}
-
-/// One event from a convergence-aware task-status subscription.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Status events carry frozen TaskStatus snapshots by value; boxing would change the consumer contract and allocate per event."
-)]
-#[derive(Clone, Debug)]
-pub enum ParticipationAwareStatusStreamEvent {
-    Status(novarocks_execution_contract::task_execution::status::TaskStatus),
-    Gone(TaskIdentity),
-    ParticipationConvergence(
-        novarocks_execution_contract::task_execution::participation_convergence::ParticipationConvergenceReceipt,
-    ),
-}
-
-/// Decodes one task or participation observation from a convergence-aware stream.
-pub fn decode_participation_aware_status_event(
-    src: &novarocks::TaskStatusStreamEvent,
-    path: FieldPath,
-) -> Result<ParticipationAwareStatusStreamEvent, ProtocolError> {
-    if src.source_revision.is_some() {
-        return Err(invalid(
-            path.clone().field("source_revision"),
-            "covered observations require the covered decoder",
-        ));
-    }
-    let event = src
-        .event
-        .as_ref()
-        .ok_or_else(|| missing(path.clone(), "a status event requires a body"))?;
-    match event {
-        novarocks::task_status_stream_event::Event::TaskStatus(status) => {
-            Ok(ParticipationAwareStatusStreamEvent::Status(
-                crate::status::decode_task_status(status, path.field("task_status"))?,
-            ))
-        }
-        novarocks::task_status_stream_event::Event::TaskGone(gone) => {
-            let gone_path = path.field("task_gone");
-            let identity = decode_identity_field(
-                gone.identity.as_ref(),
-                gone_path,
-                "a task-gone event requires a task identity",
-            )?;
-            Ok(ParticipationAwareStatusStreamEvent::Gone(identity))
-        }
-        novarocks::task_status_stream_event::Event::ParticipationConvergence(receipt) => Ok(
-            ParticipationAwareStatusStreamEvent::ParticipationConvergence(
-                crate::participation_convergence::decode_participation_convergence_receipt(
-                    receipt,
-                    path.field("participation_convergence"),
-                )?,
-            ),
-        ),
-        _ => Err(invalid(
-            path,
-            "covered observations require the covered decoder",
-        )),
-    }
-}
-
-/// Encodes a status subscription request.
-pub fn encode_subscribe_task_status(
-    participation: ParticipationRef,
-    cursors: &[novarocks_execution_contract::task_execution::status::TaskStatusCursor],
-) -> Result<novarocks::SubscribeTaskStatusRequest, ProtocolError> {
-    if cursors.len() > crate::status::MAX_SUBSCRIPTION_CURSORS {
-        return Err(out_of_range(
-            FieldPath::root("subscribe_task_status").field("cursors"),
-            "cursor count exceeds the hard limit",
-        ));
-    }
-    Ok(novarocks::SubscribeTaskStatusRequest {
-        participation: Some(encode_participation_ref(participation)),
-        cursors: cursors
-            .iter()
-            .copied()
-            .map(crate::status::encode_task_status_cursor)
-            .collect(),
-        participation_convergence_cursor: None,
-        generation: 0,
-        task_convergence_cursors: Vec::new(),
-        required_identities: Vec::new(),
-        quiesce_cursor: None,
-    })
-}
-
-/// Encodes a status subscription with an optional exact participation cursor.
-pub fn encode_participation_aware_subscribe_task_status(
-    participation: ParticipationRef,
-    cursors: &[novarocks_execution_contract::task_execution::status::TaskStatusCursor],
-    participation_convergence_cursor: Option<
-        novarocks_execution_contract::task_execution::participation_convergence::ParticipationConvergenceCursor,
-    >,
-) -> Result<novarocks::SubscribeTaskStatusRequest, ProtocolError> {
-    let mut request = encode_subscribe_task_status(participation, cursors)?;
-    request.participation_convergence_cursor = participation_convergence_cursor
-        .map(crate::participation_convergence::encode_participation_convergence_cursor);
-    Ok(request)
-}
-
-/// Decodes a status subscription request.
-pub fn decode_subscribe_task_status(
-    src: &novarocks::SubscribeTaskStatusRequest,
-    path: FieldPath,
-) -> Result<
-    (
-        ParticipationRef,
-        Vec<novarocks_execution_contract::task_execution::status::TaskStatusCursor>,
-    ),
-    ProtocolError,
-> {
-    if src.participation_convergence_cursor.is_some() {
-        return Err(invalid(
-            path.clone().field("participation_convergence_cursor"),
-            "participation convergence cursor requires the convergence-aware decoder",
-        ));
-    }
-    let (participation, cursors, _) = decode_participation_aware_subscribe_task_status(src, path)?;
-    Ok((participation, cursors))
-}
-
-/// Decodes a status subscription and preserves its exact participation cursor.
-pub fn decode_participation_aware_subscribe_task_status(
-    src: &novarocks::SubscribeTaskStatusRequest,
-    path: FieldPath,
-) -> Result<
-    (
-        ParticipationRef,
-        Vec<novarocks_execution_contract::task_execution::status::TaskStatusCursor>,
-        Option<
-            novarocks_execution_contract::task_execution::participation_convergence::ParticipationConvergenceCursor,
-        >,
-    ),
-    ProtocolError,
->{
-    if src.generation != 0
-        || !src.task_convergence_cursors.is_empty()
-        || !src.required_identities.is_empty()
-        || src.quiesce_cursor.is_some()
-    {
-        return Err(invalid(
-            path.clone(),
-            "covered subscription fields require the covered decoder",
-        ));
-    }
-    let participation = src.participation.as_ref().ok_or_else(|| {
-        missing(
-            path.clone().field("participation"),
-            "a subscription requires a participation reference",
-        )
-    })?;
-    let participation =
-        decode_participation_ref(participation, path.clone().field("participation"))?;
-    if src.cursors.len() > crate::status::MAX_SUBSCRIPTION_CURSORS {
-        return Err(out_of_range(
-            path.clone().field("cursors"),
-            "cursor count exceeds the hard limit",
-        ));
-    }
-    let mut cursors = Vec::with_capacity(src.cursors.len());
-    for (index, cursor) in src.cursors.iter().enumerate() {
-        cursors.push(crate::status::decode_task_status_cursor(
-            cursor,
-            path.clone().field("cursors").index(index),
-        )?);
-    }
-    let participation_convergence_cursor = src
-        .participation_convergence_cursor
-        .as_ref()
-        .map(|cursor| {
-            crate::participation_convergence::decode_participation_convergence_cursor(
-                cursor,
-                path.field("participation_convergence_cursor"),
-            )
-        })
-        .transpose()?;
-    Ok((participation, cursors, participation_convergence_cursor))
-}
-
-/// The optional quiesce fence already observed by one reconnecting FE.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct QuiesceObservationCursor {
-    pub participation: ParticipationRef,
-    pub fence_version: Option<NonZeroU64>,
-}
-
-/// A validated covered subscription request. Future versions are checked by
-/// the Worker source against its latest retained facts after decoding.
-#[derive(Clone, Debug)]
-pub struct DecodedCoveredSubscription {
+/// Resume a single participation from the last applied revision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RevisionStatusSubscription {
     pub participation: ParticipationRef,
     pub generation: NonZeroU64,
-    pub status_cursors: Vec<TaskStatusCursor>,
-    pub task_convergence_cursors: Vec<TaskConvergenceCursor>,
-    pub participation_cursor: Option<ParticipationConvergenceCursor>,
-    pub quiesce_cursor: Option<QuiesceObservationCursor>,
-    pub required_identities: Vec<TaskIdentity>,
+    pub resume_revision: u64,
 }
 
-fn check_covered_identity(
-    participation: ParticipationRef,
-    identity: TaskIdentity,
-    path: FieldPath,
-) -> Result<(), ProtocolError> {
-    identity
-        .verify_participation(participation)
-        .map_err(|error| invalid(path, error.to_string()))
+pub fn encode_revision_status_subscription(
+    request: RevisionStatusSubscription,
+) -> novarocks::SubscribeTaskStatusRequest {
+    novarocks::SubscribeTaskStatusRequest {
+        participation: Some(encode_participation_ref(request.participation)),
+        generation: request.generation.get(),
+        resume_revision: request.resume_revision,
+    }
 }
 
-/// Decodes the covered mode of the existing subscription RPC.
-pub fn decode_covered_subscribe_task_status(
+pub fn decode_revision_status_subscription(
     src: &novarocks::SubscribeTaskStatusRequest,
     path: FieldPath,
-) -> Result<DecodedCoveredSubscription, ProtocolError> {
+) -> Result<RevisionStatusSubscription, ProtocolError> {
+    let participation_path = path.clone().field("participation");
     let participation = src.participation.as_ref().ok_or_else(|| {
         missing(
-            path.clone().field("participation"),
+            participation_path.clone(),
             "subscription requires a participation",
         )
     })?;
-    let participation =
-        decode_participation_ref(participation, path.clone().field("participation"))?;
+    let participation = decode_participation_ref(participation, participation_path)?;
     let generation = NonZeroU64::new(src.generation).ok_or_else(|| {
         invalid(
-            path.clone().field("generation"),
-            "covered generation must be nonzero",
+            path.field("generation"),
+            "subscription generation must be nonzero",
         )
     })?;
-    let bound = crate::status::MAX_SUBSCRIPTION_CURSORS;
-    if src.cursors.len() > bound
-        || src.task_convergence_cursors.len() > bound
-        || src.required_identities.len() > bound
-    {
-        return Err(out_of_range(
-            path.clone(),
-            "covered subscription exceeds task bound",
-        ));
-    }
-    let mut union = BTreeSet::new();
-    let mut status_seen = BTreeSet::new();
-    let mut status_cursors = Vec::with_capacity(src.cursors.len());
-    for (index, wire) in src.cursors.iter().enumerate() {
-        let item_path = path.clone().field("cursors").index(index);
-        let cursor = crate::status::decode_task_status_cursor(wire, item_path.clone())?;
-        check_covered_identity(participation, cursor.identity(), item_path.clone())?;
-        if !status_seen.insert(cursor.identity()) {
-            return Err(invalid(item_path, "duplicate task status cursor"));
-        }
-        union.insert(cursor.identity());
-        status_cursors.push(cursor);
-    }
-    let mut convergence_seen = BTreeSet::new();
-    let mut task_convergence_cursors = Vec::with_capacity(src.task_convergence_cursors.len());
-    for (index, wire) in src.task_convergence_cursors.iter().enumerate() {
-        let item_path = path.clone().field("task_convergence_cursors").index(index);
-        let identity = wire.identity.as_ref().ok_or_else(|| {
-            missing(
-                item_path.clone().field("identity"),
-                "convergence cursor requires identity",
-            )
-        })?;
-        let identity = decode_task_identity(identity, item_path.clone().field("identity"))?;
-        check_covered_identity(participation, identity, item_path.clone())?;
-        if !convergence_seen.insert(identity) {
-            return Err(invalid(item_path, "duplicate task convergence cursor"));
-        }
-        let cursor = if wire.current_version == 0 {
-            TaskConvergenceCursor::unobserved(identity)
-        } else {
-            let version = TaskConvergenceVersion::new(wire.current_version).map_err(|error| {
-                invalid(
-                    item_path.clone().field("current_version"),
-                    error.to_string(),
-                )
-            })?;
-            TaskConvergenceCursor::at(identity, version)
-        };
-        union.insert(identity);
-        task_convergence_cursors.push(cursor);
-    }
-    let mut required_seen = BTreeSet::new();
-    let mut required_identities = Vec::with_capacity(src.required_identities.len());
-    for (index, wire) in src.required_identities.iter().enumerate() {
-        let item_path = path.clone().field("required_identities").index(index);
-        let identity = decode_task_identity(wire, item_path.clone())?;
-        check_covered_identity(participation, identity, item_path.clone())?;
-        if !required_seen.insert(identity) {
-            return Err(invalid(item_path, "duplicate required identity"));
-        }
-        union.insert(identity);
-        required_identities.push(identity);
-    }
-    if union.len() > bound {
-        return Err(out_of_range(
-            path.clone(),
-            "covered target union exceeds task bound",
-        ));
-    }
-    let participation_cursor = src
-        .participation_convergence_cursor
-        .as_ref()
-        .map(|wire| {
-            crate::participation_convergence::decode_participation_convergence_cursor(
-                wire,
-                path.clone().field("participation_convergence_cursor"),
-            )
-        })
-        .transpose()?;
-    if participation_cursor.is_some_and(|cursor| cursor.participation() != participation) {
-        return Err(invalid(
-            path.clone().field("participation_convergence_cursor"),
-            "participation convergence cursor names another participation",
-        ));
-    }
-    let quiesce_cursor = src
-        .quiesce_cursor
-        .as_ref()
-        .map(|wire| {
-            let cursor_path = path.clone().field("quiesce_cursor");
-            let cursor_participation = wire.participation.as_ref().ok_or_else(|| {
-                missing(
-                    cursor_path.clone().field("participation"),
-                    "quiesce cursor requires participation",
-                )
-            })?;
-            let cursor_participation = decode_participation_ref(
-                cursor_participation,
-                cursor_path.clone().field("participation"),
-            )?;
-            if cursor_participation != participation {
-                return Err(invalid(
-                    cursor_path,
-                    "quiesce cursor names another participation",
-                ));
-            }
-            Ok(QuiesceObservationCursor {
-                participation: cursor_participation,
-                fence_version: NonZeroU64::new(wire.fence_version),
-            })
-        })
-        .transpose()?;
-    Ok(DecodedCoveredSubscription {
+    Ok(RevisionStatusSubscription {
         participation,
         generation,
-        status_cursors,
-        task_convergence_cursors,
-        participation_cursor,
-        quiesce_cursor,
-        required_identities,
+        resume_revision: src.resume_revision,
     })
-}
-
-/// Encodes a typed covered request and revalidates its identity relationships.
-pub fn encode_covered_subscribe_task_status(
-    request: &DecodedCoveredSubscription,
-) -> Result<novarocks::SubscribeTaskStatusRequest, ProtocolError> {
-    let wire = novarocks::SubscribeTaskStatusRequest {
-        participation: Some(encode_participation_ref(request.participation)),
-        cursors: request
-            .status_cursors
-            .iter()
-            .copied()
-            .map(crate::status::encode_task_status_cursor)
-            .collect(),
-        participation_convergence_cursor: request
-            .participation_cursor
-            .map(crate::participation_convergence::encode_participation_convergence_cursor),
-        generation: request.generation.get(),
-        task_convergence_cursors: request
-            .task_convergence_cursors
-            .iter()
-            .map(|cursor| novarocks::TaskConvergenceCursor {
-                identity: Some(encode_task_identity(cursor.identity())),
-                current_version: cursor
-                    .current_version()
-                    .map_or(0, TaskConvergenceVersion::get),
-            })
-            .collect(),
-        required_identities: request
-            .required_identities
-            .iter()
-            .copied()
-            .map(encode_task_identity)
-            .collect(),
-        quiesce_cursor: request.quiesce_cursor.map(|cursor| {
-            novarocks::QuiesceParticipationCursor {
-                participation: Some(encode_participation_ref(cursor.participation)),
-                fence_version: cursor.fence_version.map_or(0, NonZeroU64::get),
-            }
-        }),
-    };
-    decode_covered_subscribe_task_status(&wire, FieldPath::root("covered_subscribe_task_status"))?;
-    Ok(wire)
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -3171,13 +2791,9 @@ pub struct CoveredObservationBookmark {
 )]
 pub enum CoveredStatusStreamFact {
     Status(TaskStatus),
-    Gone(TaskIdentity),
     ParticipationConvergence(ParticipationConvergenceReceipt),
     TaskConvergence(TaskConvergenceReceipt),
     Quiesce(QuiesceParticipationReceipt),
-    StatusUnchanged(TaskIdentity),
-    TaskConvergenceUnchanged(TaskIdentity),
-    Unknown(TaskIdentity),
     CatchUpComplete(CoveredCatchUpComplete),
     Bookmark(CoveredObservationBookmark),
 }
@@ -3198,8 +2814,8 @@ fn decode_covered_identity(
     decode_task_identity(wire, path)
 }
 
-/// Decodes a covered observation without accepting zero/default evidence.
-pub fn decode_covered_status_event(
+/// Decodes a source fact or marker of a revision subscription.
+pub fn decode_revision_status_event(
     src: &novarocks::TaskStatusStreamEvent,
     path: FieldPath,
 ) -> Result<CoveredStatusStreamEvent, ProtocolError> {
@@ -3218,12 +2834,6 @@ pub fn decode_covered_status_event(
             CoveredStatusStreamFact::Status(crate::status::decode_task_status(
                 value,
                 path.clone().field("task_status"),
-            )?)
-        }
-        novarocks::task_status_stream_event::Event::TaskGone(value) => {
-            CoveredStatusStreamFact::Gone(decode_covered_identity(
-                value.identity.as_ref(),
-                path.clone().field("task_gone").field("identity"),
             )?)
         }
         novarocks::task_status_stream_event::Event::ParticipationConvergence(value) => {
@@ -3255,38 +2865,17 @@ pub fn decode_covered_status_event(
             ))
         }
         novarocks::task_status_stream_event::Event::Quiesce(value) => {
-            let ack = novarocks::QuiesceParticipationAck {
-                participation: value.participation.clone(),
-                fence_version: value.fence_version,
-                accepted_tasks: value.accepted_tasks.clone(),
-                state: value.state,
-            };
-            CoveredStatusStreamFact::Quiesce(decode_quiesce_ack(
-                &ack,
-                path.clone().field("quiesce"),
-            )?)
-        }
-        novarocks::task_status_stream_event::Event::TaskStatusUnchanged(value) => {
-            CoveredStatusStreamFact::StatusUnchanged(decode_covered_identity(
-                value.identity.as_ref(),
-                path.clone()
-                    .field("task_status_unchanged")
-                    .field("identity"),
-            )?)
-        }
-        novarocks::task_status_stream_event::Event::TaskConvergenceUnchanged(value) => {
-            CoveredStatusStreamFact::TaskConvergenceUnchanged(decode_covered_identity(
-                value.identity.as_ref(),
-                path.clone()
-                    .field("task_convergence_unchanged")
-                    .field("identity"),
-            )?)
-        }
-        novarocks::task_status_stream_event::Event::TaskUnknown(value) => {
-            CoveredStatusStreamFact::Unknown(decode_covered_identity(
-                value.identity.as_ref(),
-                path.clone().field("task_unknown").field("identity"),
-            )?)
+            let item_path = path.clone().field("quiesce");
+            let receipt = decode_revision_quiesce_observation(value, item_path)?;
+            if let (Some(revision), Some(fence)) = (src.source_revision, receipt.fence_revision())
+                && revision < fence.get()
+            {
+                return Err(invalid(
+                    path.clone().field("source_revision"),
+                    "live Quiesce revision cannot precede its fence",
+                ));
+            }
+            CoveredStatusStreamFact::Quiesce(receipt)
         }
         novarocks::task_status_stream_event::Event::CatchUpComplete(value) => {
             if value.generation == 0 {
@@ -3320,11 +2909,7 @@ pub fn decode_covered_status_event(
     };
     if matches!(
         fact,
-        CoveredStatusStreamFact::StatusUnchanged(_)
-            | CoveredStatusStreamFact::TaskConvergenceUnchanged(_)
-            | CoveredStatusStreamFact::Unknown(_)
-            | CoveredStatusStreamFact::CatchUpComplete(_)
-            | CoveredStatusStreamFact::Bookmark(_)
+        CoveredStatusStreamFact::CatchUpComplete(_) | CoveredStatusStreamFact::Bookmark(_)
     ) && src.source_revision.is_some()
     {
         return Err(invalid(
@@ -3338,8 +2923,8 @@ pub fn decode_covered_status_event(
     })
 }
 
-/// Encodes a covered frame and validates the result through the same decoder.
-pub fn encode_covered_status_event(
+/// Encodes a source fact or marker of a revision subscription.
+pub fn encode_revision_status_event(
     value: &CoveredStatusStreamEvent,
 ) -> Result<novarocks::TaskStatusStreamEvent, ProtocolError> {
     use novarocks::task_status_stream_event::Event;
@@ -3347,9 +2932,6 @@ pub fn encode_covered_status_event(
         CoveredStatusStreamFact::Status(status) => {
             Event::TaskStatus(crate::status::encode_task_status(status))
         }
-        CoveredStatusStreamFact::Gone(identity) => Event::TaskGone(novarocks::TaskGone {
-            identity: Some(encode_task_identity(*identity)),
-        }),
         CoveredStatusStreamFact::ParticipationConvergence(receipt) => {
             Event::ParticipationConvergence(
                 crate::participation_convergence::encode_participation_convergence_receipt(
@@ -3367,32 +2949,13 @@ pub fn encode_covered_status_event(
             })
         }
         CoveredStatusStreamFact::Quiesce(receipt) => {
-            let ack = encode_quiesce_ack(receipt).ok_or_else(|| {
+            Event::Quiesce(encode_revision_quiesce_observation(receipt).ok_or_else(|| {
                 invalid(
                     FieldPath::root("covered_status_event").field("quiesce"),
-                    "quiesce requires a closing state",
+                    "Quiesce requires a closing state and a committed fence",
                 )
-            })?;
-            Event::Quiesce(novarocks::QuiesceParticipationObservation {
-                participation: ack.participation,
-                fence_version: ack.fence_version,
-                accepted_tasks: ack.accepted_tasks,
-                state: ack.state,
-            })
+            })?)
         }
-        CoveredStatusStreamFact::StatusUnchanged(identity) => {
-            Event::TaskStatusUnchanged(novarocks::TaskStatusUnchanged {
-                identity: Some(encode_task_identity(*identity)),
-            })
-        }
-        CoveredStatusStreamFact::TaskConvergenceUnchanged(identity) => {
-            Event::TaskConvergenceUnchanged(novarocks::TaskConvergenceUnchanged {
-                identity: Some(encode_task_identity(*identity)),
-            })
-        }
-        CoveredStatusStreamFact::Unknown(identity) => Event::TaskUnknown(novarocks::TaskUnknown {
-            identity: Some(encode_task_identity(*identity)),
-        }),
         CoveredStatusStreamFact::CatchUpComplete(value) => {
             Event::CatchUpComplete(novarocks::CatchUpComplete {
                 generation: value.generation,
@@ -3412,92 +2975,28 @@ pub fn encode_covered_status_event(
         event: Some(event),
         source_revision: value.source_revision,
     };
-    decode_covered_status_event(&wire, FieldPath::root("covered_status_event"))?;
+    decode_revision_status_event(&wire, FieldPath::root("covered_status_event"))?;
     Ok(wire)
 }
 
 #[cfg(test)]
-mod covered_wire_tests {
-    use super::*;
+fn observation_test_identity() -> (ParticipationRef, TaskIdentity) {
     use novarocks_types::identity::{
         AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
         WorkerProcessId,
     };
 
-    pub(super) fn participation_and_task() -> (ParticipationRef, TaskIdentity) {
-        let execution =
-            QueryExecutionId::new(QueryId::new(13, 14), AttemptId::new(1).unwrap()).unwrap();
-        let backend = WorkerProcessId::new_v7();
-        (
-            ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend),
-            TaskIdentity::new(
-                execution,
-                StageId::new(1).unwrap(),
-                TaskId::new(2).unwrap(),
-                backend,
-            ),
-        )
-    }
-
-    fn request(participation: ParticipationRef, task: TaskIdentity) -> DecodedCoveredSubscription {
-        DecodedCoveredSubscription {
-            participation,
-            generation: NonZeroU64::new(7).unwrap(),
-            status_cursors: vec![TaskStatusCursor::unobserved(task)],
-            task_convergence_cursors: vec![TaskConvergenceCursor::unobserved(task)],
-            participation_cursor: Some(ParticipationConvergenceCursor::unobserved(participation)),
-            quiesce_cursor: Some(QuiesceObservationCursor {
-                participation,
-                fence_version: None,
-            }),
-            required_identities: vec![task],
-        }
-    }
-
-    #[test]
-    fn covered_request_roundtrip_and_hybrid_rejection() {
-        let (participation, task) = participation_and_task();
-        let wire = encode_covered_subscribe_task_status(&request(participation, task)).unwrap();
-        let decoded =
-            decode_covered_subscribe_task_status(&wire, FieldPath::root("covered_request"))
-                .unwrap();
-        assert_eq!(decoded.generation.get(), 7);
-        assert_eq!(decoded.status_cursors[0].identity(), task);
-        assert_eq!(decoded.task_convergence_cursors[0].identity(), task);
-        assert_eq!(decoded.quiesce_cursor.unwrap().participation, participation);
-        assert!(
-            decode_participation_aware_subscribe_task_status(
-                &wire,
-                FieldPath::root("legacy_request"),
-            )
-            .is_err()
-        );
-        let mut zero = wire.clone();
-        zero.generation = 0;
-        assert!(decode_covered_subscribe_task_status(&zero, FieldPath::root("zero")).is_err());
-        let legacy = encode_subscribe_task_status(participation, &[]).unwrap();
-        assert!(decode_covered_subscribe_task_status(&legacy, FieldPath::root("legacy")).is_err());
-    }
-
-    #[test]
-    fn covered_request_rejects_identity_participation_and_duplicate_targets() {
-        let (participation, task) = participation_and_task();
-        let (other_participation, other_task) = participation_and_task();
-        let mut wire = encode_covered_subscribe_task_status(&request(participation, task)).unwrap();
-        wire.required_identities
-            .push(encode_task_identity(other_task));
-        assert!(decode_covered_subscribe_task_status(&wire, FieldPath::root("mismatch")).is_err());
-        wire.required_identities.pop();
-        wire.required_identities.push(encode_task_identity(task));
-        assert!(decode_covered_subscribe_task_status(&wire, FieldPath::root("duplicate")).is_err());
-        wire.required_identities.pop();
-        wire.quiesce_cursor.as_mut().unwrap().participation =
-            Some(encode_participation_ref(other_participation));
-        assert!(
-            decode_covered_subscribe_task_status(&wire, FieldPath::root("quiesce_mismatch"))
-                .is_err()
-        );
-    }
+    let execution =
+        QueryExecutionId::new(QueryId::new(13, 14), AttemptId::new(1).unwrap()).unwrap();
+    let backend = WorkerProcessId::new_v7();
+    let participation = ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
+    let task = TaskIdentity::new(
+        execution,
+        StageId::new(1).unwrap(),
+        TaskId::new(2).unwrap(),
+        backend,
+    );
+    (participation, task)
 }
 
 #[cfg(test)]
