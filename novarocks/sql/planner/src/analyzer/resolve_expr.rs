@@ -6460,7 +6460,10 @@ mod tests {
         );
         assert!(matches!(args[0].kind, ExprKind::FunctionCall { .. }));
         let error = analyze_projection_expr("select NULL+NULL").unwrap_err();
-        assert_eq!(error, "multiple declared overloads match ambiguously");
+        assert_eq!(
+            error,
+            "Could not choose a best candidate for arguments (unknown, unknown). Add explicit type casts"
+        );
         let result = analyze_projection_expr("select NULL%NULL").unwrap();
         assert_eq!(
             result.value_type,
@@ -6803,7 +6806,11 @@ mod tests {
                 error.kind(),
                 crate::analyze_error::AnalyzeErrorKind::AmbiguousFunctionCall
             );
-            assert!(error.message().contains("ambiguously"), "{sql}: {error}");
+            assert_eq!(
+                error.message(),
+                "Could not choose a best candidate for arguments (unknown). Add explicit type casts",
+                "{sql}: {error}"
+            );
         }
 
         let expected = novarocks_scalar_types::FunctionValueType::new(DataType::Int16, true);

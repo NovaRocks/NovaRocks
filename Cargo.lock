@@ -4094,7 +4094,6 @@ dependencies = [
  "novarocks-failpoint",
  "novarocks-failure-types",
  "novarocks-function-types",
- "novarocks-functions",
  "novarocks-logical-execution",
  "novarocks-physical-plan",
  "novarocks-resource-contract",

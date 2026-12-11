@@ -44,7 +44,6 @@ uuid.workspace = true
 novarocks-builtin-functions.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-sql-testkit.workspace = true
-novarocks-functions.workspace = true
 novarocks-resource-contract.workspace = true
 novarocks-connector-contract.workspace = true
 novarocks-sql = { workspace = true }
