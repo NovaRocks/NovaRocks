@@ -364,8 +364,17 @@ impl TxnOriginal {
                 use crate::metrics::StateStoreOperation as Operation;
                 let result = match command {
                     Command::Begin => {
+                        // Reserve SQLite's writer before taking the snapshot. Concurrent
+                        // writes (including evidence cleanup) would invalidate a deferred
+                        // snapshot before commit, even for disjoint keys.
+                        let mode = if attempt.is_some() {
+                            txn::BeginMode::ImmediateWrite
+                        } else {
+                            txn::BeginMode::Deferred
+                        };
                         let result = txn::begin_transaction_blocking(
                             b.input.path.clone(),
+                            mode,
                             b.input.limits.clone(),
                             b.input.deadline,
                             self.cancelled.clone(),

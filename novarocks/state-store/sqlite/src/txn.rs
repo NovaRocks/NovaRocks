@@ -669,6 +669,7 @@ async fn begin_transaction(
     let mut worker = tokio::task::spawn_blocking(move || {
         begin_transaction_blocking(
             path,
+            BeginMode::Deferred,
             limits,
             deadline,
             worker_cancelled,
@@ -711,8 +712,14 @@ async fn begin_transaction(
     })
 }
 
+pub(super) enum BeginMode {
+    Deferred,
+    ImmediateWrite,
+}
+
 pub(super) fn begin_transaction_blocking(
     path: PathBuf,
+    mode: BeginMode,
     limits: StateStoreLimits,
     deadline: Instant,
     cancelled: Arc<AtomicBool>,
@@ -729,9 +736,13 @@ pub(super) fn begin_transaction_blocking(
     connection
         .busy_timeout(remaining(deadline))
         .map_err(|error| operation_error(&error, "failed to configure SQLite transaction"))?;
+    let begin = match mode {
+        BeginMode::Deferred => "BEGIN DEFERRED",
+        BeginMode::ImmediateWrite => "BEGIN IMMEDIATE",
+    };
     connection
-        .execute_batch("BEGIN DEFERRED")
-        .map_err(|error| operation_error(&error, "failed to begin SQLite deferred transaction"))?;
+        .execute_batch(begin)
+        .map_err(|error| operation_error(&error, "failed to begin SQLite transaction"))?;
     if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
         connection.execute_batch("ROLLBACK").map_err(|error| {
             operation_error(&error, "failed to roll back timed out SQLite begin")

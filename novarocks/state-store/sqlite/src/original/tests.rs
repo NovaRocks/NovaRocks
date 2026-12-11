@@ -498,6 +498,50 @@ async fn withdrawn_get_retains_its_original_refusal_after_actual_close() {
 }
 
 #[tokio::test]
+async fn original_writer_reserves_sqlite_write_lock_before_reading() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = store(temp.path().join("store.sqlite")).await;
+    let rig = Rig::new(StateStoreBlockingOrigin::Instance(store.attempts.scope()));
+    let execution = rig.context(request().deadline);
+    let (attempt, observation) = store.attempts.reserve().unwrap();
+    let mut transaction = rig
+        .run(store.begin_original_write_in(attempt, "reserve writer", &execution))
+        .await
+        .unwrap();
+
+    let competitor = crate::open_connection(&store.path).unwrap();
+    competitor.busy_timeout(Duration::ZERO).unwrap();
+    assert_eq!(
+        competitor
+            .execute_batch("BEGIN IMMEDIATE")
+            .unwrap_err()
+            .sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+    );
+    assert_eq!(crate::txn::load_current_revision(&competitor).unwrap(), 0);
+
+    assert!(rig.run(transaction.get_in(&key())).await.unwrap().is_none());
+    rig.run(transaction.put_in(key(), value(), Precondition::Absent))
+        .await
+        .unwrap();
+    assert!(matches!(
+        rig.run(transaction.commit_in()).await.unwrap(),
+        CommitOutcome::Committed(_)
+    ));
+    assert!(matches!(
+        observation.outcome().await.unwrap(),
+        AttemptOutcome::Committed(_)
+    ));
+    competitor
+        .execute_batch("BEGIN IMMEDIATE; ROLLBACK")
+        .unwrap();
+
+    drop(transaction);
+    rig.drain().await;
+    rig.stop().await;
+}
+
+#[tokio::test]
 async fn marked_never_published_commit_settles_only_after_same_rollback_actual_exit() {
     let temp = tempfile::tempdir().unwrap();
     let store = store(temp.path().join("store.sqlite")).await;
