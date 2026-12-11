@@ -807,6 +807,7 @@ mod tests {
             vec![crate::test_support::root(0, 0)],
             vec![SlotId::new(1)],
             crate::StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
