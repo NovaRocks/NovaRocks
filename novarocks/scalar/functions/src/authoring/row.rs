@@ -29,7 +29,8 @@ use arrow_array::types::{
 use novarocks_scalar_types::{PureCompileControl, TemporalValue};
 
 use crate::{
-    EvaluationCheckpoints, KernelFailure, PreparedScalarKernel, RowDataError, ScalarCallContract,
+    EvaluationCheckpoints, FunctionBindingRequest, KernelFailure, PreparedScalarKernel,
+    RowDataError, ScalarCallContract,
 };
 
 pub use novarocks_failure_types::{FailureFact, FailureProjection, FailureReason, kernel_reason};
@@ -42,11 +43,7 @@ pub struct RowWork<'control> {
 impl RowWork<'_> {
     /// Report additional algorithm work beyond the ordinary input/output work.
     pub fn charge(&self, units: usize) -> Result<(), KernelFailure> {
-        let mut checkpoints = self.checkpoints.borrow_mut();
-        for _ in 0..units {
-            checkpoints.step()?;
-        }
-        Ok(())
+        self.checkpoints.borrow_mut().advance(units)
     }
 
     /// Observe control around a library operation whose progress is opaque.
@@ -103,16 +100,22 @@ mod private {
     pub trait Output {}
 }
 
+mod bytes;
+mod runtime;
+
+pub use bytes::{ByteRegion, ByteValue, ByteWriter, TextRegion, TextValue, TextWriter};
+
 /// A row body reads its typed arguments and immutable state. A variable
 /// result writes through the supplied writer. A primitive returns its value.
 pub trait RowFunction: Send + Sync + 'static {
-    type Inputs: RowInputs;
-    type Output: RowOutput;
+    type Inputs: RowInputs + runtime::Inputs;
+    type Output: RowOutput + runtime::Output;
     type State: Send + Sync + 'static;
 
     fn prepare(
         &self,
         contract: &ScalarCallContract,
+        request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<Self::State, KernelFailure>;
 
@@ -127,6 +130,7 @@ pub trait RowFunction: Send + Sync + 'static {
 
 type PrepareRowKernel = dyn Fn(
         Arc<ScalarCallContract>,
+        FunctionBindingRequest<'_>,
         &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure>
     + Send
@@ -134,28 +138,23 @@ type PrepareRowKernel = dyn Fn(
 
 /// Type-erased at registration and preparation. The selected body keeps its
 /// concrete input, output and state types during execution.
-pub struct RowKernelFactory(
-    #[expect(dead_code, reason = "Dispatched by partial registration integration")]
-    Box<PrepareRowKernel>,
-);
+pub struct RowKernelFactory(Box<PrepareRowKernel>);
 
 impl RowKernelFactory {
     pub fn new<F: RowFunction>(body: F) -> Self {
-        Self(Box::new(move |contract, control| {
-            let _state = body.prepare(&contract, control)?;
-            Err(crate::kernel_control::invalid(
-                "row adapter is not installed",
-            ))
+        let body = Arc::new(body);
+        Self(Box::new(move |contract, request, control| {
+            runtime::prepare(Arc::clone(&body), contract, request, control)
         }))
     }
 
-    #[expect(dead_code, reason = "Dispatched by partial registration integration")]
     pub(crate) fn prepare(
         &self,
         contract: Arc<ScalarCallContract>,
+        request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-        (self.0)(contract, control)
+        (self.0)(contract, request, control)
     }
 }
 
@@ -250,79 +249,4 @@ impl private::Output for Bytes {}
 impl RowOutput for Bytes {
     type Value = ();
     type Writer<'row, 'control: 'row> = ByteWriter<'row, 'control>;
-}
-
-pub struct TextValue<'batch, 'work, 'control>(PhantomData<(&'batch str, &'work RowWork<'control>)>);
-pub struct ByteValue<'batch, 'work, 'control>(
-    PhantomData<(&'batch [u8], &'work RowWork<'control>)>,
-);
-pub struct TextRegion<'batch>(PhantomData<&'batch str>);
-pub struct ByteRegion<'batch>(PhantomData<&'batch [u8]>);
-pub struct TextWriter<'row, 'control>(PhantomData<&'row RowWork<'control>>);
-pub struct ByteWriter<'row, 'control>(PhantomData<&'row RowWork<'control>>);
-
-fn unavailable() -> KernelFailure {
-    crate::kernel_control::invalid("row adapter is not installed")
-}
-
-impl<'batch, 'work, 'control> TextValue<'batch, 'work, 'control> {
-    pub fn chars(&self) -> impl DoubleEndedIterator<Item = Result<char, KernelFailure>> {
-        std::iter::empty()
-    }
-
-    pub fn region(
-        &self,
-        _range: std::ops::Range<usize>,
-    ) -> Result<TextRegion<'batch>, KernelFailure> {
-        Err(unavailable())
-    }
-
-    pub fn with_opaque<R>(&self, _f: impl FnOnce(&'batch str) -> R) -> Result<R, KernelFailure> {
-        Err(unavailable())
-    }
-}
-
-impl<'batch, 'work, 'control> ByteValue<'batch, 'work, 'control> {
-    pub fn bytes(&self) -> impl DoubleEndedIterator<Item = Result<u8, KernelFailure>> {
-        std::iter::empty()
-    }
-
-    pub fn region(
-        &self,
-        _range: std::ops::Range<usize>,
-    ) -> Result<ByteRegion<'batch>, KernelFailure> {
-        Err(unavailable())
-    }
-
-    pub fn with_opaque<R>(&self, _f: impl FnOnce(&'batch [u8]) -> R) -> Result<R, KernelFailure> {
-        Err(unavailable())
-    }
-}
-
-impl TextWriter<'_, '_> {
-    pub fn append(&mut self, _value: &str) -> Result<(), KernelFailure> {
-        Err(unavailable())
-    }
-
-    pub fn append_char(&mut self, value: char) -> Result<(), KernelFailure> {
-        self.append(value.encode_utf8(&mut [0; 4]))
-    }
-
-    pub fn borrow(&mut self, _value: TextRegion<'_>) -> Result<(), KernelFailure> {
-        Err(unavailable())
-    }
-}
-
-impl ByteWriter<'_, '_> {
-    pub fn append(&mut self, _value: &[u8]) -> Result<(), KernelFailure> {
-        Err(unavailable())
-    }
-
-    pub fn append_byte(&mut self, value: u8) -> Result<(), KernelFailure> {
-        self.append(&[value])
-    }
-
-    pub fn borrow(&mut self, _value: ByteRegion<'_>) -> Result<(), KernelFailure> {
-        Err(unavailable())
-    }
 }

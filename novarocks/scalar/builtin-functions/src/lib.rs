@@ -30,7 +30,8 @@ pub mod testkit;
 pub fn contribute_builtin_functions(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    LegacyBuiltinFunctions.contribute(builder)
+    LegacyBuiltinFunctions.contribute(builder)?;
+    builder.finish_partial_scalars()
 }
 
 pub fn build_builtin_engine_function_catalog() -> Result<EngineFunctionCatalog, FunctionCatalogError>

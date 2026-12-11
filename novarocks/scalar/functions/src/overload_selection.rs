@@ -17,19 +17,20 @@
 
 //! The original ordered Trino overload selection algorithm.
 use crate::{
-    FunctionBindingError, FunctionResolutionError as ResolveError, FunctionValueType,
+    FunctionBindingCreationFailure, FunctionBindingError, FunctionResolutionError as ResolveError,
+    FunctionValueType,
+    authoring::{ResultTypeHook, ScalarResultType},
     binding_control::{self, ScalarTypes},
-    scalar_construction::{ResolutionFailure, borrow_creator, with_resolution_creation},
+    scalar_construction::{
+        Failure, ResolutionFailure, borrow_creator, with_binding_creation, with_resolution_creation,
+    },
     signature::{BindMode, Bindings, Signature, TypeSpec},
 };
 use arrow_schema::DataType;
-use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
-
-pub(crate) type ResultTypeHook = fn(
-    &[FunctionValueType],
-    FunctionValueType,
-    &mut CompileCheckpoints<'_>,
-) -> Result<FunctionValueType, ResolveError>;
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompilePhase, PureCompileControl, ValueLogicalType,
+    ValueSchemaCreationScope,
+};
 
 pub(crate) struct OverloadCandidate<'a> {
     pub(crate) index: usize,
@@ -138,6 +139,85 @@ impl ScalarValueSignatureDecision<'_> {
     pub(crate) fn diagnostic_return_type(&self) -> FunctionValueType {
         self.checked_return_type.clone()
     }
+    pub(crate) fn finish_authored(
+        &mut self,
+        actuals: ScalarTypes<'_>,
+        result_type: Option<ResultTypeHook>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), FunctionBindingError> {
+        self.finish_authored_in::<std::convert::Infallible>(actuals, result_type, None, work)
+            .map_err(FunctionBindingCreationFailure::into_pure)
+    }
+
+    pub(crate) fn finish_authored_in<H>(
+        &mut self,
+        actuals: ScalarTypes<'_>,
+        result_type: Option<ResultTypeHook>,
+        creation: Option<&mut dyn ValueSchemaCreationScope<H>>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), FunctionBindingCreationFailure<H>> {
+        for (index, (actual, bound)) in actuals.iter().zip(&mut self.argument_types).enumerate() {
+            work.step()?;
+            // A structural List recipe can synthesize new element metadata
+            // without changing the Trino type. Keep the original layout when
+            // no element conversion is required.
+            if matches!(signature_spec_at(self.signature, index), TypeSpec::List(_))
+                && matches!(actual.data_type(), DataType::List(_))
+                && novarocks_scalar_types::trino_same_type(
+                    actual.value_type(),
+                    bound.value_type(),
+                    work,
+                )?
+            {
+                *bound = actual.clone();
+            }
+        }
+        if let Some(result_type) = result_type {
+            work.flush()?;
+            let result = result_type(&self.argument_types, &self.checked_return_type, work)?;
+            self.checked_return_type = self.realize_authored_result(result, creation, work)?;
+            binding_control::value_type(&self.checked_return_type, work)?;
+        }
+        Ok(())
+    }
+
+    fn realize_authored_result<H>(
+        &self,
+        result: ScalarResultType,
+        creation: Option<&mut dyn ValueSchemaCreationScope<H>>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
+        work.flush()?;
+        with_binding_creation(creation, work, |creation| match result {
+            ScalarResultType::Declared { nullable } => {
+                creation.nullable(&self.checked_return_type, nullable)
+            }
+            ScalarResultType::Argument { index, nullable } => {
+                let value = self.argument_types.get(index).ok_or_else(|| {
+                    Failure::Rule("scalar result recipe references a missing argument".into())
+                })?;
+                creation.nullable(value, nullable)
+            }
+            ScalarResultType::Temporal { ty, nullable } => creation.temporal(ty, nullable),
+            ScalarResultType::Decimal128 {
+                precision,
+                scale,
+                nullable,
+            } => creation.value(
+                DataType::Decimal128(precision, scale),
+                nullable,
+                ValueLogicalType::Physical,
+            ),
+        })
+    }
+
+    pub(crate) fn into_signature(self) -> ResolvedScalarValueSignature {
+        ResolvedScalarValueSignature {
+            argument_types: self.argument_types,
+            return_type: self.checked_return_type,
+        }
+    }
+
     fn materialize(
         self,
         _work: &mut CompileCheckpoints<'_>,
@@ -154,11 +234,41 @@ pub(crate) fn select_overload_observed(
     arguments: ScalarTypes<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(usize, ResolvedScalarValueSignature), ResolveError> {
-    validate_value_arguments(arguments, work)?;
+    select_overload_with(candidates, arguments, work, |error| error, |_, _, _| Ok(()))
+}
+
+pub(crate) fn select_authored_overload_observed(
+    candidates: &[OverloadCandidate<'_>],
+    arguments: ScalarTypes<'_>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(usize, ResolvedScalarValueSignature), FunctionBindingError> {
+    select_overload_with(
+        candidates,
+        arguments,
+        work,
+        binding_resolution_error,
+        |candidate, decision, work| {
+            decision.finish_authored(arguments, candidate.result_type, work)
+        },
+    )
+}
+
+fn select_overload_with<E>(
+    candidates: &[OverloadCandidate<'_>],
+    arguments: ScalarTypes<'_>,
+    work: &mut CompileCheckpoints<'_>,
+    map_error: impl Fn(ResolveError) -> E,
+    mut finish: impl FnMut(
+        &OverloadCandidate<'_>,
+        &mut ScalarValueSignatureDecision<'_>,
+        &mut CompileCheckpoints<'_>,
+    ) -> Result<(), E>,
+) -> Result<(usize, ResolvedScalarValueSignature), E> {
+    validate_value_arguments(arguments, work).map_err(&map_error)?;
     for pass in [MatchPass::Exact, MatchPass::Generic, MatchPass::Coercion] {
         let mut matches = Vec::new();
         for candidate in candidates {
-            work.step()?;
+            work.step().map_err(|error| map_error(error.into()))?;
             let signature = candidate.signature;
             // The storage profile matches an uninhabited key map exactly;
             // its value variables do not make it compete with Map<K, V>, K.
@@ -173,25 +283,22 @@ pub(crate) fn select_overload_observed(
                 continue;
             }
             if let Some(mut decision) =
-                value_signature_decision_in_pass(signature, arguments, pass, work)?
+                value_signature_decision_in_pass(signature, arguments, pass, work)
+                    .map_err(&map_error)?
             {
-                if let Some(result_type) = candidate.result_type {
-                    work.flush()?;
-                    decision.checked_return_type =
-                        result_type(&decision.argument_types, decision.checked_return_type, work)?;
-                    binding_control::value_type(&decision.checked_return_type, work)
-                        .map_err(binding_to_resolution)?;
-                }
+                finish(candidate, &mut decision, work)?;
                 matches.push((candidate.index, decision));
             }
         }
-        if let Some((index, decision)) = select_match(matches, arguments, pass, candidates, work)? {
-            return Ok((index, decision.materialize(work)?));
+        if let Some((index, decision)) =
+            select_match(matches, arguments, pass, candidates, work).map_err(&map_error)?
+        {
+            return Ok((index, decision.into_signature()));
         }
     }
-    Err(ResolveError::NoMatchingSignature {
+    Err(map_error(ResolveError::NoMatchingSignature {
         candidates: candidates.len(),
-    })
+    }))
 }
 
 pub(crate) fn resolve_scalar_value_signature_view_at_overload<'a>(

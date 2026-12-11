@@ -18,6 +18,7 @@
 mod aggregate_values;
 mod approximate_aggregates;
 mod assert_true;
+mod byte_writer;
 mod calendar_functions;
 mod cast;
 mod collection_functions;
@@ -29,6 +30,7 @@ mod legacy_catalogue;
 mod listagg;
 mod public_function_metadata;
 mod registration;
+mod row_adapter;
 mod scalar_rows;
 mod string_reverse;
 mod synopse;

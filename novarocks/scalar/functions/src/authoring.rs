@@ -31,6 +31,7 @@ pub use novarocks_scalar_types::{
     TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
 };
 
+pub(crate) mod registration;
 pub mod row;
 
 /// Facts that belong to the scalar name and are shared by all its authors.
@@ -51,9 +52,29 @@ pub struct ScalarPartialDefinition {
 /// Derive the result from the current applicable candidate's exact bindings.
 pub type ResultTypeHook = fn(
     arguments: &[FunctionValueType],
-    declared_result: FunctionValueType,
+    declared_result: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<FunctionValueType, FunctionBindingError>;
+) -> Result<ScalarResultType, FunctionBindingError>;
+
+/// Result facts to materialize in the binding's type creation scope.
+pub enum ScalarResultType {
+    Declared {
+        nullable: bool,
+    },
+    Argument {
+        index: usize,
+        nullable: bool,
+    },
+    Temporal {
+        ty: TemporalType,
+        nullable: bool,
+    },
+    Decimal128 {
+        precision: u8,
+        scale: i8,
+        nullable: bool,
+    },
+}
 
 /// Refine the original use effects under the exact selected call.
 pub type RefineEffectsHook = fn(

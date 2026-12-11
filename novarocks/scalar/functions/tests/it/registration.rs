@@ -15,19 +15,43 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::sync::Arc;
+use std::{alloc::Layout, cell::Cell, sync::Arc};
 
+use arrow_array::{ArrayRef, Float64Array, Int64Array};
+use arrow_schema::DataType;
 use novarocks_functions::{
-    FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionSemantics, FunctionVisibility,
-    FunctionVolatility, KernelFailure, PreparedScalarKernel, PureImplementationId,
-    ScalarCallContract,
+    CallArgumentUses, CallEffectInput, CheckedCallPreparationFailure, CheckedPureInstallation,
+    EngineFunctionCatalog, EngineFunctionCatalogBuilder, EvaluatedArgument, FunctionArgument,
+    FunctionBindingCreationFailure, FunctionBindingError, FunctionBindingRequest,
+    FunctionCatalogError, FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError,
+    FunctionKind, FunctionOverloadId, FunctionResultType, FunctionSemantics,
+    FunctionSpecializationFailure, FunctionValueType, FunctionVisibility, FunctionVolatility,
+    KernelEvaluationControl, KernelFailure, PreparedPureKernel, PreparedScalarKernel,
+    PureCatalogError, PureEngineFunctionCatalog, PureImplementationId, ScalarCallContract,
+    ScalarCallInput, ScalarKernelInstance, SelectedValues,
     authoring::{
-        ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
-        ObservableEffects, PureCompileControl, ScalarFunctionFacts, ScalarImplementation,
-        ScalarOverload, ScalarPartialDefinition, Signature, TypeSpec,
+        ArgumentControl, CharacterWidth, FunctionEffectDeclaration, FunctionInstanceState,
+        FunctionNullBehavior, ObservableEffects, PureCompileControl, ScalarFunctionFacts,
+        ScalarImplementation, ScalarOverload, ScalarPartialDefinition, ScalarResultType, Signature,
+        TypeSpec,
         row::{Double, RowFailure, RowFunction, RowKernelFactory, RowResult, RowWork},
     },
+    testkit::{
+        CallBinding, CallCase, PreparedCallPair,
+        scalar::{ExpectedRow, ScalarCase, check_scalar},
+    },
 };
+use novarocks_scalar_types::{
+    CallEffects, CharacterKind, CharacterType, CompileCheckpoints, CompilePhase, ExpressionUseId,
+    TemporalPrecision, TemporalType, ValueKind, ValueLayout, ValueSchemaCreation, ValueTypeRef,
+    ValueTypeStorageLifetime,
+};
+
+use super::scalar_rows::Control;
+
+const NAME: &str = "scalar_author_sample";
+const FUNCTION: &str = "builtin.scalar/scalar_author_sample/v1";
+const DESCRIPTION: &str = "A sample authored scalar";
 
 struct Sum;
 
@@ -38,10 +62,15 @@ impl RowFunction for Sum {
 
     fn prepare(
         &self,
-        _: &ScalarCallContract,
-        _: &dyn PureCompileControl,
+        contract: &ScalarCallContract,
+        original: FunctionBindingRequest<'_>,
+        control: &dyn PureCompileControl,
     ) -> Result<Self::State, KernelFailure> {
-        Ok(())
+        assert_eq!(original.logical_argument_count, 2);
+        assert_eq!(original.arguments.len(), 2);
+        assert_eq!(contract.selected().argument_types.len(), 2);
+        assert_eq!(contract.result_type().data_type(), &DataType::Float64);
+        prepare_checkpoint(control)
     }
 
     fn evaluate<'batch, 'row, 'control: 'row>(
@@ -58,63 +87,655 @@ impl RowFunction for Sum {
     }
 }
 
-fn batch(
-    _: Arc<ScalarCallContract>,
-    _: &dyn PureCompileControl,
-) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-    Err(KernelFailure::ResourceExhausted)
+fn prepare_checkpoint(control: &dyn PureCompileControl) -> Result<(), KernelFailure> {
+    control
+        .checkpoint(CompilePhase::FunctionSpecialization, 1)
+        .map_err(KernelFailure::CompileControl)
 }
 
-#[test]
-fn scalar_authors_supply_a_row_body_or_a_batch_factory() {
-    let effects = FunctionEffectDeclaration {
+#[derive(Debug)]
+struct Batch(Arc<ScalarCallContract>);
+
+impl PreparedScalarKernel for Batch {
+    fn contract(&self) -> &Arc<ScalarCallContract> {
+        &self.0
+    }
+
+    fn instance_retained_upper_bound(&self) -> usize {
+        0
+    }
+
+    fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        Ok(Box::new(BatchInstance))
+    }
+}
+
+struct BatchInstance;
+
+impl ScalarKernelInstance for BatchInstance {
+    fn evaluate<'a>(
+        &mut self,
+        input: ScalarCallInput<'_, 'a>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<SelectedValues<'a>, KernelFailure> {
+        let selection = input.selection();
+        control.checkpoint(selection.len() as u32)?;
+        let values = Arc::new(Int64Array::from_value(42, selection.len()));
+        SelectedValues::try_new(selection, &DataType::Int64, values, Box::new([]))
+            .map_err(KernelFailure::from)
+    }
+
+    fn retained_bytes(&self) -> usize {
+        0
+    }
+}
+
+fn batch(
+    contract: Arc<ScalarCallContract>,
+    control: &dyn PureCompileControl,
+) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
+    prepare_checkpoint(control)?;
+    Ok(Arc::new(Batch(contract)))
+}
+
+fn effects() -> FunctionEffectDeclaration {
+    FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,
-        own_row_error: FunctionIntrinsicRowError::NoRowError,
+        own_row_error: FunctionIntrinsicRowError::MayRaise,
         failure_behavior: FunctionFailureBehavior::Propagate,
         null_behavior: FunctionNullBehavior::Strict,
         argument_control: ArgumentControl::OrderedNull,
         instance_state: FunctionInstanceState::None,
         observable_effects: ObservableEffects::NONE,
         environment_dependencies: Box::new([]),
-    };
+    }
+}
 
-    let facts = ScalarFunctionFacts {
-        name: "scalar_author_sample",
-        visibility: FunctionVisibility::Public,
-        description: "",
-        semantics: FunctionSemantics::from_effects(&effects),
+fn part(overloads: Vec<ScalarOverload>) -> ScalarPartialDefinition {
+    ScalarPartialDefinition {
+        facts: ScalarFunctionFacts {
+            name: NAME,
+            visibility: FunctionVisibility::Public,
+            description: DESCRIPTION,
+            semantics: FunctionSemantics::from_effects(&effects()),
+        },
+        overloads,
+    }
+}
+
+fn overload(signature: Signature, implementation: ScalarImplementation) -> ScalarOverload {
+    let implementation_id = match &implementation {
+        ScalarImplementation::Row(_) => "test/scalar-author/row/v1",
+        ScalarImplementation::Batch(_) => "test/scalar-author/batch/v1",
     };
-    let declare = |signature, implementation| ScalarOverload {
+    ScalarOverload {
         signature,
+        effects: effects(),
         implementation,
-        effects: effects.clone(),
-        implementation_id: PureImplementationId::try_new("test/scalar-author/v1").unwrap(),
+        implementation_id: PureImplementationId::try_new(implementation_id).unwrap(),
         support_version: "test-v1",
         result_type: None,
         refine_effects: None,
+    }
+}
+
+fn batch_overload(signature: Signature) -> ScalarOverload {
+    overload(signature, ScalarImplementation::Batch(Box::new(batch)))
+}
+
+fn fixed(input: TypeSpec, result: TypeSpec) -> Signature {
+    Signature::new(vec![input], result)
+}
+
+fn identity(signature: &Signature) -> FunctionOverloadId {
+    FunctionOverloadId::try_new(format!("builtin.scalar/{NAME}/{}", signature.canonical())).unwrap()
+}
+
+fn bound(
+    parts: impl IntoIterator<Item = (&'static str, ScalarPartialDefinition)>,
+) -> EngineFunctionCatalog {
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    for (bundle, part) in parts {
+        builder.register_partial_scalar(bundle, part).unwrap();
+    }
+    builder.seal_bound().unwrap()
+}
+
+fn copy_definitions(metadata: &EngineFunctionCatalog) -> EngineFunctionCatalogBuilder {
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    for definition in metadata.definitions() {
+        builder.register(definition.clone()).unwrap();
+    }
+    builder
+}
+
+fn installed(metadata: &EngineFunctionCatalog) -> PureEngineFunctionCatalog {
+    copy_definitions(metadata)
+        .seal_checked_pure(metadata.checked_pure_installations())
+        .unwrap()
+}
+
+fn argument(value_type: FunctionValueType) -> FunctionArgument {
+    FunctionArgument::Value {
+        value_type,
+        constant: None,
+    }
+}
+
+fn result(bound: &novarocks_functions::testkit::BoundCall) -> &FunctionValueType {
+    let FunctionResultType::Scalar(value_type) = &bound.selected.result_type else {
+        panic!("expected a scalar result");
     };
-    let part = ScalarPartialDefinition {
-        facts,
-        overloads: vec![
-            declare(
-                Signature::new(
-                    vec![TypeSpec::Float64, TypeSpec::Float64],
-                    TypeSpec::Float64,
-                ),
-                ScalarImplementation::Row(RowKernelFactory::new(Sum)),
-            ),
-            declare(
-                Signature::new(vec![TypeSpec::Int64, TypeSpec::Int64], TypeSpec::Int64),
-                ScalarImplementation::Batch(Box::new(batch)),
-            ),
-        ],
+    value_type
+}
+
+fn certify_pair(case: &CallCase<'_>, expected: &FunctionOverloadId) -> PreparedCallPair {
+    let bound = case.bind(&Control).unwrap();
+    assert_eq!(bound.function_id.as_str(), FUNCTION);
+    assert_eq!(&bound.selected.overload, expected);
+    let fresh = case.prepare_fresh(&bound, &Control).unwrap();
+    let frozen = case
+        .prepare_frozen(&bound, fresh.call_contract().effects(), &Control)
+        .unwrap();
+    PreparedCallPair::try_new(bound, fresh, frozen).unwrap()
+}
+
+fn without_row_error(
+    _: CallEffectInput<'_>,
+    mut base: CallEffects,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<CallEffects, FunctionBindingError> {
+    work.step()?;
+    base.own_row_error = FunctionIntrinsicRowError::NoRowError;
+    Ok(base)
+}
+
+#[test]
+fn merged_scalar_runs_row_and_batch_implementations_via_fresh_and_frozen_calls() {
+    let row_signature = Signature::new(
+        vec![TypeSpec::Float64, TypeSpec::Float64],
+        TypeSpec::Float64,
+    );
+    let batch_signature = fixed(TypeSpec::Int64, TypeSpec::Int64);
+    let mut row = overload(
+        row_signature.clone(),
+        ScalarImplementation::Row(RowKernelFactory::new(Sum)),
+    );
+    row.refine_effects = Some(without_row_error);
+    let mut batch_part = part(vec![batch_overload(batch_signature.clone())]);
+    batch_part.facts.description = "A whole-batch sample";
+    let metadata = bound([
+        ("row_bundle", part(vec![row])),
+        ("batch_bundle", batch_part),
+    ]);
+    let catalog = installed(&metadata);
+    let [definition] = catalog.metadata().definitions() else {
+        panic!("expected one merged definition");
     };
+    let declaration = definition.binding_declaration().unwrap();
+    assert_eq!(declaration.function_id().as_str(), FUNCTION);
+    assert_eq!(declaration.overloads().len(), 2);
+    let row_id = identity(&row_signature);
+    let batch_id = identity(&batch_signature);
+    let public = catalog.public_function_overloads().collect::<Vec<_>>();
+    assert_eq!(public.len(), 2);
+    for (id, arguments, result_type, description) in [
+        (&row_id, "double, double", "double", DESCRIPTION),
+        (&batch_id, "bigint", "bigint", "A whole-batch sample"),
+    ] {
+        let row = public.iter().find(|row| row.overload_id == id).unwrap();
+        assert_eq!(row.function_id, declaration.function_id());
+        assert_eq!(row.name, NAME);
+        assert_eq!(row.argument_types, arguments);
+        assert_eq!(row.return_type, result_type);
+        assert_eq!(row.description, description);
+        assert!(row.deterministic);
+    }
+
+    let row_arguments = [
+        argument(FunctionValueType::new(DataType::Float64, true)),
+        argument(FunctionValueType::new(DataType::Float64, true)),
+    ];
+    let row_case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &row_arguments);
+    let row_pair = certify_pair(&row_case, &row_id);
+    assert_eq!(
+        row_pair.call_effects().own_row_error,
+        FunctionIntrinsicRowError::NoRowError
+    );
+    let mut stale = row_pair.call_effects().clone();
+    stale.own_row_error = FunctionIntrinsicRowError::MayRaise;
+    assert!(
+        row_case
+            .prepare_frozen(row_pair.bound(), &stale, &Control)
+            .is_err()
+    );
+    assert_prepared_capabilities(&catalog, &row_pair, "test/scalar-author/row/v1", true);
+
+    let a: ArrayRef = Arc::new(Float64Array::from(vec![
+        Some(1.0),
+        None,
+        Some(4.5),
+        Some(-3.0),
+    ]));
+    let b: ArrayRef = Arc::new(Float64Array::from(vec![
+        Some(2.0),
+        Some(3.0),
+        Some(1.5),
+        Some(2.0),
+    ]));
+    let sums: ArrayRef = Arc::new(Float64Array::from(vec![
+        Some(3.0),
+        None,
+        Some(6.0),
+        Some(-1.0),
+    ]));
+    let row_runtime = [EvaluatedArgument::Column(&a), EvaluatedArgument::Column(&b)];
+    let row_outcomes = [
+        ExpectedRow::Value,
+        ExpectedRow::SqlNull,
+        ExpectedRow::Value,
+        ExpectedRow::Value,
+    ];
+    check_scalar(&ScalarCase::new(
+        row_case,
+        4,
+        &row_runtime,
+        result(row_pair.bound()),
+        Some(&sums),
+        &row_outcomes,
+    ))
+    .unwrap();
+
+    let batch_arguments = [argument(FunctionValueType::new(DataType::Int64, true))];
+    let function = FunctionId::try_new(FUNCTION).unwrap();
+    let batch_case = CallCase::scalar(
+        NAME,
+        &catalog,
+        CallBinding::Exact {
+            function: &function,
+            overload: &batch_id,
+        },
+        &batch_arguments,
+    );
+    let batch_pair = certify_pair(&batch_case, &batch_id);
+    assert_prepared_capabilities(&catalog, &batch_pair, "test/scalar-author/batch/v1", false);
+    let input: ArrayRef = Arc::new(Int64Array::from(vec![7, 8, 9, 10]));
+    let expected: ArrayRef = Arc::new(Int64Array::from_value(42, 4));
+    let batch_runtime = [EvaluatedArgument::Column(&input)];
+    let batch_outcomes = [
+        ExpectedRow::Value,
+        ExpectedRow::Value,
+        ExpectedRow::Value,
+        ExpectedRow::Value,
+    ];
+    check_scalar(&ScalarCase::new(
+        batch_case,
+        4,
+        &batch_runtime,
+        result(batch_pair.bound()),
+        Some(&expected),
+        &batch_outcomes,
+    ))
+    .unwrap();
+}
+
+fn assert_prepared_capabilities(
+    catalog: &PureEngineFunctionCatalog,
+    pair: &PreparedCallPair,
+    implementation_id: &str,
+    row: bool,
+) {
+    let bound = pair.bound();
+    let overload = catalog
+        .installed_overload_observed(
+            &bound.function_id,
+            bound.kind,
+            &bound.selected.overload,
+            &Control,
+        )
+        .unwrap();
+    let (installed, support) = overload.checked_installation().unwrap();
+    assert_eq!(support, "test-v1");
+    assert_eq!(
+        installed.implementation.implementation.as_str(),
+        implementation_id
+    );
+    for specialized in [pair.fresh(), pair.frozen()] {
+        let PreparedPureKernel::Scalar(prepared) = specialized.prepared() else {
+            panic!("expected scalar preparation");
+        };
+        assert_eq!(prepared.permits_selected_row_reuse(), row);
+        assert_eq!(prepared.supports_scalar_broadcast(0), row);
+    }
+}
+
+fn typed_value(kind: ValueKind, carrier: DataType) -> FunctionValueType {
+    let storage = ValueTypeStorageLifetime::pure();
+    let value = ValueTypeRef::try_new(kind, true, storage.clone()).unwrap();
+    let layout = ValueLayout::try_new(&carrier, storage).unwrap();
+    FunctionValueType::try_from_value(value, layout).unwrap()
+}
+
+#[test]
+fn authored_candidates_bind_type_and_timestamp_precision_variables() {
+    let generic = fixed(TypeSpec::Any("T"), TypeSpec::Any("T"));
+    let precision = fixed(TypeSpec::Timestamp("p"), TypeSpec::Timestamp("p"));
+    let metadata = bound([(
+        "type_bundle",
+        part(vec![
+            batch_overload(generic.clone()),
+            batch_overload(precision.clone()),
+        ]),
+    )]);
+    let catalog = installed(&metadata);
+    let argument_types = [argument(FunctionValueType::new(DataType::Int16, true))];
+    let case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &argument_types);
+    let resolved = case.bind(&Control).unwrap();
+    assert_eq!(resolved.selected.overload, identity(&generic));
+    assert_eq!(result(&resolved).data_type(), &DataType::Int16);
+
+    let function = FunctionId::try_new(FUNCTION).unwrap();
+    let precision = identity(&precision);
+    for p in [TemporalPrecision::DEFAULT, TemporalPrecision::PICOSECONDS] {
+        let timestamp = TemporalType::Timestamp(p);
+        let expected = typed_value(ValueKind::Temporal(timestamp), timestamp.carrier());
+        let argument_types = [argument(expected.clone())];
+        let case = CallCase::scalar(
+            NAME,
+            &catalog,
+            CallBinding::Exact {
+                function: &function,
+                overload: &precision,
+            },
+            &argument_types,
+        );
+        let pair = certify_pair(&case, &precision);
+        assert_eq!(result(pair.bound()), &expected);
+        let mut stale = (*pair.bound().selected).clone();
+        stale.result_type =
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Int64, true));
+        let stale = novarocks_functions::testkit::BoundCall {
+            function_id: function.clone(),
+            kind: FunctionKind::Scalar,
+            selected: Arc::new(stale),
+        };
+        assert!(case.prepare_fresh(&stale, &Control).is_err());
+        assert!(
+            case.prepare_frozen(&stale, pair.call_effects(), &Control)
+                .is_err()
+        );
+    }
+}
+
+fn varchar_signatures() -> (Signature, Signature) {
+    (
+        fixed(TypeSpec::Utf8, TypeSpec::Int64),
+        fixed(
+            TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("x")),
+            TypeSpec::Int32,
+        ),
+    )
+}
+
+fn char_argument() -> [FunctionArgument; 1] {
+    [argument(typed_value(
+        ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Char, 3).unwrap()),
+        DataType::Utf8,
+    ))]
+}
+
+#[test]
+fn authored_candidate_order_is_bundle_order_then_author_order() {
+    let (unbounded, bounded) = varchar_signatures();
+    let actual = char_argument();
+    for (first, second) in [(&unbounded, &bounded), (&bounded, &unbounded)] {
+        let from_two = bound([
+            ("first", part(vec![batch_overload(first.clone())])),
+            ("second", part(vec![batch_overload(second.clone())])),
+        ]);
+        let from_one = bound([(
+            "one",
+            part(vec![
+                batch_overload(first.clone()),
+                batch_overload(second.clone()),
+            ]),
+        )]);
+        for metadata in [from_two, from_one] {
+            let catalog = installed(&metadata);
+            let selected = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &actual)
+                .bind(&Control)
+                .unwrap();
+            assert_eq!(selected.selected.overload, identity(second));
+        }
+    }
+}
+
+#[test]
+fn partial_registration_reports_conflicting_bundles_and_complete_definitions() {
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    let bigint = fixed(TypeSpec::Int64, TypeSpec::Int64);
+    let double = fixed(TypeSpec::Float64, TypeSpec::Float64);
+    builder
+        .register_partial_scalar("first", part(vec![batch_overload(bigint.clone())]))
+        .unwrap();
+
+    let mut different = part(vec![batch_overload(double.clone())]);
+    different.facts.visibility = FunctionVisibility::Hidden;
     assert!(matches!(
-        part.overloads[0].implementation,
-        ScalarImplementation::Row(_)
+        builder.register_partial_scalar("second", different),
+        Err(FunctionCatalogError::ConflictingScalarPart {
+            name, first_bundle: "first", second_bundle: "second",
+        }) if name.as_ref() == NAME
     ));
     assert!(matches!(
-        part.overloads[1].implementation,
-        ScalarImplementation::Batch(_)
+        builder.register_partial_scalar(
+            "second",
+            part(vec![batch_overload(double.clone()), batch_overload(bigint.clone())]),
+        ),
+        Err(FunctionCatalogError::DuplicateScalarPartSignature {
+            name, signature, first_bundle: "first", second_bundle: "second",
+        }) if name.as_ref() == NAME && signature.as_ref() == bigint.canonical()
+    ));
+    builder
+        .register_partial_scalar("second", part(vec![batch_overload(double.clone())]))
+        .unwrap();
+    let complete = bound([("complete", part(vec![batch_overload(double)]))]);
+    builder.register(complete.definitions()[0].clone()).unwrap();
+    let error = FunctionCatalogError::DuplicateDefinition {
+        name: NAME.into(),
+        kind: FunctionKind::Scalar,
+    };
+    assert_eq!(builder.finish_partial_scalars(), Err(error.clone()));
+    assert_eq!(builder.seal_bound().unwrap_err(), error);
+}
+
+fn refusing_result(
+    args: &[FunctionValueType],
+    _: &FunctionValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<ScalarResultType, FunctionBindingError> {
+    work.step()?;
+    assert_eq!(args[0].data_type(), &DataType::Utf8);
+    Err(FunctionBindingError::InvalidBinding(
+        "authored result rejected".into(),
+    ))
+}
+
+#[test]
+fn result_hook_failure_on_an_applicable_candidate_aborts_binding() {
+    let (unbounded, bounded) = varchar_signatures();
+    let mut refused = batch_overload(unbounded);
+    refused.result_type = Some(refusing_result);
+    let metadata = bound([
+        ("refusing", part(vec![refused])),
+        ("later", part(vec![batch_overload(bounded)])),
+    ]);
+    let catalog = installed(&metadata);
+    assert!(matches!(
+        CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &char_argument()).bind(&Control),
+        Err(FunctionBindingError::InvalidBinding(reason)) if reason.as_ref() == "authored result rejected"
+    ));
+}
+
+fn invalid_refinement(
+    _: CallEffectInput<'_>,
+    mut base: CallEffects,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<CallEffects, FunctionBindingError> {
+    work.step()?;
+    base.null_behavior = FunctionNullBehavior::CalledOnNull;
+    Ok(base)
+}
+
+#[test]
+fn checked_preparation_rejects_a_control_changing_refinement() {
+    let mut declared = batch_overload(fixed(TypeSpec::Int64, TypeSpec::Int64));
+    declared.refine_effects = Some(invalid_refinement);
+    let catalog = installed(&bound([("bad_refinement", part(vec![declared]))]));
+    let actual = [argument(FunctionValueType::new(DataType::Int64, true))];
+    let case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &actual);
+    let bound = case.bind(&Control).unwrap();
+    let error = case.prepare_fresh(&bound, &Control).unwrap_err();
+    assert!(matches!(
+        error,
+        FunctionSpecializationFailure::Binding(FunctionBindingError::InvalidBinding(reason))
+            if reason.as_ref() == "invalid effect contract: ControlMismatch"
+    ));
+}
+
+fn expect_installation_error(
+    metadata: &EngineFunctionCatalog,
+    entries: impl IntoIterator<Item = CheckedPureInstallation>,
+    signature: &Signature,
+    expected: &str,
+) {
+    let error = copy_definitions(metadata)
+        .seal_checked_pure(entries)
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            PureCatalogError::CheckedInstallationMismatch {
+                function, kind: FunctionKind::Scalar, overload, reason,
+            } if function.as_str() == FUNCTION && overload == &identity(signature) && *reason == expected
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn checked_installations_reject_duplicate_missing_or_inconsistent_overloads() {
+    let signature = fixed(TypeSpec::Int64, TypeSpec::Int64);
+    let metadata = bound([("normal", part(vec![batch_overload(signature.clone())]))]);
+    expect_installation_error(
+        &metadata,
+        metadata
+            .checked_pure_installations()
+            .chain(metadata.checked_pure_installations()),
+        &signature,
+        "duplicate checked installation",
+    );
+    expect_installation_error(&metadata, [], &signature, "missing checked installation");
+
+    let mut replacement = batch_overload(signature.clone());
+    replacement.implementation_id =
+        PureImplementationId::try_new("test/scalar-author/different/v1").unwrap();
+    let foreign = bound([("different", part(vec![replacement]))]);
+    expect_installation_error(
+        &metadata,
+        foreign.checked_pure_installations(),
+        &signature,
+        "checked implementation identity, ABI or state format differs from the declaration",
+    );
+}
+
+fn non_null_result(
+    arguments: &[FunctionValueType],
+    declared: &FunctionValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<ScalarResultType, FunctionBindingError> {
+    work.step()?;
+    assert!(declared.nullable());
+    Ok(ScalarResultType::Declared {
+        nullable: arguments[0].nullable(),
+    })
+}
+
+#[test]
+fn frozen_preparation_uses_the_original_schema_creator() {
+    let signature = fixed(TypeSpec::Int64, TypeSpec::Int64);
+    let mut overload = batch_overload(signature.clone());
+    overload.result_type = Some(non_null_result);
+    let catalog = installed(&bound([("batch", part(vec![overload]))]));
+    let actual = [argument(FunctionValueType::new(DataType::Int64, false))];
+    let case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &actual);
+    let pair = certify_pair(&case, &identity(&signature));
+    let bound = pair.bound();
+    assert!(!result(bound).nullable());
+    let argument_uses = [Some(ExpressionUseId::new(2))];
+    let input = CallEffectInput {
+        context: case.context,
+        argument_uses: CallArgumentUses::SelectedChannels(&argument_uses),
+        function_id: &bound.function_id,
+        kind: bound.kind,
+        selected: &bound.selected,
+        request: case.request,
+        environment: case.environment,
+        parameters: &case.parameters,
+        decimal_overflow_policy: case.decimal_overflow_policy,
+        proof_scope: case.proof_scope,
+    };
+    let prepare = |creation: &mut ValueSchemaCreation<'_, &'static str>| {
+        catalog.prepare_frozen_with_creator_in(
+            input,
+            Arc::clone(&bound.selected),
+            pair.call_effects(),
+            case.preparation.clone(),
+            creation,
+            &Control,
+        )
+    };
+
+    let requests = Cell::new(0);
+    let mut request_layout = |layout: Layout| {
+        assert!(layout.size() > 0);
+        requests.set(requests.get() + 1);
+        Ok(())
+    };
+    let mut observe_opaque = |_| Ok(());
+    let mut creation = ValueSchemaCreation::new(
+        ValueTypeStorageLifetime::pure(),
+        &mut request_layout,
+        &mut observe_opaque,
+    );
+    let prepared = prepare(&mut creation).unwrap();
+    assert!(requests.get() > 0);
+    assert_eq!(prepared.call_contract(), pair.frozen().call_contract());
+    assert_eq!(prepared.implementation(), pair.frozen().implementation());
+    assert!(Arc::ptr_eq(
+        prepared.call_contract().selected_owner(),
+        &bound.selected
+    ));
+
+    let failure_at = requests.get();
+    let mut consumed = 0;
+    let mut refuse_layout = |_: Layout| {
+        consumed += 1;
+        if consumed == failure_at {
+            Err("original creator refused")
+        } else {
+            Ok(())
+        }
+    };
+    let mut creation = ValueSchemaCreation::new(
+        ValueTypeStorageLifetime::pure(),
+        &mut refuse_layout,
+        &mut observe_opaque,
+    );
+    assert!(matches!(
+        prepare(&mut creation),
+        Err(CheckedCallPreparationFailure::Binding(
+            FunctionBindingCreationFailure::Creator("original creator refused")
+        ))
     ));
 }
