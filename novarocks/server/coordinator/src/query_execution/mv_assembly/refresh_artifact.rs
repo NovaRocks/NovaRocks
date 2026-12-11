@@ -131,10 +131,6 @@ pub(crate) struct MvFirstRefreshWriteRequest {
 }
 
 impl MvFirstRefreshWriteRequest {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The constructor validates every frozen refresh-artifact field independently; an input wrapper would duplicate the immutable artifact without adding an invariant."
-    )]
     pub(crate) fn try_new(
         target_catalog: String,
         target_namespace: String,
