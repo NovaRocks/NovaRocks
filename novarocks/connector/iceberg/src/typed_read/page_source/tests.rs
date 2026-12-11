@@ -881,11 +881,11 @@ fn a_prepared_successor_is_rechecked_against_a_late_filter() {
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(2).unwrap(),
             Arc::clone(&harness.context.io_spawner),
-            harness._runtime.handle().clone(),
         )
         .bind(
             FileRangeScope::for_test(1, 0, 1, 2, 0, 3).unwrap(),
-            novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test(),
+            Default::default(),
+            Default::default(),
         ),
     );
     let schema = iceberg_schema();
@@ -1891,7 +1891,7 @@ fn an_expired_turn_cooperates_while_a_split_filters_all_rows() {
 }
 
 #[test]
-fn closing_a_stream_seals_its_split_alone_and_waits_for_its_held_read() {
+fn closing_a_stream_leaves_its_held_read_to_the_range_service() {
     use futures::StreamExt;
 
     let mut harness = harness_of(write_large_data_file);
@@ -1901,19 +1901,17 @@ fn closing_a_stream_seals_its_split_alone_and_waits_for_its_held_read() {
         gate: Arc::clone(&gate),
         started: std::sync::atomic::AtomicUsize::new(0),
     });
-    let task_operations =
-        novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test();
     harness.context.range = Some(
         FileRangeService::new(
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(8).unwrap(),
             spawner.clone() as Arc<dyn FileIoSpawner>,
-            harness._runtime.handle().clone(),
         )
         .bind(
             FileRangeScope::for_test(1, 0, 1, 2, 0, 3).unwrap(),
-            task_operations.clone(),
+            Default::default(),
+            Default::default(),
         ),
     );
     let schema = iceberg_schema();
@@ -1943,32 +1941,28 @@ fn closing_a_stream_seals_its_split_alone_and_waits_for_its_held_read() {
         .await
         .expect("the first data read is in flight");
     });
-    assert!(task_operations.live_operations() > 0);
-
-    // Closed the way a driver closes it: inside the runtime's context.
-    let mut closed = {
+    let service = harness.context.range.as_ref().unwrap().service().clone();
+    let closed = {
         let _context = harness._runtime.enter();
         stream.close()
     };
     harness._runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), closed)
+            .await
+            .expect("split closed while its read remains held")
+            .expect("clean close");
+        let mut drain = Box::pin(service.drain());
         assert!(
-            tokio::time::timeout(Duration::from_millis(50), &mut closed)
-                .await
-                .is_err(),
-            "the split has not exited while its read is held"
+            futures::poll!(drain.as_mut()).is_pending(),
+            "the file future still owns its slot"
         );
+        assert!(!harness.context.cancellation.is_cancelled());
+        gate.add_permits(64);
+        tokio::time::timeout(Duration::from_secs(5), drain)
+            .await
+            .unwrap()
+            .unwrap();
     });
-    assert!(
-        !task_operations.is_sealed(),
-        "closing one split leaves its task source open"
-    );
-    gate.add_permits(64);
-    harness
-        ._runtime
-        .block_on(async { tokio::time::timeout(Duration::from_secs(5), closed).await })
-        .expect("the split exits once its read does")
-        .expect("a stopped read exits cleanly");
-    assert_eq!(task_operations.live_operations(), 0);
 }
 
 /// Routes a harness's data and delete reads through a range service whose
@@ -1981,11 +1975,11 @@ fn route_through(harness: &mut Harness, spawner: Arc<dyn FileIoSpawner>) {
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(8).unwrap(),
             spawner,
-            harness._runtime.handle().clone(),
         )
         .bind(
             FileRangeScope::for_test(1, 0, 1, 2, 0, 3).unwrap(),
-            novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test(),
+            Default::default(),
+            Default::default(),
         ),
     );
     harness.delete_manager = Arc::new(DeleteManager::new(

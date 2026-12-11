@@ -25,9 +25,8 @@
 //!
 //! Each step moves the split state into one future and gets it back when the
 //! step ends, so between steps the host can advance successor preparation and
-//! read metrics. The split's reads are admitted to its own child of the task
-//! source; closing the stream seals that child, stops the successor and any
-//! promoted preparation, and returns a future that only observes their exit.
+//! read metrics. Closing the stream cancels that split's reads and stops
+//! any successor and promoted preparation still owned by the stream.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -36,12 +35,12 @@ use std::task::{Context, Poll};
 
 use futures::Stream;
 use futures::future::BoxFuture;
-use novarocks_fs::FileReadContext;
+use novarocks_fs::FileCancellation;
 use novarocks_spi::connector::ConnectorError;
 use novarocks_spi::connector::read_stack::{
     ConnectorPageStream, ConnectorPreparationControl, ConnectorPreparationExit,
-    ConnectorPreparationProgress, ConnectorSourceOperations, ConnectorTurn, Cooperate,
-    FileReaderFirstBatch, OwnedConnectorPageStream, PageSourceMetrics, SourcePage,
+    ConnectorPreparationProgress, ConnectorTurn, Cooperate, FileReaderFirstBatch,
+    OwnedConnectorPageStream, PageSourceMetrics, SourcePage,
 };
 
 use super::super::preparation::SuccessorPreparationGroup;
@@ -52,7 +51,7 @@ use super::{
 
 /// Build the page stream for one Iceberg data split, polled with `turn`.
 ///
-/// Admission, the partition-only fast path and the split's child operations
+/// Admission, the partition-only fast path and the split's cancellation
 /// are decided here without I/O; everything the split reads is opened in the
 /// stream's first poll.
 pub fn create_iceberg_page_stream(
@@ -88,7 +87,8 @@ pub(super) fn parquet_page_stream(
     admitted: AdmittedSplit,
     turn: &ConnectorTurn,
 ) -> Result<OwnedConnectorPageStream, ConnectorError> {
-    let operations = SplitOperations::bind(&mut request.context)?;
+    let stop = request.context.cancellation.child();
+    request.context.cancellation = stop.clone();
     let reader_turn = turn.clone();
     request.context.turn = Some(Arc::new(move || {
         reader_turn.cooperate().into_optional_wait()
@@ -104,7 +104,7 @@ pub(super) fn parquet_page_stream(
             successor_control: Arc::clone(&successor_control),
         })),
         turn: turn.clone(),
-        operations,
+        stop,
         successor_control,
         metrics: PageSourceMetrics::default(),
         first_file_batch: None,
@@ -165,7 +165,7 @@ enum StreamStep {
 pub struct IcebergParquetPageStream {
     step: StreamStep,
     turn: ConnectorTurn,
-    operations: SplitOperations,
+    stop: FileCancellation,
     successor_control: Arc<SuccessorPreparationGroup>,
     pending_preparation_control: Option<Arc<dyn ConnectorPreparationControl>>,
     /// As of the last completed step.
@@ -284,17 +284,17 @@ impl ConnectorPageStream for IcebergParquetPageStream {
 
     fn close(self: Pin<Box<Self>>) -> BoxFuture<'static, Result<(), ConnectorError>> {
         let this = *Pin::into_inner(self);
+        this.stop.cancel();
         let reader = match this.step {
-            // Its reader is dropped here; no read is left in flight.
+            // Close the directly owned reader.
             StreamStep::Idle(mut source) => source.close_reader(),
-            // Dropping the step stops its reads; their exit is observed below.
+            // Destroy the current page computation on the polling Driver.
             StreamStep::Running(step) => {
                 drop(step);
                 Ok(())
             }
             StreamStep::Unopened(_) | StreamStep::Ended => Ok(()),
         };
-        let exited = this.operations.seal();
         this.successor_control.request_stop();
         if let Some(control) = &this.pending_preparation_control {
             control.request_stop();
@@ -312,16 +312,14 @@ impl ConnectorPageStream for IcebergParquetPageStream {
                 };
                 futures::future::join(successor, promoted).await
             };
-            let ((successor, promoted), exited) = futures::future::join(preparation, exited).await;
+            let (successor, promoted) = preparation.await;
             if matches!(successor, ConnectorPreparationExit::Unresolved(_))
                 || matches!(promoted, ConnectorPreparationExit::Unresolved(_))
             {
-                // The original watcher/source receipt already reported cleanup
-                // and health. This body never turns unknown work into Err exit.
+                // Preserve unresolved exit for Driver-managed preparation.
                 return futures::future::pending().await;
             }
-            reader?;
-            exited
+            reader
         })
     }
 }
@@ -388,46 +386,6 @@ impl ConnectorPageStream for IcebergPartitionOnlyPageStream {
     }
 }
 
-/// A split's own child of its task source's operations: closing the split
-/// stops and observes exactly the reads it admitted, and leaves the task
-/// source open for its other splits.
-pub(crate) struct SplitOperations(Option<ConnectorSourceOperations>);
-
-impl SplitOperations {
-    /// Binds `context`'s reads to a new child of their source. A read without
-    /// a range service has no operations to bind.
-    pub(crate) fn bind(context: &mut FileReadContext) -> Result<Self, ConnectorError> {
-        let Some(range) = &context.range else {
-            return Ok(Self(None));
-        };
-        let operations = range.operations().child()?;
-        context.range = Some(range.with_operations(operations.clone()));
-        Ok(Self(Some(operations)))
-    }
-
-    /// Seals the split's operations, stopping each one, and returns a future
-    /// that only observes their exit.
-    pub(crate) fn seal(&self) -> impl Future<Output = Result<(), ConnectorError>> + Send + 'static {
-        let exited = self.0.as_ref().map(|operations| {
-            operations.seal();
-            operations.exited()
-        });
-        async move {
-            match exited {
-                Some(exited) => match exited.await {
-                    novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Exited => {
-                        Ok(())
-                    }
-                    novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Unresolved => {
-                        futures::future::pending().await
-                    }
-                },
-                None => Ok(()),
-            }
-        }
-    }
-}
-
 /// Rows a split holds in memory once it is loaded, handed out a page at a
 /// time. Nothing here reads: every byte was loaded before the first page.
 pub(crate) trait MaterializedPages: Send + Unpin + 'static {
@@ -447,14 +405,13 @@ pub(crate) trait MaterializedPages: Send + Unpin + 'static {
 /// out a page at a time; each page cooperates with the host.
 ///
 /// Creating it reads nothing: the load runs in the first poll. Closing it
-/// drops an unfinished load, seals the split's operations and returns a
-/// future that observes their exit.
+/// cancels the split and drops an unfinished load.
 pub(crate) struct MaterializedPageStream<M> {
     step: MaterializedStep<M>,
     turn: ConnectorTurn,
     cooperation: Option<Cooperate>,
     page_in_progress: bool,
-    operations: SplitOperations,
+    stop: FileCancellation,
 }
 
 enum MaterializedStep<M> {
@@ -465,11 +422,10 @@ enum MaterializedStep<M> {
 }
 
 impl<M: MaterializedPages> MaterializedPageStream<M> {
-    /// `load` performs every read of the split through a context bound to
-    /// `operations`.
+    /// The load uses the same independently stoppable split context.
     pub(crate) fn new(
         load: BoxFuture<'static, Result<M, ConnectorError>>,
-        operations: SplitOperations,
+        stop: FileCancellation,
         turn: &ConnectorTurn,
     ) -> Self {
         Self {
@@ -477,7 +433,7 @@ impl<M: MaterializedPages> MaterializedPageStream<M> {
             turn: turn.clone(),
             cooperation: None,
             page_in_progress: false,
-            operations,
+            stop,
         }
     }
 }
@@ -544,12 +500,9 @@ impl<M: MaterializedPages> ConnectorPageStream for MaterializedPageStream<M> {
     }
 
     fn close(self: Pin<Box<Self>>) -> BoxFuture<'static, Result<(), ConnectorError>> {
-        let Self {
-            step, operations, ..
-        } = *Pin::into_inner(self);
-        // Dropping an unfinished load stops its reads; their exit is
-        // observed through the sealed operations.
+        let Self { step, stop, .. } = *Pin::into_inner(self);
+        stop.cancel();
         drop(step);
-        Box::pin(operations.seal())
+        Box::pin(async { Ok(()) })
     }
 }

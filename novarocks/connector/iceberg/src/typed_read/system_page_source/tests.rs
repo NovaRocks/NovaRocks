@@ -1379,8 +1379,7 @@ fn manifests_reads_only_metadata_and_v2_or_v3_list_with_all_six_counts() {
         let schema = scan.source_schema();
 
         let spawner = GatedFileIoSpawner::closed(runtime.handle().clone());
-        let task_operations =
-            route_reads_through(&mut context, spawner.clone(), runtime.handle().clone());
+        let service = route_reads_through(&mut context, spawner.clone());
         let provider = provider(&binding, &context);
         let (host, turn) = connector_test_turn();
         let stream = provider
@@ -1394,7 +1393,7 @@ fn manifests_reads_only_metadata_and_v2_or_v3_list_with_all_six_counts() {
             4,
             "{version:?}: only a stat and range read for metadata and list"
         );
-        assert_eq!(task_operations.live_operations(), 0);
+        runtime.block_on(service.drain()).unwrap();
 
         assert_eq!(pages.len(), 1);
         let columns = &pages[0];
@@ -1454,8 +1453,7 @@ fn manifests_with_no_snapshot_reads_metadata_only_and_v1_refuses_before_io() {
         );
         let scan = SystemTableScan::from_metadata(reference, &warehouse.metadata).unwrap();
         let spawner = GatedFileIoSpawner::closed(runtime.handle().clone());
-        let task_operations =
-            route_reads_through(&mut context, spawner.clone(), runtime.handle().clone());
+        let service = route_reads_through(&mut context, spawner.clone());
         let provider = provider(&binding, &context);
         let (host, turn) = connector_test_turn();
         let result = provider.create_page_stream(&scan, &split, scan.columns(), &turn);
@@ -1478,7 +1476,7 @@ fn manifests_with_no_snapshot_reads_metadata_only_and_v1_refuses_before_io() {
                 "stat and range read for metadata only"
             );
         }
-        assert_eq!(task_operations.live_operations(), 0);
+        runtime.block_on(service.drain()).unwrap();
     }
 }
 
@@ -2648,7 +2646,7 @@ fn injected_manifest_read_preserves_failure(
         message,
         attempts: std::sync::atomic::AtomicUsize::new(0),
     });
-    let operations = route_reads_through(&mut context, spawner.clone(), runtime.handle().clone());
+    let service = route_reads_through(&mut context, spawner.clone());
     let original = runtime
         .block_on(FrozenMetadataReader::new(&binding, &context).load_manifest(split.manifest()))
         .expect_err("manifest read dispatch is injected to fail");
@@ -2665,7 +2663,7 @@ fn injected_manifest_read_preserves_failure(
         3,
         "the raw reader and both history branches must hit the injected read"
     );
-    assert_eq!(operations.live_operations(), 0);
+    runtime.block_on(service.drain()).unwrap();
 }
 
 #[test]
@@ -2773,8 +2771,7 @@ fn a_files_split_stream_reads_nothing_until_polled_then_reads_its_one_manifest()
         files_pages(&runtime, &provider(&binding, &context), &split, &columns).expect("pages");
 
     let spawner = GatedFileIoSpawner::closed(runtime.handle().clone());
-    let task_operations =
-        route_reads_through(&mut context, spawner.clone(), runtime.handle().clone());
+    let service = route_reads_through(&mut context, spawner.clone());
     let (mut host, turn) = connector_test_turn();
     let mut stream = provider(&binding, &context)
         .create_manifest_page_stream(&split.scan, &split, &columns, &turn)
@@ -2788,7 +2785,7 @@ fn a_files_split_stream_reads_nothing_until_polled_then_reads_its_one_manifest()
     runtime
         .block_on(stream.close())
         .expect("closing a drained stream");
-    assert_eq!(task_operations.live_operations(), 0);
+    runtime.block_on(service.drain()).unwrap();
 
     let provider = IcebergSystemTableProvider::new(binding, context, NonZeroUsize::new(1).unwrap());
     let file_path = columns
@@ -2808,7 +2805,7 @@ fn a_files_split_stream_reads_nothing_until_polled_then_reads_its_one_manifest()
     );
     assert_eq!(narrow.metrics().completed_positions, 1);
     runtime.block_on(narrow.close()).unwrap();
-    assert_eq!(task_operations.live_operations(), 0);
+    runtime.block_on(service.drain()).unwrap();
     assert_eq!(spawner.started(), 2);
 }
 

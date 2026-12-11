@@ -5,9 +5,10 @@ domain: [pipeline-execution, provider-spi, runtime-filter]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0313]
+partially-superseded-by: [ADR-0313, ADR-0319]
 partially-superseded-by-scope:
   ADR-0313: "Host scheduling allowance, split and reader cooperation, and the distinction between cooperation and actual I/O pending."
+  ADR-0319: "Connector background file I/O cancellation, failure delivery and exit."
 date: 2026-09-25
 provenance:
   - "PR: <backfill after merge>"

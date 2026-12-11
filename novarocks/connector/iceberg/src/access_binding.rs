@@ -1545,19 +1545,20 @@ impl IcebergReadBinding {
         self.storage_access.as_ref().ok_or_else(|| {
             invalid("Iceberg filesystem operation has no admitted storage capability")
         })?;
-        // A BE scan reads through the shared range service only for the one
-        // execution source its request was bound to, whose operations every
-        // request is admitted to before it starts.
         let range = match &self.range_service {
             None => None,
             Some(service) => {
-                let (scope, operations) = self
+                let binding = self
                     .request_context
                     .as_ref()
-                    .and_then(|request| request.range_scope().zip(request.source_operations()))
+                    .and_then(ConnectorRequestContext::scan_binding)
                     .ok_or_else(|| invalid("BE Iceberg scan requires an exact execution source"))?;
-                let scope = novarocks_fs::FileRangeScope::from_connector(&scope);
-                Some(service.bind(scope, operations.clone()))
+                let scope = novarocks_fs::FileRangeScope::from_connector(&binding.range_scope());
+                Some(service.bind(
+                    scope,
+                    binding.observation().clone(),
+                    binding.delivery().clone(),
+                ))
             }
         };
         Ok(FileReadContext {
@@ -1877,7 +1878,6 @@ mod tests {
             NonZeroUsize::new(1).unwrap(),
             NonZeroUsize::new(4).unwrap(),
             Arc::clone(&spawner),
-            runtime.handle().clone(),
         );
         let binding = IcebergReadBinding::new(
             None,
@@ -1903,9 +1903,9 @@ mod tests {
             "BE scan cannot invent a scheduling source"
         );
         let scope = ConnectorRangeScope::for_test(1, 2, 3, 4, 5, 6).expect("scope");
-        let operations =
-            novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test();
-        let request = request.with_execution_source(scope, operations.clone());
+        let request = request.with_execution_source(
+            novarocks_spi::connector::ConnectorScanBinding::for_test(scope),
+        );
         let context = binding
             .for_request(request.clone())
             .file_read_context(FileCancellation::from_connector_request(&request), deadline)
@@ -1918,13 +1918,6 @@ mod tests {
             range.scope(),
             novarocks_fs::FileRangeScope::for_test(1, 2, 3, 4, 5, 6).unwrap()
         );
-        let ticket = range.operations().admit(Arc::new(|| {})).expect("admitted");
-        assert_eq!(
-            operations.live_operations(),
-            1,
-            "file requests are admitted to the request's own source operations"
-        );
-        drop(ticket);
     }
 
     struct RejectingVendedResolver {

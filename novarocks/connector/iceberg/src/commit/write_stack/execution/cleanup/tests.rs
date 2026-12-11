@@ -255,7 +255,6 @@ async fn cleanup_projection_preserves_original_scope_capabilities_and_restrictio
     let resolver: Arc<dyn ConnectorStorageResolver> = Arc::new(DenyResolver);
     let sink: Arc<dyn ConnectorVendedCredentialLeaseSink> = Arc::new(Sink);
     let io: Arc<dyn ConnectorIoAdmissionPort> = Arc::new(Io(AtomicUsize::new(0)));
-    let operations = novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test();
     let range = ConnectorRangeScope::for_test(1, 2, 3, 4, 5, 6).unwrap();
     let properties = CatalogProperties::new(
         CatalogHandle::new(
@@ -275,11 +274,12 @@ async fn cleanup_projection_preserves_original_scope_capabilities_and_restrictio
         .with_vended_credential_lease_collection(properties)
         .unwrap()
         .with_io_admission(io.clone())
-        .with_execution_source(range, operations.clone())
+        .with_execution_source(novarocks_spi::connector::ConnectorScanBinding::for_test(
+            range,
+        ))
         .with_necessary_finalization_deadline_cap(cap)
         .with_initiation(ConnectorRequestInitiation::Statement);
     let marker = original.request_scope_extension_or_insert_with(|| String::from("same scope"));
-    let ticket = operations.admit(Arc::new(|| {})).unwrap();
     let mut cleanup = UnsealedWriterCleanup::new(binding(None), original.clone(), "file:///owned");
     let journal = StagedPathJournal::default();
     let projected = &cleanup.phase(&journal).request;
@@ -301,7 +301,6 @@ async fn cleanup_projection_preserves_original_scope_capabilities_and_restrictio
         projected.io_admission().unwrap()
     ));
     assert_eq!(projected.range_scope(), Some(range));
-    assert_eq!(projected.source_operations().unwrap().live_operations(), 1);
     assert_eq!(projected.necessary_finalization_deadline_cap(), Some(cap));
     assert!(projected.deadline() > cap);
     assert_eq!(projected.initiation(), original.initiation());
@@ -313,5 +312,4 @@ async fn cleanup_projection_preserves_original_scope_capabilities_and_restrictio
         projected.max_total_payload_bytes(),
         original.max_total_payload_bytes()
     );
-    drop(ticket);
 }

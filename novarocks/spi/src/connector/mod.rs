@@ -113,7 +113,8 @@ pub use context::{
     ConnectorAttemptContext, ConnectorDeadline, ConnectorOperationControl,
     ConnectorOperationControlView, ConnectorPlanningContext, ConnectorRangeScope,
     ConnectorRequestContext, ConnectorRequestInitiation, ConnectorRequestScope,
-    ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest, VendedS3SeedMaterial,
+    ConnectorScanBinding, ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest,
+    VendedS3SeedMaterial,
 };
 pub use control::{
     ConnectorControlBinding, ConnectorControlCreation, ConnectorControlFactory,

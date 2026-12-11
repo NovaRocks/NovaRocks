@@ -921,12 +921,11 @@ fn delete_async_range_admission_retains_resource_exhausted_and_physical_exit() {
         NonZeroUsize::new(2).unwrap(),
         NonZeroUsize::new(4).unwrap(),
         spawner.clone(),
-        runtime.handle().clone(),
     );
-    let operations = novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test();
     let range = service.bind(
         novarocks_fs::FileRangeScope::for_test(1, 2, 1, 3, 4, 5).unwrap(),
-        operations.clone(),
+        Default::default(),
+        Default::default(),
     );
     let context = FileReadContext {
         turn: None,
@@ -965,10 +964,5 @@ fn delete_async_range_admission_retains_resource_exhausted_and_physical_exit() {
         parquet.kind(),
         novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted
     );
-    operations.seal();
-    assert_eq!(
-        runtime.block_on(operations.exited()),
-        novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Exited
-    );
-    assert_eq!(operations.live_operations(), 0);
+    runtime.block_on(service.drain()).unwrap();
 }

@@ -54,8 +54,7 @@ use novarocks_execution::runtime::task::connector_failure::{
 use novarocks_spi::connector::ConnectorError;
 use novarocks_spi::connector::read_stack::{
     ConnectorPreparationStart, ConnectorPreparedPageSource, ConnectorReadPageSourceProvider,
-    ConnectorSourceOperations, ConnectorTurn, Cooperate, OwnedConnectorPageStream,
-    PageSourceFileMetrics, SourcePage,
+    ConnectorTurn, Cooperate, OwnedConnectorPageStream, PageSourceFileMetrics, SourcePage,
 };
 
 use super::TypedConnectorScanShared;
@@ -80,17 +79,12 @@ fn create_scan_stream<T>(
     Ok(Box::pin(stream))
 }
 
-/// Runtime streams require the exact Task execution source. Planning-only
-/// requests never acquire a runtime reader or construction scope here.
-fn required_source_operations(
+fn require_scan_binding(
     request: &novarocks_spi::connector::ConnectorRequestContext,
-) -> ExecutionResult<ConnectorSourceOperations> {
-    if request.range_scope().is_none() {
-        return Err(super::TypedScanBindingFailure::MissingExecutionSource.into());
-    }
+) -> ExecutionResult<()> {
     request
-        .source_operations()
-        .cloned()
+        .scan_binding()
+        .map(|_| ())
         .ok_or_else(|| super::TypedScanBindingFailure::MissingExecutionSource.into())
 }
 
@@ -144,10 +138,7 @@ impl ScanStreamSource for TypedScanStreamSource {
         if self.claimed.swap(true, Ordering::AcqRel) {
             return Err(super::TypedScanBindingFailure::ReclaimedStream.into());
         }
-        let source_operations = required_source_operations(&self.shared.request)?;
-        let source_failures = source_operations
-            .claim_failure_receiver()
-            .map_err(|cause| ConnectorCallFailure::new(ConnectorOperation::SourceExit, cause))?;
+        require_scan_binding(&self.shared.request)?;
         let provider = self.shared.provider.resolve()?;
         let read_schema = self
             .shared
@@ -160,8 +151,6 @@ impl ScanStreamSource for TypedScanStreamSource {
         let stream = create_scan_stream(read_schema, construction.as_ref(), |stream_storage| {
             TypedConnectorScanStream {
                 provider,
-                source_operations,
-                source_failures: Some(source_failures),
                 failure_reporter: None,
                 _construction_storage: stream_storage,
                 construction: Arc::clone(&construction),
@@ -183,8 +172,6 @@ impl ScanStreamSource for TypedScanStreamSource {
 }
 
 struct TypedConnectorScanStream {
-    source_operations: ConnectorSourceOperations,
-    source_failures: Option<novarocks_spi::connector::read_stack::ConnectorSourceFailureReceiver>,
     failure_reporter: Option<Arc<dyn novarocks_execution::runtime::task::ExecutionFailureReporter>>,
     shared: Arc<TypedConnectorScanShared>,
     provider: Arc<dyn ConnectorReadPageSourceProvider>,
@@ -245,8 +232,7 @@ struct ClosingSplit {
 }
 
 impl ClosingSplit {
-    /// Closes the split: its reads are stopped now, and their exit is what
-    /// `exit` observes.
+    /// Stops the split and observes the close of the Driver-owned stream.
     fn of(
         split: OpenSplit,
         flow: &StreamPreparationFlow,
@@ -661,125 +647,41 @@ impl Stream for TypedConnectorScanStream {
     }
 }
 
-/// Observe every real exit while reporting each known failure immediately.
-/// Waiting for sibling work never postpones the originating cause.
-async fn observe_scan_close(
-    reader_exit: impl Future<Output = Result<(), ConnectorError>>,
-    source_exit: impl Future<Output = novarocks_spi::connector::read_stack::ConnectorSourceExitProof>,
-    failures: Arc<dyn novarocks_execution::runtime::task::ExecutionFailureReporter>,
-) -> ExecutionResult<()> {
-    let reader = async {
-        if let Err(error) = reader_exit.await {
-            let cause: novarocks_execution::runtime::task::ExecutionFailure =
-                ConnectorCallFailure::new(ConnectorOperation::CloseReader, error).into();
-            failures.report_cleanup(&cause);
-        }
-    };
-    let source = async {
-        let _proof = source_exit.await;
-        // The independent observer owns Required events and the actual proof.
-        // This future proves only its own reader/close body completed.
-    };
-    futures::future::join(reader, source).await;
-    Ok(())
-}
-
-async fn observe_source_exit(
-    mut events: novarocks_spi::connector::read_stack::ConnectorSourceFailureReceiver,
-    source: impl Future<Output = novarocks_spi::connector::read_stack::ConnectorSourceExitProof>,
-    drained: impl Future<Output = novarocks_spi::connector::read_stack::ConnectorPreparationExit>,
-    failures: Arc<dyn novarocks_execution::runtime::task::ExecutionFailureReporter>,
-) -> novarocks_execution::exec::node::scan::ScanExitProof {
-    use novarocks_spi::connector::read_stack::{
-        ConnectorSourceExitProof, ConnectorSourceFailureEvent,
-    };
-    futures::pin_mut!(source, drained);
-    let mut proof = None;
-    let mut flow_proof = None;
-    let mut events_ended = false;
-    futures::future::poll_fn(move |cx| {
-        if !events_ended {
-            loop {
-                match events.poll_event(cx) {
-                    Poll::Ready(Some(ConnectorSourceFailureEvent::Required(error))) => {
-                        failures.report_failure(
-                            ConnectorCallFailure::new(ConnectorOperation::SourceExit, error).into(),
-                        );
-                    }
-                    Poll::Ready(Some(ConnectorSourceFailureEvent::CleanupUnresolved(error))) => {
-                        let cause: novarocks_execution::runtime::task::ExecutionFailure =
-                            ConnectorCallFailure::new(ConnectorOperation::SourceExit, error).into();
-                        failures.report_cleanup(&cause);
-                        failures.report_unresolved_exit(&cause);
-                    }
-                    Poll::Ready(None) => {
-                        events_ended = true;
-                        break;
-                    }
-                    Poll::Pending => break,
-                }
-            }
-        }
-        if proof.is_none()
-            && let Poll::Ready(observed) = source.as_mut().poll(cx)
-        {
-            proof = Some(observed);
-        }
-        if flow_proof.is_none()
-            && let Poll::Ready(observed) = drained.as_mut().poll(cx)
-        {
-            flow_proof = Some(observed);
-        }
-        if events_ended
-            && let Some(flow_proof) = &flow_proof
-            && let Some(proof) = proof
-        {
-            if matches!(
-                flow_proof,
-                novarocks_spi::connector::read_stack::ConnectorPreparationExit::Unresolved(_)
-            ) {
-                return Poll::Ready(
-                    novarocks_execution::exec::node::scan::ScanExitProof::Unresolved,
-                );
-            }
-            return Poll::Ready(match proof {
-                ConnectorSourceExitProof::Exited => {
-                    novarocks_execution::exec::node::scan::ScanExitProof::Exited
-                }
-                ConnectorSourceExitProof::Unresolved => {
-                    novarocks_execution::exec::node::scan::ScanExitProof::Unresolved
-                }
-            });
-        }
-        // An unresolved stop never skips later events or another live scope.
-        Poll::Pending
-    })
-    .await
-}
-
 impl ScanChunkStream for TypedConnectorScanStream {
     fn take_exit_observation(
         self: Pin<&mut Self>,
         failures: Arc<dyn novarocks_execution::runtime::task::ExecutionFailureReporter>,
     ) -> ExecutionResult<ScanExitObservation> {
         let this = self.get_mut();
-        let events = this.source_failures.take().ok_or_else(|| {
-            ConnectorCallFailure::new(ConnectorOperation::SourceExit,
-                ConnectorError::from_domain(novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
-                    novarocks_spi::connector::read_stack::ConnectorSourceFailure::ReceiverAlreadyClaimed))
-        })?;
+        if this.failure_reporter.is_some() {
+            return Err(super::TypedScanBindingFailure::ReclaimedStream.into());
+        }
         this.failure_reporter = Some(failures.clone());
-        let source = this.source_operations.exited();
         let runtime = this.shared.stream_host.runtime().clone();
         let drained = this.flow.observe_exit();
         Ok(ScanExitObservation {
             body_proof: ScanExitBodyProof::CloseBodyRequired,
             actual_exit: Box::pin(InScanRuntime {
                 runtime,
-                inner: Box::pin(observe_source_exit(events, source, drained, failures)),
+                inner: Box::pin(async move {
+                    use novarocks_execution::exec::node::scan::ScanExitProof;
+                    use novarocks_spi::connector::read_stack::ConnectorPreparationExit;
+                    match drained.await {
+                        ConnectorPreparationExit::Exited => ScanExitProof::Exited,
+                        ConnectorPreparationExit::Unresolved(error) => {
+                            let cause =
+                                ConnectorCallFailure::new(ConnectorOperation::CloseReader, error)
+                                    .into();
+                            failures.report_cleanup(&cause);
+                            failures.report_unresolved_exit(&cause);
+                            ScanExitProof::Unresolved
+                        }
+                    }
+                }),
             }),
         })
     }
+
     fn close(
         self: Pin<Box<Self>>,
         failures: Arc<dyn novarocks_execution::runtime::task::ExecutionFailureReporter>,
@@ -797,8 +699,7 @@ impl ScanChunkStream for TypedConnectorScanStream {
         };
         // Stopped with the flow, which observes their exit.
         drop(this.claims);
-        this.source_operations.seal();
-        let task_exit = this.source_operations.exited();
+        this.shared.scan_stop.request_stop();
         let drained = this.flow.observe_exit();
         let read_bytes = this.shared.request.physical_read_bytes().cloned();
         let profile = this.profile;
@@ -811,35 +712,31 @@ impl ScanChunkStream for TypedConnectorScanStream {
         Box::pin(InScanRuntime {
             runtime,
             inner: Box::pin(async move {
-                let result = observe_scan_close(
-                    async move {
-                        if let Some(split) = split {
-                            let result = split.exit.await;
-                            #[cfg(novarocks_dev_controls)]
-                            emit_split_close_markers(
-                                split.reader_marker.as_ref(),
-                                split.reader_file_metrics,
-                                markers.0.as_deref(),
-                                markers.1,
-                            );
-                            result
-                        } else {
-                            Ok(())
+                let close_reader = async move {
+                    if let Some(split) = split {
+                        let result = split.exit.await;
+                        #[cfg(novarocks_dev_controls)]
+                        emit_split_close_markers(
+                            split.reader_marker.as_ref(),
+                            split.reader_file_metrics,
+                            markers.0.as_deref(),
+                            markers.1,
+                        );
+                        if let Err(error) = result {
+                            let cause =
+                                ConnectorCallFailure::new(ConnectorOperation::CloseReader, error)
+                                    .into();
+                            failures.report_cleanup(&cause);
                         }
-                    },
-                    async move {
-                        drained.await;
-                        task_exit.await
-                    },
-                    failures,
-                )
-                .await;
+                    }
+                };
+                futures::future::join(close_reader, drained).await;
                 flush_task_scan_read_bytes(
                     profile.as_ref(),
                     read_bytes.as_ref(),
                     &mut profiled_read_bytes,
                 );
-                result
+                Ok(())
             }),
         })
     }

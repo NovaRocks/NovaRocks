@@ -46,6 +46,7 @@ pub mod split_source;
 pub mod static_facts;
 pub mod system_table;
 pub mod value;
+mod work_memory;
 
 pub use dynamic_filter::{
     BoundsMatch, ColumnValueBounds, CompleteAllDynamicFilter, DynamicFilter, DynamicFilterSnapshot,
@@ -65,10 +66,7 @@ pub use page_source::{
     SourcePage,
 };
 pub use page_stream::{
-    ConnectorOperationExit, ConnectorOperationTicket, ConnectorPageStream, ConnectorSourceExit,
-    ConnectorSourceExitProof, ConnectorSourceFailure, ConnectorSourceFailureEvent,
-    ConnectorSourceFailureReceiver, ConnectorSourceOperations, ConnectorTurn, ConnectorTurnControl,
-    ConnectorTurnObservation, ConnectorWorkDelivery, ConnectorWorkObservation, Cooperate,
+    ConnectorPageStream, ConnectorTurn, ConnectorTurnControl, ConnectorTurnObservation, Cooperate,
     FileReaderFirstBatch, OwnedConnectorPageStream,
 };
 pub use predicate::{
@@ -124,3 +122,4 @@ pub use static_facts::{
 };
 pub use system_table::{SystemTableColumn, SystemTableUnitHint};
 pub use value::{ConnectorValue, ConnectorValueType, MAX_CONNECTOR_DECIMAL_PRECISION};
+pub use work_memory::{ConnectorWorkDelivery, ConnectorWorkObservation};

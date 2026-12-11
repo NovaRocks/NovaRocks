@@ -667,7 +667,7 @@ impl BundleFixture {
             "the stopped preparation must not enter the host"
         );
         let identity = preparation.view().identity();
-        let (range_scope, operations) = preparation.scan_source(17).unwrap();
+        let range_scope = preparation.scan_source(17).unwrap().range_scope();
         let execution = identity.query_execution_id();
         assert_eq!(
             range_scope.parts(),
@@ -681,7 +681,6 @@ impl BundleFixture {
             ),
             "scan tokens must preserve the original Task descriptor identity"
         );
-        operations.seal();
         let children = preparation.original_children_for_test().clone();
         let activation_window = self.activation_window.lock().unwrap().clone();
         if let Some(window) = activation_window {

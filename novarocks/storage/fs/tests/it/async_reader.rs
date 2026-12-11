@@ -44,7 +44,6 @@ use novarocks_fs::{
     inspect_parquet_metadata_async, open_file_reader, open_file_reader_async,
 };
 use novarocks_spi::connector::StorageAccessDomainId;
-use novarocks_spi::connector::read_stack::ConnectorSourceOperations;
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use tokio::sync::Notify;
@@ -197,7 +196,7 @@ fn request_through(
     file: &BoundFile,
     handle: &tokio::runtime::Handle,
     spawner: Arc<dyn FileIoSpawner>,
-    service: Option<(Arc<FileRangeService>, ConnectorSourceOperations)>,
+    service: Option<Arc<FileRangeService>>,
 ) -> FileReadRequest {
     FileReadRequest {
         file: file.clone(),
@@ -219,27 +218,23 @@ fn request_through(
             deadline: None,
             runtime: Arc::new(TokioFileIoRuntime::new(handle.clone())) as Arc<dyn FileIoRuntime>,
             io_spawner: spawner,
-            range: service.map(|(service, operations)| {
+            range: service.map(|service| {
                 service.bind(
                     FileRangeScope::for_test(1, 0, 1, 1, 0, 1).unwrap(),
-                    operations,
+                    Default::default(),
+                    Default::default(),
                 )
             }),
         },
     }
 }
 
-fn service(
-    spawner: Arc<dyn FileIoSpawner>,
-    handle: &tokio::runtime::Handle,
-    window: usize,
-) -> Arc<FileRangeService> {
+fn service(spawner: Arc<dyn FileIoSpawner>, window: usize) -> Arc<FileRangeService> {
     FileRangeService::new(
         NonZeroUsize::new(window).unwrap(),
         NonZeroUsize::new(window).unwrap(),
         NonZeroUsize::new(16).unwrap(),
         spawner,
-        handle.clone(),
     )
 }
 
@@ -330,20 +325,14 @@ fn awaited_reader_matches_the_blocking_reader_row_for_row() {
         &large.file,
         &handle,
         Arc::clone(&spawner),
-        Some((
-            service(Arc::clone(&spawner), &handle, 2),
-            ConnectorSourceOperations::for_test(),
-        )),
+        Some(service(Arc::clone(&spawner), 2)),
     );
     let expected = collect(open_file_reader(blocking).expect("open").as_mut()).expect("read");
     let awaited = request_through(
         &large.file,
         &handle,
         Arc::clone(&spawner),
-        Some((
-            service(Arc::clone(&spawner), &handle, 2),
-            ConnectorSourceOperations::for_test(),
-        )),
+        Some(service(Arc::clone(&spawner), 2)),
     );
     let actual = handle.block_on(async {
         let mut reader = open_file_reader_async(awaited, None).await.expect("open");
@@ -367,10 +356,7 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
             &large.file,
             &handle,
             Arc::clone(&as_spawner),
-            Some((
-                service(as_spawner, &handle, 2),
-                ConnectorSourceOperations::for_test(),
-            )),
+            Some(service(as_spawner, 2)),
         );
         let context = request.context.clone();
         let file = large.file.clone();
@@ -449,12 +435,12 @@ fn a_decoder_request_s_ranges_run_concurrently_and_land_in_order() {
     .expect("inspect");
     let gated = OrderedGateSpawner::new(handle.clone(), true);
     let as_spawner: Arc<dyn FileIoSpawner> = gated.clone();
-    let operations = ConnectorSourceOperations::for_test();
+    let range_service = service(Arc::clone(&as_spawner), 2);
     let mut request = request_through(
         &large.file,
         &handle,
         Arc::clone(&as_spawner),
-        Some((service(as_spawner, &handle, 2), operations.clone())),
+        Some(Arc::clone(&range_service)),
     );
     request.pruning.row_groups = Some(vec![2]);
     request.options.coalesce_reads = false;
@@ -486,7 +472,7 @@ fn a_decoder_request_s_ranges_run_concurrently_and_land_in_order() {
     assert_eq!(rows.len(), 20_000);
     assert_eq!(rows[0], (40_000, "name-00040000".to_string(), 40_000));
     assert_eq!(rows[19_999], (59_999, "name-00059999".to_string(), 59_999));
-    assert_eq!(operations.live_operations(), 0);
+    handle.block_on(range_service.drain()).expect("I/O drain");
 }
 
 #[test]
@@ -507,12 +493,12 @@ fn a_failed_range_stops_its_sibling_and_the_error_wins() {
     let gated = OrderedGateSpawner::new(handle.clone(), true);
     gated.fail_unrun(0);
     let as_spawner: Arc<dyn FileIoSpawner> = gated.clone();
-    let operations = ConnectorSourceOperations::for_test();
+    let range_service = service(Arc::clone(&as_spawner), 2);
     let mut request = request_through(
         &large.file,
         &handle,
         Arc::clone(&as_spawner),
-        Some((service(as_spawner, &handle, 2), operations.clone())),
+        Some(Arc::clone(&range_service)),
     );
     request.pruning.row_groups = Some(vec![0]);
     request.options.coalesce_reads = false;
@@ -531,13 +517,10 @@ fn a_failed_range_stops_its_sibling_and_the_error_wins() {
     // source has nothing left in flight.
     gated.release(1);
     handle.block_on(async {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while operations.live_operations() != 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("the stopped sibling exits");
+        tokio::time::timeout(std::time::Duration::from_secs(5), range_service.drain())
+            .await
+            .expect("the stopped sibling exits")
+            .expect("I/O drain");
     });
 }
 
@@ -554,10 +537,7 @@ fn concurrent_ranges_of_a_small_file_share_one_whole_file_read() {
         &fixture.file,
         &handle,
         Arc::clone(&as_spawner),
-        Some((
-            service(as_spawner, &handle, 4),
-            ConnectorSourceOperations::for_test(),
-        )),
+        Some(service(as_spawner, 4)),
     );
     request.options.coalesce_reads = false;
     let context = request.context.clone();

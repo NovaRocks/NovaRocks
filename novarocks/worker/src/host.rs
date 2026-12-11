@@ -183,7 +183,6 @@ impl<'a> TaskPreparationContext<'a> {
     }
     pub fn scan_sources(&self) -> TaskScanSourceIssuer {
         TaskScanSourceIssuer {
-            admission: self.admission.clone(),
             execution: self.owner.identity().query_execution_id(),
             task_key: self.task_key,
             memory_observation: None,
@@ -194,10 +193,7 @@ impl<'a> TaskPreparationContext<'a> {
         &self,
         node_id: i32,
     ) -> Result<
-        (
-            novarocks_spi::connector::ConnectorRangeScope,
-            novarocks_spi::connector::read_stack::ConnectorSourceOperations,
-        ),
+        novarocks_spi::connector::ConnectorScanBinding,
         novarocks_spi::connector::ConnectorError,
     > {
         self.scan_sources().issue(node_id)
@@ -224,7 +220,6 @@ impl<'a> TaskPreparationContext<'a> {
 /// never general work-derivation authority or a capacity grant.
 #[derive(Clone)]
 pub struct TaskScanSourceIssuer {
-    admission: novarocks_control_runtime::obligation::AdmissionProof,
     execution: novarocks_execution_types::QueryExecutionId,
     task_key: novarocks_cluster_types::UniqueId,
     memory_observation: Option<novarocks_memory::lane::LaneShards>,
@@ -268,20 +263,25 @@ impl TaskScanSourceIssuer {
         self.memory_scope = binding.memory_scope().cloned();
         Ok(self)
     }
+    pub fn owns_split_queues(&self, key: novarocks_execution::connector::SplitQueueKey) -> bool {
+        self.execution == key.execution_id() && self.task_key == key.task_key()
+    }
+
     /// Worker supplies every identity component from its original Task record;
     /// the execution host supplies only the scan node from the compiled program.
     pub fn issue(
         &self,
         node_id: i32,
     ) -> Result<
-        (
-            novarocks_spi::connector::ConnectorRangeScope,
-            novarocks_spi::connector::read_stack::ConnectorSourceOperations,
-        ),
+        novarocks_spi::connector::ConnectorScanBinding,
         novarocks_spi::connector::ConnectorError,
     > {
-        let range = novarocks_spi::connector::ConnectorRangeScope::admitted(
-            &self.admission,
+        use novarocks_spi::connector::{
+            ConnectorRangeScope, ConnectorScanBinding,
+            read_stack::{ConnectorWorkDelivery, ConnectorWorkObservation},
+        };
+
+        let range = ConnectorRangeScope::admitted(
             self.execution.query_id().high(),
             self.execution.query_id().low(),
             self.execution.attempt_id().get(),
@@ -289,58 +289,35 @@ impl TaskScanSourceIssuer {
             self.task_key.low(),
             node_id,
         )?;
-        let mut operations =
-            novarocks_spi::connector::read_stack::ConnectorSourceOperations::root(&self.admission);
-        if let Some(owner) = self.memory_observation.clone() {
-            operations = operations.with_work_observer(move |step| owner.run(step));
-        }
-        if let Some(scope) = self.memory_scope.clone() {
-            let allocation = scope.clone();
-            operations = operations
-                .with_work_delivery(move |step| run_connector_memory_step(&scope, step))
-                .with_work_allocation(move |_, step| run_connector_memory_step(&allocation, step));
-        }
-        Ok((range, operations))
+        let observation = self
+            .memory_observation
+            .clone()
+            .map_or_else(ConnectorWorkObservation::default, |owner| {
+                ConnectorWorkObservation::new(move |step| owner.run(step))
+            });
+        let delivery =
+            self.memory_scope
+                .clone()
+                .map_or_else(ConnectorWorkDelivery::default, |scope| {
+                    let allocation = scope.clone();
+                    ConnectorWorkDelivery::new(
+                        move |step| run_connector_memory_step(&scope, step),
+                        move |_, step| run_connector_memory_step(&allocation, step),
+                    )
+                });
+        Ok(ConnectorScanBinding::new(range, observation, delivery))
     }
     #[cfg(any(test, novarocks_dev_controls))]
     pub fn for_test(
         execution: novarocks_execution_types::QueryExecutionId,
         task_key: novarocks_cluster_types::UniqueId,
     ) -> Self {
-        use novarocks_control_runtime::transaction::RuntimeLedger;
-        use novarocks_control_runtime_core::{
-            capacity::ReservationResources,
-            identity::Generation,
-            scope::{WorkAdmission, WorkKind},
-        };
-        let ledger = RuntimeLedger::new(Default::default());
-        let generation = Generation::new(1).unwrap();
-        let scope = ledger.open_scope_next(None, generation).unwrap();
-        let (mut work, mut capacity) = scope
-            .reserve_next(
-                generation,
-                ReservationResources::work_only(),
-                WorkKind::Business,
-                WorkAdmission::External,
-            )
-            .unwrap()
-            .bind(WorkKind::Business)
-            .unwrap();
-        let issuer = Self {
-            admission: work.child_authority().unwrap().verify_live().unwrap(),
+        Self {
             execution,
             task_key,
             memory_observation: None,
             memory_scope: None,
-        };
-        work.body_exited().unwrap();
-        work.captures_exited().unwrap();
-        ledger.reap_scope_ready(scope.id(), 1).unwrap();
-        capacity.finish().unwrap();
-        scope.close_external().unwrap();
-        ledger.remove_scope(scope.id()).unwrap();
-        assert!(ledger.is_empty());
-        issuer
+        }
     }
 }
 

@@ -157,7 +157,6 @@ impl EvidenceContext {
 #[cfg(test)]
 mod tests {
     use crate::catalog::publication::CatalogEvidencePolicy;
-    use novarocks_spi::connector::read_stack::ConnectorSourceOperations;
     use novarocks_spi::connector::{
         ConnectorErrorKind, ConnectorOperationControl, ConnectorRangeScope,
         ConnectorRequestContext, ConnectorStopOwner,
@@ -187,10 +186,9 @@ mod tests {
         )
         .unwrap()
         .with_vended_credential_lease_sink(Arc::new(OriginalCredentialSink))
-        .with_execution_source(
+        .with_execution_source(novarocks_spi::connector::ConnectorScanBinding::for_test(
             ConnectorRangeScope::for_test(1, 2, 3, 4, 5, 6).unwrap(),
-            ConnectorSourceOperations::for_test(),
-        );
+        ));
         let marker = original.request_scope_extension_or_insert_with(|| 42_u64);
         let policy = CatalogEvidencePolicy::default();
         let grant = policy.begin_finalization().unwrap();
@@ -203,7 +201,7 @@ mod tests {
             Some(grant.deadline())
         );
         assert!(necessary.range_scope().is_none());
-        assert!(necessary.source_operations().is_none());
+        assert!(necessary.scan_binding().is_none());
         assert!(necessary.vended_credential_lease_sink().is_none());
         assert!(!Arc::ptr_eq(
             &marker,

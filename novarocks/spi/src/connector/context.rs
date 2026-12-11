@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use novarocks_secret::SecretValue;
 
-use super::read_stack::ConnectorSourceOperations;
+use super::read_stack::{ConnectorWorkDelivery, ConnectorWorkObservation};
 use super::{
     CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorStopOwner,
     ConnectorStopView, ConnectorVendedCredentialLeaseCollectionPort,
@@ -184,9 +184,8 @@ pub struct ConnectorRangeScope {
 }
 
 impl ConnectorRangeScope {
-    /// The identity owner supplies exact placement facts and a live-work proof.
+    /// The Task owner supplies the exact placement facts.
     pub fn admitted(
-        _admission: &novarocks_control_runtime::obligation::AdmissionProof,
         query_high: i64,
         query_low: i64,
         attempt: u64,
@@ -570,7 +569,7 @@ pub struct ConnectorRequestContext {
     vended_credential_lease_sink: Option<Arc<dyn ConnectorVendedCredentialLeaseSink>>,
     vended_credential_lease_collection: Option<ConnectorVendedCredentialLeaseCollectionPort>,
     request_scope: ConnectorRequestScope,
-    execution_source: Option<ExecutionSource>,
+    execution_source: Option<ConnectorScanBinding>,
     physical_read_bytes: Option<super::ConnectorIoBytes>,
     io_admission: Option<std::sync::Weak<dyn super::ConnectorIoAdmissionPort>>,
     metadata_cpu: Option<Arc<dyn super::ProviderMetadataCpuPort>>,
@@ -581,14 +580,43 @@ pub struct ConnectorRequestContext {
     initiation: ConnectorRequestInitiation,
 }
 
-/// The one execution source an attempt request reads for: the exact scope
-/// its I/O is scheduled under and the registry its operations are admitted
-/// to. Installed together, so no request schedules I/O for a source whose
-/// operations nobody can stop.
+/// The original Task scope and memory entrypoints for a single scan.
 #[derive(Clone)]
-struct ExecutionSource {
+pub struct ConnectorScanBinding {
     range_scope: ConnectorRangeScope,
-    operations: ConnectorSourceOperations,
+    observation: ConnectorWorkObservation,
+    delivery: ConnectorWorkDelivery,
+}
+
+impl ConnectorScanBinding {
+    pub fn new(
+        range_scope: ConnectorRangeScope,
+        observation: ConnectorWorkObservation,
+        delivery: ConnectorWorkDelivery,
+    ) -> Self {
+        Self {
+            range_scope,
+            observation,
+            delivery,
+        }
+    }
+
+    pub const fn range_scope(&self) -> ConnectorRangeScope {
+        self.range_scope
+    }
+
+    pub const fn observation(&self) -> &ConnectorWorkObservation {
+        &self.observation
+    }
+
+    pub const fn delivery(&self) -> &ConnectorWorkDelivery {
+        &self.delivery
+    }
+
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub fn for_test(range_scope: ConnectorRangeScope) -> Self {
+        Self::new(range_scope, Default::default(), Default::default())
+    }
 }
 
 /// Connector context for metadata observation and scan negotiation.
@@ -801,21 +829,10 @@ impl ConnectorRequestContext {
         self
     }
 
-    /// Binds this attempt request to the one execution source it reads for:
-    /// its I/O is scheduled under `range_scope`, and every operation it
-    /// starts is admitted to `operations` first, so closing the source stops
-    /// them and observes their exit.
-    pub fn with_execution_source(
-        mut self,
-        range_scope: ConnectorRangeScope,
-        operations: ConnectorSourceOperations,
-    ) -> Self {
-        // Attempt projection cannot carry the FE metadata CPU capability.
+    /// Installs the Task owner's scan scope and its original memory entrypoints.
+    pub fn with_execution_source(mut self, binding: ConnectorScanBinding) -> Self {
         self.metadata_cpu = None;
-        self.execution_source = Some(ExecutionSource {
-            range_scope,
-            operations,
-        });
+        self.execution_source = Some(binding);
         self
     }
 
@@ -830,16 +847,11 @@ impl ConnectorRequestContext {
     }
 
     pub fn range_scope(&self) -> Option<ConnectorRangeScope> {
-        self.execution_source
-            .as_ref()
-            .map(|source| source.range_scope)
+        self.scan_binding().map(ConnectorScanBinding::range_scope)
     }
 
-    /// The execution source's operations; see [`Self::with_execution_source`].
-    pub fn source_operations(&self) -> Option<&ConnectorSourceOperations> {
-        self.execution_source
-            .as_ref()
-            .map(|source| &source.operations)
+    pub const fn scan_binding(&self) -> Option<&ConnectorScanBinding> {
+        self.execution_source.as_ref()
     }
 
     /// Add a child operation's independent stop without replacing the
@@ -1029,7 +1041,7 @@ mod tests {
     };
     use novarocks_secret::SecretValue;
 
-    use crate::connector::read_stack::ConnectorSourceOperations;
+    use super::ConnectorScanBinding;
 
     #[tokio::test]
     async fn participation_deadline_shortens_an_existing_operation_and_its_waiter() {
@@ -1240,27 +1252,12 @@ mod tests {
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         )
         .expect("request")
-        .with_execution_source(scope, ConnectorSourceOperations::for_test());
+        .with_execution_source(ConnectorScanBinding::for_test(scope));
         assert_eq!(request.clone().range_scope(), Some(scope));
-        let ticket = request
-            .source_operations()
-            .expect("source operations")
-            .admit(Arc::new(|| {}))
-            .expect("admitted");
-        assert_eq!(
-            request
-                .clone()
-                .source_operations()
-                .expect("source operations")
-                .live_operations(),
-            1,
-            "every clone of the request shares the source's operations"
-        );
-        drop(ticket);
         assert!(ConnectorPlanningContext::try_from_request(request.clone()).is_err());
         let planning = request.without_attempt_capabilities();
         assert_eq!(planning.range_scope(), None);
-        assert!(planning.source_operations().is_none());
+        assert!(planning.scan_binding().is_none());
         ConnectorPlanningContext::try_from_request(planning).expect("planning projection");
     }
 
@@ -1417,10 +1414,11 @@ mod tests {
         }
         let attempt = ConnectorAttemptContext::from_admitted_request(original.clone());
         assert!(attempt.request().metadata_cpu().is_none());
-        let scoped = original.clone().with_execution_source(
-            ConnectorRangeScope::for_test(1, 2, 3, 4, 5, 6).unwrap(),
-            ConnectorSourceOperations::for_test(),
-        );
+        let scoped = original
+            .clone()
+            .with_execution_source(ConnectorScanBinding::for_test(
+                ConnectorRangeScope::for_test(1, 2, 3, 4, 5, 6).unwrap(),
+            ));
         assert!(scoped.metadata_cpu().is_none());
         stop.request_stop();
         assert_eq!(

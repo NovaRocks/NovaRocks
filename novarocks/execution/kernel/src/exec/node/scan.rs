@@ -183,3 +183,60 @@ impl ScanStreamSource for UnusedScanStream {
         .into())
     }
 }
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestScanExit {
+    requested: novarocks_spi::connector::ConnectorStopOwner,
+    release: std::sync::Mutex<Option<novarocks_spi::connector::ConnectorStopOwner>>,
+}
+
+#[cfg(test)]
+impl TestScanExit {
+    pub(crate) fn hold(&self) -> novarocks_spi::connector::ConnectorStopOwner {
+        let release = novarocks_spi::connector::ConnectorStopOwner::new();
+        assert!(
+            self.release
+                .lock()
+                .unwrap()
+                .replace(release.clone())
+                .is_none()
+        );
+        release
+    }
+
+    pub(crate) fn request_stop(&self) {
+        self.requested.request_stop();
+    }
+
+    pub(crate) fn is_requested(&self) -> bool {
+        self.requested.is_stopped()
+    }
+
+    pub(crate) fn is_exited(&self) -> bool {
+        self.is_requested()
+            && self
+                .release
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_none_or(novarocks_spi::connector::ConnectorStopOwner::is_stopped)
+    }
+
+    pub(crate) fn observe(&self) -> BoxFuture<'static, ScanExitProof> {
+        let requested = self.requested.view();
+        let release = self
+            .release
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(novarocks_spi::connector::ConnectorStopOwner::view);
+        Box::pin(async move {
+            requested.stopped().await;
+            if let Some(release) = release {
+                release.stopped().await;
+            }
+            ScanExitProof::Exited
+        })
+    }
+}

@@ -30,7 +30,7 @@ use crate::runtime::task::ExecutionResult;
 use futures::{Stream, future::BoxFuture};
 use novarocks_expression_types::{RootOrdinal, RootScope};
 use novarocks_scalar_types::EvaluationDemand;
-use novarocks_spi::connector::read_stack::{ConnectorSourceOperations, ConnectorTurn, Cooperate};
+use novarocks_spi::connector::read_stack::{ConnectorTurn, Cooperate};
 use std::future::Future;
 use std::{
     pin::Pin,
@@ -46,7 +46,7 @@ struct Pages {
     closes: AtomicUsize,
     stops: AtomicUsize,
     consumed: AtomicUsize,
-    operations: ConnectorSourceOperations,
+    exit: crate::exec::node::scan::TestScanExit,
 }
 impl Pages {
     fn new() -> Arc<Self> {
@@ -58,7 +58,7 @@ impl Pages {
             closes: AtomicUsize::new(0),
             stops: AtomicUsize::new(0),
             consumed: AtomicUsize::new(0),
-            operations: ConnectorSourceOperations::for_test(),
+            exit: Default::default(),
         })
     }
     fn push(&self, chunk: Chunk) {
@@ -111,15 +111,12 @@ impl Stream for PageStream {
 impl ScanChunkStream for PageStream {
     fn take_exit_observation(
         self: Pin<&mut Self>,
-        failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
+        _failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
     ) -> ExecutionResult<crate::exec::node::scan::ScanExitObservation> {
         Ok(crate::exec::node::scan::ScanExitObservation {
             // Pages retains the real queue of chunks; its body must also drop.
             body_proof: crate::exec::node::scan::ScanExitBodyProof::CloseBodyRequired,
-            actual_exit: Box::pin(observe_fixture_source(
-                self.pages.operations.clone(),
-                failures,
-            )),
+            actual_exit: self.pages.exit.observe(),
         })
     }
     fn close(
@@ -127,15 +124,11 @@ impl ScanChunkStream for PageStream {
         _failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
     ) -> BoxFuture<'static, ExecutionResult<()>> {
         self.pages.closes.fetch_add(1, Ordering::SeqCst);
-        self.pages.operations.seal();
-        let exit = self.pages.operations.exited();
+        self.pages.exit.request_stop();
+        let exit = self.pages.exit.observe();
         Box::pin(async move {
-            match exit.await {
-                novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Exited => Ok(()),
-                novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Unresolved => {
-                    futures::future::pending().await
-                }
-            }
+            exit.await;
+            Ok(())
         })
     }
 }
@@ -290,7 +283,7 @@ impl SourceCase {
         self.poll_exit();
         assert_eq!(self.source.claims.load(Ordering::SeqCst), 1);
         assert_eq!(self.source.pages.closes.load(Ordering::SeqCst), 1);
-        assert!(self.source.pages.operations.is_exited());
+        assert!(self.source.pages.exit.is_exited());
         assert!(self.operator.pending_finish().is_none());
         let tracker = self.consumer.tracker.clone();
         drop(self);
@@ -307,16 +300,7 @@ fn compiled_ordered_source_updated_rows_effect_and_original_stream_exit_are_real
         terminal: Some(rf::LiveTerminal::Completed),
     }]);
     let mut source = SourceCase::new(consumer, None);
-    let stop_observed = Arc::new(AtomicBool::new(false));
-    let stopped = stop_observed.clone();
-    let ticket = source
-        .source
-        .pages
-        .operations
-        .admit(Arc::new(move || {
-            stopped.store(true, Ordering::SeqCst);
-        }))
-        .unwrap();
+    let ticket = source.source.pages.exit.hold();
     source.push_original();
     source.source.pages.end();
     source.bind();
@@ -345,9 +329,9 @@ fn compiled_ordered_source_updated_rows_effect_and_original_stream_exit_are_real
         source.operator.pending_finish(),
         Some(FinishWatch::Notify(_))
     ));
-    assert!(stop_observed.load(Ordering::SeqCst));
-    assert!(!source.source.pages.operations.is_exited());
-    ticket.end(novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited);
+    assert!(source.source.pages.exit.is_requested());
+    assert!(!source.source.pages.exit.is_exited());
+    ticket.request_stop();
     source.poll_exit();
     assert!(source.operator.pending_finish().is_none());
     source.finish();
@@ -550,16 +534,7 @@ fn compiled_ordered_source_query_failure_keeps_the_first_cause_and_closes_real_o
         let mut source = SourceCase::new(consumer, None);
         source.push_original();
         source.push_original();
-        let stop_observed = Arc::new(AtomicBool::new(false));
-        let stopped = stop_observed.clone();
-        let ticket = source
-            .source
-            .pages
-            .operations
-            .admit(Arc::new(move || {
-                stopped.store(true, Ordering::SeqCst);
-            }))
-            .unwrap();
+        let ticket = source.source.pages.exit.hold();
         source.bind();
         let error = source.pull().unwrap_err();
         assert_eq!(error.cause(), &ExecutionFailureCause::Kernel(cause.clone()));
@@ -586,12 +561,12 @@ fn compiled_ordered_source_query_failure_keeps_the_first_cause_and_closes_real_o
         );
         source.operator.cancel();
         assert_eq!(source.source.pages.stops.load(Ordering::SeqCst), 1);
-        assert!(stop_observed.load(Ordering::SeqCst));
+        assert!(source.source.pages.exit.is_requested());
         assert!(matches!(
             source.operator.pending_finish(),
             Some(FinishWatch::Notify(_))
         ));
-        ticket.end(novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited);
+        ticket.request_stop();
         source.poll_exit();
         assert!(source.operator.pending_finish().is_none());
         source.finish();
@@ -861,12 +836,7 @@ fn compiled_ordered_source_required_residual_row_error_precedes_invalid_live_sna
     }]);
     let mut source = SourceCase::new(consumer, None);
     source.push_original();
-    let ticket = source
-        .source
-        .pages
-        .operations
-        .admit(Arc::new(|| {}))
-        .unwrap();
+    let ticket = source.source.pages.exit.hold();
     source.bind();
     let error = source.pull().unwrap_err();
     let ExecutionFailureCause::RequiredRow(required) = error.cause() else {
@@ -924,7 +894,7 @@ fn compiled_ordered_source_required_residual_row_error_precedes_invalid_live_sna
         source.operator.pending_finish(),
         Some(FinishWatch::Notify(_))
     ));
-    ticket.end(novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited);
+    ticket.request_stop();
     source.poll_exit();
     assert!(source.operator.pending_finish().is_none());
     source.finish();
@@ -938,37 +908,3 @@ mod membership_tests;
 
 #[path = "compiled_ordered_page_source_tests.rs"]
 mod page_source_tests;
-
-async fn observe_fixture_source(
-    operations: novarocks_spi::connector::read_stack::ConnectorSourceOperations,
-    failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
-) -> crate::exec::node::scan::ScanExitProof {
-    use novarocks_spi::connector::read_stack::{
-        ConnectorSourceExitProof, ConnectorSourceFailureEvent,
-    };
-    let mut events = operations
-        .claim_failure_receiver()
-        .expect("one fixture source receiver");
-    let mut exit = Box::pin(operations.exited());
-    let mut events_ended = false;
-    futures::future::poll_fn(move |cx| {
-        if !events_ended { loop { match events.poll_event(cx) {
-            Poll::Ready(Some(ConnectorSourceFailureEvent::Required(cause))) => failures.report_failure(
-                crate::runtime::task::connector_failure::ConnectorCallFailure::new(
-                    crate::runtime::task::connector_failure::ConnectorOperation::SourceExit,cause).into()),
-            Poll::Ready(Some(ConnectorSourceFailureEvent::CleanupUnresolved(cause))) => {
-                let cause = crate::runtime::task::connector_failure::ConnectorCallFailure::new(
-                    crate::runtime::task::connector_failure::ConnectorOperation::SourceExit,cause).into();
-                failures.report_cleanup(&cause); failures.report_unresolved_exit(&cause);
-            }
-            Poll::Ready(None) => {events_ended=true;break;}, Poll::Pending=>break,
-        }}}
-        match exit.as_mut().poll(cx) {
-            Poll::Ready(proof) if events_ended => Poll::Ready(match proof {
-                ConnectorSourceExitProof::Exited=>crate::exec::node::scan::ScanExitProof::Exited,
-                ConnectorSourceExitProof::Unresolved=>crate::exec::node::scan::ScanExitProof::Unresolved,
-            }),
-            _=>Poll::Pending,
-        }
-    }).await
-}

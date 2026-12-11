@@ -28,9 +28,7 @@ use arrow::record_batch::RecordBatch;
 use futures::Stream;
 use futures::future::BoxFuture;
 use novarocks_local_program::SlotId;
-use novarocks_spi::connector::read_stack::{
-    ConnectorSourceOperations, ConnectorTurn, ConnectorTurnControl, Cooperate,
-};
+use novarocks_spi::connector::read_stack::{ConnectorTurn, ConnectorTurnControl, Cooperate};
 
 use super::*;
 use crate::exec::chunk::ChunkSchema;
@@ -80,7 +78,7 @@ struct StreamControl {
     close_finished: AtomicBool,
     /// Exercises a stream whose work body is not covered by its ledger.
     requires_close_body: AtomicBool,
-    operations: ConnectorSourceOperations,
+    exit: crate::exec::node::scan::TestScanExit,
     terminations: AtomicUsize,
 }
 
@@ -101,7 +99,7 @@ impl Default for StreamControl {
             close_requested: Default::default(),
             close_finished: Default::default(),
             requires_close_body: Default::default(),
-            operations: ConnectorSourceOperations::for_test(),
+            exit: Default::default(),
             terminations: Default::default(),
         }
     }
@@ -166,43 +164,10 @@ impl Stream for ScriptedStream {
     }
 }
 
-async fn observe_fixture_source(
-    operations: novarocks_spi::connector::read_stack::ConnectorSourceOperations,
-    failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
-) -> crate::exec::node::scan::ScanExitProof {
-    use novarocks_spi::connector::read_stack::{
-        ConnectorSourceExitProof, ConnectorSourceFailureEvent,
-    };
-    let mut events = operations
-        .claim_failure_receiver()
-        .expect("one fixture source receiver");
-    let mut exit = Box::pin(operations.exited());
-    let mut events_ended = false;
-    futures::future::poll_fn(move |cx| {
-        if !events_ended { loop { match events.poll_event(cx) {
-            Poll::Ready(Some(ConnectorSourceFailureEvent::Required(cause))) => failures.report_failure(
-                crate::runtime::task::connector_failure::ConnectorCallFailure::new(
-                    crate::runtime::task::connector_failure::ConnectorOperation::SourceExit,cause).into()),
-            Poll::Ready(Some(ConnectorSourceFailureEvent::CleanupUnresolved(cause))) => {
-                let cause = crate::runtime::task::connector_failure::ConnectorCallFailure::new(
-                    crate::runtime::task::connector_failure::ConnectorOperation::SourceExit,cause).into();
-                failures.report_cleanup(&cause); failures.report_unresolved_exit(&cause);
-            }
-            Poll::Ready(None) => {events_ended=true;break;}, Poll::Pending=>break,
-        }}}
-        match exit.as_mut().poll(cx) {
-            Poll::Ready(proof) if events_ended => Poll::Ready(match proof {
-                ConnectorSourceExitProof::Exited=>crate::exec::node::scan::ScanExitProof::Exited,
-                ConnectorSourceExitProof::Unresolved=>crate::exec::node::scan::ScanExitProof::Unresolved,
-            }),
-            _=>Poll::Pending,
-        }
-    }).await
-}
 impl ScanChunkStream for ScriptedStream {
     fn take_exit_observation(
         self: Pin<&mut Self>,
-        failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
+        _failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
     ) -> ExecutionResult<ScanExitObservation> {
         let check = self.control.observation_check.lock().unwrap().take();
         if let Some(check) = check {
@@ -214,10 +179,7 @@ impl ScanChunkStream for ScriptedStream {
             } else {
                 ScanExitBodyProof::Included
             },
-            actual_exit: Box::pin(observe_fixture_source(
-                self.control.operations.clone(),
-                failures,
-            )),
+            actual_exit: self.control.exit.observe(),
         })
     }
     fn close(
@@ -229,19 +191,13 @@ impl ScanChunkStream for ScriptedStream {
             check();
         }
         self.control.close_requested.store(true, Ordering::Release);
-        self.control.operations.seal();
+        self.control.exit.request_stop();
         let control = self.control.clone();
-        let exit = control.operations.exited();
+        let exit = control.exit.observe();
         Box::pin(async move {
-            match exit.await {
-                novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Exited => {
-                    control.close_finished.store(true, Ordering::Release);
-                    Ok(())
-                }
-                novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Unresolved => {
-                    futures::future::pending().await
-                }
-            }
+            exit.await;
+            control.close_finished.store(true, Ordering::Release);
+            Ok(())
         })
     }
 }
@@ -307,7 +263,7 @@ impl ScanOp for StreamScanOp {
             .control
             .terminations
             .fetch_add(1, Ordering::AcqRel);
-        self.source.control.operations.seal();
+        self.source.control.exit.request_stop();
         let check = self.source.control.termination_check.lock().unwrap().take();
         if let Some(check) = check {
             check();
@@ -476,7 +432,7 @@ fn an_exited_operation_scope_cannot_replace_an_unknown_reader_body() {
     let first_pending = matches!(scan.observe_exit().progress, ExitProgress::Unresolved(_));
     let second_begin = scan.begin_exit();
     let second_pending = matches!(scan.observe_exit().progress, ExitProgress::Unresolved(_));
-    let actual_scope_exited = control.operations.is_exited();
+    let actual_scope_exited = control.exit.is_exited();
     let calls = entered.load(Ordering::Acquire);
     drop(scan);
     assert!(primed.is_ok());
@@ -586,7 +542,7 @@ fn close_unwind_reports_original_health_without_selecting_a_task_failure() {
         failures.local_exit_fault().unwrap().fact(),
         explicit_scan_fact(580)
     );
-    assert!(control.operations.is_exited());
+    assert!(control.exit.is_exited());
     assert!(
         matches!(exit, ExitProgress::Exited),
         "Included fixture's actual ledger and normal payload disposal are real exit proof"
@@ -629,7 +585,7 @@ fn opaque_secondary_payload_keeps_original_scan_pending_even_with_included_scope
             .is_some_and(|payload| is_scan_exit_unwind(payload.as_ref()))
     );
     assert!(second_begin.is_ok());
-    assert!(control.operations.is_exited());
+    assert!(control.exit.is_exited());
     assert!(
         matches!(first, ExitProgress::Unresolved(_))
             && matches!(second, ExitProgress::Unresolved(_))
@@ -998,15 +954,12 @@ fn close_construction_panic_keeps_a_live_source_exit_pending() {
     use crate::exec::pipeline::operator::ExitProgress;
 
     let control = Arc::new(StreamControl::default());
-    let ticket = control
-        .operations
-        .admit(Arc::new(|| {}))
-        .expect("one real operation");
+    let ticket = control.exit.hold();
     let (release, released) = mpsc::channel::<()>();
     let operation = std::thread::spawn(move || {
         // Dropping the sender also releases the real operation on unwind.
         let _ = released.recv();
-        ticket.end(novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited);
+        ticket.request_stop();
     });
     let (mut scan, _source) = stream_scan_source(&control);
     let primed = scan.drive_for_test(&RuntimeState::default());
@@ -1020,13 +973,12 @@ fn close_construction_panic_keeps_a_live_source_exit_pending() {
     }));
     let begin = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan.begin_exit()));
     let was_pending = matches!(scan.observe_exit().progress, ExitProgress::Unresolved(_));
-    let live_before = control.operations.live_operations();
-    let exited_before = control.operations.is_exited();
+    let exited_before = control.exit.is_exited();
     let entered_before = entered.load(Ordering::Acquire);
 
     // Release the actual operation and join it before every test oracle.
-    // Sealing does not end its ticket; only the operation above does that.
-    control.operations.seal();
+    // The source still owns its pending close until the gate is released.
+    control.exit.request_stop();
     drop(release);
     let joined = operation.join();
     drop(scan);
@@ -1041,9 +993,8 @@ fn close_construction_panic_keeps_a_live_source_exit_pending() {
         "the existing close_check reached construction"
     );
     assert!(begin.is_err(), "the fixture must inject an actual panic");
-    assert_eq!(live_before, 1);
     assert!(!exited_before);
-    assert!(control.operations.is_exited());
+    assert!(control.exit.is_exited());
     assert!(
         was_pending,
         "a caught close-constructor panic cannot turn an outstanding operation into Ready(Ok)"
@@ -1061,14 +1012,11 @@ fn close_construction_panic_cannot_publish_driver_stopped_before_the_source_oper
     let mut pipeline = pipeline();
     let control = pipeline.control.clone();
     let state = pipeline.state.clone();
-    let ticket = control
-        .operations
-        .admit(Arc::new(|| {}))
-        .expect("one real source operation");
+    let ticket = control.exit.hold();
     let (release, released) = mpsc::channel::<()>();
     let operation = std::thread::spawn(move || {
         let _ = released.recv();
-        ticket.end(novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited);
+        ticket.request_stop();
     });
     let primed = pipeline.driver.process(TURN);
     let entered = Arc::new(AtomicBool::new(false));
@@ -1128,13 +1076,12 @@ fn close_construction_panic_cannot_publish_driver_stopped_before_the_source_oper
     let admitted = executor.submit(vec![task, barrier_task]);
     let barrier = barrier_received.recv_timeout(Duration::from_secs(2));
     let stopped_before = completion.stopped_fact();
-    let live_before = control.operations.live_operations();
-    let exited_before = control.operations.is_exited();
+    let exited_before = control.exit.is_exited();
     let entered_before = entered.load(Ordering::Acquire);
 
     // No assertion is inside the engine catch or before real cleanup.
     // Unpark and join the source operation, then join the actual executor.
-    control.operations.seal();
+    control.exit.request_stop();
     drop(release);
     let joined = operation.join();
     control.wake();
@@ -1157,9 +1104,8 @@ fn close_construction_panic_cannot_publish_driver_stopped_before_the_source_oper
         "the independent queue barrier must really run: {barrier:?}"
     );
     assert!(entered_before);
-    assert_eq!(live_before, 1);
     assert!(!exited_before);
-    assert!(control.operations.is_exited());
+    assert!(control.exit.is_exited());
     assert!(
         stopped_before.is_none(),
         "a caught constructor panic cannot certify the live source operation exited: {stopped_before:?}"
@@ -1172,57 +1118,6 @@ fn close_construction_panic_cannot_publish_driver_stopped_before_the_source_oper
         observed.unwrap().same_occurrence(&original),
         "cleanup panic cannot replace the original work failure"
     );
-}
-
-#[test]
-fn an_original_background_work_failure_wakes_the_live_scan_before_any_close() {
-    use crate::runtime::task::connector_failure::ConnectorOperation;
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorErrorKind, read_stack::ConnectorOperationExit,
-    };
-    let mut pipeline = pipeline();
-    let failed = pipeline.control.operations.admit(Arc::new(|| {})).unwrap();
-    let live = pipeline.control.operations.admit(Arc::new(|| {})).unwrap();
-    assert!(matches!(
-        pipeline.driver.process(TURN),
-        DriverState::Blocked(BlockedReason::InputEmpty)
-    ));
-    assert!(!pipeline.control.close_requested.load(Ordering::Acquire));
-    assert_eq!(pipeline.control.terminations.load(Ordering::Acquire), 0);
-    let (observable, generation, _) = pipeline
-        .driver
-        .blocked_observable_snapshot()
-        .expect("actual scan waiter");
-    failed.end(ConnectorOperationExit::WorkFailed(ConnectorError::new(
-        ConnectorErrorKind::CorruptData,
-        "actual accepted background operation failed",
-    )));
-    assert!(
-        observable.generation() > generation,
-        "the original registered source receiver wakes its blocked driver before close"
-    );
-    assert_eq!(pipeline.driver.process(TURN), DriverState::PendingFinish);
-    let original = pipeline
-        .state
-        .error()
-        .expect("the original runtime already accepted the work author");
-    let crate::runtime::task::ExecutionFailureCause::Connector(cause) = original.cause() else {
-        panic!("the real SourceExit author remains typed");
-    };
-    assert_eq!(cause.operation(), ConnectorOperation::SourceExit);
-    assert_eq!(cause.cause().kind(), ConnectorErrorKind::CorruptData);
-    assert_eq!(
-        cause.cause().message(),
-        "actual accepted background operation failed"
-    );
-    assert_eq!(pipeline.control.operations.live_operations(), 1);
-    assert!(!pipeline.control.operations.is_exited());
-    assert!(pipeline.control.close_requested.load(Ordering::Acquire));
-    drop(live);
-    match pipeline.driver.process(TURN) {
-        DriverState::Failed(observed) => assert!(observed.same_occurrence(&original)),
-        other => panic!("only actual sibling exit completes this failed driver: {other:?}"),
-    }
 }
 
 #[test]
@@ -1249,17 +1144,13 @@ fn originating_read_failure_is_visible_before_close_and_keeps_its_step_location(
             checked.store(true, Ordering::Release);
         }
     }));
-    let exit = pipeline.control.operations.admit(Arc::new(|| {})).unwrap();
+    let exit = pipeline.control.exit.hold();
     *pipeline.control.error.lock().unwrap() = Some(original);
     assert_eq!(pipeline.driver.process(TURN), DriverState::PendingFinish);
     assert!(checked.load(Ordering::Acquire));
     assert_eq!(error_state.error(), Some(expected.clone()));
     assert_eq!(pipeline.source.claims.load(Ordering::Acquire), 1);
-    exit.end(
-        novarocks_spi::connector::read_stack::ConnectorOperationExit::WorkFailed(
-            ConnectorError::new(ConnectorErrorKind::Unavailable, "later source exit failure"),
-        ),
-    );
+    exit.request_stop();
     assert_eq!(
         pipeline.driver.process(TURN),
         DriverState::Failed(expected.clone())
@@ -1317,71 +1208,9 @@ fn a_wake_after_the_poll_moves_past_the_parked_generation() {
 }
 
 #[test]
-fn actual_stream_close_outcome_stays_immutable_after_operation_exit() {
-    use crate::exec::pipeline::operator::ExitProgress;
-    use crate::runtime::task::connector_failure::ConnectorOperation;
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-    for fail in [false, true] {
-        let control = Arc::new(StreamControl::default());
-        let ticket = control.operations.admit(Arc::new(|| {})).unwrap();
-        let state = RuntimeState::default();
-        let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
-        scan.drive_for_test(&state).unwrap();
-        scan.begin_exit().unwrap();
-        assert!(control.close_requested.load(Ordering::Acquire));
-        assert!(!control.operations.is_exited());
-        assert!(matches!(
-            scan.observe_exit().progress,
-            ExitProgress::Pending(_)
-        ));
-        ticket.end(if fail {
-            novarocks_spi::connector::read_stack::ConnectorOperationExit::WorkFailed(
-                ConnectorError::new(
-                    ConnectorErrorKind::Unavailable,
-                    "original stream exit refusal",
-                ),
-            )
-        } else {
-            novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited
-        });
-        assert!(control.operations.is_exited());
-        let observation = scan.observe_exit();
-        assert!(matches!(observation.progress, ExitProgress::Exited));
-        assert!(
-            observation.failure.is_none(),
-            "the bound runtime consumed the author event"
-        );
-        let original = state.error();
-        assert_eq!(original.is_some(), fail);
-        if let Some(error) = &original {
-            let crate::runtime::task::ExecutionFailureCause::Connector(source) = error.cause()
-            else {
-                panic!("the actual SourceExit domain remains intact");
-            };
-            assert_eq!(source.operation(), ConnectorOperation::SourceExit);
-            assert_eq!(source.cause().kind(), ConnectorErrorKind::Unavailable);
-        }
-        for _ in 0..3 {
-            let observed = scan.observe_exit();
-            assert!(matches!(observed.progress, ExitProgress::Exited));
-            assert!(observed.failure.is_none());
-            match (&original, state.error()) {
-                (None, None) => {}
-                (Some(original), Some(observed)) => assert!(observed.same_occurrence(original)),
-                _ => panic!("the original runtime outcome cannot change after consumption"),
-            }
-        }
-    }
-}
-
-#[test]
 fn end_of_stream_waits_for_the_sources_exit_before_the_driver_ends() {
     let mut pipeline = pipeline();
-    let ticket = pipeline
-        .control
-        .operations
-        .admit(Arc::new(|| {}))
-        .expect("one running operation");
+    let ticket = pipeline.control.exit.hold();
     pipeline.control.push(one_row(3));
     pipeline.control.ended.store(true, Ordering::Release);
 
@@ -1397,7 +1226,7 @@ fn end_of_stream_waits_for_the_sources_exit_before_the_driver_ends() {
         DriverState::PendingFinish
     ));
 
-    ticket.end(novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited);
+    ticket.request_stop();
     assert!(matches!(
         pipeline.driver.process(TURN),
         DriverState::Finished
@@ -1408,7 +1237,7 @@ fn end_of_stream_waits_for_the_sources_exit_before_the_driver_ends() {
 fn pending_source_close_does_not_prevent_downstream_eos() {
     let state = Arc::new(RuntimeState::default());
     let control = Arc::new(StreamControl::default());
-    let operation = control.operations.admit(Arc::new(|| {})).unwrap();
+    let operation = control.exit.hold();
     let (scan, source, _) = observed_stream_scan_source_in(&control, &state);
     let values = Arc::new(Mutex::new(Vec::new()));
     let finishes = Arc::new(AtomicUsize::new(0));
@@ -1419,7 +1248,7 @@ fn pending_source_close_does_not_prevent_downstream_eos() {
         // Its explicit end occurs in that same mandatory finalization.
         on_finish: Some(Box::new(move || {
             finish_count.fetch_add(1, Ordering::AcqRel);
-            operation.end(novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited);
+            operation.request_stop();
         })),
     });
     let mut driver = PipelineDriver::new(1, vec![scan, Box::new(sink)], None, vec![], state, None);
@@ -1429,7 +1258,7 @@ fn pending_source_close_does_not_prevent_downstream_eos() {
     assert_eq!(*values.lock().unwrap(), vec![3]);
     assert_eq!(finishes.load(Ordering::Acquire), 1);
     assert!(control.close_requested.load(Ordering::Acquire));
-    assert!(control.operations.is_exited());
+    assert!(control.exit.is_exited());
     assert_eq!(source.claims.load(Ordering::Acquire), 1);
     drop(driver);
     assert_eq!(finishes.load(Ordering::Acquire), 1);
@@ -1439,10 +1268,7 @@ fn pending_source_close_does_not_prevent_downstream_eos() {
 fn beginning_exit_without_observing_it_still_stops_the_stream() {
     let control = Arc::new(StreamControl::default());
     let (mut scan, _source) = stream_scan_source(&control);
-    let _ticket = control
-        .operations
-        .admit(Arc::new(|| {}))
-        .expect("one running operation");
+    let _ticket = control.exit.hold();
     let step = scan.drive_for_test(&RuntimeState::default()).expect("poll");
     assert!(step.output.is_none());
     assert!(matches!(step.next, NextStep::Wait(_)));
@@ -1452,8 +1278,8 @@ fn beginning_exit_without_observing_it_still_stops_the_stream() {
     drop(scan);
     assert!(control.close_requested.load(Ordering::Acquire));
     assert!(
-        control.operations.is_sealed(),
-        "the stop was requested; exit stays owned by the source's operations"
+        control.exit.is_requested(),
+        "the stop was requested; the original stream still owns its close"
     );
 }
 

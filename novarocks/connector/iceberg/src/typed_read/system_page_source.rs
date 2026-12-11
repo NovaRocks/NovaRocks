@@ -61,7 +61,7 @@ use crate::iceberg::spec::{
 };
 
 use super::column_handle::{IcebergColumnHandle, corrupt, invalid, type_to_json, unsupported};
-use super::page_source::{MaterializedPageStream, MaterializedPages, SplitOperations};
+use super::page_source::{MaterializedPageStream, MaterializedPages};
 use super::system_table::{
     IcebergSystemTableReference, IcebergSystemTableType, SystemManifestSplit, SystemTableScan,
     TrinoManifestFile,
@@ -1881,7 +1881,7 @@ impl IcebergSystemTableProvider {
 
     /// The `$files` page stream for one manifest of the pinned snapshot,
     /// polled with `turn`. Creating it reads nothing; its first poll reads
-    /// the manifest through the stream's own operations.
+    /// the manifest through the stream's cancellation.
     ///
     /// Files and entries share this manifest-unit read. Their frozen relation
     /// kind chooses whether deleted entries are retained and how rows render.
@@ -1896,8 +1896,8 @@ impl IcebergSystemTableProvider {
         let StreamRead {
             binding,
             context,
-            operations,
-        } = self.stream_read()?;
+            stop,
+        } = self.stream_read();
         let max_page_rows = self.max_page_rows;
         let entry_turn = turn.clone();
         let resources = self.resources.clone();
@@ -1929,7 +1929,7 @@ impl IcebergSystemTableProvider {
         };
         Ok(Box::pin(MaterializedPageStream::new(
             Box::pin(load),
-            operations,
+            stop,
             turn,
         )))
     }
@@ -1937,7 +1937,7 @@ impl IcebergSystemTableProvider {
     /// One of the five single-backend relations, read straight from the
     /// frozen metadata file, as a page stream polled with `turn`. Creating
     /// it reads nothing; its first poll reads the relation through the
-    /// stream's own operations.
+    /// stream's cancellation.
     fn create_relation_page_stream(
         &self,
         scan: &SystemTableScan,
@@ -1947,8 +1947,8 @@ impl IcebergSystemTableProvider {
         let StreamRead {
             binding,
             context,
-            operations,
-        } = self.stream_read()?;
+            stop,
+        } = self.stream_read();
         let scan = scan.clone();
         let max_page_rows = self.max_page_rows;
         let resources = self.resources.clone();
@@ -1958,21 +1958,22 @@ impl IcebergSystemTableProvider {
         };
         Ok(Box::pin(MaterializedPageStream::new(
             Box::pin(load),
-            operations,
+            stop,
             turn,
         )))
     }
 
     /// One stream's read: the provider's context with the stream's reads bound
-    /// to their own child of the task source.
-    fn stream_read(&self) -> Result<StreamRead, ConnectorError> {
+    /// to their own cancellation under the Task's stop.
+    fn stream_read(&self) -> StreamRead {
         let mut context = self.context.clone();
-        let operations = SplitOperations::bind(&mut context)?;
-        Ok(StreamRead {
+        let stop = context.cancellation.child();
+        context.cancellation = stop.clone();
+        StreamRead {
             binding: self.binding.clone(),
             context,
-            operations,
-        })
+            stop,
+        }
     }
 }
 
@@ -1980,7 +1981,7 @@ impl IcebergSystemTableProvider {
 struct StreamRead {
     binding: IcebergReadBinding,
     context: FileReadContext,
-    operations: SplitOperations,
+    stop: novarocks_fs::FileCancellation,
 }
 
 pub(crate) use schema_author::StatisticsField;

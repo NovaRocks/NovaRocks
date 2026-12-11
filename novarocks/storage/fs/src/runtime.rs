@@ -172,8 +172,8 @@ pub trait FileIoRuntime: Send + Sync {
     }
 }
 
-/// A file-work carrier. The holder must drain every returned job before
-/// reporting its work's exit; dropping or aborting a job is not an exit receipt.
+/// A file-work carrier. A caller that must observe its job's exit drains it.
+/// Range I/O may detach a job whose own future releases its physical slot.
 pub trait FileIoSpawner: Send + Sync {
     /// On Err no job was delivered, and destruction of the supplied future
     /// and its captures has returned. Panic is not a NoJob exit receipt.
@@ -187,6 +187,12 @@ pub struct FileIoJob {
 impl FileIoJob {
     pub fn new(join: JoinHandle<()>) -> Self {
         Self { join: Some(join) }
+    }
+
+    /// Leave the job with the runtime. The future owns cancellation and any
+    /// resources it must release when the runtime destroys it.
+    pub(crate) fn detach(mut self) {
+        drop(self.join.take());
     }
 
     pub fn abort(&mut self) {

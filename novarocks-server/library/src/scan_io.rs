@@ -292,7 +292,6 @@ impl ScanIoRuntime {
             NonZeroUsize::new(config.scan_range_queue_capacity)
                 .ok_or_else(|| anyhow::anyhow!("scan range queue capacity must be nonzero"))?,
             Arc::clone(&file_io_spawner),
-            handle.clone(),
             observation,
         );
         Ok(Self {

@@ -128,9 +128,6 @@ enum WatcherPhase {
 struct WatcherSlot {
     phase: WatcherPhase,
     task: Option<std::mem::ManuallyDrop<FileIoJob>>,
-    ticket: Option<
-        std::mem::ManuallyDrop<novarocks_spi::connector::read_stack::ConnectorOperationTicket>,
-    >,
     body: Option<std::mem::ManuallyDrop<novarocks_fs::FileIoFuture>>,
     spawn_error: Option<std::mem::ManuallyDrop<novarocks_fs::FileError>>,
     join_error: Option<std::mem::ManuallyDrop<tokio::task::JoinError>>,
@@ -143,7 +140,6 @@ impl WatcherSlot {
         Self {
             phase: WatcherPhase::Exited,
             task: None,
-            ticket: None,
             body: None,
             spawn_error: None,
             join_error: None,
@@ -204,20 +200,6 @@ impl Drop for SpawnErrorLoan<'_> {
     }
 }
 
-struct WatcherTicketLoan<'a> {
-    original: &'a Shared,
-    ticket: Option<
-        std::mem::ManuallyDrop<novarocks_spi::connector::read_stack::ConnectorOperationTicket>,
-    >,
-}
-impl Drop for WatcherTicketLoan<'_> {
-    fn drop(&mut self) {
-        if let Some(ticket) = self.ticket.take() {
-            self.original.watcher_lock().ticket = Some(ticket);
-        }
-    }
-}
-
 // FileIoJob polling borrows the original named role without holding its
 // state mutex. Cancellation/unwind returns the same handle to that role.
 struct WatcherJobLoan<'a> {
@@ -267,59 +249,45 @@ impl Shared {
     fn watcher_lock(&self) -> std::sync::MutexGuard<'_, WatcherSlot> {
         self.watcher.lock().unwrap_or_else(|e| e.into_inner())
     }
-    fn install_watcher(
-        &self,
-        ticket: novarocks_spi::connector::read_stack::ConnectorOperationTicket,
-    ) {
+    fn install_watcher(&self) {
         let mut slot = self.watcher_lock();
         assert!(slot.phase == WatcherPhase::Exited && slot.task.is_none());
         slot.phase = WatcherPhase::Spawning;
-        slot.ticket = Some(std::mem::ManuallyDrop::new(ticket));
     }
+
     fn watcher_unknown(&self, failure: PreparationWatcherExitFailure) -> ConnectorPreparationExit {
-        let cause = ConnectorError::from_domain(
-            novarocks_spi::connector::ConnectorErrorKind::Internal,
-            failure,
-        );
-        let (ticket, outcome) = {
+        let outcome = {
             let mut slot = self.watcher_lock();
             if slot.phase == WatcherPhase::Unresolved {
                 return slot.outcome.clone();
             }
+            let cause = ConnectorError::from_domain(
+                novarocks_spi::connector::ConnectorErrorKind::Internal,
+                failure,
+            );
             slot.phase = WatcherPhase::Unresolved;
-            slot.outcome = ConnectorPreparationExit::Unresolved(cause.clone());
-            (slot.ticket.take(), slot.outcome.clone())
+            slot.outcome = ConnectorPreparationExit::Unresolved(cause);
+            slot.outcome.clone()
         };
         *self.custody.lock().unwrap_or_else(|e| e.into_inner()) = self.original.upgrade();
-        if let Some(ticket) = ticket {
-            std::mem::ManuallyDrop::into_inner(ticket).end(
-                novarocks_spi::connector::read_stack::ConnectorOperationExit::CleanupUnresolved(
-                    cause,
-                ),
-            );
-        }
         self.changed.notify_waiters();
         outcome
     }
+
     fn watcher_exited(&self) {
-        let (task, ticket) = {
+        let task = {
             let mut slot = self.watcher_lock();
             assert!(slot.phase != WatcherPhase::Unresolved);
             slot.phase = WatcherPhase::Exited;
             slot.outcome = ConnectorPreparationExit::Exited;
-            (slot.task.take(), slot.ticket.take())
+            slot.task.take()
         };
-        // poll_drain already consumed the completed join. This FileIoJob is
-        // inert nominal metadata; its Drop can no longer abort a future.
+        // The original join, if installed, has already completed.
         drop(task.map(std::mem::ManuallyDrop::into_inner));
         {
             let mut state = self.lock();
             state.active_jobs = state.active_jobs.saturating_sub(1);
             state.reserved_bytes = 0;
-        }
-        if let Some(ticket) = ticket {
-            std::mem::ManuallyDrop::into_inner(ticket)
-                .end(novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited);
         }
         self.changed.notify_waiters();
     }
@@ -376,36 +344,20 @@ impl Shared {
                         return;
                     }
                 };
-                // Authored work failure is published before its source holder's
-                // foreign Drop; that later cleanup cannot erase the first cause.
-                let ticket = WatcherTicketLoan {
-                    original: self,
-                    ticket: self.watcher_lock().ticket.take(),
-                };
-                ticket
-                    .ticket
-                    .as_ref()
-                    .expect("original watcher ticket")
-                    .report_work_failure(projected.clone());
-                drop(ticket);
+                {
+                    let mut state = self.lock();
+                    if !matches!(state.phase, Phase::Stopped) {
+                        state.failure.get_or_insert(projected);
+                        state.phase = Phase::Failed;
+                    }
+                }
                 self.watcher_lock().phase = WatcherPhase::DroppingSpawnError;
                 let error = loan.error.take().expect("once spawn error destruction");
                 let disposed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     drop(std::mem::ManuallyDrop::into_inner(error));
                 }));
                 match disposed {
-                    Ok(()) => {
-                        // Production TokioFileIoSpawner returns a handle.
-                        // A supported spawner's Err promises no delivered job
-                        // and completed destruction of its supplied future.
-                        let mut state = self.lock();
-                        if !matches!(state.phase, Phase::Stopped) {
-                            state.failure.get_or_insert(projected);
-                            state.phase = Phase::Failed;
-                        }
-                        drop(state);
-                        self.watcher_exited();
-                    }
+                    Ok(()) => self.watcher_exited(),
                     Err(payload) => {
                         self.watcher_lock().payloads[1] =
                             Some(std::mem::ManuallyDrop::new(payload));
@@ -694,20 +646,11 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn publish_job(
-        &self,
-        generation: u64,
-        result: Result<PreparedFileInput, ConnectorError>,
-        drain: Result<(), ConnectorError>,
-    ) {
+    fn publish_job(&self, generation: u64, result: Result<PreparedFileInput, ConnectorError>) {
         let (mut input, mut failure) = match result {
             Ok(input) => (Some(input), None),
             Err(error) => (None, Some(error)),
         };
-        let mut later_failure = drain.err();
-        if failure.is_none() {
-            failure = later_failure.take();
-        }
         #[cfg(test)]
         {
             // Observation only: never authorizes publication. A concurrent
@@ -781,7 +724,6 @@ impl Shared {
             }
         }
         drop(failure);
-        drop(later_failure);
         self.changed.notify_waiters();
     }
 }
@@ -1039,29 +981,7 @@ impl PreparedRangeCandidate {
                 let generation = state.generation;
                 let present = state.present_input.clone();
                 drop(state);
-                let weak = Arc::downgrade(&self.shared);
-                let ticket = self.range.operations().admit(Arc::new(move || {
-                    if let Some(shared) = weak.upgrade() {
-                        shared.request_stop();
-                    }
-                }));
-                let ticket = match ticket {
-                    Ok(ticket) => ticket,
-                    Err(error) => {
-                        let mut state = self.shared.lock();
-                        state.active_jobs = state.active_jobs.saturating_sub(1);
-                        state.reserved_bytes = 0;
-                        if state.generation == generation && !matches!(state.phase, Phase::Stopped)
-                        {
-                            state.failure = Some(error);
-                            state.phase = Phase::Failed;
-                        }
-                        drop(state);
-                        self.shared.changed.notify_waiters();
-                        return Ok(ConnectorPreparationProgress::Deferred);
-                    }
-                };
-                self.shared.install_watcher(ticket);
+                self.shared.install_watcher();
                 let start = self
                     .range
                     .try_start_with_present(
@@ -1105,10 +1025,8 @@ impl PreparedRangeCandidate {
                 drop(retired_present);
                 let weak = Arc::downgrade(&self.shared);
                 let body = Box::pin(async move {
-                    let result = request.prepared_input_ready().await;
-                    let drain = request.drained().await;
-                    let result = result.map_err(map_file_error);
-                    let drain = drain.map_err(map_file_error);
+                    let result = request.prepared_input_ready().await.map_err(map_file_error);
+                    drop(request);
                     let Some(shared) = weak.upgrade() else {
                         return;
                     };
@@ -1119,7 +1037,7 @@ impl PreparedRangeCandidate {
                             hook(result.is_ok());
                         }
                     }
-                    shared.publish_job(generation, result, drain);
+                    shared.publish_job(generation, result);
                     #[cfg(test)]
                     {
                         let hook = shared.before_watcher_return.lock().unwrap().take();
@@ -1190,7 +1108,6 @@ mod tests {
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(2).unwrap(),
             Arc::clone(&io_spawner),
-            tokio::runtime::Handle::current(),
         );
         let context = FileReadContext {
             turn: None,
@@ -1201,7 +1118,8 @@ mod tests {
             io_spawner,
             range: Some(service.bind(
                 FileRangeScope::for_test(1, 0, 1, 2, 0, 3).unwrap(),
-                novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test(),
+                Default::default(),
+                Default::default(),
             )),
         };
         let planner = Arc::new(move |_context: FileReadContext| {
@@ -1252,21 +1170,13 @@ mod tests {
         assert!(control.is_drained());
     }
 
-    fn start_owned_test_watcher(
-        shared: &Arc<Shared>,
-        operations: &novarocks_spi::connector::read_stack::ConnectorSourceOperations,
-        body: novarocks_fs::FileIoFuture,
-    ) {
+    fn start_owned_test_watcher(shared: &Arc<Shared>, body: novarocks_fs::FileIoFuture) {
         {
             let mut state = shared.lock();
             state.active_jobs = 1;
             state.reserved_bytes = 8;
         }
-        shared.install_watcher(
-            operations
-                .admit(Arc::new(|| {}))
-                .expect("watcher admission"),
-        );
+        shared.install_watcher();
         shared.spawn_watcher(
             &TokioFileIoSpawner::new(tokio::runtime::Handle::current()),
             body,
@@ -1276,8 +1186,6 @@ mod tests {
     #[tokio::test]
     async fn reclaim_preserves_a_real_error_and_wakes_actual_drain_waiter() {
         let shared = Shared::new();
-        let operations =
-            novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test();
         let original = ConnectorError::new(
             novarocks_spi::connector::ConnectorErrorKind::CorruptData,
             "saved candidate error",
@@ -1289,7 +1197,6 @@ mod tests {
         let weak = Arc::downgrade(&backing);
         start_owned_test_watcher(
             &shared,
-            &operations,
             Box::pin(async move {
                 let _ = gate.await;
                 drop(backing);
@@ -1316,19 +1223,15 @@ mod tests {
         assert!(matches!(outcome, ConnectorPreparationExit::Exited));
         assert!(weak.upgrade().is_none());
         assert!(shared.is_drained());
-        assert_eq!(operations.live_operations(), 0);
     }
 
     #[tokio::test]
     async fn reclaim_keeps_a_physical_error_published_after_generation_changed() {
         let shared = Shared::new();
-        let operations =
-            novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test();
         shared.lock().phase = Phase::Reading;
         let (release, gate) = tokio::sync::oneshot::channel();
         start_owned_test_watcher(
             &shared,
-            &operations,
             Box::pin(async move {
                 let _ = gate.await;
             }),
@@ -1338,7 +1241,7 @@ mod tests {
             novarocks_spi::connector::ConnectorErrorKind::CorruptData,
             "physical corruption before cancellation",
         );
-        shared.publish_job(0, Err(original.clone()), Ok(()));
+        shared.publish_job(0, Err(original.clone()));
         let state_before = {
             let state = shared.lock();
             (
@@ -1407,11 +1310,7 @@ mod tests {
             io_spawner: spawner.clone(),
             range: None,
         };
-        let operations = route_reads_through(
-            &mut context,
-            spawner.clone(),
-            tokio::runtime::Handle::current(),
-        );
+        route_reads_through(&mut context, spawner.clone());
         let planner = Arc::new(move |_: FileReadContext| {
             Ok(Some(PlannedInput {
                 file: file.clone(),
@@ -1448,10 +1347,7 @@ mod tests {
             .advance(4)
             .expect("cannot rearm original live join");
         let calls_after = spawner.spawned.load(Ordering::SeqCst);
-        // Seal invokes the real stop hook and notifies existing drain waiters.
-        // Complete that transition before registering the waiters whose wake
-        // below must come from the still-gated original join.
-        operations.seal();
+        control.request_stop();
         let wake_one = Arc::new(WatcherWakeCount(AtomicUsize::new(0)));
         let wake_two = Arc::new(WatcherWakeCount(AtomicUsize::new(0)));
         let one = std::task::Waker::from(wake_one);
@@ -1469,7 +1365,6 @@ mod tests {
         drop(cancelled);
         let mut late = control.wait_drained();
         let late_pending = futures::poll!(late.as_mut()).is_pending();
-        let source_before = operations.live_operations();
         let physical_pending = !control.is_drained();
         drop(release);
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -1484,22 +1379,13 @@ mod tests {
         })
         .await
         .expect("same original join wakes all remaining waiters");
-        let source_exit = operations.exited().await;
         assert!(had_real_input.load(Ordering::SeqCst));
         assert_eq!((bytes_before, jobs_before), (4, 1));
         assert_eq!(calls_before, calls_after);
         assert_eq!(progress, ConnectorPreparationProgress::Pending);
         assert!(first_pending && second_pending && late_pending && physical_pending);
-        assert_eq!(
-            source_before, 1,
-            "the FS request retired but its watcher body still owns input"
-        );
         assert!(matches!(survivor_exit, ConnectorPreparationExit::Exited));
         assert!(matches!(late_exit, ConnectorPreparationExit::Exited));
-        assert_eq!(
-            source_exit,
-            novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Exited
-        );
         assert!(control.is_drained());
         assert_eq!(control.retained_input_bytes(), 0);
         assert_eq!(candidate.shared.lock().active_jobs, 0);
@@ -1514,26 +1400,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn watcher_join_panic_is_nominal_cleanup_and_does_not_hide_later_work_failure() {
+    async fn watcher_join_panic_preserves_the_original_unresolved_exit() {
         use novarocks_failure_types::FailureProjection;
-        use novarocks_spi::connector::read_stack::{
-            ConnectorOperationExit, ConnectorSourceExitProof, ConnectorSourceFailureEvent,
-        };
-        let root = novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test();
-        let child = root.child().expect("child");
-        let mut events = root.claim_failure_receiver().expect("unique root receiver");
         let shared = Shared::new();
         let weak = Arc::downgrade(&shared);
         let payload_drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let payload = payload_drops.clone();
         start_owned_test_watcher(
             &shared,
-            &child,
             Box::pin(async move {
                 std::panic::panic_any(JoinOpaque(payload));
             }),
         );
-        let later = child.admit(Arc::new(|| {})).expect("accepted sibling");
         let observed = tokio::time::timeout(Duration::from_secs(1), shared.wait_drained())
             .await
             .expect("join observation");
@@ -1552,42 +1430,8 @@ mod tests {
                 .downcast_ref::<PreparationWatcherExitFailure>(),
             Some(&PreparationWatcherExitFailure::Join)
         );
-        let mut cx = std::task::Context::from_waker(futures::task::noop_waker_ref());
-        let std::task::Poll::Ready(Some(ConnectorSourceFailureEvent::CleanupUnresolved(event))) =
-            events.poll_event(&mut cx)
-        else {
-            panic!("cleanup event");
-        };
-        assert_eq!(
-            event, cause,
-            "same nominal occurrence crosses the original root ledger"
-        );
-        assert!(events.poll_event(&mut cx).is_pending());
         assert_eq!(shared.lock().reserved_bytes, 8);
         assert!(!shared.is_drained());
-        let original = ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData,
-            "later actual data failure",
-        );
-        later.report_work_failure(original.clone());
-        let std::task::Poll::Ready(Some(ConnectorSourceFailureEvent::Required(event))) =
-            events.poll_event(&mut cx)
-        else {
-            panic!("required event after unknown cleanup");
-        };
-        assert_eq!(event, original);
-        assert_eq!(
-            child.live_operations(),
-            1,
-            "reporting a failure never completes its original slot"
-        );
-        later.end(ConnectorOperationExit::Exited);
-        root.seal();
-        assert_eq!(root.exited().await, ConnectorSourceExitProof::Unresolved);
-        assert!(matches!(
-            events.poll_event(&mut cx),
-            std::task::Poll::Ready(None)
-        ));
         let repeated = shared.wait_drained().await;
         assert!(
             matches!(repeated, ConnectorPreparationExit::Unresolved(ref again) if *again == cause)
@@ -1659,11 +1503,8 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn watcher_spawn_roles_publish_known_work_before_unknown_source_retirement_once() {
+    async fn watcher_spawn_preserves_the_original_failure_and_exit() {
         use novarocks_failure_types::FailureProjection;
-        use novarocks_spi::connector::read_stack::{
-            ConnectorSourceExitProof, ConnectorSourceFailureEvent,
-        };
         use std::sync::atomic::{AtomicUsize, Ordering};
         for mode in [
             RejectMode::Normal,
@@ -1671,9 +1512,6 @@ mod tests {
             RejectMode::ProjectionPanic,
             RejectMode::SourceDropPanic,
         ] {
-            let operations =
-                novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test();
-            let mut events = operations.claim_failure_receiver().unwrap();
             let shared = Shared::new();
             {
                 let mut state = shared.lock();
@@ -1681,7 +1519,7 @@ mod tests {
                 state.reserved_bytes = 8;
                 state.phase = Phase::Reading;
             }
-            shared.install_watcher(operations.admit(Arc::new(|| {})).unwrap());
+            shared.install_watcher();
             let spawner = RejectWatcherSpawner {
                 mode,
                 projections: Arc::new(AtomicUsize::new(0)),
@@ -1696,14 +1534,13 @@ mod tests {
                     drop(input);
                 }),
             );
-            let mut cx = std::task::Context::from_waker(futures::task::noop_waker_ref());
             let known = matches!(mode, RejectMode::Normal | RejectMode::SourceDropPanic);
             if known {
-                let std::task::Poll::Ready(Some(ConnectorSourceFailureEvent::Required(cause))) =
-                    events.poll_event(&mut cx)
-                else {
-                    panic!("successfully projected source error is Required");
-                };
+                let cause = shared
+                    .lock()
+                    .failure
+                    .clone()
+                    .expect("original request error");
                 assert_eq!(
                     cause.kind(),
                     novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted
@@ -1720,7 +1557,6 @@ mod tests {
                 assert!(shared.is_drained());
                 assert_eq!(spawner.drops.load(Ordering::SeqCst), 1);
                 assert_eq!(shared.lock().reserved_bytes, 0);
-                assert!(events.poll_event(&mut cx).is_pending());
             } else {
                 let ConnectorPreparationExit::Unresolved(cause) = proof else {
                     panic!("foreign panic is not NoJob proof");
@@ -1734,13 +1570,6 @@ mod tests {
                     RejectMode::Normal => unreachable!(),
                 };
                 assert_eq!(cause.failure_fact(), expected.failure_fact());
-                let std::task::Poll::Ready(Some(ConnectorSourceFailureEvent::CleanupUnresolved(
-                    event,
-                ))) = events.poll_event(&mut cx)
-                else {
-                    panic!("once cleanup event");
-                };
-                assert_eq!(event, cause);
                 assert!(
                     matches!(shared.wait_drained().await, ConnectorPreparationExit::Unresolved(ref repeat) if *repeat == cause)
                 );
@@ -1753,17 +1582,6 @@ mod tests {
                     assert_eq!(spawner.drops.load(Ordering::SeqCst), 1);
                 }
             }
-            operations.seal();
-            let expected_proof = if mode == RejectMode::Normal {
-                ConnectorSourceExitProof::Exited
-            } else {
-                ConnectorSourceExitProof::Unresolved
-            };
-            assert_eq!(operations.exited().await, expected_proof);
-            assert!(matches!(
-                events.poll_event(&mut cx),
-                std::task::Poll::Ready(None)
-            ));
             assert!(
                 weak.upgrade().is_none(),
                 "supported spawn Err/panic path did destruct the original supplied future"
@@ -1801,8 +1619,7 @@ mod tests {
                 io_spawner: spawner.clone(),
                 range: None,
             };
-            let operations =
-                route_reads_through(&mut context, spawner, tokio::runtime::Handle::current());
+            route_reads_through(&mut context, spawner);
             let planner = Arc::new(move |_: FileReadContext| {
                 Ok(Some(PlannedInput {
                     file: file.clone(),
@@ -1876,7 +1693,6 @@ mod tests {
                     state.reserved_bytes,
                 )
             };
-            let source_before = operations.live_operations();
             let drop_had_not_returned = !input_drop_returned.load(Ordering::SeqCst);
             let mut waiter = control.wait_drained();
             let pending_before_drop = futures::poll!(waiter.as_mut()).is_pending();
@@ -1894,12 +1710,11 @@ mod tests {
                     state.ready_input.is_none(),
                 )
             };
-            operations.seal();
+            control.request_stop();
             drop(tail_release);
             let outcome = tokio::time::timeout(Duration::from_secs(10), waiter)
                 .await
                 .expect("same original join");
-            let source_exit = operations.exited().await;
             assert!(
                 observed_current,
                 "the earlier observation genuinely preceded stop/reclaim"
@@ -1907,14 +1722,9 @@ mod tests {
             assert_eq!((range, capacity, state_available), (0..4, 4, true));
             assert_eq!(before_drop, (true, true, stop, !stop, 1, 4));
             assert!(drop_had_not_returned && pending_before_drop);
-            assert_eq!(source_before, 1, "only the original watcher ticket remains");
             assert!(actual_drop_returned && pending_at_tail);
             assert_eq!(tail_responsibility, (1, 4, true));
             assert!(matches!(outcome, ConnectorPreparationExit::Exited));
-            assert_eq!(
-                source_exit,
-                novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Exited
-            );
             assert!(
                 candidate
                     .take_ready()

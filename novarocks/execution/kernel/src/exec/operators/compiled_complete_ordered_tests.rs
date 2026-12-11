@@ -688,7 +688,7 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
     ));
     drop(processor);
     operator.close().unwrap();
-    assert!(source.pages.operations.is_exited());
+    assert!(source.pages.exit.is_exited());
     let exit = operator.observe_exit();
     assert!(matches!(
         exit.progress,

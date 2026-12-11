@@ -262,16 +262,7 @@ fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_
         turn,
     };
     case.push_original();
-    let stopped = Arc::new(AtomicBool::new(false));
-    let stop_notice = stopped.clone();
-    let ticket = case
-        .source
-        .pages
-        .operations
-        .admit(Arc::new(move || {
-            stop_notice.store(true, Ordering::SeqCst);
-        }))
-        .unwrap();
+    let ticket = case.source.pages.exit.hold();
     case.bind();
     // Explicit component wait policy, independent of wall-clock deadlines.
     // No timeout is used to open the gate: only the publication below does so.
@@ -367,16 +358,16 @@ fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_
         1,
         "LIMIT closes the actual stream after both filters"
     );
-    assert!(stopped.load(Ordering::SeqCst));
+    assert!(case.source.pages.exit.is_requested());
     assert!(case.operator.is_finished());
     assert!(matches!(
         case.operator.pending_finish(),
         Some(FinishWatch::Notify(_))
     ));
-    ticket.end(novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited);
+    ticket.request_stop();
     case.poll_exit();
     assert!(case.operator.pending_finish().is_none());
-    assert!(case.source.pages.operations.is_exited());
+    assert!(case.source.pages.exit.is_exited());
     let data = output.columns()[1].to_data();
     let last = data.buffers()[0].clone();
     assert!(

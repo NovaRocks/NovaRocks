@@ -348,7 +348,7 @@ impl OutputCursor {
             .flatten();
         let mut observed_bytes = self.source_array_bytes;
         let mut allocate = |layout, allocate: &mut dyn FnMut() -> bool| match &context.range {
-            Some(range) => range.operations().run_work_allocation(layout, allocate),
+            Some(range) => range.delivery().run_allocation(layout, allocate),
             None => {
                 allocate();
                 Ok(())

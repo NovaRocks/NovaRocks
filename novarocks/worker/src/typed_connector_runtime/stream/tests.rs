@@ -25,195 +25,6 @@ use novarocks_execution::runtime::{mem_tracker::MemTracker, runtime_state::Runti
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 #[test]
-fn close_failure_is_reported_while_sibling_exit_is_still_pending() {
-    use novarocks_execution::runtime::task::ExecutionFailureReporter;
-    use novarocks_spi::connector::{
-        ConnectorErrorKind,
-        read_stack::{ConnectorOperationExit, ConnectorSourceExitProof},
-    };
-    use std::sync::Mutex;
-    #[derive(Default)]
-    struct Reports {
-        required: Mutex<Vec<ExecutionFailure>>,
-        cleanup: Mutex<Vec<ExecutionFailure>>,
-        health: Mutex<Vec<ExecutionFailure>>,
-    }
-    impl ExecutionFailureReporter for Reports {
-        fn report_failure(&self, cause: ExecutionFailure) {
-            self.required.lock().unwrap().push(cause);
-        }
-        fn report_cleanup(&self, cause: &ExecutionFailure) {
-            self.cleanup.lock().unwrap().push(cause.clone());
-        }
-        fn report_unresolved_exit(&self, cause: &ExecutionFailure) {
-            self.health.lock().unwrap().push(cause.clone());
-        }
-    }
-    for reader_first in [true, false] {
-        let reports = Arc::new(Reports::default());
-        let operations = ConnectorSourceOperations::for_test();
-        let receiver = operations.claim_failure_receiver().unwrap();
-        let mut work = Some(operations.admit(Arc::new(|| {})).unwrap());
-        let sibling = operations.admit(Arc::new(|| {})).unwrap();
-        let reader_error = ConnectorError::new(
-            ConnectorErrorKind::CorruptData,
-            "actual reader cleanup failed",
-        );
-        let work_error = ConnectorError::new(
-            ConnectorErrorKind::Unavailable,
-            "actual source operation failed",
-        );
-        let expected_reader: ExecutionFailure =
-            ConnectorCallFailure::new(ConnectorOperation::CloseReader, reader_error.clone()).into();
-        let expected_work: ExecutionFailure =
-            ConnectorCallFailure::new(ConnectorOperation::SourceExit, work_error.clone()).into();
-        let (send, wait) = futures::channel::oneshot::channel::<ConnectorError>();
-        let reader: BoxFuture<'static, Result<(), ConnectorError>> = if reader_first {
-            Box::pin(futures::future::ready(Err(reader_error.clone())))
-        } else {
-            Box::pin(async move { Err(wait.await.unwrap()) })
-        };
-        if !reader_first {
-            work.take()
-                .unwrap()
-                .end(ConnectorOperationExit::WorkFailed(work_error.clone()));
-        }
-        operations.seal();
-        let mut observe = Box::pin(observe_source_exit(
-            receiver,
-            operations.exited(),
-            futures::future::ready(
-                novarocks_spi::connector::read_stack::ConnectorPreparationExit::Exited,
-            ),
-            reports.clone(),
-        ));
-        let mut close = Box::pin(observe_scan_close(
-            reader,
-            operations.exited(),
-            reports.clone(),
-        ));
-        let waker = futures::task::noop_waker();
-        let mut cx = Context::from_waker(&waker);
-        assert!(observe.as_mut().poll(&mut cx).is_pending());
-        assert!(close.as_mut().poll(&mut cx).is_pending());
-        assert_eq!(
-            reports.required.lock().unwrap().len(),
-            usize::from(!reader_first)
-        );
-        assert_eq!(
-            reports.cleanup.lock().unwrap().len(),
-            usize::from(reader_first)
-        );
-        if reader_first {
-            work.take()
-                .unwrap()
-                .end(ConnectorOperationExit::WorkFailed(work_error));
-        } else {
-            send.send(reader_error).unwrap();
-        }
-        assert!(observe.as_mut().poll(&mut cx).is_pending());
-        assert!(close.as_mut().poll(&mut cx).is_pending());
-        assert_eq!(*reports.required.lock().unwrap(), vec![expected_work]);
-        assert_eq!(*reports.cleanup.lock().unwrap(), vec![expected_reader]);
-        assert!(reports.health.lock().unwrap().is_empty());
-        assert!(!operations.is_exited());
-        drop(sibling);
-        assert_eq!(
-            futures::executor::block_on(operations.exited()),
-            ConnectorSourceExitProof::Exited
-        );
-        assert_eq!(
-            observe.as_mut().poll(&mut cx),
-            Poll::Ready(novarocks_execution::exec::node::scan::ScanExitProof::Exited)
-        );
-        assert_eq!(close.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
-        assert_eq!(reports.required.lock().unwrap().len(), 1);
-        assert_eq!(reports.cleanup.lock().unwrap().len(), 1);
-    }
-}
-
-#[test]
-fn preparation_unknown_reports_cleanup_and_health_before_later_required_and_real_sibling_exit() {
-    use novarocks_execution::runtime::task::ExecutionFailureReporter;
-    use novarocks_spi::connector::{
-        ConnectorErrorKind,
-        read_stack::{ConnectorOperationExit, ConnectorPreparationExit},
-    };
-    #[derive(Default)]
-    struct Reports {
-        required: std::sync::Mutex<Vec<ExecutionFailure>>,
-        cleanup: std::sync::Mutex<Vec<ExecutionFailure>>,
-        health: std::sync::Mutex<Vec<ExecutionFailure>>,
-    }
-    impl ExecutionFailureReporter for Reports {
-        fn report_failure(&self, cause: ExecutionFailure) {
-            self.required.lock().unwrap().push(cause);
-        }
-        fn report_cleanup(&self, cause: &ExecutionFailure) {
-            self.cleanup.lock().unwrap().push(cause.clone());
-        }
-        fn report_unresolved_exit(&self, cause: &ExecutionFailure) {
-            self.health.lock().unwrap().push(cause.clone());
-        }
-    }
-    let reports = Arc::new(Reports::default());
-    let operations = ConnectorSourceOperations::for_test();
-    let events = operations.claim_failure_receiver().unwrap();
-    let unknown = operations.admit(Arc::new(|| {})).unwrap();
-    let work = operations.admit(Arc::new(|| {})).unwrap();
-    let healthy = operations.admit(Arc::new(|| {})).unwrap();
-    let cleanup = ConnectorError::new(
-        ConnectorErrorKind::Internal,
-        "original preparation owner could not prove physical exit",
-    );
-    let original = ConnectorError::new(
-        ConnectorErrorKind::CorruptData,
-        "later accepted source operation failed",
-    );
-    let expected_cleanup: ExecutionFailure =
-        ConnectorCallFailure::new(ConnectorOperation::SourceExit, cleanup.clone()).into();
-    let expected_work: ExecutionFailure =
-        ConnectorCallFailure::new(ConnectorOperation::SourceExit, original.clone()).into();
-    let (release_flow, flow) = futures::channel::oneshot::channel();
-    let mut observer = Box::pin(observe_source_exit(
-        events,
-        operations.exited(),
-        async move { flow.await.unwrap() },
-        reports.clone(),
-    ));
-    unknown.end(ConnectorOperationExit::CleanupUnresolved(cleanup.clone()));
-    let mut cx = Context::from_waker(futures::task::noop_waker_ref());
-    assert!(observer.as_mut().poll(&mut cx).is_pending());
-    assert!(reports.required.lock().unwrap().is_empty());
-    assert_eq!(
-        *reports.cleanup.lock().unwrap(),
-        vec![expected_cleanup.clone()]
-    );
-    assert_eq!(*reports.health.lock().unwrap(), vec![expected_cleanup]);
-    work.report_work_failure(original);
-    assert!(observer.as_mut().poll(&mut cx).is_pending());
-    assert_eq!(*reports.required.lock().unwrap(), vec![expected_work]);
-    work.end(ConnectorOperationExit::Exited);
-    operations.seal();
-    release_flow
-        .send(ConnectorPreparationExit::Unresolved(cleanup))
-        .unwrap();
-    assert!(
-        observer.as_mut().poll(&mut cx).is_pending(),
-        "early unknown never drops the remaining work receiver"
-    );
-    assert_eq!(operations.live_operations(), 1);
-    healthy.end(ConnectorOperationExit::Exited);
-    assert_eq!(
-        observer.as_mut().poll(&mut cx),
-        Poll::Ready(novarocks_execution::exec::node::scan::ScanExitProof::Unresolved)
-    );
-    assert_eq!(reports.required.lock().unwrap().len(), 1);
-    assert_eq!(reports.cleanup.lock().unwrap().len(), 1);
-    assert_eq!(reports.health.lock().unwrap().len(), 1);
-}
-
-#[test]
 fn runtime_stream_requires_the_actual_task_source_before_construction() {
     use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
@@ -224,7 +35,7 @@ fn runtime_stream_requires_the_actual_task_source_before_construction() {
         1 << 22,
     )
     .unwrap();
-    let failure = match required_source_operations(&request) {
+    let failure = match require_scan_binding(&request) {
         Err(failure) => failure,
         Ok(_) => panic!("planning-only context must not authorize a runtime stream"),
     };
@@ -245,18 +56,12 @@ fn runtime_stream_requires_the_actual_task_source_before_construction() {
         matches!(failure.cause(), ExecutionFailureCause::Domain(source)
         if source.downcast_ref::<super::super::TypedScanBindingFailure>().is_some())
     );
-    let operations = ConnectorSourceOperations::for_test();
+    let scope = novarocks_spi::connector::ConnectorRangeScope::for_test(1, 2, 1, 3, 4, 7).unwrap();
     let request = request.with_execution_source(
-        novarocks_spi::connector::ConnectorRangeScope::for_test(1, 2, 1, 3, 4, 7).unwrap(),
-        operations.clone(),
+        novarocks_spi::connector::ConnectorScanBinding::for_test(scope),
     );
-    let same = required_source_operations(&request).unwrap();
-    let ticket = same.admit(Arc::new(|| {})).unwrap();
-    assert_eq!(operations.live_operations(), 1);
-    operations.seal();
-    assert!(!same.is_exited());
-    ticket.end(novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited);
-    assert!(same.is_exited());
+    require_scan_binding(&request).unwrap();
+    assert_eq!(request.range_scope(), Some(scope));
 }
 
 struct StreamStorage {
@@ -653,10 +458,9 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
             1 << 22,
         )
         .unwrap()
-        .with_execution_source(
+        .with_execution_source(novarocks_spi::connector::ConnectorScanBinding::for_test(
             ConnectorRangeScope::for_test(1, 2, 1, 3, 4, NODE).unwrap(),
-            ConnectorSourceOperations::for_test(),
-        );
+        ));
         let measurements =
             novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements::default();
         let (release_close, close_release) = futures::channel::oneshot::channel();

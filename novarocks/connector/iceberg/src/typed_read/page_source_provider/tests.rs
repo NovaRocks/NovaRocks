@@ -195,7 +195,6 @@ fn staged_parquet_file(
         NonZeroUsize::new(2).unwrap(),
         NonZeroUsize::new(2).unwrap(),
         Arc::clone(&io_spawner),
-        runtime.handle().clone(),
     );
     let context = FileReadContext {
         turn: None,
@@ -205,7 +204,8 @@ fn staged_parquet_file(
         io_spawner: Arc::clone(&io_spawner),
         range: Some(service.bind(
             FileRangeScope::for_test(1, 0, 1, 2, 0, 3).unwrap(),
-            novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test(),
+            Default::default(),
+            Default::default(),
         )),
     };
     let binding = IcebergReadBinding::new(

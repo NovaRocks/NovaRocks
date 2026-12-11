@@ -83,7 +83,7 @@ mod stream;
 pub use stream::{
     IcebergParquetPageStream, IcebergPartitionOnlyPageStream, create_iceberg_page_stream,
 };
-pub(crate) use stream::{MaterializedPageStream, MaterializedPages, SplitOperations};
+pub(crate) use stream::{MaterializedPageStream, MaterializedPages};
 
 pub(super) type IcebergDynamicFilter = dyn DynamicFilter<IcebergColumnHandle>;
 

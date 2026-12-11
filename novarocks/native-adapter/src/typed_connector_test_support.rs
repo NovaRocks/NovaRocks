@@ -566,8 +566,8 @@ mod tests {
     use novarocks_spi::connector::read_stack::{
         ConnectorPageStream, ConnectorPreparationControl, ConnectorPreparationProgress,
         ConnectorPreparationStart, ConnectorPreparedPageSource, ConnectorReadDynamicFilter,
-        ConnectorReadPageSourceProvider, ConnectorSourceOperations, ConnectorTurn,
-        ConnectorTurnControl, OwnedConnectorPageStream, PageSourceMetrics, SourcePage,
+        ConnectorReadPageSourceProvider, ConnectorTurn, ConnectorTurnControl,
+        OwnedConnectorPageStream, PageSourceMetrics, SourcePage,
     };
     use novarocks_spi::connector::{
         ConnectorError, ConnectorErrorKind, ConnectorStopOwner, ConnectorStopView,
@@ -871,13 +871,6 @@ mod tests {
     }
 
     fn request(cancellation: ConnectorStopView) -> ConnectorRequestContext {
-        execution_request(cancellation, ConnectorSourceOperations::for_test())
-    }
-
-    fn execution_request(
-        cancellation: ConnectorStopView,
-        operations: ConnectorSourceOperations,
-    ) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
             cancellation,
@@ -885,13 +878,10 @@ mod tests {
             1 << 22,
         )
         .expect("request context")
-        // This is an execution fixture, with its exact NODE and real Task
-        // operation ledger. Production never supplies a default source.
-        .with_execution_source(
+        .with_execution_source(novarocks_spi::connector::ConnectorScanBinding::for_test(
             novarocks_spi::connector::ConnectorRangeScope::for_test(1, 2, 1, 3, 4, NODE)
                 .expect("fixture execution scope"),
-            operations,
-        )
+        ))
     }
 
     fn session() -> ConnectorSession {
@@ -1227,11 +1217,6 @@ mod tests {
         )
     }
 
-    /// A request carrying the Task source its operations are admitted to.
-    fn request_with_source(operations: &ConnectorSourceOperations) -> ConnectorRequestContext {
-        execution_request(ConnectorStopOwner::new().view(), operations.clone())
-    }
-
     fn close_now(stream: ObservedTestOutput) {
         crate::worker_test_support::test_scan_stream_runtime()
             .block_on(close_observed(stream))
@@ -1538,9 +1523,8 @@ mod tests {
     }
 
     #[test]
-    fn terminating_the_scan_stops_its_stream_and_seals_its_task_source() {
+    fn terminating_the_scan_closes_its_open_reader_once() {
         let queues = attempt_queues();
-        let operations = ConnectorSourceOperations::for_test();
         let provider = ScriptedStreamProvider::new(vec![vec![
             Some(int_page(vec![1])),
             Some(int_page(vec![2])),
@@ -1548,7 +1532,7 @@ mod tests {
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorReadPageSourceProvider>,
             Arc::clone(&queues),
-            request_with_source(&operations),
+            request(ConnectorStopOwner::new().view()),
         );
         let op = bind(&source);
         queues
@@ -1565,49 +1549,25 @@ mod tests {
         op.terminate().expect("terminate");
         op.terminate().expect("terminate is idempotent");
         assert!(queues.queue(NODE).is_closed());
-        assert!(
-            operations.is_sealed(),
-            "no operation of the scan starts after it"
-        );
         close_now(stream);
         assert_eq!(provider.closes.load(Ordering::Acquire), 1);
-        assert!(operations.is_exited());
     }
 
     #[test]
-    fn closing_the_scan_stream_seals_its_source_and_waits_for_its_operations() {
+    fn closing_an_unopened_scan_stream_drains_its_queue() {
         let queues = attempt_queues();
-        let operations = ConnectorSourceOperations::for_test();
         let provider = ScriptedStreamProvider::new(Vec::new());
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorReadPageSourceProvider>,
             Arc::clone(&queues),
-            request_with_source(&operations),
+            request(ConnectorStopOwner::new().view()),
         );
         let op = bind(&source);
         let (mut host, turn) = ConnectorTurnControl::new();
         host.begin(Instant::now() + Duration::from_secs(3600));
-        let stream = claim(&op, &turn);
-        // An operation the scan admitted and that is still running.
-        let running = operations.admit(Arc::new(|| {})).expect("admitted");
-
-        let runtime = crate::worker_test_support::test_scan_stream_runtime();
-        let mut closed = close_observed(stream);
-        assert!(operations.is_sealed());
+        close_now(claim(&op, &turn));
         assert!(queues.queue(NODE).is_closed());
-        assert!(
-            runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_millis(50), &mut closed).await
-                })
-                .is_err(),
-            "the close waits for the running operation"
-        );
-        running.end(novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited);
-        runtime
-            .block_on(async { tokio::time::timeout(Duration::from_secs(5), closed).await })
-            .expect("the close resolves once the operation exited")
-            .expect("a clean exit");
+        assert_eq!(provider.closes.load(Ordering::Acquire), 0);
     }
 
     #[test]

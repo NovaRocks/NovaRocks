@@ -24,8 +24,7 @@
 //!   one split becomes one provider page stream, whose pages become `Chunk`s
 //!   through the execution-owned page converter (see [`stream`]).
 //! - Owns terminal cleanup: terminating the scan stops its successor window,
-//!   closes its queue and seals its task source, so the stream's close only
-//!   observes the exit of what already runs.
+//!   closes its queue and cancels its reader.
 //!
 //! Key exported interfaces:
 //! - Types: `TypedConnectorScanSource`, `TypedConnectorScanOp`.
@@ -60,10 +59,10 @@ use novarocks_execution::exec::node::scan::{
 };
 use novarocks_execution::runtime_filter::RuntimeFilterConsumerContract;
 use novarocks_local_program::SlotId;
-use novarocks_spi::connector::ConnectorRequestContext;
 use novarocks_spi::connector::read_stack::{
     ConnectorReadDynamicFilter, ConnectorReadPageSourceProvider, ConnectorSession,
 };
+use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
 
 mod stream;
 
@@ -121,6 +120,7 @@ struct TypedConnectorScanShared {
     /// Deadline and cancellation: checked before every open and on every
     /// driver turn.
     request: ConnectorRequestContext,
+    scan_stop: ConnectorStopOwner,
     plan_node_id: i32,
     /// Ordered read slot ids. `slot_ids[i]` names page channel `i`. These are
     /// the columns the connector itself produces, which is not necessarily the
@@ -275,6 +275,8 @@ impl TypedConnectorScanSource {
         >,
         stream_host: ScanStreamHost,
     ) -> Self {
+        let scan_stop = ConnectorStopOwner::new();
+        let request = request.with_additional_stop(scan_stop.view());
         Self {
             shared: Arc::new(TypedConnectorScanShared {
                 reader_measurement: None,
@@ -290,6 +292,7 @@ impl TypedConnectorScanSource {
                 test_observation,
                 runtime_filter_contracts: BTreeMap::new(),
                 request,
+                scan_stop,
                 plan_node_id,
                 slot_ids,
                 output_schema,
@@ -420,6 +423,7 @@ impl TypedConnectorScanSource {
                 test_observation: self.shared.test_observation.clone(),
                 runtime_filter_contracts: self.shared.runtime_filter_contracts.clone(),
                 request: self.shared.request.clone(),
+                scan_stop: self.shared.scan_stop.clone(),
                 plan_node_id: self.shared.plan_node_id,
                 slot_ids: self.shared.slot_ids.clone(),
                 output_schema: Arc::clone(&self.shared.output_schema),
@@ -511,19 +515,14 @@ impl ScanOp for TypedConnectorScanOp {
         self.flow.on_nonempty_chunk_consumed();
     }
 
-    /// Stops every operation of the scan without waiting for it: the
-    /// scan's stream observes their exit when it is closed.
+    /// Stops the scan and wakes its Driver to close the current stream.
     fn terminate(&self) -> ExecutionResult<()> {
         self.flow.stop();
         // Idempotent, drops anything still queued, and wakes a stream parked
         // on the queue through its observer.
         self.queue.close();
         self.stream.wake();
-        // Sealing the task source stops the reads of the open split, whose
-        // operations are admitted to children of it.
-        if let Some(operations) = self.shared.request.source_operations() {
-            operations.seal();
-        }
+        self.shared.scan_stop.request_stop();
         Ok(())
     }
 
