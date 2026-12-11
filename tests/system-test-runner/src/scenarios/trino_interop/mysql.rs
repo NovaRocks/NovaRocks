@@ -199,11 +199,8 @@ fn proc_address(value: &str) -> Result<SocketAddr> {
     );
     // /proc displays each u32 in native order, including all four IPv6 words.
     let mut bytes = [0; 16];
-    for (index, out) in bytes
-        .chunks_exact_mut(4)
-        .take(address.len() / 8)
-        .enumerate()
-    {
+    let (words, _) = bytes.as_chunks_mut::<4>();
+    for (index, out) in words.iter_mut().take(address.len() / 8).enumerate() {
         let word = u32::from_str_radix(&address[index * 8..(index + 1) * 8], 16)?;
         out.copy_from_slice(&word.to_ne_bytes());
     }
