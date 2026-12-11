@@ -21,14 +21,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use arrow::array::{ListArray, MapArray};
+use novarocks_connector_api::connector::read_stack::SchemaTableName;
+use novarocks_connector_api::connector::{
+    ConnectorExecutionResources, ConnectorReservationBackend, ConnectorResourceCheckpoint,
+    ConnectorResourceClass, ConnectorResourceLedger,
+};
 use novarocks_fs::{
     FileCancellation, FileIoRuntime, FileIoSpawner, FsAccessResolver, TokioFileIoRuntime,
     TokioFileIoSpawner,
-};
-use novarocks_spi::connector::read_stack::SchemaTableName;
-use novarocks_spi::connector::{
-    ConnectorExecutionResources, ConnectorReservationBackend, ConnectorResourceCheckpoint,
-    ConnectorResourceClass, ConnectorResourceLedger,
 };
 
 use crate::iceberg::spec::{
@@ -86,7 +86,7 @@ fn metadata_pages_follow_the_engine_row_limit_and_keep_order() {
         DataType::Int64,
         false,
     )]));
-    let max_rows = novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+    let max_rows = novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
         .max_rows
         .get() as usize;
     let row_count = max_rows + 1;
@@ -1379,8 +1379,7 @@ fn manifests_reads_only_metadata_and_v2_or_v3_list_with_all_six_counts() {
         let schema = scan.source_schema();
 
         let spawner = GatedFileIoSpawner::closed(runtime.handle().clone());
-        let task_operations =
-            route_reads_through(&mut context, spawner.clone(), runtime.handle().clone());
+        let service = route_reads_through(&mut context, spawner.clone());
         let provider = provider(&binding, &context);
         let (host, turn) = connector_test_turn();
         let stream = provider
@@ -1394,7 +1393,7 @@ fn manifests_reads_only_metadata_and_v2_or_v3_list_with_all_six_counts() {
             4,
             "{version:?}: only a stat and range read for metadata and list"
         );
-        assert_eq!(task_operations.live_operations(), 0);
+        runtime.block_on(service.drain()).unwrap();
 
         assert_eq!(pages.len(), 1);
         let columns = &pages[0];
@@ -1454,8 +1453,7 @@ fn manifests_with_no_snapshot_reads_metadata_only_and_v1_refuses_before_io() {
         );
         let scan = SystemTableScan::from_metadata(reference, &warehouse.metadata).unwrap();
         let spawner = GatedFileIoSpawner::closed(runtime.handle().clone());
-        let task_operations =
-            route_reads_through(&mut context, spawner.clone(), runtime.handle().clone());
+        let service = route_reads_through(&mut context, spawner.clone());
         let provider = provider(&binding, &context);
         let (host, turn) = connector_test_turn();
         let result = provider.create_page_stream(&scan, &split, scan.columns(), &turn);
@@ -1478,7 +1476,7 @@ fn manifests_with_no_snapshot_reads_metadata_only_and_v1_refuses_before_io() {
                 "stat and range read for metadata only"
             );
         }
-        assert_eq!(task_operations.live_operations(), 0);
+        runtime.block_on(service.drain()).unwrap();
     }
 }
 
@@ -2038,8 +2036,8 @@ fn drop_partition_source(warehouse: &mut Warehouse) {
 
 #[test]
 fn renamed_partition_has_one_type_across_alias_provider_frozen_split_and_be() {
+    use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
     use novarocks_scalar_types::ValueTypeStorageLifetime;
-    use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
     let (runtime, binding, context) = runtime_and_binding();
     let dir = tempfile::tempdir().unwrap();
     let mut warehouse = runtime.block_on(build_warehouse(dir.path(), binding.clone()));
@@ -2192,8 +2190,8 @@ fn dropped_partition_source_is_absent_from_all_metadata_authors_and_runtime() {
     let dir = tempfile::tempdir().unwrap();
     let mut warehouse = runtime.block_on(build_warehouse(dir.path(), binding.clone()));
     drop_partition_source(&mut warehouse);
+    use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
     use novarocks_scalar_types::ValueTypeStorageLifetime;
-    use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
     let specs = warehouse
         .metadata
         .partition_specs_iter()
@@ -2414,8 +2412,8 @@ fn dropped_promoted_partition_source_has_no_canonical_slot_or_output_column() {
         dir.path(),
         binding.clone(),
     ));
+    use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
     use novarocks_scalar_types::ValueTypeStorageLifetime;
-    use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
     let specs = warehouse
         .metadata
         .partition_specs_iter()
@@ -2648,7 +2646,7 @@ fn injected_manifest_read_preserves_failure(
         message,
         attempts: std::sync::atomic::AtomicUsize::new(0),
     });
-    let operations = route_reads_through(&mut context, spawner.clone(), runtime.handle().clone());
+    let service = route_reads_through(&mut context, spawner.clone());
     let original = runtime
         .block_on(FrozenMetadataReader::new(&binding, &context).load_manifest(split.manifest()))
         .expect_err("manifest read dispatch is injected to fail");
@@ -2665,7 +2663,7 @@ fn injected_manifest_read_preserves_failure(
         3,
         "the raw reader and both history branches must hit the injected read"
     );
-    assert_eq!(operations.live_operations(), 0);
+    runtime.block_on(service.drain()).unwrap();
 }
 
 #[test]
@@ -2773,8 +2771,7 @@ fn a_files_split_stream_reads_nothing_until_polled_then_reads_its_one_manifest()
         files_pages(&runtime, &provider(&binding, &context), &split, &columns).expect("pages");
 
     let spawner = GatedFileIoSpawner::closed(runtime.handle().clone());
-    let task_operations =
-        route_reads_through(&mut context, spawner.clone(), runtime.handle().clone());
+    let service = route_reads_through(&mut context, spawner.clone());
     let (mut host, turn) = connector_test_turn();
     let mut stream = provider(&binding, &context)
         .create_manifest_page_stream(&split.scan, &split, &columns, &turn)
@@ -2788,7 +2785,7 @@ fn a_files_split_stream_reads_nothing_until_polled_then_reads_its_one_manifest()
     runtime
         .block_on(stream.close())
         .expect("closing a drained stream");
-    assert_eq!(task_operations.live_operations(), 0);
+    runtime.block_on(service.drain()).unwrap();
 
     let provider = IcebergSystemTableProvider::new(binding, context, NonZeroUsize::new(1).unwrap());
     let file_path = columns
@@ -2808,7 +2805,7 @@ fn a_files_split_stream_reads_nothing_until_polled_then_reads_its_one_manifest()
     );
     assert_eq!(narrow.metrics().completed_positions, 1);
     runtime.block_on(narrow.close()).unwrap();
-    assert_eq!(task_operations.live_operations(), 0);
+    runtime.block_on(service.drain()).unwrap();
     assert_eq!(spawner.started(), 2);
 }
 

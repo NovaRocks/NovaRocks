@@ -24,17 +24,17 @@
 use prost::Message;
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+use novarocks_connector_types::CatalogProperties;
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution_types::task_execution::domain::{CodecOwnedContent, ContentFingerprint};
 use novarocks_execution_types::task_execution::operation::CredentialUpdate;
 use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_proto::novarocks as proto;
 #[cfg(test)]
-use novarocks_proto_codec::catalog::CatalogSet;
-use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
-#[cfg(test)]
-use novarocks_spi::connector::CatalogProperties;
-use novarocks_task_codec::domain::{WireCredential, stored_credential, stored_message};
+use novarocks_rpc_codec::catalog::CatalogSet;
+use novarocks_rpc_codec::domain::{WireCredential, stored_credential, stored_message};
+use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use novarocks_worker::{
     FrozenCodecContent, HostRejection, ReleasedParticipationEvidence,
     RuntimeFilterReleaseObservation,
@@ -175,8 +175,8 @@ mod tests {
     };
     use novarocks_execution_types::task_execution::operation::CredentialUpdate;
     use novarocks_proto::{catalog, filter, novarocks as proto};
-    use novarocks_proto_codec::FieldPath;
-    use novarocks_task_codec::domain::{WireContent, WireCredential};
+    use novarocks_rpc_codec::FieldPath;
+    use novarocks_rpc_codec::domain::{WireContent, WireCredential};
     use novarocks_worker::{
         FrozenCodecContent, ReleasedParticipationEvidence, RuntimeFilterReleaseObservation,
     };

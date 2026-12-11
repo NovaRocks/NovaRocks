@@ -20,7 +20,8 @@ use super::{keys, retention, view};
 use crate::commit::staging::PreparedChange;
 use crate::iceberg::TableUpdate;
 use crate::iceberg::spec::TableMetadata;
-use novarocks_spi::connector::{ConnectorError, KeyedDocumentObservationRequest, KeyedExpiry};
+use novarocks_connector_api::connector::{KeyedDocumentObservationRequest, KeyedExpiry};
+use novarocks_connector_types::ConnectorError;
 
 pub(crate) fn prepare(
     request: &KeyedDocumentObservationRequest,

@@ -36,17 +36,18 @@ use crate::commit::model::EntryIdentity;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use novarocks_connector_contract::ConnectorMutationContributionGroupId;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorManagedPublicationShape, ConnectorWriteAbortProduction, ConnectorWriteCleanupState,
-    ConnectorWriteNeededReady, ConnectorWritePublicationCompletion, WriteTargetOrdinal,
+    ConnectorWriteNeededReady, ConnectorWritePublicationCompletion,
 };
-use novarocks_spi::connector::{
-    ConnectorDocumentPublicationDeclaration, ConnectorError, ConnectorErrorKind,
-    ConnectorManagedPublicationEmptyInputDisposition, ConnectorManagedPublicationTechnique,
-    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorWriteAdmissionPurpose,
-    ExternalMutationFinalization,
+use novarocks_connector_api::connector::{
+    ConnectorDocumentPublicationDeclaration, ConnectorManagedPublicationEmptyInputDisposition,
+    ConnectorManagedPublicationTechnique, ConnectorMutationFailure, ConnectorMutationFailureKind,
+    ConnectorWriteAdmissionPurpose, ExternalMutationFinalization,
 };
+use novarocks_connector_types::ConnectorMutationContributionGroupId;
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use parquet::basic::Compression;
 
 use crate::commit::CommitOpKind;
@@ -770,12 +771,12 @@ pub(crate) enum IcebergDataSchema {
 #[derive(Debug)]
 pub(crate) struct IcebergSharedTargetSchemaBacking {
     schema: String,
-    _original: novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+    _original: novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
 }
 impl IcebergSharedTargetSchemaBacking {
     pub(crate) fn from_checked(
         schema: String,
-        original: novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+        original: novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
     ) -> Arc<Self> {
         Arc::new(Self {
             schema,
@@ -797,10 +798,10 @@ impl IcebergDataSchema {
 /// This is not an identity of the independent raw Field attribute namespace.
 /// No alternate semantic table or inferred nominal domain is constructed.
 pub(crate) fn data_write_input_identity_observed<E>(
-    input: &novarocks_connector_contract::ConnectorWriteInputShape,
+    input: &novarocks_connector_types::ConnectorWriteInputShape,
     mut observe: impl FnMut() -> Result<(), E>,
 ) -> Result<[u8; 32], E> {
-    use novarocks_connector_contract::{ConnectorWriteFieldBinding, ConnectorWriteInputShape};
+    use novarocks_connector_types::{ConnectorWriteFieldBinding, ConnectorWriteInputShape};
     use sha2::{Digest, Sha256};
     let (data, identities): (&[ConnectorWriteFieldBinding], &[ConnectorWriteFieldBinding]) =
         match input {
@@ -853,7 +854,7 @@ pub(crate) fn data_write_input_identity_observed<E>(
             observe()?;
             hasher.update(bytes);
         }
-        novarocks_connector_contract::write_input_projection_identity_observed(
+        novarocks_connector_types::write_input_projection_identity_observed(
             field.execution_type(),
             field.storage_type(),
             |bytes| {
@@ -870,7 +871,7 @@ pub(crate) fn data_write_input_identity_observed<E>(
 }
 
 pub(crate) fn data_write_input_identity(
-    input: &novarocks_connector_contract::ConnectorWriteInputShape,
+    input: &novarocks_connector_types::ConnectorWriteInputShape,
 ) -> Result<[u8; 32], ConnectorError> {
     data_write_input_identity_observed(input, || Ok(()))
 }
@@ -886,7 +887,7 @@ pub struct IcebergDataBranchRecipe {
     aggregate_state_sort_fields: Vec<i32>,
     /// Descriptive only. Input lineage columns select the reserved definitions.
     row_lineage: bool,
-    _source_retention: Option<novarocks_spi::connector::ConnectorPayloadRetentionGuard>,
+    _source_retention: Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
 }
 impl IcebergDataBranchRecipe {
     pub fn try_new(
@@ -1863,7 +1864,7 @@ impl IcebergCreationScope {
 
     pub fn identity(
         self,
-        physical: novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext,
+        physical: novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext,
         path: &str,
         format: IcebergFileFormat,
     ) -> Result<[u8; 32], ConnectorError> {
@@ -1901,7 +1902,7 @@ impl IcebergCreationScope {
 /// Content evidence for one newly created physical object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IcebergCreationReceipt {
-    physical: novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext,
+    physical: novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext,
     identity: [u8; 32],
     size: u64,
     content_sha256: [u8; 32],
@@ -1909,7 +1910,7 @@ pub struct IcebergCreationReceipt {
 
 impl IcebergCreationReceipt {
     pub fn try_new(
-        physical: novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext,
+        physical: novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext,
         identity: [u8; 32],
         size: u64,
         content_sha256: [u8; 32],
@@ -1929,7 +1930,7 @@ impl IcebergCreationReceipt {
 
     pub const fn physical(
         &self,
-    ) -> &novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext {
+    ) -> &novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext {
         &self.physical
     }
 
@@ -2247,15 +2248,20 @@ pub struct IcebergWriteCommitSession {
     /// Exact collect-on-write artifact identities frozen for each logical
     /// target. These remain provider-private session facts; only the cloneable
     /// aggregate requirements are exposed to FE planning.
-    statistics_expectations:
-        BTreeMap<WriteTargetOrdinal, Vec<novarocks_spi::connector::StatisticsArtifactIdentity>>,
+    statistics_expectations: BTreeMap<
+        WriteTargetOrdinal,
+        Vec<novarocks_connector_api::connector::StatisticsArtifactIdentity>,
+    >,
     document_records: std::sync::Mutex<Option<BTreeMap<String, String>>>,
-    terminal_finalization: std::sync::Mutex<novarocks_spi::connector::ExternalMutationFinalization>,
-    terminal_cleanup:
-        std::sync::Mutex<novarocks_spi::connector::write_stack::ConnectorWriteCleanupState>,
+    terminal_finalization:
+        std::sync::Mutex<novarocks_connector_api::connector::ExternalMutationFinalization>,
+    terminal_cleanup: std::sync::Mutex<
+        novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState,
+    >,
     recovery_evidence:
-        Arc<std::sync::Mutex<Option<novarocks_spi::connector::ExternalMutationEvidence>>>,
-    keyed_observation: Mutex<Option<Arc<novarocks_spi::connector::KeyedWriteObservation>>>,
+        Arc<std::sync::Mutex<Option<novarocks_connector_api::connector::ExternalMutationEvidence>>>,
+    keyed_observation:
+        Mutex<Option<Arc<novarocks_connector_api::connector::KeyedWriteObservation>>>,
     // The original session retains the actual operation and journal before
     // their first poll. Neither a waiter nor an evidence projection owns exit.
     publication: std::sync::Mutex<Option<IcebergWritePublication>>,
@@ -2266,8 +2272,8 @@ pub struct IcebergWriteCommitSession {
 #[derive(Debug)]
 struct FrozenRewriteRemovals {
     entries: Arc<[crate::commit::model::FrozenEntry]>,
-    _retention: Option<Arc<novarocks_spi::connector::ConnectorPayloadRetentionGuard>>,
-    payload_byte_author: Option<novarocks_spi::connector::ConnectorPayloadRetentionGuard>,
+    _retention: Option<Arc<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>>,
+    payload_byte_author: Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
 }
 
 #[derive(Debug)]
@@ -2310,7 +2316,7 @@ impl IcebergWriteSessionProgress {
 struct IcebergWritePublication {
     operation: crate::commit::operation::IcebergCommitOperation,
     journal: crate::commit::attempt::observation::PublicationJournal<
-        novarocks_spi::connector::ConnectorWriteReceipt,
+        novarocks_connector_api::connector::ConnectorWriteReceipt,
     >,
     // Rejection can precede the first dispatch entry. Preserve its actual
     // report here; reports after dispatch stay in the SAME original journal.
@@ -2319,7 +2325,7 @@ struct IcebergWritePublication {
     // awaits. It is neither a new grant nor a restartable deadline.
     finalization_context: Option<(
         crate::commit::attempt::observation::JournalEntryRef,
-        novarocks_spi::connector::ConnectorRequestContext,
+        novarocks_connector_api::connector::ConnectorRequestContext,
     )>,
 }
 impl std::fmt::Debug for IcebergWritePublication {
@@ -2385,7 +2391,7 @@ pub enum IcebergWriteSessionState {
     Committing,
     /// The external commit is proven to have happened.
     KnownCommitted {
-        needed: Arc<novarocks_spi::connector::write_stack::ConnectorWriteNeededReady>,
+        needed: Arc<novarocks_connector_api::connector::write_stack::ConnectorWriteNeededReady>,
     },
     /// The prepared write set was sealed into a receipt and no external commit
     /// was attempted. Only a staged-create session reaches this: the single
@@ -2547,7 +2553,7 @@ impl IcebergWriteCommitSession {
             .iter()
             .map(IcebergSealedWriteTarget::ordinal)
             .collect::<Vec<_>>();
-        novarocks_spi::connector::write_stack::validate_dense_target_ordinals(&ordinals)?;
+        novarocks_connector_api::connector::write_stack::validate_dense_target_ordinals(&ordinals)?;
         let mut branches = BTreeSet::new();
         for target in &targets {
             if !branches.insert(target.branch()) && flavor.seals_one_target_per_branch() {
@@ -2620,10 +2626,10 @@ impl IcebergWriteCommitSession {
             statistics_expectations: BTreeMap::new(),
             document_records: std::sync::Mutex::new(None),
             terminal_finalization: std::sync::Mutex::new(
-                novarocks_spi::connector::ExternalMutationFinalization::Complete,
+                novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
             ),
             terminal_cleanup: std::sync::Mutex::new(
-                novarocks_spi::connector::write_stack::ConnectorWriteCleanupState::Pending,
+                novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Pending,
             ),
             recovery_evidence: Arc::new(std::sync::Mutex::new(None)),
             keyed_observation: Mutex::new(None),
@@ -2680,7 +2686,7 @@ impl IcebergWriteCommitSession {
         mut self,
         expectations: BTreeMap<
             WriteTargetOrdinal,
-            Vec<novarocks_spi::connector::StatisticsArtifactIdentity>,
+            Vec<novarocks_connector_api::connector::StatisticsArtifactIdentity>,
         >,
     ) -> Result<Self, ConnectorError> {
         let targets = self
@@ -2708,8 +2714,10 @@ impl IcebergWriteCommitSession {
     pub(crate) fn with_frozen_rewrite_removals(
         mut self,
         removals: Arc<[crate::commit::model::FrozenEntry]>,
-        retention: Option<Arc<novarocks_spi::connector::ConnectorPayloadRetentionGuard>>,
-        payload_byte_author: Option<novarocks_spi::connector::ConnectorPayloadRetentionGuard>,
+        retention: Option<Arc<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>>,
+        payload_byte_author: Option<
+            novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+        >,
     ) -> Result<Self, ConnectorError> {
         if self.flavor != IcebergWriteFlavor::DistributedRewrite
             || self.rewrite_removals.is_some()
@@ -2737,7 +2745,7 @@ impl IcebergWriteCommitSession {
 
     pub(crate) fn rewrite_payload_byte_author(
         &self,
-    ) -> Option<&novarocks_spi::connector::ConnectorPayloadRetentionGuard> {
+    ) -> Option<&novarocks_connector_api::connector::ConnectorPayloadRetentionGuard> {
         self.rewrite_removals
             .as_ref()
             .and_then(|rewrite| rewrite.payload_byte_author.as_ref())
@@ -2920,8 +2928,10 @@ impl IcebergWriteCommitSession {
 
     pub(crate) const fn statistics_expectations(
         &self,
-    ) -> &BTreeMap<WriteTargetOrdinal, Vec<novarocks_spi::connector::StatisticsArtifactIdentity>>
-    {
+    ) -> &BTreeMap<
+        WriteTargetOrdinal,
+        Vec<novarocks_connector_api::connector::StatisticsArtifactIdentity>,
+    > {
         &self.statistics_expectations
     }
 
@@ -2971,7 +2981,7 @@ impl IcebergWriteCommitSession {
         &self,
         operation: crate::commit::operation::IcebergCommitOperation,
         journal: crate::commit::attempt::observation::PublicationJournal<
-            novarocks_spi::connector::ConnectorWriteReceipt,
+            novarocks_connector_api::connector::ConnectorWriteReceipt,
         >,
     ) -> Result<(), ConnectorError> {
         let mut original = self
@@ -2993,7 +3003,8 @@ impl IcebergWriteCommitSession {
     pub(crate) fn finalization_context_for_entry(
         &self,
         entry: crate::commit::attempt::observation::JournalEntryRef,
-    ) -> Result<Option<novarocks_spi::connector::ConnectorRequestContext>, ConnectorError> {
+    ) -> Result<Option<novarocks_connector_api::connector::ConnectorRequestContext>, ConnectorError>
+    {
         let original = self
             .publication
             .lock()
@@ -3013,8 +3024,8 @@ impl IcebergWriteCommitSession {
     pub(crate) fn receive_finalization_context(
         &self,
         entry: crate::commit::attempt::observation::JournalEntryRef,
-        context: novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Result<novarocks_spi::connector::ConnectorRequestContext, ConnectorError> {
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<novarocks_connector_api::connector::ConnectorRequestContext, ConnectorError> {
         // A competing unused projection, including its retained capabilities,
         // must be dropped outside the original receiving lock.
         let mut context = Some(context);
@@ -3048,9 +3059,10 @@ impl IcebergWriteCommitSession {
     /// another finalization grant. Positive evidence and same entry are exact.
     pub(crate) fn existing_finalization_context(
         &self,
-    ) -> Result<Option<novarocks_spi::connector::ConnectorRequestContext>, ConnectorError> {
+    ) -> Result<Option<novarocks_connector_api::connector::ConnectorRequestContext>, ConnectorError>
+    {
         if !matches!(self.state()?, IcebergWriteSessionState::KnownCommitted { needed }
-            if needed.effect() == novarocks_spi::connector::ExternalMutationEffect::Applied)
+            if needed.effect() == novarocks_connector_api::connector::ExternalMutationEffect::Applied)
         {
             return Ok(None);
         }
@@ -3085,7 +3097,7 @@ impl IcebergWriteCommitSession {
         Option<(
             crate::commit::operation::IcebergCommitOperation,
             crate::commit::attempt::observation::PublicationJournal<
-                novarocks_spi::connector::ConnectorWriteReceipt,
+                novarocks_connector_api::connector::ConnectorWriteReceipt,
             >,
         )>,
         ConnectorError,
@@ -3125,7 +3137,9 @@ impl IcebergWriteCommitSession {
     }
 
     pub(crate) fn record_empty_cleanup_disposed(&self) {
-        self.retain_cleanup(novarocks_spi::connector::ExternalMutationFinalization::Complete);
+        self.retain_cleanup(
+            novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
+        );
         self.empty_cleanup_disposed
             .store(true, std::sync::atomic::Ordering::Release);
     }
@@ -3146,8 +3160,8 @@ impl IcebergWriteCommitSession {
 
     pub(crate) fn cleanup_responsibility(
         &self,
-    ) -> novarocks_spi::connector::ConnectorMetadataCleanupResponsibility {
-        use novarocks_spi::connector::ConnectorMetadataCleanupResponsibility as R;
+    ) -> novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility {
+        use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as R;
         // Unwind, an in-flight operation and Unknown cannot authorize release.
         if !matches!(
             self.state(),
@@ -3289,7 +3303,7 @@ impl IcebergWriteCommitSession {
 
     pub(crate) fn retain_finalization(
         &self,
-        result: novarocks_spi::connector::ExternalMutationFinalization,
+        result: novarocks_connector_api::connector::ExternalMutationFinalization,
     ) {
         *self
             .terminal_finalization
@@ -3299,7 +3313,7 @@ impl IcebergWriteCommitSession {
 
     pub(crate) fn terminal_finalization(
         &self,
-    ) -> novarocks_spi::connector::ExternalMutationFinalization {
+    ) -> novarocks_connector_api::connector::ExternalMutationFinalization {
         self.terminal_finalization
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3308,7 +3322,7 @@ impl IcebergWriteCommitSession {
 
     pub(crate) fn retain_cleanup(
         &self,
-        result: novarocks_spi::connector::ExternalMutationFinalization,
+        result: novarocks_connector_api::connector::ExternalMutationFinalization,
     ) {
         let retired = {
             let mut current = self
@@ -3317,7 +3331,7 @@ impl IcebergWriteCommitSession {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             std::mem::replace(
                 &mut *current,
-                novarocks_spi::connector::write_stack::ConnectorWriteCleanupState::Observed(result),
+                novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(result),
             )
         };
         drop(retired);
@@ -3325,7 +3339,7 @@ impl IcebergWriteCommitSession {
 
     pub(crate) fn terminal_cleanup(
         &self,
-    ) -> novarocks_spi::connector::write_stack::ConnectorWriteCleanupState {
+    ) -> novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState {
         self.terminal_cleanup
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3334,13 +3348,14 @@ impl IcebergWriteCommitSession {
 
     pub(crate) fn recovery_evidence_slot(
         &self,
-    ) -> Arc<std::sync::Mutex<Option<novarocks_spi::connector::ExternalMutationEvidence>>> {
+    ) -> Arc<std::sync::Mutex<Option<novarocks_connector_api::connector::ExternalMutationEvidence>>>
+    {
         Arc::clone(&self.recovery_evidence)
     }
 
     pub(super) fn retain_keyed_observation(
         &self,
-        observation: novarocks_spi::connector::KeyedWriteObservation,
+        observation: novarocks_connector_api::connector::KeyedWriteObservation,
     ) {
         *self
             .keyed_observation
@@ -3350,7 +3365,7 @@ impl IcebergWriteCommitSession {
 
     pub(super) fn keyed_observation(
         &self,
-    ) -> Option<Arc<novarocks_spi::connector::KeyedWriteObservation>> {
+    ) -> Option<Arc<novarocks_connector_api::connector::KeyedWriteObservation>> {
         self.keyed_observation
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -3359,7 +3374,7 @@ impl IcebergWriteCommitSession {
 
     pub(crate) fn retain_recovery_evidence(
         &self,
-        evidence: novarocks_spi::connector::ExternalMutationEvidence,
+        evidence: novarocks_connector_api::connector::ExternalMutationEvidence,
     ) -> Result<(), ConnectorError> {
         if evidence.operation_id().to_bytes() != self.session_id.to_bytes() {
             return Err(invalid(
@@ -3375,7 +3390,7 @@ impl IcebergWriteCommitSession {
 
     pub(crate) fn recovery_evidence(
         &self,
-    ) -> Result<novarocks_spi::connector::ExternalMutationEvidence, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::ExternalMutationEvidence, ConnectorError> {
         self.recovery_evidence
             .lock()
             .map_err(|_| invalid("Iceberg recovery evidence state poisoned"))?
@@ -3641,10 +3656,10 @@ mod tests {
             admitted_document_publication_declaration, staged_table_metadata,
         };
         use crate::iceberg::spec::{FormatVersion, Operation, Snapshot, Summary};
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::aggregate_state_table_name;
+        use novarocks_connector_types::{
             CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorMutationOperationId,
             ConnectorTableIdentity, ConnectorTableObjectId, ProviderBindingEpoch,
-            aggregate_state_table_name,
         };
 
         let (_executor, runtime) = super::super::tests::unreachable_rest_runtime();
@@ -3861,13 +3876,13 @@ mod tests {
         handle
             .settle(IcebergWriteSessionState::KnownCommitted {
                 needed: Arc::new(
-                    novarocks_spi::connector::write_stack::ConnectorWriteNeededReady::new(
-                        novarocks_spi::connector::ExternalMutationEffect::Applied,
+                    novarocks_connector_api::connector::write_stack::ConnectorWriteNeededReady::new(
+                        novarocks_connector_api::connector::ExternalMutationEffect::Applied,
                         crate::write_codec::connector_write_receipt_with_partitioning(
                             7, None, None,
                         )
                         .expect("actual fixture receipt"),
-                        novarocks_spi::connector::ExternalMutationFinalization::Complete,
+                        novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
                     ),
                 ),
             })

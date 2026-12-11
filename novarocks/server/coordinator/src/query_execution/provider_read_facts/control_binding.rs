@@ -17,8 +17,8 @@
 
 //! The original Provider completion Source binds actual selected read facts.
 use super::ProviderReadError;
-use novarocks_spi::connector::read_stack::ConnectorReadRequestControlFactory;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::read_stack::ConnectorReadRequestControlFactory;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_workload_control::joint_admission::{
     ControlBindingProposal, JointAdjustmentReceipt, JointAdmission, JointProposalSlotWait,
     JointTryBegin,

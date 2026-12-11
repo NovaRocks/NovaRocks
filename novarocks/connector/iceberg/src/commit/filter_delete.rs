@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use novarocks_spi::connector::read_stack::ConnectorMvTargetPartitionSelection;
-use novarocks_spi::connector::{ConnectorOperationControl, ConnectorOwnedMetadata};
+use novarocks_connector_api::connector::read_stack::ConnectorMvTargetPartitionSelection;
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorOwnedMetadata};
 
 #[cfg(test)]
 use crate::iceberg::expr::Predicate;
@@ -310,7 +310,7 @@ pub(crate) async fn observe_partition_removal(
     metadata: Arc<TableMetadata>,
     selection: &ConnectorMvTargetPartitionSelection,
     io: &crate::iceberg::io::FileIO,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<PartitionRemovalProof> {
     let active = || {
         context
@@ -350,7 +350,8 @@ pub(crate) async fn observe_partition_removal(
         let fixed_bytes = std::mem::size_of::<PartitionRemovalBacking>()
             + std::mem::size_of::<PartitionRemovalProof>()
             + std::mem::size_of::<ConnectorMvTargetPartitionSelection>()
-            + std::mem::size_of::<novarocks_spi::connector::ConnectorProcessLocalPayload>()
+            + std::mem::size_of::<novarocks_connector_api::connector::ConnectorProcessLocalPayload>(
+            )
             + std::mem::size_of::<u64>();
         let bytes = selection
             .keys()
@@ -365,8 +366,8 @@ pub(crate) async fn observe_partition_removal(
             .and_then(|bytes| u64::try_from(bytes).ok())
             .and_then(std::num::NonZeroU64::new)
             .ok_or_else(|| {
-                super::slot_change::document_error(novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+                super::slot_change::document_error(novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
                     "Iceberg MV removal proof backing size is unrepresentable",
                 ))
             })?;

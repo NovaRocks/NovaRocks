@@ -19,9 +19,9 @@
 
 use std::collections::BTreeMap;
 
+use novarocks_connector_types::CatalogHandle;
+use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_proto::connector_write as write_dto;
-use novarocks_spi::connector::CatalogHandle;
-use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
 
 /// The frozen per-query write targets the encoder stamps into writer nodes.
 ///

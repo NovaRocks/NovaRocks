@@ -18,7 +18,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_spi::connector::{CatalogHandle, ConnectorTableIdentity, ConnectorTableObjectId};
+use novarocks_connector_types::{CatalogHandle, ConnectorTableIdentity, ConnectorTableObjectId};
 
 use super::EffectIdentity;
 

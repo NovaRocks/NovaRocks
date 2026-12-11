@@ -105,7 +105,7 @@ pub struct MvRefreshFinalizeFacts {
     pub base_snapshots: BTreeMap<crate::compiler::SqlMvRelationOccurrenceId, Option<i64>>,
     pub base_table_object_ids: BTreeMap<
         crate::compiler::SqlMvRelationOccurrenceId,
-        novarocks_spi::connector::ConnectorTableObjectId,
+        novarocks_connector_types::ConnectorTableObjectId,
     >,
     pub expected_target_snapshot_id: Option<i64>,
     /// Immutable target identity observed during refresh preparation. It is

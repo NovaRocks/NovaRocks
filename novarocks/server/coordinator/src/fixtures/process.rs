@@ -31,7 +31,7 @@ use novarocks_execution_types::RuntimeEndpoint;
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
 };
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 use std::{collections::BTreeMap, num::NonZeroUsize};
 
 struct ScriptTopology;

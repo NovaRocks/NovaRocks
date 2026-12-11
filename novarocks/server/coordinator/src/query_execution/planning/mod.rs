@@ -79,7 +79,7 @@ pub(crate) fn sql_compile_control_from_execution(
 }
 
 struct ConnectorCancellationObservation {
-    stop: novarocks_spi::connector::ConnectorStopView,
+    stop: novarocks_connector_api::connector::ConnectorStopView,
 }
 
 impl SqlCancellationObservation for ConnectorCancellationObservation {
@@ -91,7 +91,7 @@ impl SqlCancellationObservation for ConnectorCancellationObservation {
 /// Project only the admitted request's existing deadline and stop authority.
 /// SQL compilation receives no Connector admission or storage capability.
 pub(crate) fn sql_compile_control_from_connector_request(
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> novarocks_sql::compiler::SqlCompileControl {
     novarocks_sql::compiler::SqlCompileControl::new(
         Some(context.deadline()),
@@ -108,8 +108,9 @@ pub(crate) fn sql_compile_control_from_connector_request(
 pub(crate) struct PostCompilePlanningContext<'a> {
     pub(crate) table_bindings:
         Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
-    pub(crate) connector_controls: &'a dyn novarocks_spi::connector::ConnectorControlResolver,
-    pub(crate) connector_context: &'a novarocks_spi::connector::ConnectorRequestContext,
+    pub(crate) connector_controls:
+        &'a dyn novarocks_connector_api::connector::ConnectorControlResolver,
+    pub(crate) connector_context: &'a novarocks_connector_api::connector::ConnectorRequestContext,
 }
 
 #[allow(
@@ -124,8 +125,8 @@ pub(crate) struct QueryPlanningInputs<'a> {
 #[cfg(test)]
 mod tests {
     use super::sql_compile_control_from_connector_request;
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-    use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use std::time::{Duration, Instant};
 
     #[test]

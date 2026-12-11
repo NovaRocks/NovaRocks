@@ -19,8 +19,8 @@
 
 use super::*;
 use crate::commit::write_stack::tests::{logical_final_delete, project_prepared_managed_rows};
-use novarocks_spi::connector::ConnectorManagedPublicationTechnique;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::ConnectorManagedPublicationTechnique;
+use novarocks_connector_api::connector::write_stack::{
     ConnectorManagedPublicationShape, ConnectorWriteRowChange,
 };
 

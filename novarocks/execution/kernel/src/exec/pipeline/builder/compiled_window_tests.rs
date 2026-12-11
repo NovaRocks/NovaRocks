@@ -577,7 +577,7 @@ fn drive(
         program,
         batch,
         step,
-        novarocks_spi::connector::ENGINE_OUTPUT_POLICY.max_rows,
+        novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY.max_rows,
     )
 }
 
@@ -784,13 +784,12 @@ fn aggregate_over_without_a_window_kernel_is_refused_before_running() {
         order: vec![key(O, true, false)],
         calls: vec![Call::aggregate("any_value", &[Arg::Column(X)])],
     };
-    let providers =
-        novarocks_connector_contract::PureProviderProgramCatalog::<std::io::Error>::try_new(
-            &[],
-            vec![],
-            &FixtureControl,
-        )
-        .unwrap();
+    let providers = novarocks_connector_api::PureProviderProgramCatalog::<std::io::Error>::try_new(
+        &[],
+        vec![],
+        &FixtureControl,
+    )
+    .unwrap();
     let validated = validate_fragment_providers(
         package(&rows(), 3, &shape, &catalog, 1),
         &providers,

@@ -22,10 +22,9 @@ use crate::mv::domain::refresh::snapshot::{
     BaseSnapshotPolicy, BaseSnapshotStatus, ExecutableRefreshDecision, decide_refresh,
 };
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_spi::connector::ConnectorTableObjectId;
-use novarocks_spi::connector::{
-    ConnectorControlResolver, ConnectorExactSemanticRevision, ConnectorRequestContext,
-};
+use novarocks_connector_api::connector::{ConnectorControlResolver, ConnectorRequestContext};
+use novarocks_connector_types::ConnectorExactSemanticRevision;
+use novarocks_connector_types::ConnectorTableObjectId;
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 use novarocks_sql::planning::mv::SqlMvTarget as MvTarget;
 
@@ -251,7 +250,7 @@ mod tests {
         BaseSnapshotPolicy, BaseSnapshotStatus, ExecutableRefreshDecision,
     };
     use novarocks_catalog_types::naming::TableIdentity;
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId,
     };
     use novarocks_sql::compiler::SqlMvRelationOccurrenceId;

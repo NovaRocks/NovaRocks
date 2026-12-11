@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use bytes::Bytes;
-use novarocks_spi::connector::{IcebergSourceTypeNode, ProviderSourceType};
+use novarocks_connector_types::{IcebergSourceTypeNode, ProviderSourceType};
 use prost::Message;
 
 use super::binding_model::*;

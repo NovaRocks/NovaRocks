@@ -30,7 +30,7 @@ use crate::opendal::raw::oio;
 use crate::rest_protocol::test_server::{Reply, Script, TestServer};
 use bytes::Bytes;
 use futures::stream::BoxStream;
-use novarocks_spi::connector::ConnectorStopOwner;
+use novarocks_connector_api::connector::ConnectorStopOwner;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1177,7 +1177,7 @@ async fn applied_round_rechecks_gc_and_uuid_on_actual_second_get_before_any_dele
         assert!(error.message().contains(diagnostic), "{change:?}: {error}");
         assert_eq!(
             f.proof.effect,
-            novarocks_spi::connector::ExternalMutationEffect::Applied
+            novarocks_connector_api::connector::ExternalMutationEffect::Applied
         );
         assert!(report.audit_complete);
         assert_eq!(cache.catalog_reads, 2);

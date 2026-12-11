@@ -17,19 +17,22 @@
 
 use super::*;
 use crate::query::session_property_computation::capture_catalog_read_settings;
+use novarocks_connector_api::connector::ConnectorControlResolver;
+use novarocks_connector_api::connector::read_stack::adapter::{
+    ProviderReadRuntime, ReadRuntimeAdapter,
+};
+use novarocks_connector_api::connector::read_stack::{
+    ColumnHandle, ConnectorSplit, SessionPropertyValue,
+};
+use novarocks_connector_types::ConnectorReadRelationKind;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
+};
 use novarocks_iceberg::catalog_config::{
     PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY as ROWS,
     PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY as SIZE,
 };
 use novarocks_query::sql::session::registry::CatalogPropertyIdentity;
-use novarocks_spi::connector::read_stack::{
-    ColumnHandle, ConnectorReadRelationKind, ConnectorSplit, SessionPropertyValue,
-    adapter::{ProviderReadRuntime, ReadRuntimeAdapter},
-};
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorControlResolver, ConnectorInstanceDescriptor,
-    ConnectorInstanceId,
-};
 use std::time::SystemTime;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]

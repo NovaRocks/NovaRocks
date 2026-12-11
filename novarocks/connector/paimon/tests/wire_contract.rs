@@ -25,14 +25,11 @@ use novarocks_paimon::domain::{
 };
 use novarocks_paimon::schema::PaimonDataType;
 use novarocks_paimon::wire::read::PaimonReadWireCodec;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadSplitFacts, ConnectorSplit, ConnectorTableHandle, SchemaTableName, SplitWeight,
 };
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecErrorKind,
-    ConnectorDecodeContext, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader,
-    ConnectorInstanceId, ConnectorPrivateDecoder, ConnectorPrivateEncoder, ConnectorProviderId,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId};
+use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder};
 
 fn header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
     ConnectorEnvelopeHeader::new(

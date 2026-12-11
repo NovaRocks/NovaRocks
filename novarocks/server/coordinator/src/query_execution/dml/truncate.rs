@@ -24,16 +24,16 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
+use novarocks_connector_api::connector::{
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationEffect,
+    ExternalMutationEvidence, ExternalMutationFinalization,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId};
 use novarocks_failure_types::{
     FailureProjection, SharedFailureCause,
     connector_reason::{
         ICEBERG_COMMIT_ERROR, ICEBERG_COMMIT_STATE_UNKNOWN, ICEBERG_COMMIT_VALIDATION_CONFLICT,
     },
-};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMutationFailure, ConnectorMutationFailureKind,
-    ConnectorMutationOperationId, ExternalMutationEffect, ExternalMutationEvidence,
-    ExternalMutationFinalization,
 };
 
 use crate::connector::data_mutation::{
@@ -41,8 +41,8 @@ use crate::connector::data_mutation::{
     KnownUncommittedDataMutation, ResolvedDataMutation,
 };
 use crate::query_execution::kernels::DmlExecutionKernel;
-use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::semantic::ObjectName;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -298,13 +298,13 @@ impl TruncateEngine for DmlExecutionKernel {
                 &request.execution,
             )
             .map_err(plan_string_failure)?;
-        let instance_id = novarocks_spi::connector::ConnectorInstanceId::parse(&target.catalog)
+        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
             .map_err(|error| plan_connector_failure(error.into()))?;
         let session = DataMutationSession::plan(
             self.connector_control().as_ref(),
             &instance_id,
             ConnectorMutationOperationId::from_bytes(request.mutation_operation_id),
-            novarocks_spi::connector::ConnectorTableIdentity {
+            novarocks_connector_types::ConnectorTableIdentity {
                 instance_id: instance_id.clone(),
                 namespace: target.namespace.clone().into(),
                 table: target.table.clone().into(),
@@ -527,7 +527,7 @@ fn project_committed(completed: CompletedDataMutation) -> TruncateOutcome {
 
 fn project_uncommitted(
     failure: KnownUncommittedDataMutation,
-    cleanup: novarocks_spi::connector::ExternalMutationFinalization,
+    cleanup: novarocks_connector_api::connector::ExternalMutationFinalization,
 ) -> TruncateFailure {
     let mut projected = match failure {
         KnownUncommittedDataMutation::Planning(error) => project_connector_error(error),
@@ -659,7 +659,7 @@ mod tests {
                 ConnectorErrorKind::ResourceExhausted,
                 "Iceberg TRUNCATE evidence exceeds durable wire cap",
             )),
-            cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+            cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
         };
         assert!(matches!(
             project_plan_error(outcome),

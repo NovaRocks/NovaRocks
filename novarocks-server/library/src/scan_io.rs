@@ -36,7 +36,7 @@ use crate::app_config::RuntimeConfig;
 struct FlightState {
     inner: Mutex<FlightInner>,
     changed: Notify,
-    stop: novarocks_spi::connector::ConnectorStopOwner,
+    stop: novarocks_connector_api::connector::ConnectorStopOwner,
 }
 
 #[derive(Default)]
@@ -253,7 +253,7 @@ impl ScanIoRuntime {
 
     pub fn start_observed(
         config: &RuntimeConfig,
-        observation: novarocks_spi::connector::read_stack::ConnectorWorkObservation,
+        observation: novarocks_connector_api::connector::read_stack::ConnectorWorkObservation,
         role: Option<novarocks_memory::attribution::ThreadRole>,
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(
@@ -292,7 +292,6 @@ impl ScanIoRuntime {
             NonZeroUsize::new(config.scan_range_queue_capacity)
                 .ok_or_else(|| anyhow::anyhow!("scan range queue capacity must be nonzero"))?,
             Arc::clone(&file_io_spawner),
-            handle.clone(),
             observation,
         );
         Ok(Self {

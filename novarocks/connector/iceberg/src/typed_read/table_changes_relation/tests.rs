@@ -21,7 +21,7 @@ use crate::iceberg::spec::{
     FormatVersion, NestedField, Operation, PartitionSpec, PrimitiveType, Schema, Snapshot,
     SortOrder, Summary, TableMetadataBuilder, Type,
 };
-use novarocks_spi::connector::ConnectorErrorKind;
+use novarocks_connector_types::ConnectorErrorKind;
 
 use super::*;
 

@@ -22,9 +22,12 @@ use crate::persistence::identity::DocumentRevision;
 use crate::state_family::MV_ACCELERATOR_STATE_FAMILY;
 use apache_avro::{from_avro_datum, from_value, to_avro_datum, to_value};
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    ConnectorCommittedVersion, ConnectorInstanceId, ConnectorMvRefreshState, ConnectorMvSourceName,
-    ConnectorMvSourceState, ConnectorTableIdentity, ConnectorTableObjectId,
+use novarocks_connector_api::connector::{
+    ConnectorMvRefreshState, ConnectorMvSourceName, ConnectorMvSourceState,
+};
+use novarocks_connector_types::ConnectorCommittedVersion;
+use novarocks_connector_types::{
+    ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
 };
 use novarocks_state_store::{Key, Value};
 use serde::Serialize;
@@ -164,11 +167,10 @@ impl From<&crate::persistence::keyed_documents::MvPublicViewObservation> for Pub
 impl PublicMvViewAvro {
     fn decode(
         self,
-        catalog: novarocks_spi::connector::ConnectorInstanceId,
+        catalog: novarocks_connector_types::ConnectorInstanceId,
     ) -> Result<crate::persistence::keyed_documents::MvPublicViewObservation, String> {
-        use novarocks_spi::connector::{
-            ConnectorIcebergViewVersion, ConnectorViewIdentity, DocumentIdentity,
-        };
+        use novarocks_connector_api::connector::DocumentIdentity;
+        use novarocks_connector_types::{ConnectorIcebergViewVersion, ConnectorViewIdentity};
         if self.namespace.is_empty() || self.view.is_empty() {
             return Err("MV Accelerator public view identity must be qualified".into());
         }
@@ -710,7 +712,7 @@ pub fn decode_keyed_projection(
         codec::{decode_aggregate_state_layout, decode_storage_mapping, keyed::*},
         keyed_documents::*,
     };
-    use novarocks_spi::connector::{ConnectorSnapshotRecord, SnapshotFileTotals};
+    use novarocks_connector_api::connector::{ConnectorSnapshotRecord, SnapshotFileTotals};
     if expected_record_kind(key)? != MvKeyKind::Projection {
         return Err("MV projection requires a projection key".into());
     }

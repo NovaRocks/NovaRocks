@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_constant_types::ConstantPools;
 use novarocks_expression::testkit::{
     ClaimAuthor, HarnessControl, declare_call_controls, finish_unit, register_call_requests,

@@ -31,6 +31,13 @@ use crate::query_execution::{
 };
 use crate::task_execution::blocking_io::tests::{OriginalExecutorsFixture, original_executors};
 use novarocks_catalog::ConnectorControlHost;
+use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorColumnDefinition,
+    ConnectorDataType, ConnectorError, ConnectorInstanceId, ConnectorMutationOperationId,
+    ConnectorNamespaceIdentity, ConnectorProviderBindingKey, ConnectorProviderId,
+    ConnectorTableIdentity, CreatePolicy, DdlPropertyValue,
+};
 use novarocks_iceberg::{
     access_binding::IcebergReadBinding,
     connector_factory::IcebergConnectorFactory,
@@ -45,7 +52,6 @@ use novarocks_query::{
     session_control::{ClientSessionKey, SessionToken, StatementToken},
     session_error::QueryServiceErrorKind,
 };
-use novarocks_spi::connector::*;
 use novarocks_sql::compiler::{SqlCancellationObservation, SqlCompileControl};
 use novarocks_workload_control::{
     BusinessPermit, CancellationReason, ResultWindowAlias, WorkClass, WorkOwner, WorkRequest,
@@ -178,7 +184,7 @@ impl Fixture {
                 .unwrap();
             let outcome = setup
                 .execute_operation(
-                    ConnectorMutationOperationId::new(),
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     ConnectorCatalogMutationOperation::CreateNamespace {
                         properties: Vec::new(),
                         namespace: ConnectorNamespaceIdentity {
@@ -842,7 +848,7 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
     let mut fixture = Fixture::new_with_control_role(true, |setup, instance| {
         let outcome = setup
             .execute_operation(
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ConnectorCatalogMutationOperation::CreateTable {
                     table: ConnectorTableIdentity {
                         instance_id: instance.clone(),

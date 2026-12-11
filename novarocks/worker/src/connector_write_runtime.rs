@@ -28,12 +28,13 @@
 use std::sync::Arc;
 
 use arrow::array::RecordBatch;
-use novarocks_execution_types::QueryExecutionId;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
-    ConnectorWriteExecution, ConnectorWriterPhysicalContext, WriteTargetOrdinal,
+    ConnectorWriteExecution, ConnectorWriterPhysicalContext,
 };
-use novarocks_spi::connector::{CatalogHandle, ConnectorError};
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{CatalogHandle, ConnectorError};
+use novarocks_execution_types::QueryExecutionId;
 
 /// Immutable identity of one driver-local connector writer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -247,20 +248,22 @@ struct ObservedConnectorBatchWriter {
     observation: Arc<dyn ConnectorWriteObservationPort>,
     rows: u64,
     #[cfg(novarocks_dev_controls)]
-    append_control: novarocks_spi::connector::ConnectorOperationControlView,
+    append_control: novarocks_connector_api::connector::ConnectorOperationControlView,
     #[cfg(novarocks_dev_controls)]
-    append_stop: novarocks_spi::connector::ConnectorStopView,
+    append_stop: novarocks_connector_api::connector::ConnectorStopView,
 }
 
 impl ObservedConnectorBatchWriter {
     async fn append_batch(
         &mut self,
-        source: Option<novarocks_spi::connector::write_stack::ConnectorPositionShardSource>,
+        source: Option<
+            novarocks_connector_api::connector::write_stack::ConnectorPositionShardSource,
+        >,
         batch: RecordBatch,
     ) -> Result<(), ConnectorError> {
         #[cfg(novarocks_dev_controls)]
         if let Some(release) = self.observation.hold_append(self.writer)? {
-            use novarocks_spi::connector::ConnectorOperationControl;
+            use novarocks_connector_api::connector::ConnectorOperationControl;
             // No provider append has started yet. Ending this artificial wait
             // never drops an in-flight provider future or reborrows its writer.
             let mut release = std::pin::pin!(release);
@@ -296,7 +299,7 @@ impl ConnectorBatchWriter for ObservedConnectorBatchWriter {
 
     async fn append_position_shards(
         &mut self,
-        source: novarocks_spi::connector::write_stack::ConnectorPositionShardSource,
+        source: novarocks_connector_api::connector::write_stack::ConnectorPositionShardSource,
         batch: RecordBatch,
     ) -> Result<(), ConnectorError> {
         self.append_batch(Some(source), batch).await
@@ -328,7 +331,9 @@ impl ConnectorBatchWriter for ObservedConnectorBatchWriter {
     async fn prepare_finish(
         &mut self,
     ) -> Result<
-        Box<dyn novarocks_spi::connector::write_stack::ConnectorPreparedWriterFinish + '_>,
+        Box<
+            dyn novarocks_connector_api::connector::write_stack::ConnectorPreparedWriterFinish + '_,
+        >,
         ConnectorError,
     > {
         match self.inner.prepare_finish().await {
@@ -406,14 +411,15 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
-    use novarocks_execution_types::{AttemptId, QueryId};
-    use novarocks_spi::connector::write_stack::{
-        ProviderWriteRuntime, WriteRuntimeAdapter, WriteTargetOrdinal,
+    use novarocks_connector_api::connector::write_stack::{
+        ProviderWriteRuntime, WriteRuntimeAdapter,
     };
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::WriteTargetOrdinal;
+    use novarocks_connector_types::{
         CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        ConnectorRequestContext, ConnectorStopOwner,
     };
+    use novarocks_execution_types::{AttemptId, QueryId};
 
     use super::*;
 
@@ -474,8 +480,8 @@ mod tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
             ConnectorStopOwner::new().view(),
-            novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         )
         .expect("request context")
     }

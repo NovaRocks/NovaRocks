@@ -23,16 +23,20 @@ use crate::query_execution::mv_assembly::create_publication::{
     CreatedAggregateState, EmptyCreateWrite,
 };
 use bytes::Bytes;
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorWriteBeginRequest, ConnectorWriteSessionFlavor,
+};
+use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorMutationOperationId, ConnectorTableIdentity, ConnectorTableObjectId,
+    CreatePolicy, DdlPropertyValue, LakePublicationId, ProviderSourceType,
+};
 use novarocks_mv::persistence::aggregate_state::{
     AggregateStateBinding, AggregateStateCall, AggregateStateComponent, AggregateStateField,
     AggregateStateGroupKey, AggregateStateHash, AggregateStateLayout,
     AggregateStateLayoutReference, AggregateStateRelation, build_aggregate_state_layout_version,
 };
 use novarocks_query::api::{StatementBackendHealthFailure, StatementExternalEffectDisposition};
-use novarocks_spi::connector::write_stack::{
-    ConnectorWriteBeginRequest, ConnectorWriteSessionFlavor,
-};
-use novarocks_spi::connector::*;
 use novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout;
 use std::{
     collections::BTreeSet,

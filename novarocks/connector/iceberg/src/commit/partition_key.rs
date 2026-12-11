@@ -24,15 +24,18 @@ use std::sync::Arc;
 use arrow::array::{Int64Array, new_null_array};
 use arrow::datatypes::{Schema as ArrowSchema, SchemaRef as ArrowSchemaRef};
 use arrow::record_batch::RecordBatch;
-use novarocks_connector_contract::{
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorWriteBinding,
-    ConnectorWriteFieldBinding, ConnectorWriteLayoutRecipe, ConnectorWriteLayoutRecipeDraft,
+use novarocks_connector_api::ConnectorWriteLayoutRecipe;
+use novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference;
+use novarocks_connector_api::connector::{
+    ConnectorPartitionKeyEvaluator, ConnectorWriteLayoutExecution,
 };
-use novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference;
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorError,
-    ConnectorErrorKind, ConnectorFieldPath, ConnectorPartitionKeyEvaluator,
-    ConnectorWriteLayoutExecution,
+    ConnectorErrorKind, ConnectorFieldPath,
+};
+use novarocks_connector_types::{
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorWriteBinding,
+    ConnectorWriteFieldBinding, ConnectorWriteLayoutRecipeDraft,
 };
 
 use super::frozen_write::parse_partition_transform;

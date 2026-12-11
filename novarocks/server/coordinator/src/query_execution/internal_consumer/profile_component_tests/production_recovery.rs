@@ -60,7 +60,7 @@ use novarocks_query::{
     coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     execution_error::{ExecutionFailureSite, QueryFailureReason},
 };
-use novarocks_task_codec::operation::{DecodedOperation, DecodedUpdateParticipation};
+use novarocks_rpc_codec::operation::{DecodedOperation, DecodedUpdateParticipation};
 use novarocks_workload_control::{ResultCapacityConfig, RootWork, WorkClass, WorkRequest};
 use std::{
     num::{NonZeroU32, NonZeroUsize},
@@ -334,9 +334,10 @@ async fn drive<F: Future>(
             let mut invalid_operations = 0usize;
             for request in peers[1].applied_requests() {
                 for operation in request.operations {
-                    match novarocks_task_codec::operation::decode_operation(
+                    match novarocks_rpc_codec::operation::decode_operation(
                         &operation,
-                        novarocks_proto_codec::FieldPath::root("original_successor_timeout"),
+                        novarocks_rpc_codec::FieldPath::root("original_successor_timeout"),
+                        std::time::Instant::now(),
                     ) {
                         Ok(DecodedOperation::AcquireParticipationAdmissionTicket(_)) => {
                             acquired += 1;
@@ -590,7 +591,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
     let (consumer, offers, output) = profile_computation_consumer(&description, plan).unwrap();
     original.output = Some(output);
     let options = Arc::new(ResolvedQueryOptions::from_upstream(Some(
-        novarocks_proto_codec::lifecycle::QueryOptions::from_proto(
+        novarocks_rpc_codec::lifecycle::QueryOptions::from_proto(
             novarocks_proto::novarocks::QueryOptions {
                 pipeline_dop: 1,
                 query_max_run_time_ms: Some(QUERY_MAX_RUN_TIME_MS),
@@ -1078,9 +1079,10 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
         .flat_map(Loopback::applied_requests)
     {
         for operation in request.operations {
-            match novarocks_task_codec::operation::decode_operation(
+            match novarocks_rpc_codec::operation::decode_operation(
                 &operation,
-                novarocks_proto_codec::FieldPath::root("original_successor"),
+                novarocks_rpc_codec::FieldPath::root("original_successor"),
+                std::time::Instant::now(),
             )
             .unwrap()
             {

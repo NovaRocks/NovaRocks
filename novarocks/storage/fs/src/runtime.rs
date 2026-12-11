@@ -27,8 +27,8 @@ use crate::{FileError, FileResult};
 
 #[derive(Clone, Default)]
 pub struct FileCancellation {
-    local_stop: novarocks_spi::connector::ConnectorStopOwner,
-    connector_stop: Option<novarocks_spi::connector::ConnectorStopView>,
+    local_stop: novarocks_connector_api::connector::ConnectorStopOwner,
+    connector_stop: Option<novarocks_connector_api::connector::ConnectorStopView>,
     deadline: Option<Instant>,
 }
 
@@ -41,10 +41,10 @@ impl FileCancellation {
     /// connector request without spawning a polling task or retaining the
     /// request's resource ledger.
     pub fn from_connector_request(
-        request: &novarocks_spi::connector::ConnectorRequestContext,
+        request: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Self {
         Self {
-            local_stop: novarocks_spi::connector::ConnectorStopOwner::new(),
+            local_stop: novarocks_connector_api::connector::ConnectorStopOwner::new(),
             connector_stop: Some(request.stop().clone()),
             deadline: Some(request.deadline()),
         }
@@ -78,7 +78,7 @@ impl FileCancellation {
             || self
                 .connector_stop
                 .as_ref()
-                .is_some_and(novarocks_spi::connector::ConnectorStopView::is_stopped)
+                .is_some_and(novarocks_connector_api::connector::ConnectorStopView::is_stopped)
             || self
                 .deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)
@@ -89,7 +89,7 @@ impl FileCancellation {
             || self
                 .connector_stop
                 .as_ref()
-                .is_some_and(novarocks_spi::connector::ConnectorStopView::is_stopped)
+                .is_some_and(novarocks_connector_api::connector::ConnectorStopView::is_stopped)
         {
             Err(FileError::cancelled("file operation cancelled"))
         } else if self
@@ -172,8 +172,8 @@ pub trait FileIoRuntime: Send + Sync {
     }
 }
 
-/// A file-work carrier. The holder must drain every returned job before
-/// reporting its work's exit; dropping or aborting a job is not an exit receipt.
+/// A file-work carrier. A caller that must observe its job's exit drains it.
+/// Range I/O may detach a job whose own future releases its physical slot.
 pub trait FileIoSpawner: Send + Sync {
     /// On Err no job was delivered, and destruction of the supplied future
     /// and its captures has returned. Panic is not a NoJob exit receipt.
@@ -187,6 +187,12 @@ pub struct FileIoJob {
 impl FileIoJob {
     pub fn new(join: JoinHandle<()>) -> Self {
         Self { join: Some(join) }
+    }
+
+    /// Leave the job with the runtime. The future owns cancellation and any
+    /// resources it must release when the runtime destroys it.
+    pub(crate) fn detach(mut self) {
+        drop(self.join.take());
     }
 
     pub fn abort(&mut self) {
@@ -328,9 +334,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use novarocks_spi::connector::{
-        ConnectorRequestContext, ConnectorStopOwner, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::{
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
 
     #[test]
@@ -397,7 +403,7 @@ mod tests {
 
     #[tokio::test]
     async fn admitted_connector_stop_wakes_file_waiter() {
-        let owner = novarocks_spi::connector::ConnectorStopOwner::new();
+        let owner = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let request = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             owner.view(),
@@ -436,7 +442,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_file_stop_wakes_waiter_without_stopping_connector_parent() {
-        let owner = novarocks_spi::connector::ConnectorStopOwner::new();
+        let owner = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let request = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             owner.view(),

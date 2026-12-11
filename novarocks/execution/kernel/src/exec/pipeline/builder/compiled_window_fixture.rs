@@ -1075,13 +1075,12 @@ pub(super) fn try_compile(
     catalog: &PureEngineFunctionCatalog,
     dop: usize,
 ) -> Result<Arc<LocalProgram>, String> {
-    let providers =
-        novarocks_connector_contract::PureProviderProgramCatalog::<std::io::Error>::try_new(
-            &[],
-            vec![],
-            &FixtureControl,
-        )
-        .unwrap();
+    let providers = novarocks_connector_api::PureProviderProgramCatalog::<std::io::Error>::try_new(
+        &[],
+        vec![],
+        &FixtureControl,
+    )
+    .unwrap();
     let validated =
         novarocks_local_compiler::validate_fragment_providers(package, &providers, &FixtureControl)
             .unwrap();

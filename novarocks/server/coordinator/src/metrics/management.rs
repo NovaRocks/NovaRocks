@@ -219,14 +219,14 @@ struct CatalogActivityManagementRow {
     source_entry_id: uuid::Uuid,
     current: bool,
     /// Null means this provider has no activity reader.
-    observation: Option<novarocks_spi::connector::CatalogActivitySnapshot>,
+    observation: Option<novarocks_connector_api::connector::CatalogActivitySnapshot>,
 }
 #[derive(serde::Serialize)]
 struct CatalogActivityManagementSnapshot {
     schema_version: u8,
     catalogs: Vec<CatalogActivityManagementRow>,
     /// Sum of the observed scopes; unsupported scopes are listed separately.
-    phases: Vec<novarocks_spi::connector::CatalogPhaseActivity>,
+    phases: Vec<novarocks_connector_api::connector::CatalogPhaseActivity>,
     unsupported_catalogs: usize,
 }
 async fn catalog_activity_snapshot(
@@ -255,17 +255,19 @@ async fn catalog_activity_snapshot(
                     }
                 }
             };
-            let mut phases = novarocks_spi::connector::CatalogActivityPhase::ALL
+            let mut phases = novarocks_connector_api::connector::CatalogActivityPhase::ALL
                 .into_iter()
-                .map(|phase| novarocks_spi::connector::CatalogPhaseActivity {
-                    phase,
-                    inflight: 0,
-                    started: 0,
-                    exited: 0,
-                    elapsed_count: 0,
-                    elapsed_sum_ns: 0,
-                    elapsed_max_ns: 0,
-                })
+                .map(
+                    |phase| novarocks_connector_api::connector::CatalogPhaseActivity {
+                        phase,
+                        inflight: 0,
+                        started: 0,
+                        exited: 0,
+                        elapsed_count: 0,
+                        elapsed_sum_ns: 0,
+                        elapsed_max_ns: 0,
+                    },
+                )
                 .collect::<Vec<_>>();
             let mut unsupported_catalogs = 0;
             // Provider snapshots run after the Catalog Application owner lock is released.
@@ -933,7 +935,7 @@ mod tests {
     }
 
     struct ActivityCatalogPort {
-        sources: Vec<novarocks_spi::connector::CatalogActivitySource>,
+        sources: Vec<novarocks_connector_api::connector::CatalogActivitySource>,
     }
     impl novarocks_catalog::CatalogApplicationPort for ActivityCatalogPort {
         fn create_catalog(
@@ -953,33 +955,33 @@ mod tests {
         }
         fn admit_catalog(
             &self,
-            _: &novarocks_spi::connector::ConnectorInstanceId,
+            _: &novarocks_connector_types::ConnectorInstanceId,
         ) -> novarocks_catalog::CatalogAdmission {
             panic!("activity may not admit catalogs")
         }
         fn catalog_activity_sources(
             &self,
         ) -> Result<
-            Vec<novarocks_spi::connector::CatalogActivitySource>,
+            Vec<novarocks_connector_api::connector::CatalogActivitySource>,
             novarocks_catalog::CatalogApplicationError,
         > {
             Ok(self.sources.clone())
         }
     }
-    struct FixedActivity(novarocks_spi::connector::CatalogActivitySnapshot);
-    impl novarocks_spi::connector::CatalogActivityReader for FixedActivity {
-        fn snapshot(&self) -> novarocks_spi::connector::CatalogActivitySnapshot {
+    struct FixedActivity(novarocks_connector_api::connector::CatalogActivitySnapshot);
+    impl novarocks_connector_api::connector::CatalogActivityReader for FixedActivity {
+        fn snapshot(&self) -> novarocks_connector_api::connector::CatalogActivitySnapshot {
             self.0.clone()
         }
     }
     #[tokio::test]
     async fn catalog_activity_management_distinguishes_blocked_scopes_and_unsupported_observation()
     {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             CatalogActivityEvents, CatalogActivityPhase as P, CatalogActivitySnapshot,
-            CatalogActivitySource, CatalogPhaseActivity, CatalogScopeIdentity, ConnectorInstanceId,
-            ConnectorProviderId,
+            CatalogActivitySource, CatalogPhaseActivity, CatalogScopeIdentity,
         };
+        use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
         let mut sources = Vec::new();
         for (name, current, inflight, supported) in [
             ("blocked", false, 2, true),
@@ -1012,7 +1014,7 @@ mod tests {
                 current,
                 reader: supported.then(|| {
                     Arc::new(FixedActivity(snapshot))
-                        as Arc<dyn novarocks_spi::connector::CatalogActivityReader>
+                        as Arc<dyn novarocks_connector_api::connector::CatalogActivityReader>
                 }),
             });
         }

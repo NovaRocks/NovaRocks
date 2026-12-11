@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::iceberg::spec::{PartitionSpec, PrimitiveType, Schema, Transform, Type};
 

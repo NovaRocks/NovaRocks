@@ -298,7 +298,7 @@ SQL client
   已验证范围、既有失败、能力限制与正式准入资格分别核对。
 
 - `novarocks/scalar/types/src/canonical_fact.rs` 提供版本化事实的规范编码；
-  `novarocks/spi/src/connector/source_type.rs` 保留 Provider 的结构化源类型。
+  `novarocks/connector/types/src/source_type.rs` 保留 Provider 的结构化源类型。
   `novarocks/server/coordinator/src/mv/domain/persistence/source_bindings.rs` 汇合原语句的
   SQL occurrence、视图依赖和 Provider 观察；Iceberg 在 `storage_inspector/storage_mapping.rs`
   沿实际读写作者签发目标映射。 `novarocks/maintenance/mv/src/persistence/keyed_documents.rs`
@@ -355,7 +355,7 @@ SQL client
   `execution_shared.proto` 保留 RF 与类型共享消息的 `novarocks.plan` namespace；
   Rust `plan` 模块仍存在不代表存在 v1 decoder。
 
-- `novarocks/task-codec/src/{creation.rs,resource_preflight.rs}` 与
+- `novarocks/rpc/codec/src/{creation.rs,resource_preflight.rs}` 与
   `novarocks/native-adapter/src/{task_protocol.rs,static_package_admission.rs}`
   在 Task 接管之前约束载体资源，准确保留 replay/identity 与 Worker 的 charge 所有权。
   接管后的 package 语义解码和局部编译仍由 BE preparation 执行。
@@ -510,7 +510,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   分别核对 ContentApply 的准确内容端口、同路由、节点作者，以及本地 capture、finalize、probe、tail。
   内容与权重按完整输入归并，匹配 S 的可见副本后经原数据输出进入 writer，核验另走 summary。
   `novarocks/sql/planner/src/planner/distributed/build/contract_lowering.rs` 核对白名单并冻结维护输入的 MustDrain，
-  `novarocks/spi/src/connector/read_stack/split_source.rs` 保留原自然末批与按依据归属的裁剪。全量、
+  `novarocks/connector/api/src/connector/read_stack/split_source.rs` 保留原自然末批与按依据归属的裁剪。全量、
   首刷及增量的数据计划共用覆盖合同。当前候选的全域验收见对应执行证据。
 
 - `novarocks/execution/kernel/src/exec/operators/{write_layout_key,write_spread}.rs`
@@ -1146,7 +1146,7 @@ IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/gu
   保留各自额外 API 限制。已核实的 FE 专用 crate 和测试基础设施以自身配置明确豁免；
   任何新增 BE production 消费或共享职责都须重新审查，FE 接入共同监督后逐项收回。
   `allow-invalid` 不证明某第三方方法已被匹配；第三方内部启动的范围和已知限制见 ADR-0218。
-- 改动 crate 依赖时参考 [SPI](docs/guides/development/spi-boundary.md)、[StateStore](docs/guides/development/state-store-boundary.md) 与 [Memory](docs/guides/development/memory-boundary.md) 边界指南；依赖方向由 crate 结构与 review 维持，CI 不做依赖边界检查。
+- 改动 crate 依赖时参考 [Connector 与公共编解码](docs/guides/development/spi-boundary.md)、[StateStore](docs/guides/development/state-store-boundary.md) 与 [Memory](docs/guides/development/memory-boundary.md) 边界指南；依赖方向由 crate 结构与 review 维持，CI 不做依赖边界检查。
 - 按影响面执行 nextest；独立 Cargo doctest，局部调试可用 `cargo test -p <owner>`
 
 共享受管启动从 `ManagedCommand::new(payload)` 构造，monitor 持真实 Child 并负责失联回收；
@@ -1308,7 +1308,7 @@ unless you edited them.
 | `novarocks/worker/**`, `novarocks/native-adapter/**` | `-p novarocks-worker -p novarocks-native-adapter` |
 | `novarocks/connector/<name>/**` | that connector crate, plus `-p novarocks-fs` when authorized object-store access changes |
 | `novarocks/state-store/**` | the touched backend crate plus `-p novarocks-state-store` |
-| `novarocks/cluster/types/**`, `novarocks/catalog/types/**`, `novarocks/scalar/types/**`, `novarocks/scalar/constant-types/**`, `novarocks/spi/**`, `novarocks/execution/types/**`, `novarocks/coordination/types/**`, `novarocks/scalar/expression-types/**`, `novarocks/*-codec/**`, `novarocks/rpc/proto/**` | the whole workspace: a shared vocabulary or wire format has no bounded blast radius |
+| `novarocks/cluster/types/**`, `novarocks/catalog/types/**`, `novarocks/scalar/types/**`, `novarocks/scalar/constant-types/**`, `novarocks/connector/api/**`, `novarocks/execution/types/**`, `novarocks/coordination/types/**`, `novarocks/scalar/expression-types/**`, `novarocks/*-codec/**`, `novarocks/rpc/proto/**` | the whole workspace: a shared vocabulary or wire format has no bounded blast radius |
 
 **SQL/System 成员与容器。** 原生 `--list-declarations` 列出成员、功能和自有输入。专有测试文件变化触发所属存活成员，
 包括删除用例仍依赖的预期 golden。对每个改动的容器写一条说明和理由，成员取 `"all"`、完整 ID 数组或 `[]`。
@@ -1527,7 +1527,7 @@ the guide differ.
   StarRocks is retired and must not be restored through a local-binding config
   or runtime fallback.
 - **Connector scan execution**：从
-  `novarocks/spi/src/connector/read_stack/page_stream.rs` 查看流契约和 `ConnectorTurn`。
+  `novarocks/connector/api/src/connector/read_stack/page_stream.rs` 查看流契约和 `ConnectorTurn`。
   `novarocks/worker/src/typed_connector_runtime/stream.rs` 在同一流内管理 split 领取、
   后继预备及退出。 `novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs`
   使用宿主观察区分协作与外部等待。每个 scan Driver poll 一条流，fan-out 由 builder
@@ -1535,7 +1535,7 @@ the guide differ.
   见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0159](docs/adr/ADR-0159-driver-polled-connector-scan-streams.md)。
 - **FE/BE interface behavior**: inspect `novarocks/server/coordinator/src/**`,
   `novarocks/query/statements/src/**`, `novarocks/worker/src/**`,
-  `novarocks/native-adapter/src/**`, and the neutral contracts under `novarocks/spi/**`
+  `novarocks/native-adapter/src/**`, and the neutral contracts under `novarocks/connector/api/**`
   (Connector) and `novarocks/state-store/api/**` (StateStore). Those two
   provider domains are separate compilation units: the StateStore contract does
   not depend on Arrow or on the Connector contract, and its shared test

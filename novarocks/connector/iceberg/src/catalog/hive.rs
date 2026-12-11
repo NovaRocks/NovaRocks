@@ -22,7 +22,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use novarocks_spi::connector::{ConnectorError, ConnectorListingPageSize};
+use novarocks_connector_api::connector::ConnectorListingPageSize;
+use novarocks_connector_types::ConnectorError;
 
 use super::admission::{CatalogAdmissionTarget, CatalogOperation};
 use super::delegate::CatalogDelegate;
@@ -41,7 +42,7 @@ use super::{CatalogNamespaceName, CatalogTableName, NovaRocksCatalog};
 #[derive(Debug)]
 pub(super) struct NovaRocksHiveCatalog {
     delegate: CatalogDelegate,
-    selected: novarocks_spi::connector::ThriftServiceOrigin,
+    selected: novarocks_resource_api::ThriftServiceOrigin,
 }
 
 impl NovaRocksHiveCatalog {
@@ -72,7 +73,7 @@ impl NovaRocksHiveCatalog {
     /// Wrap a client the generation already built.
     pub(super) fn adopt(
         client: Arc<crate::iceberg_catalog_hms::HmsCatalog>,
-        selected: novarocks_spi::connector::ThriftServiceOrigin,
+        selected: novarocks_resource_api::ThriftServiceOrigin,
     ) -> Self {
         Self {
             delegate: CatalogDelegate::new(client),
@@ -90,8 +91,8 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
         super::catalog_request::FrozenCatalogPublication,
     > {
         Err(super::publication_dispatch::PreparationFailure(
-            novarocks_spi::connector::ConnectorMutationFailure::new(
-                novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported,
+            novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                 "Hive Iceberg catalog is a read-only compatibility entry",
             ),
         ))
@@ -99,7 +100,7 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
 
     fn bind_publication_generation(
         &self,
-        generation: novarocks_spi::connector::ProviderBindingEpoch,
+        generation: novarocks_connector_types::ProviderBindingEpoch,
     ) -> Result<(), ConnectorError> {
         self.delegate.publication_generation.bind(generation)
     }
@@ -110,14 +111,14 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
         _operation: super::admission::CatalogOperation,
         _staged_expectation: Option<super::StagedPublicationExpectation>,
         _descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        _generation: novarocks_spi::connector::ProviderBindingEpoch,
-        _preparation: novarocks_spi::connector::ConnectorRequestContext,
+        _generation: novarocks_connector_types::ProviderBindingEpoch,
+        _preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> super::publication_dispatch::PreparationResult<
         super::publication_dispatch::PreparedPublication,
     > {
         Err(super::publication_dispatch::PreparationFailure(
-            novarocks_spi::connector::ConnectorMutationFailure::new(
-                novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported,
+            novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                 "Hive Metastore catalog is a read-only compatibility entry",
             ),
         ))
@@ -125,8 +126,8 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
 
     fn positive_attribution_finalization(
         &self,
-    ) -> novarocks_spi::connector::ExternalMutationFinalization {
-        novarocks_spi::connector::ExternalMutationFinalization::Complete
+    ) -> novarocks_connector_api::connector::ExternalMutationFinalization {
+        novarocks_connector_api::connector::ExternalMutationFinalization::Complete
     }
 
     fn evidence_policy(&self) -> super::publication::CatalogEvidencePolicy {
@@ -164,12 +165,12 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
     ) -> Result<Vec<String>, ConnectorError> {
         let context = binding.request_context().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "external catalog listing requires an admitted request context",
             )
         })?;
         let _phase = context
-            .admit_selected_io(novarocks_spi::connector::SharedDependency::Thrift(
+            .admit_selected_io(novarocks_resource_api::SharedDependency::Thrift(
                 self.selected.clone(),
             ))
             .await?;
@@ -190,12 +191,12 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
     ) -> Result<Vec<String>, ConnectorError> {
         let context = binding.request_context().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "external catalog listing requires an admitted request context",
             )
         })?;
         let _phase = context
-            .admit_selected_io(novarocks_spi::connector::SharedDependency::Thrift(
+            .admit_selected_io(novarocks_resource_api::SharedDependency::Thrift(
                 self.selected.clone(),
             ))
             .await?;
@@ -211,7 +212,7 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
     async fn list_views_for_request(
         &self,
         _namespace: CatalogNamespaceName,
-        _context: novarocks_spi::connector::ConnectorRequestContext,
+        _context: novarocks_connector_api::connector::ConnectorRequestContext,
         _bound: ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
         // Not admitted as a listing: there is nothing to list.
@@ -244,12 +245,12 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
     ) -> Result<bool, ConnectorError> {
         let context = binding.request_context().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "HMS read requires its original request context",
             )
         })?;
         let _phase = context
-            .admit_selected_io(novarocks_spi::connector::SharedDependency::Thrift(
+            .admit_selected_io(novarocks_resource_api::SharedDependency::Thrift(
                 self.selected.clone(),
             ))
             .await?;
@@ -262,12 +263,12 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
     ) -> Result<bool, ConnectorError> {
         let context = binding.request_context().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "HMS read requires its original request context",
             )
         })?;
         let _phase = context
-            .admit_selected_io(novarocks_spi::connector::SharedDependency::Thrift(
+            .admit_selected_io(novarocks_resource_api::SharedDependency::Thrift(
                 self.selected.clone(),
             ))
             .await?;
@@ -280,12 +281,12 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
     ) -> Result<crate::loaded_table::IcebergLoadedTable, ConnectorError> {
         let context = binding.request_context().cloned().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "HMS read requires its original request context",
             )
         })?;
         let _phase = context
-            .admit_selected_io(novarocks_spi::connector::SharedDependency::Thrift(
+            .admit_selected_io(novarocks_resource_api::SharedDependency::Thrift(
                 self.selected.clone(),
             ))
             .await?;
@@ -315,9 +316,9 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
     async fn view_exists_for_request(
         &self,
         view: CatalogTableName,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<bool, ConnectorError> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         context.check_active()?;
         self.view_exists(view).await
     }
@@ -325,9 +326,9 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
     async fn load_view_document_for_request(
         &self,
         view: CatalogTableName,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<crate::rest_protocol::endpoints::LoadedViewDocument, ConnectorError> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         context.check_active()?;
         self.load_view_document(view).await
     }

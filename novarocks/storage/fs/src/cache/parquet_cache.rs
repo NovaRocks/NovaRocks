@@ -19,7 +19,7 @@ use std::mem::size_of;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use novarocks_spi::connector::StorageAccessDomainId;
+use novarocks_connector_types::StorageAccessDomainId;
 use parquet::arrow::arrow_reader::ArrowReaderMetadata;
 use parquet::file::metadata::ParquetMetaData;
 

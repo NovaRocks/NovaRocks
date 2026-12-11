@@ -29,7 +29,7 @@ use crate::iceberg::spec::{
     DataContentType, DataFileBuilder, DataFileFormat, Datum, NestedField, PrimitiveType, Schema,
     Type,
 };
-use novarocks_spi::connector::ConnectorMutationOperationId;
+use novarocks_connector_types::ConnectorMutationOperationId;
 
 use super::*;
 

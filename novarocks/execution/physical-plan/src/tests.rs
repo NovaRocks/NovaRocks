@@ -18,7 +18,7 @@
 #[cfg(test)]
 use crate::tests::unit_fixture::DefinitionFixture;
 use arrow_schema::DataType;
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
     ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,

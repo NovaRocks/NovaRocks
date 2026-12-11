@@ -23,13 +23,13 @@ use std::sync::Arc;
 use arrow::array::{ArrayData, ArrayRef, make_array};
 use arrow::datatypes::{DataType, Field, FieldRef};
 use bytes::Bytes;
+use novarocks_connector_types::ConnectorError;
 use novarocks_fs::{
     BoundFile, FileBatch, FileFormat, FileIdentity, FileProjection, FileReadContext, FileReadRange,
     FileReadRequest, FileResult, FsAccessHandle, MinMaxPredicateOp, MinMaxPredicateValue,
     PhysicalPruning, ReaderSizing, ScanPredicate, ScanPredicateDomain, ScanPredicateSource,
     open_file_reader, open_file_reader_async,
 };
-use novarocks_spi::connector::ConnectorError;
 
 use crate::scan_model::{
     IcebergPhysicalPredicate, IcebergPhysicalPredicateDomain, IcebergPhysicalPredicateOp,
@@ -227,7 +227,7 @@ pub fn map_file_error(error: novarocks_fs::FileError) -> ConnectorError {
 
 pub(crate) fn corrupt_delete_content(message: impl Into<String>) -> ConnectorError {
     ConnectorError::new(
-        novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+        novarocks_connector_types::ConnectorErrorKind::CorruptData,
         message,
     )
 }
@@ -496,16 +496,12 @@ async fn stat_size(file: BoundFile, context: FileReadContext) -> FileResult<u64>
         return file.stat(&cancellation).await;
     };
     let mut request = range.stat_wait(file, cancellation).await?;
-    let size = request.size_ready().await;
-    let exit = request.drained().await;
-    let size = size?;
-    exit?;
-    Ok(size)
+    request.size_ready().await
 }
 
 /// One read of `range` of `path`. With a range service, an unknown size is
 /// a HEAD first and the read is a managed request, so neither bypasses the
-/// source's windows and exit accounting; without one it is a direct read.
+/// source's I/O windows; without one it is a direct read.
 fn read_range(
     access: &FsAccessHandle,
     path: &str,
@@ -536,11 +532,7 @@ fn read_range(
         };
         let file = access.bind_location(&path, FileIdentity::new(&path, size, None))?;
         let mut request = binding.start_wait(file, range, cancellation).await?;
-        let bytes = request.result_ready().await;
-        let exit = request.drained().await;
-        let bytes = bytes?;
-        exit?;
-        Ok(bytes)
+        request.result_ready().await
     })
 }
 

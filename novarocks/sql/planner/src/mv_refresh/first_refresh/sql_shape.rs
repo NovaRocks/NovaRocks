@@ -25,7 +25,7 @@
 use std::collections::HashSet;
 
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_spi::connector::ConnectorTableObjectId;
+use novarocks_connector_types::ConnectorTableObjectId;
 use novarocks_sql_parser::Span;
 use novarocks_sql_parser::{ast, build};
 

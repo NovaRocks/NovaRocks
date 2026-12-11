@@ -72,7 +72,7 @@ use novarocks_query::{
     coordination::{AttemptSchedule, RootRelayBinding, RootRelayFrontier},
 };
 use novarocks_result_types::{RootOutputKind, RootProfileId};
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 use novarocks_workload_control::joint_admission::RpcAsyncActionAuthority;
 use novarocks_workload_control::{CancellationView, ResultWindowAlias, WorkScope};
 use std::sync::{

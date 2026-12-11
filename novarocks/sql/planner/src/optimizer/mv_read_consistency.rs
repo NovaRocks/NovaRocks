@@ -20,8 +20,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use novarocks_connector_types::ConnectorExactSemanticRevision;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
-use novarocks_spi::connector::ConnectorExactSemanticRevision;
 
 use super::cost::CostOptions;
 use super::memo::{GroupId, Memo, TotalCost};

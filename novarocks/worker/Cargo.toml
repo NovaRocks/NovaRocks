@@ -13,6 +13,7 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-connector-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-local-program.workspace = true
 novarocks-worker-decisions.workspace = true
@@ -28,7 +29,7 @@ novarocks-execution.workspace = true
 novarocks-memory.workspace = true
 novarocks-memory-failure.workspace = true
 novarocks-result-types.workspace = true
-novarocks-spi.workspace = true
+novarocks-connector-api.workspace = true
 novarocks-scalar-types.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
@@ -36,9 +37,9 @@ tracing.workspace = true
 
 [dev-dependencies]
 tokio-util.workspace = true
-novarocks-task-codec.workspace = true
+novarocks-rpc-codec.workspace = true
 prost.workspace = true
-novarocks-connector-contract.workspace = true
+novarocks-connector-types.workspace = true
 novarocks-functions.workspace = true
 novarocks-local-compiler.workspace = true
 novarocks-physical-plan.workspace = true

@@ -21,7 +21,7 @@ pub mod runtime;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use novarocks_spi::connector::ProviderSourceType;
+use novarocks_connector_types::ProviderSourceType;
 
 use crate::persistence::codec::binding_model::BindingDocument;
 use crate::persistence::codec::mapping_codec::StorageMappingDocument;

@@ -28,7 +28,7 @@ use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
 use novarocks_proto::novarocks;
-use novarocks_proto_codec::ProtocolErrorKind;
+use novarocks_rpc_codec::ProtocolErrorKind;
 
 use super::project_task_instance;
 

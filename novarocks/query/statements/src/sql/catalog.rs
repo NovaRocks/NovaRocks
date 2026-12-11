@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use novarocks_spi::connector::ConnectorRequestContext;
+use novarocks_connector_api::connector::ConnectorRequestContext;
 
 use crate::admitted_query_context::QueryResultCapacityBinding;
 use crate::session_error::QueryServiceError;

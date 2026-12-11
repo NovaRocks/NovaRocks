@@ -20,11 +20,12 @@
 
 use super::{DataSizeProperty, ExtraPropertyWrite};
 use crate::iceberg::spec::{DataFileFormat, TableProperties};
-use novarocks_failure_types::{FailureFact, FailureProjection};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorPropertyChange,
-    DdlPropertyChange, DdlPropertyValue,
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::ConnectorPropertyChange;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, DdlPropertyChange, DdlPropertyValue,
 };
+use novarocks_failure_types::{FailureFact, FailureProjection};
 use std::{error::Error, fmt, sync::Arc};
 
 /// Project only the finite raw-backed subset, without applying a mutation.
@@ -75,7 +76,7 @@ fn project_raw_table_property(
     control: &dyn ConnectorOperationControl,
 ) -> Result<Vec<ConnectorPropertyChange>, ConnectorError> {
     project_raw_table_property_inner(canonical_name, change, operation, control)
-        .map_err(novarocks_spi::connector::InvalidTableProperty::from_property_error)
+        .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)
 }
 
 fn project_raw_table_property_inner(

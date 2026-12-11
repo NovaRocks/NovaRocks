@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrow::datatypes::DataType;
+use novarocks_connector_types::ConnectorScalarValue;
 use novarocks_execution::runtime_filter::{
     KernelEvaluationControl, RuntimeFilterArtifactQuery, RuntimeFilterArtifactQueryError,
     RuntimeFilterControlledQueryError, RuntimeFilterControlledScalarQuery,
@@ -31,7 +32,6 @@ use novarocks_execution::runtime_filter::{
     },
     is_aggregate_topn_key_carrier,
 };
-use novarocks_spi::connector::ConnectorScalarValue;
 
 use crate::runtime_filter::artifact::{
     ArtifactBundle, ArtifactKind, ConsumerArtifactProfile, PhysicalArtifact, RangeResidentData,

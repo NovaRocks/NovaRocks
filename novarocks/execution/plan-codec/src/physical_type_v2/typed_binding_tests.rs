@@ -356,7 +356,7 @@ fn typed_semantic_production_decode_holds_the_actual_creator_until_last_child_or
 }
 #[test]
 fn typed_semantic_writer_pairs_its_explicit_binding_while_preserving_source_metadata() {
-    use novarocks_connector_contract as c;
+    use novarocks_connector_types as c;
     let expected = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         false,

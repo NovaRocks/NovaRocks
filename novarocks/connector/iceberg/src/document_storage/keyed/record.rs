@@ -18,7 +18,8 @@
 use super::keys::{DocumentKey, corrupt, parse_key};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
-use novarocks_spi::connector::{ConnectorError, ConnectorSnapshotRecord, DocumentIdentity};
+use novarocks_connector_api::connector::{ConnectorSnapshotRecord, DocumentIdentity};
+use novarocks_connector_types::ConnectorError;
 
 pub(crate) fn encode_record(record: &ConnectorSnapshotRecord) -> Result<String, ConnectorError> {
     record.validate()?;
@@ -66,8 +67,8 @@ pub(crate) fn decode_record(
 
 /// Exact summary strings shared by the write recipe and original dispatch proof.
 pub(crate) fn publication_summary(
-    intent: &novarocks_spi::connector::KeyedPublicationIntent,
-) -> Result<std::collections::BTreeMap<String, String>, novarocks_spi::connector::ConnectorError> {
+    intent: &novarocks_connector_api::connector::KeyedPublicationIntent,
+) -> Result<std::collections::BTreeMap<String, String>, novarocks_connector_types::ConnectorError> {
     use crate::document_storage::refresh_state;
 
     let mut records = intent.documents.records.iter().map(|record| {
@@ -75,7 +76,7 @@ pub(crate) fn publication_summary(
             super::keys::record_key(&record.owner, &record.name),
             encode_record(record)?,
         ))
-    }).collect::<Result<std::collections::BTreeMap<_, _>, novarocks_spi::connector::ConnectorError>>()?;
+    }).collect::<Result<std::collections::BTreeMap<_, _>, novarocks_connector_types::ConnectorError>>()?;
     if let Some(refresh) = &intent.refresh_state {
         records.insert(
             refresh_state::SUMMARY_KEY.into(),

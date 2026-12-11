@@ -247,7 +247,9 @@ impl DropCleanupQueue {
 mod tests {
     use super::*;
     use crate::catalog::error::CatalogOutcome;
-    use novarocks_spi::connector::{ConnectorMutationFailureKind, ExternalMutationEffect};
+    use novarocks_connector_api::connector::{
+        ConnectorMutationFailureKind, ExternalMutationEffect,
+    };
 
     /// A fixed lake timestamp; the provider never reads a local clock here.
     const DROPPED_AT_MS: i64 = 1_700_000_000_000;

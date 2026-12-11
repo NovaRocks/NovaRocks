@@ -71,7 +71,7 @@ impl WorkerHeartbeatResponder {
         Ok(proto::HeartbeatResponse {
             num_cores,
             descriptor: Some(
-                novarocks_proto_codec::membership::WorkerProcessDescriptor::from_contract(
+                novarocks_rpc_codec::membership::WorkerProcessDescriptor::from_contract(
                     self.descriptor.clone(),
                 )
                 .as_proto()
@@ -150,7 +150,7 @@ mod tests {
             .expect("heartbeat");
 
         assert!(response.num_cores >= 1);
-        let descriptor = novarocks_proto_codec::membership::WorkerProcessDescriptor::parse(
+        let descriptor = novarocks_rpc_codec::membership::WorkerProcessDescriptor::parse(
             response.descriptor.unwrap(),
         )
         .unwrap()

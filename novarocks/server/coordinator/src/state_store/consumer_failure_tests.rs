@@ -43,15 +43,15 @@ use bytes::Bytes;
 use novarocks_catalog::{
     CatalogAttachment, CatalogAttachmentErrorKind, CatalogAttachmentRepository,
 };
+use novarocks_connector_types::{
+    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, ConnectorInstanceId,
+    ConnectorProviderId, CredentialConsumerRole, StaticCredentialReference,
+};
 use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_mv::persistence::test_support::KeyedProjectionFixture;
 use novarocks_mv::product::MvTarget;
 use novarocks_mv::repository::MvRepositoryErrorKind;
 use novarocks_mv::state_store_repository::StateStoreMvRepository;
-use novarocks_spi::connector::{
-    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, ConnectorInstanceId,
-    ConnectorProviderId, CredentialConsumerRole, StaticCredentialReference,
-};
 use novarocks_state_store::{
     AttemptSupervisor, CommitOutcome, Direction, Key, KeyRange, Precondition, RangePage,
     RangeRequest, ReadTransaction, StateRecord, StateStore, StateStoreError, StateStoreErrorKind,

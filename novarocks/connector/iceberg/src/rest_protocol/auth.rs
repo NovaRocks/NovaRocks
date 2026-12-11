@@ -444,7 +444,7 @@ impl RestAuthOwner {
                 async move {
                     let _initializer = activity.as_ref().map(|owner| {
                         owner.enter(
-                            novarocks_spi::connector::CatalogActivityPhase::AuthorizationInitializer,
+                            novarocks_connector_api::connector::CatalogActivityPhase::AuthorizationInitializer,
                         )
                     });
                     exchange_token(http, persistent, client_id, client_secret, context)

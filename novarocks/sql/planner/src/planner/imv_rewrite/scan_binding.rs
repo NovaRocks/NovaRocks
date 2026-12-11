@@ -35,7 +35,7 @@ use crate::planner::imv_rewrite::{PlanRewriteResult, bridge_apply_result, opt_ex
 use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
 use crate::planner::payload::PlanScanNode;
 use crate::planner::table::{ScanSource, SqlScanKind, SqlScanSource, SqlTableVersionSelector};
-use novarocks_spi::connector::ConnectorTableObjectId;
+use novarocks_connector_types::ConnectorTableObjectId;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImvSnapshotWindow {

@@ -29,7 +29,7 @@ use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeAdmissionVerdict, ExchangeBatchRange, ExchangeEnd, ExchangeUnitSequence,
 };
 use novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
-use novarocks_task_codec::exchange_unit_codec::{
+use novarocks_rpc_codec::exchange_unit_codec::{
     self as codec, DecodedExchangeDeliveryOutcome, DecodedExchangeGrantSubscription,
     ExchangeProcessPair,
 };
@@ -3039,7 +3039,7 @@ mod tests {
                             ROOT_PATH=>{
                                 let request=decode_read(&wire::FetchRootResultRequest::decode(single_message(&body)?)?,FieldPath::root("real_h2_root_read"))?;
                                 state.root_requests.fetch_add(1,Ordering::AcqRel);state.root_arrived.notify_waiters();state.root_release.notified().await;
-                                let reply_body=novarocks_task_codec::root_result::encode_reply(&novarocks_execution_types::root_result::RootResultReply {
+                                let reply_body=novarocks_rpc_codec::root_result::transport::encode_reply(&novarocks_execution_types::root_result::RootResultReply {
                                     root_task:request.root_task(),profile:RootProfileId::V1,kind:RootOutputKind::ClientRows,accepted_consumed:0,outcome:RootReadOutcome::NotReady})?;
                                 reply_message(reply,encoded(reply_body)).await?;
                             },
@@ -3369,7 +3369,9 @@ mod tests {
         let (root_reply, mut root_send) = root_sender.send_request(root, false)?;
         send_bytes(
             &mut root_send,
-            encoded(novarocks_task_codec::root_result::encode_read(&read)),
+            encoded(novarocks_rpc_codec::root_result::transport::encode_read(
+                &read,
+            )),
         )
         .await?;
         root_send.send_data(Bytes::new(), true)?;
@@ -4670,7 +4672,9 @@ mod tests {
             )?;
             let (reply, mut send) = sender.send_request(request, false)?;
             send.send_data(
-                encoded(novarocks_task_codec::root_result::encode_read(&read)),
+                encoded(novarocks_rpc_codec::root_result::transport::encode_read(
+                    &read,
+                )),
                 true,
             )?;
             ready_rx.await?;

@@ -20,10 +20,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_fs::{
     ConditionalCreateOutcome, FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
 };
-use novarocks_spi::connector::ConnectorStopOwner;
 
 use super::*;
 use crate::commit::write_stack::domain::IcebergWriteSessionId;
@@ -81,7 +81,7 @@ async fn managed_local_creation_records_actual_bytes_and_refuses_identical_forei
     let scope = scope();
 
     let journal = StagedPathJournal::managed();
-    let written = novarocks_spi::connector::ConnectorIoBytes::default();
+    let written = novarocks_connector_api::connector::ConnectorIoBytes::default();
     let io = super::super::build_managed_file_io(
         &path,
         binding.clone(),

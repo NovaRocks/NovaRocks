@@ -454,8 +454,8 @@ mod child_reservation_tests {
             crate::scope::fixed_control_storage_tests::prototype_profile(3, 1, 1, 1);
         {
             let dependency = handle
-                .register_dependency(novarocks_resource_contract::SharedDependency::Network(
-                    novarocks_resource_contract::NetworkServiceOrigin::from_selected_url(
+                .register_dependency(novarocks_resource_api::SharedDependency::Network(
+                    novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
                         &url::Url::parse("https://original.example").unwrap(),
                     )
                     .unwrap(),

@@ -19,11 +19,13 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparationRequest;
+use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata,
+};
+use novarocks_connector_types::{
     StatisticsEvidence, StatisticsMetric, StatisticsMetricRequest, StatisticsMetricSource,
     StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
-    read_stack::ConnectorReadSourcePreparationRequest,
 };
 use novarocks_sql::{
     binding::SqlTableBindingId,
@@ -163,10 +165,10 @@ pub(crate) async fn cost_candidate(
             };
             let to = manifest_volume(io, &materialization.planning_pin, metadata, context).await?;
             let version = match materialization.selector {
-                novarocks_spi::connector::ConnectorReadSelector::SnapshotId(id) => {
+                novarocks_connector_types::ConnectorReadSelector::SnapshotId(id) => {
                     Version::Snapshot(id)
                 }
-                novarocks_spi::connector::ConnectorReadSelector::Current => Version::Current,
+                novarocks_connector_types::ConnectorReadSelector::Current => Version::Current,
                 _ => return Err("MV optimizer cost received an unsupported source selector".into()),
             };
             register_volume(&mut volumes, binding, version, to)?;
@@ -193,9 +195,8 @@ pub(crate) async fn cost_candidate(
                         volume,
                     )?;
                     if read.receipt.window_facts().is_some_and(|facts| {
-                        facts.permits(
-                    novarocks_spi::connector::read_stack::ConnectorReadSourceProjection::From,
-                )
+                        facts
+                            .permits(novarocks_connector_types::ConnectorReadSourceProjection::From)
                     }) {
                         let original = read.receipt.request();
                         let revision = original
@@ -283,9 +284,9 @@ pub(crate) fn prepared_delta_volumes(
 }
 
 fn delta_volume(
-    receipt: &novarocks_spi::connector::read_stack::ConnectorPreparedSourceRead,
+    receipt: &novarocks_connector_api::connector::read_stack::ConnectorPreparedSourceRead,
 ) -> Result<ScanVolume, String> {
-    use novarocks_spi::connector::ConnectorChangeWindowFacts;
+    use novarocks_connector_api::connector::ConnectorChangeWindowFacts;
     match receipt.window_facts() {
         Some(ConnectorChangeWindowFacts::NetZero(_)) => Ok(ScanVolume {
             rows: 0,
@@ -380,7 +381,7 @@ pub(crate) async fn manifest_scan_bytes(
     planning: &ConnectorControlPlanningPin,
     metadata: &ConnectorTableMetadata,
     context: &ConnectorRequestContext,
-) -> Result<Option<u128>, novarocks_spi::connector::ConnectorError> {
+) -> Result<Option<u128>, novarocks_connector_types::ConnectorError> {
     let evidence = io
         .content_statistics(
             planning,
@@ -393,8 +394,8 @@ pub(crate) async fn manifest_scan_bytes(
         return Ok(None);
     };
     if metadata.statistics_data_version.as_ref() != Some(evidence.data_version()) {
-        return Err(novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+        return Err(novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::CorruptData,
             "MV manifest scan volume describes a different physical version",
         ));
     }

@@ -8,6 +8,15 @@ use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::OnceCell;
 
 use bytes::Bytes;
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorMvSourceState, ConnectorMvSourceWindow,
+    ConnectorRequestContext, ConnectorTableMetadata, KeyedDocumentView, MvStorageObservationPort,
+};
+use novarocks_connector_types::MvStorageColumnRequest;
+use novarocks_connector_types::{
+    ConnectorCanonicalReadPoint, ConnectorError, ConnectorExactSemanticRevision,
+    ConnectorReadSelector, ConnectorTableObjectId,
+};
 use novarocks_mv::freshness::{
     MV_GRACE_PERIOD_PROPERTY, MV_WHEN_STALE_PROPERTY, MvReadFreshness, MvRefreshPolicy,
     MvStaleReason, mv_read_binding_matches, mv_read_source_from_revision,
@@ -20,12 +29,6 @@ use novarocks_mv::persistence::{
         MvKeyedObservedCurrentDocuments, resolve_current_view_documents_with_history,
         resolve_view_documents_at_snapshot,
     },
-};
-use novarocks_spi::connector::{
-    ConnectorCanonicalReadPoint, ConnectorControlPlanningPin, ConnectorError,
-    ConnectorExactSemanticRevision, ConnectorMvSourceState, ConnectorMvSourceWindow,
-    ConnectorReadSelector, ConnectorRequestContext, ConnectorTableMetadata, ConnectorTableObjectId,
-    KeyedDocumentView, MvStorageColumnRequest, MvStorageObservationPort,
 };
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::compiler::SqlCompileError;
@@ -128,7 +131,7 @@ fn document_error(error: MvDocumentError) -> SqlCompileError {
     match error {
         MvDocumentError::Connector(error)
         | MvDocumentError::KeyedStorage(
-            novarocks_spi::connector::KeyedDocumentReadError::Invalid(error),
+            novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error),
         ) => provider_error(error),
         error => SqlCompileError::Compilation(error.to_string()),
     }

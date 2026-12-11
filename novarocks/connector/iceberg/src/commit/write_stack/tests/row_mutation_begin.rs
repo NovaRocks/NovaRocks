@@ -30,12 +30,11 @@ use crate::catalog::{
 use crate::commit::model::{AttemptToken, IsolationLevel, OperationToken, RequestShape};
 use crate::commit::staging::{PreparedChange, freeze_existing_change};
 use crate::iceberg::spec::FormatVersion;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteControl, ConnectorWriteSessionAbortRequest,
 };
-use novarocks_spi::connector::{
-    ConnectorMutationOperationId, ConnectorRowMutationPreparationOutcome,
-    ConnectorWriteInputRequest, ConnectorWriteIntent,
+use novarocks_connector_api::connector::{
+    ConnectorRowMutationPreparationOutcome, ConnectorWriteInputRequest, ConnectorWriteIntent,
 };
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -53,7 +52,9 @@ fn set_properties(lake: &FrozenRewriteLake, values: &[(&str, &str)]) {
         table.metadata_location().unwrap(),
         RequestShape::MetadataOnly,
         AttemptToken::new(
-            OperationToken::from_mutation(ConnectorMutationOperationId::new()),
+            OperationToken::from_mutation(
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            ),
             0,
         ),
         PreparedChange {
@@ -132,7 +133,7 @@ fn begin_keeps_admitted_generation_after_catalog_advances_and_never_observes_it(
     let begin = ConnectorWriteBeginRequest {
         catalog_session: Default::default(),
         table: Arc::from("db.t"),
-        target_ref: novarocks_spi::connector::ConnectorWriteTargetRef::main(),
+        target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::main(),
         intent: ConnectorWriteIntent::RowDelta,
         purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
         input,
@@ -174,7 +175,7 @@ fn begin_keeps_admitted_generation_after_catalog_advances_and_never_observes_it(
         .abort_write(ConnectorWriteSessionAbortRequest {
             commit: session.commit_session(),
             production:
-                novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction::NotStarted,
+                novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::NotStarted,
             context: original_context.clone(),
         })
         .unwrap();

@@ -23,7 +23,7 @@ use crate::{
     control_storage::{CancellationStorage, SlotId, SlotPhase},
     scope::{Inner, State},
 };
-use novarocks_resource_contract::SharedDependency;
+use novarocks_resource_api::SharedDependency;
 use std::{
     collections::BTreeMap,
     future::Future,

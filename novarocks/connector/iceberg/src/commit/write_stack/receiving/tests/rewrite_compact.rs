@@ -32,7 +32,7 @@ use crate::row_lineage_synth::{
     ICEBERG_RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER as SEQUENCE,
     ICEBERG_RESERVED_FIELD_ID_ROW_ID as ROW_ID,
 };
-use novarocks_spi::connector::ConnectorWriteAdmissionPurpose;
+use novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose;
 
 fn rewrite_session(version: u8, groups: u32) -> IcebergWriteCommitSession {
     let table = IcebergWriteTableFacts::try_new(

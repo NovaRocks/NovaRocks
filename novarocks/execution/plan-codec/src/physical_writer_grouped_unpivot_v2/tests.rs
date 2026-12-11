@@ -325,7 +325,7 @@ fn grouped_unpivot_closed_presence_and_selected_address_errors_remain_distinct()
                 c.arm(None);
                 assert!(matches!(
                     decode_writer_grouped_unpivot(&raw, read, SOURCE, limits()),
-                    Err(Error::Identity(novarocks_connector_contract::ConnectorIdentityError::InvalidWriteTargetOrdinal))
+                    Err(Error::Identity(novarocks_connector_types::ConnectorIdentityError::InvalidWriteTargetOrdinal))
                 ));
             }
         }

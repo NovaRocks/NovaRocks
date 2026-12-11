@@ -19,8 +19,8 @@
 
 use arrow::array::{Array, ArrayRef, BinaryArray, BinaryViewArray, LargeBinaryArray, StructArray};
 use arrow::error::ArrowError;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureClass, FailureProjection, RepresentationBoundary};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 use novarocks_value_arrays::{
     ByteLayout, ValueError, ValueFailure,
     build::{ValueBuilder, WriteFailure},

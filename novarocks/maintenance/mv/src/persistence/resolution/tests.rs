@@ -12,9 +12,8 @@ use crate::persistence::identity::NativeDataVersion;
 use crate::persistence::keyed_documents::{
     keyed_recovery_publication_document_set, keyed_view_fixture, resolve_current_keyed_documents,
 };
-use novarocks_spi::connector::{
-    ConnectorMutationOperationId, DocumentIdentity, SnapshotFileTotals,
-};
+use novarocks_connector_api::connector::{DocumentIdentity, SnapshotFileTotals};
+use novarocks_connector_types::ConnectorMutationOperationId;
 use uuid::Uuid;
 
 #[test]

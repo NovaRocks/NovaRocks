@@ -28,10 +28,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use novarocks_proto_codec::lifecycle::QueryExecutionId;
-use novarocks_spi::connector::ConnectorReadWireEncoder;
-use novarocks_spi::connector::read_stack::{ConnectorReadColumnHandle, ConnectorReadSplitSource};
-use novarocks_spi::connector::read_stack::{ConnectorSplitBatch, SplitSourceProfile};
+use novarocks_connector_api::connector::ConnectorReadWireEncoder;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadColumnHandle, ConnectorReadSplitSource,
+};
+use novarocks_connector_api::connector::read_stack::{ConnectorSplitBatch, SplitSourceProfile};
+use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 use super::driver::{
     AssignmentTarget, SplitAssignmentDriver, SplitAssignmentDriverError, SplitAssignmentStop,
@@ -99,7 +101,7 @@ pub(crate) enum RoundSplitEnumeration {
 pub(crate) struct RoundSplitEnumerationRequest {
     slot: usize,
     dynamic_filter:
-        Option<novarocks_spi::connector::read_stack::ConnectorReadDynamicFilterSnapshot>,
+        Option<novarocks_connector_api::connector::read_stack::ConnectorReadDynamicFilterSnapshot>,
     started_at: Instant,
     initial_dynamic_filter_wait_cap: Duration,
     source: RoundSplitSource,
@@ -119,7 +121,9 @@ impl RoundSplitEnumerationRequest {
 pub(crate) struct RoundSplitEnumerationResult {
     pub(crate) slot: usize,
     pub(crate) batch: Result<
-        Option<ConnectorSplitBatch<novarocks_spi::connector::read_stack::ConnectorReadSplit>>,
+        Option<
+            ConnectorSplitBatch<novarocks_connector_api::connector::read_stack::ConnectorReadSplit>,
+        >,
         SplitAssignmentDriverError,
     >,
     pub(crate) source: RoundSplitSource,
@@ -451,7 +455,7 @@ impl RoundSplitAssignment {
     ) -> Result<
         Option<(
             super::ScanNodeKey,
-            ConnectorSplitBatch<novarocks_spi::connector::read_stack::ConnectorReadSplit>,
+            ConnectorSplitBatch<novarocks_connector_api::connector::read_stack::ConnectorReadSplit>,
         )>,
         SplitAssignmentDriverError,
     > {
@@ -501,7 +505,9 @@ impl RoundSplitAssignment {
     pub(crate) fn deliver(
         &mut self,
         scan: super::ScanNodeKey,
-        batch: ConnectorSplitBatch<novarocks_spi::connector::read_stack::ConnectorReadSplit>,
+        batch: ConnectorSplitBatch<
+            novarocks_connector_api::connector::read_stack::ConnectorReadSplit,
+        >,
     ) -> Result<bool, SplitAssignmentDriverError> {
         let no_more_splits = batch.no_more_splits();
         let (splits, enumeration) = batch.into_parts();
@@ -668,12 +674,12 @@ pub(crate) type RoundSplitAssignmentStop = SplitAssignmentStop;
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use novarocks_execution_types::{AttemptId, QueryId};
-    use novarocks_spi::connector::ConnectorError;
-    use novarocks_spi::connector::read_stack::{
+    use novarocks_connector_api::connector::read_stack::{
         ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorReadSplitSource,
         ConnectorSplitBatch,
     };
+    use novarocks_connector_types::ConnectorError;
+    use novarocks_execution_types::{AttemptId, QueryId};
 
     use crate::query_execution::connector_domain::TaskUpdateRequest;
     use crate::query_execution::split_assignment::{
@@ -735,30 +741,30 @@ mod tests {
 
         fn encode_relation_payload(
             &self,
-            _relation: &novarocks_spi::connector::read_stack::ConnectorReadRelation,
+            _relation: &novarocks_connector_api::connector::read_stack::ConnectorReadRelation,
         ) -> Result<
-            novarocks_spi::connector::ConnectorReadRelationPayload,
-            novarocks_spi::connector::ConnectorCodecError,
+            novarocks_connector_types::ConnectorReadRelationPayload,
+            novarocks_connector_types::ConnectorCodecError,
         > {
             unreachable!("close lifecycle tests must not encode relations")
         }
 
         fn encode_column_payload(
             &self,
-            _column: &novarocks_spi::connector::read_stack::ConnectorReadColumnHandle,
+            _column: &novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle,
         ) -> Result<
-            novarocks_spi::connector::ConnectorEncodedPayload,
-            novarocks_spi::connector::ConnectorCodecError,
+            novarocks_connector_types::ConnectorEncodedPayload,
+            novarocks_connector_types::ConnectorCodecError,
         > {
             unreachable!("close lifecycle tests must not encode columns")
         }
 
         fn encode_transaction_payload(
             &self,
-            _transaction: &novarocks_spi::connector::read_stack::ConnectorReadTransactionHandle,
+            _transaction: &novarocks_connector_api::connector::read_stack::ConnectorReadTransactionHandle,
         ) -> Result<
-            novarocks_spi::connector::ConnectorEncodedPayload,
-            novarocks_spi::connector::ConnectorCodecError,
+            novarocks_connector_types::ConnectorEncodedPayload,
+            novarocks_connector_types::ConnectorCodecError,
         > {
             unreachable!("close lifecycle tests must not encode transactions")
         }
@@ -767,8 +773,8 @@ mod tests {
             &self,
             _split: &ConnectorReadSplit,
         ) -> Result<
-            novarocks_spi::connector::ConnectorReadSplitPayload,
-            novarocks_spi::connector::ConnectorCodecError,
+            novarocks_connector_types::ConnectorReadSplitPayload,
+            novarocks_connector_types::ConnectorCodecError,
         > {
             unreachable!("close lifecycle tests must not encode splits")
         }

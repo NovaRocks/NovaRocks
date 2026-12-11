@@ -33,17 +33,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorDistributedRewrite, ConnectorDistributedRewriteCohortPlan,
     ConnectorDistributedRewriteOperation, ConnectorDistributedRewritePlan,
     ConnectorDistributedRewritePlanSummary, ConnectorDistributedRewritePlanningRequest,
-    ConnectorDistributedRewriteReceipt, ConnectorDistributedRewriteReceiptSummary, ConnectorError,
-    ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorPinnedFileSet,
-    ConnectorProviderBindingKey, ConnectorRequestContext, ConnectorRewriteCohortRead,
-    ConnectorTableHandle, ConnectorWriteBaseVersion, ConnectorWriteCohortId,
-    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-    ConnectorWriteIntent, ConnectorWritePreparation, ConnectorWriteReceipt,
-    ConnectorWriteTargetRef, ProviderBindingEpoch,
+    ConnectorDistributedRewriteReceipt, ConnectorDistributedRewriteReceiptSummary,
+    ConnectorRequestContext, ConnectorRewriteCohortRead, ConnectorWriteBaseVersion,
+    ConnectorWriteCohortId, ConnectorWriteIntent, ConnectorWritePreparation, ConnectorWriteReceipt,
+    ConnectorWriteTargetRef,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorPinnedFileSet,
+    ConnectorProviderBindingKey, ConnectorTableHandle, ConnectorWriteFieldBinding,
+    ConnectorWriteFieldToken, ConnectorWriteInputShape, ProviderBindingEpoch,
 };
 
 use crate::catalog::CatalogTableName;
@@ -110,10 +112,12 @@ impl IcebergDistributedRewriteControl {
     fn build_plan(
         &self,
         request: &ConnectorDistributedRewritePlanningRequest,
-        creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorDistributedRewritePlan,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         validate_context(&request.context)?;
         let target = self.provider.table_payload(request.operation().table())?;
@@ -167,11 +171,15 @@ impl IcebergDistributedRewriteControl {
         table: &crate::iceberg::table::Table,
         files: Vec<DataFileWithStats>,
         observed_entries: RewriteEntries,
-        removal_retention: Option<novarocks_spi::connector::ConnectorPayloadRetentionGuard>,
-        creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        removal_retention: Option<
+            novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+        >,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorDistributedRewritePlan,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         validate_context(&request.context)?;
         let target = self.provider.table_payload(request.operation().table())?;
@@ -254,7 +262,7 @@ impl IcebergDistributedRewriteControl {
             removal_retention: removal_retention.map(Arc::new),
             artifact,
         });
-        let frozen = novarocks_spi::connector::ConnectorProcessLocalPayload::new(
+        let frozen = novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
             self.key.clone(),
             artifact.clone(),
         );
@@ -328,7 +336,7 @@ pub(crate) mod async_plan;
 impl ConnectorDistributedRewrite for IcebergDistributedRewriteControl {
     fn planning_initial_dependencies(
         &self,
-    ) -> Result<Vec<novarocks_spi::connector::SharedDependency>, ConnectorError> {
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         self.runtime.metadata_action_initial_dependencies()
     }
 
@@ -337,8 +345,10 @@ impl ConnectorDistributedRewrite for IcebergDistributedRewriteControl {
     }
     fn prepare_plan_source_in(
         &self,
-        request: &mut Option<novarocks_spi::connector::ConnectorRewriteSourceRequest>,
-        receiving: &mut Option<Box<dyn novarocks_spi::connector::ConnectorRewritePlanSource>>,
+        request: &mut Option<novarocks_connector_api::connector::ConnectorRewriteSourceRequest>,
+        receiving: &mut Option<
+            Box<dyn novarocks_connector_api::connector::ConnectorRewritePlanSource>,
+        >,
     ) -> Result<(), ConnectorError> {
         async_plan::prepare_source_in(self, request, receiving)
     }
@@ -353,10 +363,12 @@ impl ConnectorDistributedRewrite for IcebergDistributedRewriteControl {
     fn plan_rewrite(
         &self,
         request: ConnectorDistributedRewritePlanningRequest,
-        creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorDistributedRewritePlan,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         request.validate()?;
         if request.owner() != &self.key {
@@ -475,14 +487,14 @@ pub(crate) struct IcebergFrozenRewriteGroupV1 {
 #[derive(Clone)]
 pub(crate) struct FrozenRewritePlanContent {
     #[cfg(test)]
-    pub(crate) operation_id: novarocks_spi::connector::ConnectorWriteOperationId,
+    pub(crate) operation_id: novarocks_connector_types::ConnectorWriteOperationId,
     #[cfg(test)]
     pub(crate) manifest_digest: [u8; 32],
     pub(crate) artifact: IcebergFrozenRewriteArtifactV1,
     pub(crate) metadata: Arc<crate::iceberg::spec::TableMetadata>,
     pub(crate) removals: Arc<[FrozenEntry]>,
     pub(crate) removal_retention:
-        Option<Arc<novarocks_spi::connector::ConnectorPayloadRetentionGuard>>,
+        Option<Arc<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>>,
 }
 impl std::ops::Deref for FrozenRewritePlanContent {
     type Target = IcebergFrozenRewriteArtifactV1;
@@ -517,7 +529,7 @@ impl FrozenRewritePlanContent {
 impl FrozenRewritePlanContent {
     pub(crate) fn validate_identity(
         &self,
-        operation_id: novarocks_spi::connector::ConnectorWriteOperationId,
+        operation_id: novarocks_connector_types::ConnectorWriteOperationId,
         digest_hex: &str,
     ) -> Result<(), ConnectorError> {
         if self.operation_id != operation_id || hex::encode(self.manifest_digest) != digest_hex {
@@ -684,10 +696,10 @@ fn cohort_plans_from_artifact(
     scan_schema: SchemaRef,
     row_lineage: bool,
     metadata: &crate::iceberg::spec::TableMetadata,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     Vec<ConnectorDistributedRewriteCohortPlan>,
-    novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+    novarocks_connector_types::PureProviderCompileError<ConnectorError>,
 > {
     let intent = ConnectorWriteIntent::RewriteDataFiles;
     let execution = rewrite_execution_schema(metadata, row_lineage, creation)?;
@@ -736,10 +748,10 @@ fn cohort_plans_from_artifact(
 fn rewrite_execution_schema(
     metadata: &crate::iceberg::spec::TableMetadata,
     row_lineage: bool,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
-    novarocks_connector_contract::ConnectorReadExecutionSchema,
-    novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+    novarocks_connector_types::ConnectorReadExecutionSchema,
+    novarocks_connector_types::PureProviderCompileError<ConnectorError>,
 > {
     let mut pseudo = creation.reserve::<String>(if row_lineage { 2 } else { 0 })?;
     if row_lineage {
@@ -759,12 +771,12 @@ fn rewrite_preparation(
     request: &ConnectorDistributedRewritePlanningRequest,
     intent: ConnectorWriteIntent,
     scan_schema: &Schema,
-    execution: &novarocks_connector_contract::ConnectorReadExecutionSchema,
+    execution: &novarocks_connector_types::ConnectorReadExecutionSchema,
     row_lineage: bool,
     metadata: &crate::iceberg::spec::TableMetadata,
 ) -> Result<
     ConnectorWritePreparation,
-    novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+    novarocks_connector_types::PureProviderCompileError<ConnectorError>,
 > {
     let fields = scan_schema
         .fields()

@@ -113,7 +113,7 @@ fn failure() -> ExecutionFailure {
 impl Fixture {
     fn new(inherited: bool) -> Self {
         let layout =
-            RpcTransportCapacity::from_transport(novarocks_task_codec::TransportBudget::DEFAULT)
+            RpcTransportCapacity::from_transport(novarocks_rpc_codec::TransportBudget::DEFAULT)
                 .unwrap();
         let ledger =
             RuntimeLedger::with_keyed_families(layout.process_limits(), layout.keyed_families())

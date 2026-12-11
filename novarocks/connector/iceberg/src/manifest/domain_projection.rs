@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::read_stack::{Bound, ConnectorValue, Range};
+use novarocks_connector_types::{Bound, ConnectorValue, Range};
 use uuid::Uuid;
 
 use crate::iceberg::expr::PredicateOperator;

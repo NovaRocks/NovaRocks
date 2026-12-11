@@ -20,9 +20,8 @@ use std::mem::size_of;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard,
-};
+use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use super::conflict::RowDeltaValidationFacts;
 use super::model::EntryIdentity;

@@ -212,12 +212,12 @@ impl TaskExecutionControl {
     ) -> Option<&crate::runtime::task_measurements::TaskExecutionMeasurements> {
         self.owner.execution_measurements()
     }
-    pub fn physical_input_bytes(&self) -> novarocks_spi::connector::ConnectorIoBytes {
+    pub fn physical_input_bytes(&self) -> novarocks_connector_api::connector::ConnectorIoBytes {
         self.execution_measurements()
             .expect("original Worker Task measurements")
             .physical_input_bytes()
     }
-    pub fn physical_written_bytes(&self) -> novarocks_spi::connector::ConnectorIoBytes {
+    pub fn physical_written_bytes(&self) -> novarocks_connector_api::connector::ConnectorIoBytes {
         self.execution_measurements()
             .expect("original Worker Task measurements")
             .physical_written_bytes()

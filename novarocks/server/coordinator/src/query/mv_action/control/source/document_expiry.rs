@@ -25,18 +25,19 @@ use crate::mv::domain::{
     document_expiry::{plan_remove_snapshots, snapshots_by_id},
     lake_rebuild::current_from_storage_documents,
 };
+use novarocks_connector_api::connector::{
+    ConnectorControlResolver, ConnectorDocumentManagementAdmissionRequest,
+    ConnectorDocumentManagementOperation, ConnectorOperationControl,
+    KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation, KeyedMutationIntent,
+};
+use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::{ConnectorCurrentView, ConnectorViewIdentity};
 use novarocks_failure_types::BoundedDetail;
 use novarocks_mv::{
     management::{EffectScope, ManagementRequest},
     persistence::{
         documents::MvDocumentError, keyed_documents::resolve_current_view_documents_with_history,
     },
-};
-use novarocks_spi::connector::{
-    ConnectorControlResolver, ConnectorCurrentView, ConnectorDocumentManagementAdmissionRequest,
-    ConnectorDocumentManagementOperation, ConnectorInstanceId, ConnectorOperationControl,
-    ConnectorViewIdentity, KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation,
-    KeyedMutationIntent,
 };
 use novarocks_sql::planning::mv::SqlMvTarget;
 
@@ -275,7 +276,7 @@ pub(super) fn uncommitted(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::ConnectorMutationFailureKind;
+    use novarocks_connector_api::connector::ConnectorMutationFailureKind;
 
     #[test]
     fn document_expiry_uncommitted_keeps_the_primary_conflict_and_cleanup_detail() {

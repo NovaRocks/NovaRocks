@@ -264,11 +264,11 @@ impl GovernedStatementAction for MetadataMaintenanceAction {
 /// while the original completed Product selects its necessary business result.
 fn select_maintenance_completion(
     result: Result<MaintenanceStatementResult, novarocks_table_maintenance::runtime::TerminalError>,
-    disposition: Option<novarocks_spi::connector::LakePublicationDisposition>,
+    disposition: Option<novarocks_connector_types::LakePublicationDisposition>,
     applied: bool,
     cancellation: Option<QueryCancellationReason>,
 ) -> Result<MaintenanceStatementResult, QueryServiceError> {
-    use novarocks_spi::connector::LakePublicationDisposition;
+    use novarocks_connector_types::LakePublicationDisposition;
     let committed = disposition == Some(LakePublicationDisposition::KnownCommitted);
     match result {
         Err(error) => {
@@ -304,7 +304,7 @@ fn select_maintenance_completion(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::LakePublicationDisposition;
+    use novarocks_connector_types::LakePublicationDisposition;
     use novarocks_table_maintenance::runtime::TerminalError;
 
     #[test]

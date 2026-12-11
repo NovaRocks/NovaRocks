@@ -24,15 +24,14 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         array::{Array, StringArray},
         datatypes::Field,
     };
+    use novarocks_connector_api::connector::ConnectorMutationRouteInput;
+    use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
+    use novarocks_connector_types::{ConnectorWriteFieldToken, WriteTargetOrdinal};
     use novarocks_functions::ConstantPool;
     use novarocks_query::preparation::{
         CompletedPhysicalPlanCandidate, CompletedPlanWithAccess, ReadAccessSink,
     };
     use novarocks_scalar_types::{CompilePhase, FunctionValueType};
-    use novarocks_spi::connector::{
-        ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteFieldToken,
-        ConnectorWriteRouteId, write_stack::WriteTargetOrdinal,
-    };
     use novarocks_sql::compiler::{
         SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
         SqlConstantExpressionSite, SqlConstantQueryStep, SqlExpressionConstant, SqlOptimizeRequest,
@@ -162,9 +161,9 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
             .map(|(field, input)| ConnectorMutationRouteInput::new(field.token, *input))
             .collect();
         routes.push(DmlChangeStreamRoute {
-            requirements: novarocks_spi::connector::write_stack::ConnectorWriteRouteRequirements {
-                colocation: novarocks_spi::connector::write_stack::ConnectorWriteColocation::None,
-                layout: novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference::None,
+            requirements: novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements {
+                colocation: novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::None,
+                layout: novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference::None,
             },
             route_id: ConnectorWriteRouteId::from_bytes([ordinal as u8 + 1; 32]),
             write_target_ordinal: WriteTargetOrdinal::try_new(ordinal).unwrap(),
@@ -514,9 +513,9 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     let mut decoded_assertions = 0;
     for fragment in encoded.compiled_fragments.fragment_ids() {
         let artifact = encoded.compiled_fragments.get(fragment).unwrap();
-        let carried = novarocks_task_codec::creation::decode_static_package(
+        let carried = novarocks_rpc_codec::creation::decode_static_package(
             artifact.content(),
-            novarocks_proto_codec::FieldPath::root("merge_freeze_component"),
+            novarocks_rpc_codec::FieldPath::root("merge_freeze_component"),
         )
         .unwrap();
         let package = novarocks_plan_codec::physical_package_v2::decode_fragment_package(
@@ -601,10 +600,13 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
             let mut subset = EngineFunctionCatalogBuilder::new();
             subset.register(definition.clone()).unwrap();
             let pure_functions = subset.seal_pure(installed).unwrap();
-            let providers = novarocks_connector_contract::PureProviderProgramCatalog::<
-                std::io::Error,
-            >::try_new(&[], vec![], &control)
-            .unwrap();
+            let providers =
+                novarocks_connector_api::PureProviderProgramCatalog::<std::io::Error>::try_new(
+                    &[],
+                    vec![],
+                    &control,
+                )
+                .unwrap();
             let validated = novarocks_local_compiler::validate_fragment_providers(
                 std::sync::Arc::new(package),
                 &providers,
@@ -640,8 +642,10 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
                 &program.graph().nodes()[inputs[input_roles.writer_results as usize].index()];
             assert!(matches!(writer.kind(), ProgramNodeKind::UnionAll { .. }));
             let expected_relation =
-                novarocks_spi::connector::write_stack::WriterMultiplexSchema::try_new(vec![])
-                    .expect("the original statement requests no auxiliary statistics");
+                novarocks_connector_api::connector::write_stack::WriterMultiplexSchema::try_new(
+                    vec![],
+                )
+                .expect("the original statement requests no auxiliary statistics");
             expected_relation
                 .validate_exact_arrow_schema(writer.output_layout().schema())
                 .expect("the real SQL merger publishes the exact writer protocol purpose");
@@ -687,43 +691,45 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
 /// A scripted structural provider: it supplies only sealed recipe authority.
 /// No writer, connector execution runtime, catalog I/O or publication is installed.
 struct MergeRecipeProvider {
-    descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-    catalog: novarocks_spi::connector::CatalogHandle,
+    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+    catalog: novarocks_connector_types::CatalogHandle,
 }
-impl novarocks_spi::connector::write_stack::ProviderWriteRuntime for MergeRecipeProvider {
+impl novarocks_connector_api::connector::write_stack::ProviderWriteRuntime for MergeRecipeProvider {
     type CommitSession = ();
     type WriterHandle = u32;
     type CommitFragment = ();
-    fn descriptor(&self) -> &novarocks_spi::connector::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
         &self.descriptor
     }
-    fn catalog_handle(&self) -> &novarocks_spi::connector::CatalogHandle {
+    fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
         &self.catalog
     }
 }
 struct MergeSealedRecipes {
-    adapter: novarocks_spi::connector::write_stack::WriteRuntimeAdapter<MergeRecipeProvider>,
-    targets: Vec<novarocks_spi::connector::write_stack::ConnectorWriteTargetPlan>,
+    adapter:
+        novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<MergeRecipeProvider>,
+    targets: Vec<novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan>,
 }
 impl MergeSealedRecipes {
     fn new() -> Self {
         let instance =
-            novarocks_spi::connector::ConnectorInstanceId::parse("merge_freeze_component").unwrap();
+            novarocks_connector_types::ConnectorInstanceId::parse("merge_freeze_component")
+                .unwrap();
         let provider = MergeRecipeProvider {
-            descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor {
-                provider_id: novarocks_spi::connector::ConnectorProviderId::parse(
+            descriptor: novarocks_connector_types::ConnectorInstanceDescriptor {
+                provider_id: novarocks_connector_types::ConnectorProviderId::parse(
                     "merge_freeze_scripted",
                 )
                 .unwrap(),
                 instance_id: instance.clone(),
             },
-            catalog: novarocks_spi::connector::CatalogHandle::new(
+            catalog: novarocks_connector_types::CatalogHandle::new(
                 instance,
-                novarocks_spi::connector::CatalogVersion::from_bytes([61; 32]),
+                novarocks_connector_types::CatalogVersion::from_bytes([61; 32]),
             ),
         };
         Self {
-            adapter: novarocks_spi::connector::write_stack::WriteRuntimeAdapter::new(
+            adapter: novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter::new(
                 std::sync::Arc::new(provider),
             ),
             targets: Vec::new(),
@@ -737,7 +743,7 @@ impl MergeSealedRecipes {
         let fields = fields
             .iter()
             .map(|field| {
-                novarocks_spi::connector::ConnectorWriteFieldBinding::try_new_typed(
+                novarocks_connector_types::ConnectorWriteFieldBinding::try_new_typed(
                     field.token,
                     arrow::datatypes::Field::new(
                         &field.column.name,
@@ -755,14 +761,14 @@ impl MergeSealedRecipes {
         let input = match ordinal {
             0 => {
                 assert_eq!(fields.len(), 4);
-                novarocks_spi::connector::ConnectorWriteInputShape::RowLineage {
+                novarocks_connector_types::ConnectorWriteInputShape::RowLineage {
                     data_fields: fields[..2].to_vec(),
                     row_identity_fields: fields[2..].to_vec(),
                 }
             }
             1 => {
                 assert_eq!(fields.len(), 2);
-                novarocks_spi::connector::ConnectorWriteInputShape::DeletionVector {
+                novarocks_connector_types::ConnectorWriteInputShape::DeletionVector {
                     identity_fields: fields,
                     partition_source_fields: Vec::new(),
                 }
@@ -771,9 +777,8 @@ impl MergeSealedRecipes {
         };
         input.validate().unwrap();
         self.targets.push(
-            novarocks_spi::connector::write_stack::ConnectorWriteTargetPlan::new(
-                novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(ordinal)
-                    .unwrap(),
+            novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan::new(
+                novarocks_connector_types::WriteTargetOrdinal::try_new(ordinal).unwrap(),
                 self.adapter.wrap_writer_handle(ordinal),
                 input,
             ),
@@ -782,13 +787,13 @@ impl MergeSealedRecipes {
     fn target(
         &self,
         ordinal: u32,
-    ) -> &novarocks_spi::connector::write_stack::ConnectorWriteTargetPlan {
+    ) -> &novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan {
         self.targets
             .iter()
             .find(|target| target.ordinal().get() == ordinal)
             .expect("the original scripted target was sealed")
     }
-    fn payload(&self, ordinal: u32) -> novarocks_spi::connector::ConnectorEncodedPayload {
+    fn payload(&self, ordinal: u32) -> novarocks_connector_types::ConnectorEncodedPayload {
         crate::query_execution::package_writes::WriteRecipeSession::writer_handle_payload(
             self,
             self.target(ordinal).handle(),
@@ -797,22 +802,24 @@ impl MergeSealedRecipes {
     }
 }
 impl crate::query_execution::package_writes::WriteRecipeSession for MergeSealedRecipes {
-    fn write_targets(&self) -> &[novarocks_spi::connector::write_stack::ConnectorWriteTargetPlan] {
+    fn write_targets(
+        &self,
+    ) -> &[novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan] {
         &self.targets
     }
     fn writer_handle_payload(
         &self,
-        handle: &novarocks_spi::connector::write_stack::ConnectorWriterHandle,
-    ) -> Result<novarocks_spi::connector::ConnectorEncodedPayload, String> {
+        handle: &novarocks_connector_api::connector::write_stack::ConnectorWriterHandle,
+    ) -> Result<novarocks_connector_types::ConnectorEncodedPayload, String> {
         let ordinal = *self
             .adapter
             .writer_handle(handle)
             .map_err(|error| error.to_string())?;
-        Ok(novarocks_spi::connector::ConnectorEncodedPayload::new(
-            novarocks_spi::connector::ConnectorEnvelopeHeader::new(
+        Ok(novarocks_connector_types::ConnectorEncodedPayload::new(
+            novarocks_connector_types::ConnectorEnvelopeHeader::new(
                 handle.binding().descriptor().provider_id.clone(),
                 handle.binding().catalog_handle().clone(),
-                novarocks_spi::connector::ConnectorCodecCategory::WriteHandle,
+                novarocks_connector_types::ConnectorCodecCategory::WriteHandle,
             ),
             bytes::Bytes::copy_from_slice(&ordinal.to_le_bytes()),
         ))

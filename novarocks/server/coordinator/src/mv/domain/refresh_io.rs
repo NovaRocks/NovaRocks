@@ -16,18 +16,18 @@
 // under the License.
 
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_spi::connector::ConnectorRequestContext;
+use novarocks_connector_api::connector::ConnectorRequestContext;
 
 // This inspector is pure over the sealed metadata loaded by its caller.
 pub(crate) fn observe_loaded_refresh_base(
-    storage_observation: &dyn novarocks_spi::connector::MvStorageObservationPort,
-    lease: &novarocks_spi::connector::ConnectorControlPlanningPin,
-    metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
+    lease: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     table_ref: &TableIdentity,
     connector_context: &ConnectorRequestContext,
 ) -> Result<
     crate::mv::domain::storage_observation::MvRefreshBaseObservation,
-    novarocks_spi::connector::ConnectorError,
+    novarocks_connector_types::ConnectorError,
 > {
     let observation = crate::mv::domain::storage_observation::observe_refresh_base(
         storage_observation,
@@ -36,8 +36,8 @@ pub(crate) fn observe_loaded_refresh_base(
         connector_context.clone(),
     )?;
     if observation.table() != &metadata.identity {
-        return Err(novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+        return Err(novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::CorruptData,
             format!(
                 "MV refresh base observation identity does not match loaded metadata for {}",
                 table_ref.fqn()

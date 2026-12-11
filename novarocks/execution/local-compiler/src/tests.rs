@@ -18,7 +18,11 @@
 use super::*;
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
-use novarocks_connector_contract::*;
+use novarocks_connector_api::{
+    ConnectorReadProgramCompiler, ConnectorWriteRecipeCompiler, PureProviderCatalogError,
+    PureProviderManifestEntry, PureProviderProgramDefinition,
+};
+use novarocks_connector_types::*;
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::{SemanticParameters, ValueLogicalType};
 use std::sync::{

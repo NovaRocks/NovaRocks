@@ -18,7 +18,8 @@
 //! Catalog-granted publication stages. Statement stop controls preparation;
 //! a possible external effect is observed with its own finite budget.
 
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorRequestContext};
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::time::{Duration, Instant};
 
 pub const EVIDENCE_TIMEOUT: &str = "novarocks.publication.evidence-timeout-ms";
@@ -64,7 +65,7 @@ impl CatalogEvidencePolicy {
         &self,
         preparation: &ConnectorRequestContext,
     ) -> Result<EvidenceContext, ConnectorError> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         preparation.check_active()?;
         let grant = EvidenceContext::new(self.evidence, EvidencePhase::Evidence)?
             .with_finalization_deadline_cap(preparation.necessary_finalization_deadline_cap());
@@ -154,7 +155,7 @@ impl EvidenceContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::ConnectorStopOwner;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
     #[test]
     fn grants_are_independent_and_stop_only_prevents_starting_evidence() {
         let policy = CatalogEvidencePolicy::default();
@@ -323,24 +324,24 @@ mod tests {
 /// A caller's epoch is never authority to relabel an existing client/session.
 #[derive(Debug, Default)]
 pub(crate) struct PublicationGeneration(
-    std::sync::OnceLock<novarocks_spi::connector::ProviderBindingEpoch>,
+    std::sync::OnceLock<novarocks_connector_types::ProviderBindingEpoch>,
 );
 impl PublicationGeneration {
     pub(crate) fn bind(
         &self,
-        generation: novarocks_spi::connector::ProviderBindingEpoch,
-    ) -> Result<(), novarocks_spi::connector::ConnectorError> {
+        generation: novarocks_connector_types::ProviderBindingEpoch,
+    ) -> Result<(), novarocks_connector_types::ConnectorError> {
         let bound = self.0.get_or_init(|| generation);
         self.validate(*bound, generation)
     }
     fn validate(
         &self,
-        bound: novarocks_spi::connector::ProviderBindingEpoch,
-        actual: novarocks_spi::connector::ProviderBindingEpoch,
-    ) -> Result<(), novarocks_spi::connector::ConnectorError> {
+        bound: novarocks_connector_types::ProviderBindingEpoch,
+        actual: novarocks_connector_types::ProviderBindingEpoch,
+    ) -> Result<(), novarocks_connector_types::ConnectorError> {
         if bound != actual {
-            return Err(novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+            return Err(novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "Publication client belongs to another provider generation",
             ));
         }
@@ -348,11 +349,11 @@ impl PublicationGeneration {
     }
     pub(crate) fn require(
         &self,
-        generation: novarocks_spi::connector::ProviderBindingEpoch,
-    ) -> Result<(), novarocks_spi::connector::ConnectorError> {
+        generation: novarocks_connector_types::ProviderBindingEpoch,
+    ) -> Result<(), novarocks_connector_types::ConnectorError> {
         let bound = self.0.get().ok_or_else(|| {
-            novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+            novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "Publication client has no materialized provider generation",
             )
         })?;

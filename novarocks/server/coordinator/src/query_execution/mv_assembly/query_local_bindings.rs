@@ -22,15 +22,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_spi::connector::{
-    ConnectorControlRegistry, ConnectorReadSelector, ConnectorRequestContext,
-    MvExactPartitionField, MvExactPartitionTransform,
-    read_stack::{
-        ConnectorMvPartitionValue, ConnectorMvTargetPartitionSelection,
-        ConnectorReadSourceProjection as Projection, MAX_MV_TARGET_PARTITION_KEYS,
-        MAX_MV_TARGET_PARTITION_VALUE_BYTES,
-    },
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorMvPartitionValue, ConnectorMvTargetPartitionSelection, MAX_MV_TARGET_PARTITION_KEYS,
+    MAX_MV_TARGET_PARTITION_VALUE_BYTES,
 };
+use novarocks_connector_api::connector::{
+    ConnectorControlRegistry, ConnectorRequestContext, MvExactPartitionField,
+    MvExactPartitionTransform,
+};
+use novarocks_connector_types::ConnectorReadSelector;
+use novarocks_connector_types::ConnectorReadSourceProjection as Projection;
 
 use crate::catalog_application::query_bindings::{
     MvTargetReadAdmission, QueryScanMaterialization, QueryTableBinding, QueryTableBindingKey,
@@ -102,8 +103,8 @@ fn group_sources_by_locator(
 pub(crate) fn bind_imv_target_query_table_from_metadata(
     rewrite: &IcebergMvRewriteContext,
     store: &Arc<QueryTableBindingStore>,
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
-    metadata: novarocks_spi::connector::ConnectorTableMetadata,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    metadata: novarocks_connector_api::connector::ConnectorTableMetadata,
     affected_partitions: Option<&AffectedTargetPartitions>,
     retain_original_source: bool,
 ) -> Result<novarocks_sql::binding::SqlTableBindingId, String> {
@@ -129,17 +130,17 @@ pub(crate) fn bind_imv_target_query_table_from_metadata(
 fn bind_target_query_read(
     target: &TableIdentity,
     store: &Arc<QueryTableBindingStore>,
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
-    metadata: novarocks_spi::connector::ConnectorTableMetadata,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    metadata: novarocks_connector_api::connector::ConnectorTableMetadata,
     target_table_uuid: String,
-    target_object_id: novarocks_spi::connector::ConnectorTableObjectId,
+    target_object_id: novarocks_connector_types::ConnectorTableObjectId,
     frozen_snapshot_id: Option<i64>,
     selection: Option<ConnectorMvTargetPartitionSelection>,
     retain_original_source: bool,
 ) -> Result<novarocks_sql::binding::SqlTableBindingId, String> {
     let selector = frozen_snapshot_id
-        .map(novarocks_spi::connector::ConnectorReadSelector::SnapshotId)
-        .unwrap_or(novarocks_spi::connector::ConnectorReadSelector::Current);
+        .map(novarocks_connector_types::ConnectorReadSelector::SnapshotId)
+        .unwrap_or(novarocks_connector_types::ConnectorReadSelector::Current);
     let target_read = QueryScanMaterialization {
         table: metadata.table.clone(),
         selector,
@@ -218,8 +219,8 @@ pub(crate) fn bind_private_aggregate_content_target(
     stored: &novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
     schema: &novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
 ) -> Result<novarocks_sql::compiler::SqlMvContentApplyTarget, String> {
+    use novarocks_connector_types::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
     use novarocks_mv::persistence::codec::MappingPushdownClass;
-    use novarocks_spi::connector::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
 
     let identity = target.identity();
     let table = TableIdentity::new(
@@ -323,7 +324,7 @@ pub(crate) fn bind_private_aggregate_content_target(
 pub(crate) fn bind_private_aggregate_state_target(
     store: &Arc<QueryTableBindingStore>,
     target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
-    object: &novarocks_spi::connector::ConnectorTableObjectId,
+    object: &novarocks_connector_types::ConnectorTableObjectId,
     schema: &novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
     layout: &novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
 ) -> Result<novarocks_sql::compiler::SqlMvContentApplyTarget, String> {
@@ -405,7 +406,7 @@ pub(crate) async fn bind_imv_target_query_table_in_store_from_rewrite_original(
     io: &crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo,
     rewrite: &IcebergMvRewriteContext,
     store: &Arc<QueryTableBindingStore>,
-    planning_pin: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     connector_context: &ConnectorRequestContext,
     affected_partitions: Option<&AffectedTargetPartitions>,
 ) -> Result<
@@ -418,7 +419,7 @@ pub(crate) async fn bind_imv_target_query_table_in_store_from_rewrite_original(
             connector_context.clone(),
             &rewrite.target.namespace,
             &rewrite.target.table,
-            novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
+            novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
         )
         .await?;
     bind_imv_target_query_table_from_metadata(

@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use bytes::Bytes;
-use novarocks_spi::connector::ProviderSourceType;
+use novarocks_connector_types::ProviderSourceType;
 use prost::Message;
 
 use super::{

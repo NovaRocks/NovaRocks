@@ -18,7 +18,7 @@
 //! Publication evidence and bounded cleanup are separate results.
 
 use super::{ObjectIdentity, OperationToken};
-use novarocks_spi::connector::ConnectorMutationFailure;
+use novarocks_connector_api::connector::ConnectorMutationFailure;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CleanupRemainingReason {
@@ -54,8 +54,10 @@ impl IcebergCleanupReport {
     /// Cleanup-only diagnostic projection. A KnownCommitted caller must keep
     /// this separate from necessary business finalization; exact remaining
     /// identities stay in this report on the original publication journal.
-    pub(crate) fn finalization(&self) -> novarocks_spi::connector::ExternalMutationFinalization {
-        use novarocks_spi::connector::{
+    pub(crate) fn finalization(
+        &self,
+    ) -> novarocks_connector_api::connector::ExternalMutationFinalization {
+        use novarocks_connector_api::connector::{
             ConnectorMutationFailureKind, ExternalMutationFinalization,
         };
         match self {

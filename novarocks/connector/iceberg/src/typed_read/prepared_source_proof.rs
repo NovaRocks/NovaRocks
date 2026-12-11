@@ -28,9 +28,9 @@ use crate::iceberg::spec::{
 };
 use crate::read_snapshot::{PartitionSourceTypeFailure, partition_source_types_checked};
 use crate::schema_mapping::nominal_declaration::{TableNominalDocument, restrict_to_schema};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl,
-    ConnectorTableObjectBindingFailure,
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorTableObjectBindingFailure,
 };
 
 const NAME_MAPPING_PROPERTY: &str = "schema.name-mapping.default";

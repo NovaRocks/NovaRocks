@@ -44,7 +44,7 @@ impl application::StatisticsApplicationPort for CoordinatorStatisticsApplication
         target: application::StatisticsTableTarget,
         columns: super::attempt_executor::AnalyzeColumns,
         execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<
         Box<dyn novarocks_query::session_control::GovernedStatementAction>,
         application::StatisticsApplicationError,
@@ -52,8 +52,8 @@ impl application::StatisticsApplicationPort for CoordinatorStatisticsApplication
         if novarocks_sql::system_table::is_system_table_name(&target.catalog, &target.namespace) {
             return Err(
                 application::StatisticsApplicationError::from_connector_error(
-                    novarocks_spi::connector::ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                    novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::Unsupported,
                         "statistics collection on system tables is unsupported",
                     ),
                 ),
@@ -72,7 +72,7 @@ impl application::StatisticsApplicationPort for CoordinatorStatisticsApplication
         &self,
         command: application::StatisticsApplicationCommand,
         execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
         family: novarocks_result_types::ClientPresentationFamily,
     ) -> Result<
         Box<dyn novarocks_query::session_control::GovernedStatementAction>,
@@ -114,7 +114,7 @@ mod tests {
             _: application::StatisticsTableTarget,
             _: super::super::attempt_executor::AnalyzeColumns,
             _: &QueryExecutionContext,
-            _: &novarocks_spi::connector::ConnectorRequestContext,
+            _: &novarocks_connector_api::connector::ConnectorRequestContext,
         ) -> Result<Box<dyn GovernedStatementAction>, application::StatisticsApplicationError>
         {
             self.0.fetch_add(1, Ordering::SeqCst);
@@ -172,11 +172,11 @@ mod tests {
                 .expect("system refusal");
             let cause = error.failure_cause().unwrap();
             let original = cause
-                .downcast_ref::<novarocks_spi::connector::ConnectorError>()
+                .downcast_ref::<novarocks_connector_types::ConnectorError>()
                 .unwrap();
             assert_eq!(
                 original.kind(),
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported
+                novarocks_connector_types::ConnectorErrorKind::Unsupported
             );
             assert_eq!(cause.failure_fact(), original.failure_fact());
             let service = crate::query::product_command_service_error(error);

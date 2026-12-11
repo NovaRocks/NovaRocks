@@ -20,7 +20,7 @@
 use super::{FrozenEntry, IsolationLevel};
 use crate::commit::dependency::RowDeltaWindowCheck;
 use crate::iceberg::{TableRequirement, spec::TableMetadata};
-use novarocks_spi::connector::{ConnectorSlotName, DocumentIdentity};
+use novarocks_connector_api::connector::{ConnectorSlotName, DocumentIdentity};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

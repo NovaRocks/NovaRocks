@@ -18,7 +18,7 @@
 use super::codec::*;
 use super::identity::*;
 use bytes::Bytes;
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId,
     IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode, ProviderSourceType,
 };
@@ -93,7 +93,7 @@ pub(crate) fn fixture_refresh_state(
     inputs: &[PublicationInput],
     view_version_id: i32,
     refresh_started_at_ms: u64,
-) -> novarocks_spi::connector::ConnectorMvRefreshState {
+) -> novarocks_connector_api::connector::ConnectorMvRefreshState {
     let revisions = inputs
         .iter()
         .map(|input| {
@@ -123,8 +123,8 @@ pub fn source_object_identity_bytes(object: &[u8]) -> ObjectIdentity {
     let object = ConnectorTableObjectId::try_new(Bytes::copy_from_slice(object))
         .expect("fixture source object");
     let revision =
-        novarocks_spi::connector::ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+        novarocks_connector_types::ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                 .expect("fixture provider"),
             &object,
             Some(9),
@@ -514,7 +514,7 @@ mod pure_document_fixture_tests {
     use super::super::keyed_documents::{build_keyed_versions, definition_revision};
     use super::super::validation::validate_binding_interpretation;
     use super::*;
-    use novarocks_spi::connector::{ConnectorExactSemanticRevision, ConnectorProviderId};
+    use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorProviderId};
 
     #[test]
     fn pure_shapes_keep_full_definition_identity_and_avg_runtime_layout() {
@@ -670,7 +670,7 @@ pub fn union_all_keyed_projection_fixture(
     outputs: usize,
     literal_bytes: usize,
 ) -> KeyedProjectionFixture {
-    use novarocks_spi::connector::{ConnectorExactSemanticRevision, ConnectorProviderId};
+    use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorProviderId};
 
     // These assertions describe this fixture's shape, not product capacities.
     assert!(branches >= 2);

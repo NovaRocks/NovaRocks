@@ -33,7 +33,7 @@ use crate::{
     },
     physical_type_v2::{DecodedTypeTable, EncodedTypeTable, TypeCodecError},
 };
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorError, ConnectorWriteFieldBinding, ConnectorWriteFieldRef, ConnectorWriteFieldToken,
     ConnectorWriteInputRef, ConnectorWriteInputShape, ConnectorWriteLayoutRecipeDraft,
     ConnectorWriteRecipeDraft, PureProviderCompileError, WriterOwnedCreationFailure,

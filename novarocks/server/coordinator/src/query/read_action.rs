@@ -26,6 +26,9 @@ use crate::query_execution::completion_facts::{
 use crate::query_execution::logical_execution::OriginalComputationStart;
 use crate::state_store::execution::StateStoreOriginalOwner;
 use io_source::ReadMetadataIoSource;
+use novarocks_connector_api::connector::{
+    ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoProfile,
+};
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::api::{
     ExecutionOutputObligation, LogicalExecutionExitObserver, LogicalExecutionExitReceipt,
@@ -35,9 +38,7 @@ use novarocks_query::session_control::{
     ClientQueryTiming, GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
     StatementActionValue,
 };
-use novarocks_spi::connector::{
-    ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoProfile, SharedDependency,
-};
+use novarocks_resource_api::SharedDependency;
 use novarocks_state_store::StateStoreExecutionRequests;
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::task::{Context, Poll};
@@ -990,8 +991,10 @@ mod tests {
         num::{NonZeroU64, NonZeroUsize},
         task::Waker,
     };
-    fn geometry(io: usize) -> novarocks_spi::connector::ConnectorMetadataMaintenanceIoGeometry {
-        novarocks_spi::connector::ConnectorMetadataMaintenanceIoGeometry::new(
+    fn geometry(
+        io: usize,
+    ) -> novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry {
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry::new(
             NonZeroUsize::new(io).unwrap(),
             NonZeroU64::new(1).unwrap(),
             NonZeroU64::new(1).unwrap(),
@@ -1000,10 +1003,8 @@ mod tests {
     #[test]
     fn read_preparation_profile_keeps_selected_store_facts_and_local_host() {
         let selected = SharedDependency::Thrift(
-            novarocks_resource_contract::ThriftServiceOrigin::from_selected_address(
-                "catalog-host:9083",
-            )
-            .unwrap(),
+            novarocks_resource_api::ThriftServiceOrigin::from_selected_address("catalog-host:9083")
+                .unwrap(),
         );
         let profile = local_preparation_profile_with_dependencies(&[
             selected.clone(),
@@ -1080,7 +1081,8 @@ mod tests {
     #[test]
     fn decoded_metadata_reserves_actual_bytes_without_waiting_for_source_progress() {
         use crate::query_execution::backend_execution_adapter::source_cohort::tests::drive;
-        use novarocks_spi::connector::{ConnectorErrorKind, ConnectorIoAdmissionPort};
+        use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
+        use novarocks_connector_types::ConnectorErrorKind;
 
         let (control, mut driver, _) = fixture();
         let root = control
@@ -1302,7 +1304,7 @@ mod tests {
         );
         let original = io.original().unwrap();
         let selected = SharedDependency::Thrift(
-            novarocks_resource_contract::ThriftServiceOrigin::from_selected_address(
+            novarocks_resource_api::ThriftServiceOrigin::from_selected_address(
                 "read-new-route:9083",
             )
             .unwrap(),

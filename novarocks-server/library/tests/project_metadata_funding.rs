@@ -76,10 +76,13 @@ fn binding(bytes: u64) -> QueryMemoryBinding {
     QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
 }
 fn interpreter() -> CompiledPackageInterpreter<std::convert::Infallible> {
-    let providers = novarocks_connector_contract::PureProviderProgramCatalog::<
-        std::convert::Infallible,
-    >::try_new(&[], vec![], &Control)
-    .unwrap();
+    let providers =
+        novarocks_connector_api::PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
+            &[],
+            vec![],
+            &Control,
+        )
+        .unwrap();
     CompiledPackageInterpreter::new(
         FragmentDecodeResourceModel::try_new(&Control).unwrap(),
         decode_limits(),

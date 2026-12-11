@@ -17,7 +17,7 @@
 
 //! Project the held Provider snapshot references into SQL time-travel facts.
 
-use novarocks_spi::connector::{ConnectorReadReferenceFacts, ConnectorReadReferenceKind};
+use novarocks_connector_types::{ConnectorReadReferenceFacts, ConnectorReadReferenceKind};
 #[cfg(test)]
 use novarocks_sql::planning::catalog::SqlTestDeltaTableFacts;
 use novarocks_sql::planning::catalog::{
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn qualified_metadata_refuses_time_travel_at_the_original_period() {
-        use novarocks_spi::connector::{ConnectorProviderBinding, ConnectorProviderId};
+        use novarocks_connector_types::{ConnectorProviderBinding, ConnectorProviderId};
         use novarocks_sql::compiler::{
             CatalogQualification, CatalogQualifications, RootDistributionRequirement,
             SqlCompileControl, SqlCompileError, SqlCompileIntent, SqlDmlCatalogPreparation,

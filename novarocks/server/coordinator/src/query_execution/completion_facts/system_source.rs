@@ -26,7 +26,7 @@ use crate::catalog_application::query_catalog::relation::{
     NamedViewStorage, observe_public_view, observe_public_view_storage,
 };
 use crate::mv::domain::iceberg_guard::inventory::PublicMvViewCursor;
-use novarocks_spi::connector::{ConnectorCurrentView, ConnectorObjectKind, ConnectorViewIdentity};
+use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind, ConnectorViewIdentity};
 
 use crate::mv::domain::{
     freshness::{
@@ -42,6 +42,14 @@ use crate::system_tables::{
     PinnedCatalogListing, RowStage, StatementSystemTableSource,
 };
 use crate::wake::NotifyWake;
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, DiscoveredColumn, DiscoveredRelation, DiscoveryProjection,
+    DiscoveryRelationKind, ProviderMetadataCpuPort,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
+    ConnectorTableObjectId,
+};
 use novarocks_mv::{
     freshness::{MvReadFreshness, MvSourceObservation, MvSourceState},
     persistence::{
@@ -55,11 +63,6 @@ use novarocks_query::{
     system_tables::{
         SystemTableError, SystemTableProvider, SystemTableRequest, SystemTableSnapshot,
     },
-};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorOperationControl,
-    ConnectorTableIdentity, ConnectorTableObjectId, DiscoveredColumn, DiscoveredRelation,
-    DiscoveryProjection, DiscoveryRelationKind, ProviderMetadataCpuPort,
 };
 use novarocks_sql::compiler::{SqlCompileError, SystemTableSnapshotFact, SystemTableSnapshotNeed};
 use novarocks_sql::system_table::{SystemTableKeyConstraint, SystemTableKeyValues};
@@ -190,7 +193,7 @@ pub(super) struct CoordinatorSystemTableFacts {
     local_views: novarocks_query::view::LocalViewSnapshot,
     notify: Arc<tokio::sync::Notify>,
     // Strong custody of the original admitted I/O owner; context itself is weak.
-    _io: Option<Arc<dyn novarocks_spi::connector::ConnectorIoAdmissionPort>>,
+    _io: Option<Arc<dyn novarocks_connector_api::connector::ConnectorIoAdmissionPort>>,
     io: Mutex<IoState>,
     capture: Arc<CurrentMetadataCapture>,
     self_ref: std::sync::Weak<CoordinatorSystemTableFacts>,
@@ -579,8 +582,8 @@ struct LakeCatalogScope {
 fn system_mv_document_error(
     error: novarocks_mv::persistence::documents::MvDocumentError,
 ) -> SystemTableError {
+    use novarocks_connector_api::connector::KeyedDocumentReadError;
     use novarocks_mv::persistence::documents::MvDocumentError;
-    use novarocks_spi::connector::KeyedDocumentReadError;
 
     match error {
         MvDocumentError::Connector(error)
@@ -723,8 +726,8 @@ impl OwnedMvInventory for LakeMvInventory {
                 scope.schema_index += 1;
                 continue;
             };
-            if novarocks_spi::connector::is_mv_storage_table_name(&identity.view)
-                || novarocks_spi::connector::is_aggregate_state_table_name(&identity.view)
+            if novarocks_connector_api::connector::is_mv_storage_table_name(&identity.view)
+                || novarocks_connector_api::connector::is_aggregate_state_table_name(&identity.view)
             {
                 continue;
             }
@@ -1144,12 +1147,12 @@ impl CoordinatorSystemTableFacts {
 }
 
 fn validate_current_mv_storage_properties(
-    provider: &dyn novarocks_spi::connector::ConnectorMetadata,
-    original: &novarocks_spi::connector::ConnectorTableMetadata,
-    definition: &novarocks_spi::connector::ConnectorViewDefinition,
+    provider: &dyn novarocks_connector_api::connector::ConnectorMetadata,
+    original: &novarocks_connector_api::connector::ConnectorTableMetadata,
+    definition: &novarocks_connector_types::ConnectorViewDefinition,
     context: &ConnectorRequestContext,
 ) -> Result<(), ConnectorError> {
-    use novarocks_spi::connector::ConnectorColumnDefinition;
+    use novarocks_connector_types::ConnectorColumnDefinition;
     let mut columns = Vec::with_capacity(definition.columns.len());
     let mut types = Vec::with_capacity(definition.columns.len());
     let error = |message: String| ConnectorError::new(ConnectorErrorKind::Unsupported, message);
@@ -1180,7 +1183,7 @@ struct CurrentSources {
 impl CurrentSourceCapture for CurrentSources {
     async fn observe(
         &self,
-        table: novarocks_spi::connector::ConnectorTableIdentity,
+        table: novarocks_connector_types::ConnectorTableIdentity,
         context: &ConnectorRequestContext,
     ) -> Result<MvSourceState, CurrentSourceObservationError> {
         let pin = self
@@ -1311,7 +1314,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
             if kind == Some(DiscoveryRelationKind::Table) {
                 return Ok(None);
             }
-            use novarocks_spi::connector::{
+            use novarocks_connector_api::connector::{
                 DiscoveryAllocation, read_stack::ConnectorReadSchemaCreation,
             };
 

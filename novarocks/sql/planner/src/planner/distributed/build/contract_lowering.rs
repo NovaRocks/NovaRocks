@@ -53,16 +53,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use arrow::datatypes::DataType;
-use novarocks_connector_contract::ConnectorWriteLayoutRecipeDraft;
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorWriteLayoutPreference, RootWriteResultSchema,
+};
+use novarocks_connector_types::ConnectorReadRelationKind;
+use novarocks_connector_types::ConnectorWriteLayoutRecipeDraft;
+use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_physical_plan::ProviderReadOccurrenceId;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, OrderedComparisonAlgorithm,
     PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId, PureCompileControl,
     SemanticParameterId, SemanticParameterValue, SemanticParameters,
-};
-use novarocks_spi::connector::read_stack::ConnectorReadRelationKind;
-use novarocks_spi::connector::write_stack::{
-    ConnectorWriteLayoutPreference, RootWriteResultSchema, WriteTargetOrdinal,
 };
 use sha2::{Digest, Sha256};
 use {
@@ -3734,7 +3735,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                         domains.values().any(|domain| {
                             matches!(
                                 domain.value_type(),
-                                novarocks_connector_contract::ConnectorValueType::Temporal(_)
+                                novarocks_connector_types::ConnectorValueType::Temporal(_)
                             )
                         })
                     })
@@ -4079,7 +4080,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         ordinal: WriteTargetOrdinal,
         auxiliary: &WriterAuxiliaryPlan,
         sequences: &BTreeMap<u32, AggregateSequenceId>,
-        handle: novarocks_spi::connector::ConnectorEncodedPayload,
+        handle: novarocks_connector_types::ConnectorEncodedPayload,
     ) -> Result<LoweredNode, ContractLoweringError> {
         if source.fragment != self.current_fragment {
             return Err(ContractLoweringError::UnexpectedFragment {
@@ -4593,7 +4594,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         revision: u32,
         fields: &arrow::datatypes::Fields,
         slot_ids: &[u32],
-        auxiliary: Option<&novarocks_spi::connector::write_stack::WriterMultiplexSchema>,
+        auxiliary: Option<&novarocks_connector_api::connector::write_stack::WriterMultiplexSchema>,
     ) -> Result<LoweredWriterRelation, ContractLoweringError> {
         if fields.len() != slot_ids.len() {
             return Err(invalid_write(
@@ -4969,7 +4970,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .requirements
                 .validate()
                 .map_err(|error| invalid_write(error.to_string()))?;
-            let map_tokens = |tokens: &[novarocks_spi::connector::ConnectorWriteFieldToken],
+            let map_tokens = |tokens: &[novarocks_connector_types::ConnectorWriteFieldToken],
                               work: &mut CompileCheckpoints<'_>|
              -> Result<Vec<ValueId>, ContractLoweringError> {
                 let mut values = Vec::new();
@@ -4996,13 +4997,13 @@ impl<'a> ContractLoweringVisitor<'a> {
                 Ok(values)
             };
             let colocation = match &route.requirements.colocation {
-                novarocks_spi::connector::write_stack::ConnectorWriteColocation::None => {
+                novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::None => {
                     novarocks_physical_plan::WriteColocation::None
                 }
-                novarocks_spi::connector::write_stack::ConnectorWriteColocation::Singleton => {
+                novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::Singleton => {
                     novarocks_physical_plan::WriteColocation::Singleton
                 }
-                novarocks_spi::connector::write_stack::ConnectorWriteColocation::ByKey(tokens) => {
+                novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(tokens) => {
                     novarocks_physical_plan::WriteColocation::ByKey(
                         map_tokens(tokens, &mut self.work)?.into_boxed_slice(),
                     )
@@ -5463,7 +5464,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     ordinal,
                 )?;
                 if !present
-                    && ordinal >= novarocks_spi::connector::write_stack::WRITE_RELATION_COLUMN_COUNT
+                    && ordinal >= novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT
                 {
                     return Err(invalid_write(
                         "writer auxiliary stream has no original contribution fact".into(),
@@ -5551,7 +5552,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     )?;
                 }
                 if !complete
-                    && ordinal >= novarocks_spi::connector::write_stack::WRITE_RELATION_COLUMN_COUNT
+                    && ordinal >= novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT
                 {
                     return Err(invalid_write(
                         "writer auxiliary union lacks an original branch fact".into(),
@@ -11712,7 +11713,7 @@ struct LoweredChangeStreamWriters {
 
 struct PendingPositionGroup {
     fragment: FragmentId,
-    group: novarocks_connector_contract::ConnectorMutationContributionGroupId,
+    group: novarocks_connector_types::ConnectorMutationContributionGroupId,
     scheme: HashPartitionScheme,
     routes: Vec<(NodeId, PositionShardInput)>,
     writer: SqlWritePlanInput,
@@ -11945,11 +11946,11 @@ enum ProviderPartitionDefinition {
 /// The fixed prefix is a closed SPI purpose. Every auxiliary column borrows
 /// the original complete declaration; no Arrow field authors its domain.
 fn writer_multiplex_value(
-    schema: &novarocks_spi::connector::write_stack::WriterMultiplexSchema,
+    schema: &novarocks_connector_api::connector::write_stack::WriterMultiplexSchema,
     ordinal: usize,
     control: &dyn PureCompileControl,
 ) -> Result<ValueType, ContractLoweringError> {
-    use novarocks_spi::connector::write_stack::{
+    use novarocks_connector_api::connector::write_stack::{
         WRITE_RELATION_COLUMN_COUNT, WRITE_RELATION_FRAGMENT_COLUMN, WRITE_RELATION_KIND_COLUMN,
         WRITE_RELATION_ROW_COUNT_COLUMN, WRITE_RELATION_TARGET_COLUMN,
     };
@@ -12170,7 +12171,7 @@ fn update_mv_publication_relation_digest(
 
 fn update_mv_semantic_fact_digest(
     digest: &mut Sha256,
-    fact: &novarocks_spi::connector::ConnectorSemanticFact,
+    fact: &novarocks_connector_types::ConnectorSemanticFact,
 ) {
     update_digest_part(digest, fact.provider().as_str().as_bytes());
     update_digest_part(digest, fact.format().as_bytes());
@@ -14522,19 +14523,18 @@ mod tests {
     use std::collections::HashMap;
 
     use novarocks_catalog_types::naming::TableIdentity;
+    use novarocks_connector_types::ConnectorValueType;
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId, ConnectorReadRelationPayload,
+    };
+    use novarocks_connector_types::{ConnectorReadBinding, ConnectorReadRelationKind};
     use novarocks_physical_plan::{
         ExactInputVersion, NodeKind, PhysicalPlan, ProviderColumnReference, ProviderReadReference,
         ValueOrigin,
     };
     use novarocks_scalar_types::{BucketLayoutAlgorithm, PartitionHashAlgorithm};
-    use novarocks_spi::connector::read_stack::{
-        ConnectorReadBinding, ConnectorReadRelationKind, ConnectorValueType,
-    };
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorReadRelationPayload,
-    };
 
     use super::*;
     use crate::analysis::{ProjectItem, SortItem};
@@ -15689,7 +15689,7 @@ mod tests {
     }
 
     fn partition_affinity() -> ConnectorWriteLayoutPreference {
-        use novarocks_connector_contract::{ConnectorWriteBinding, ConnectorWriteFieldToken};
+        use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteFieldToken};
         let provider = ConnectorProviderId::parse("iceberg").unwrap();
         let instance = ConnectorInstanceId::parse("warehouse").unwrap();
         let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([9; 32]));
@@ -16072,10 +16072,11 @@ mod tests {
             WriterStatisticsTargetInput, plan_writer_statistics,
         };
         use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
-        use novarocks_functions::{AggregateOverloadMetadata, FunctionVisibility};
-        use novarocks_spi::connector::{
-            StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
+        use novarocks_connector_api::connector::{
+            StatisticsArtifactIdentity, StatisticsRequiredAggregation,
         };
+        use novarocks_connector_types::StatisticsScanColumn;
+        use novarocks_functions::{AggregateOverloadMetadata, FunctionVisibility};
 
         let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
         let input_schema = arrow::datatypes::Schema::new(vec![arrow::datatypes::Field::new(
@@ -16228,17 +16229,18 @@ mod tests {
             DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
         };
         use novarocks_catalog_types::schema::ColumnDef;
-        use novarocks_connector_contract::ConnectorMutationContributionGroupId;
-        use novarocks_physical_plan::{ExchangePayloadContract, OutputRole, StagePlacementPolicy};
-        use novarocks_spi::connector::write_stack::{
+        use novarocks_connector_api::connector::ConnectorMutationRouteInput;
+        use novarocks_connector_api::connector::write_stack::{
             ConnectorMutationContributionGroup, ConnectorWriteColocation,
             ConnectorWriteLayoutPreference, ConnectorWriteRouteFacts,
             ConnectorWriteRouteRequirements,
         };
-        use novarocks_spi::connector::{
-            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteFieldBinding,
-            ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRouteId,
+        use novarocks_connector_types::ConnectorMutationContributionGroupId;
+        use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
+        use novarocks_connector_types::{
+            ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
         };
+        use novarocks_physical_plan::{ExchangePayloadContract, OutputRole, StagePlacementPolicy};
 
         let partition = DataType::Struct(arrow::datatypes::Fields::empty());
         let layout = [
@@ -16542,10 +16544,9 @@ mod tests {
         use crate::planner::physical::{
             DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
         };
-        use novarocks_spi::connector::{
-            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteFieldToken,
-            ConnectorWriteRouteId,
-        };
+        use novarocks_connector_api::connector::ConnectorMutationRouteInput;
+        use novarocks_connector_types::ConnectorWriteFieldToken;
+        use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 
         let input = column(1, "order_id", DataType::Int64, false);
         let data = column(2, "order_id", DataType::Int64, false);
@@ -16587,13 +16588,13 @@ mod tests {
                 .enumerate()
                 .map(|(index, ordinal)| {
                     ChangeStreamWriteRouteSpec {
-            requirements: novarocks_spi::connector::write_stack::ConnectorWriteRouteRequirements {
+            requirements: novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements {
                 colocation: if index == 0 && first_route_singleton {
-                    novarocks_spi::connector::write_stack::ConnectorWriteColocation::Singleton
+                    novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::Singleton
                 } else if index == 0 {
-                    novarocks_spi::connector::write_stack::ConnectorWriteColocation::None
+                    novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::None
                 } else {
-                    novarocks_spi::connector::write_stack::ConnectorWriteColocation::ByKey(vec![token])
+                    novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(vec![token])
                 },
                 layout: if index == 0 && !first_route_singleton {
                     partition_affinity()
@@ -16848,10 +16849,11 @@ mod tests {
             DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
         };
         use novarocks_catalog_types::schema::ColumnDef;
-        use novarocks_spi::connector::{
-            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
-            write_stack::{ConnectorWriteColocation, ConnectorWriteRouteRequirements},
+        use novarocks_connector_api::connector::ConnectorMutationRouteInput;
+        use novarocks_connector_api::connector::write_stack::{
+            ConnectorWriteColocation, ConnectorWriteRouteRequirements,
         };
+        use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 
         let input = column(1, "state", DataType::FixedSizeBinary(16), true);
         let data = column(2, "state", DataType::FixedSizeBinary(16), true);
@@ -16957,10 +16959,9 @@ mod tests {
         use crate::planner::physical::{
             DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
         };
-        use novarocks_spi::connector::{
-            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteFieldToken,
-            ConnectorWriteRouteId,
-        };
+        use novarocks_connector_api::connector::ConnectorMutationRouteInput;
+        use novarocks_connector_types::ConnectorWriteFieldToken;
+        use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 
         let input = column(1, "order_id", DataType::Int64, false);
         let data = column(2, "order_id", DataType::Int64, false);
@@ -16986,11 +16987,11 @@ mod tests {
         };
         let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
         let route = ChangeStreamWriteRouteSpec {
-            requirements: novarocks_spi::connector::write_stack::ConnectorWriteRouteRequirements {
-                colocation: novarocks_spi::connector::write_stack::ConnectorWriteColocation::ByKey(
+            requirements: novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements {
+                colocation: novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(
                     vec![ConnectorWriteFieldToken::from_bytes([2; 32])],
                 ),
-                layout: novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference::None,
+                layout: novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference::None,
             },
             route_id: ConnectorWriteRouteId::from_bytes([1; 32]),
             write_target_ordinal: ordinal,

@@ -1150,7 +1150,7 @@ fn validate_outbound_position_cut(
                 && matches!(fragment.sink(), FragmentSink::Router { routes, .. }
                 if routes.iter().any(|r| r.edge == cut.edge && r.route_id == route.route_id
                     && r.accepted_effects.iter().all(|effect| {
-                        !matches!(effect, novarocks_connector_contract::ConnectorRowMutationEffect::Insert)
+                        !matches!(effect, novarocks_connector_types::ConnectorRowMutationEffect::Insert)
                     })))
                 && route.fields.len() == 4
                 && file_hash(&cut.partitioning.source, route.fields[0].source)

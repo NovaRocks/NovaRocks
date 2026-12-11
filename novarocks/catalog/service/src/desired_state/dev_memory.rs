@@ -20,10 +20,12 @@ use std::collections::btree_map::Entry;
 use std::sync::{Arc, Mutex};
 
 use novarocks_cluster_types::CoordinatorProcessId;
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
+use novarocks_connector_api::connector::{
     DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,
     canonical_dev_memory_catalog_properties,
+};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -255,7 +257,7 @@ fn poisoned() -> CatalogApplicationError {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_spi::connector::{ConnectorControlRuntimeId, ConnectorProviderId};
+    use novarocks_connector_types::ConnectorProviderId;
 
     use super::*;
     use crate::{CatalogGenerationError, CatalogGenerationOwner, PreparedCatalogGeneration};
@@ -336,7 +338,7 @@ mod tests {
         let old_handle = old.properties().handle();
         generations
             .publish(PreparedCatalogGeneration::new(
-                ConnectorControlRuntimeId::new(),
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 old_handle.clone(),
                 "old runtime",
             ))
@@ -348,7 +350,7 @@ mod tests {
         let new_handle = new.properties().handle();
         generations
             .publish(PreparedCatalogGeneration::new(
-                ConnectorControlRuntimeId::new(),
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 new_handle.clone(),
                 "new runtime",
             ))

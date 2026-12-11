@@ -30,7 +30,7 @@ use crate::commit::write_stack::test_support::{
     table_facts,
 };
 use crate::commit::write_stack::tests::{dv_session, fixed_delete_recipe, fixed_dv_fragment};
-use novarocks_spi::connector::ConnectorWriteAdmissionPurpose;
+use novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose;
 
 fn register_delete(
     handle: &IcebergWriteCommitSession,

@@ -253,7 +253,7 @@ fn paid_originals(run: &mut OriginalRun) {
         joint::JointTryBegin::Full(_) => panic!("same original Root has no previous constructor"),
     };
     proposal
-        .push_dependency(&novarocks_resource_contract::SharedDependency::LocalHost)
+        .push_dependency(&novarocks_resource_api::SharedDependency::LocalHost)
         .unwrap();
     c.custody.initial = Some(proposal.submit().unwrap());
     drive(&mut bootstrap.joint);

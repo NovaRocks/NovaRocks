@@ -24,7 +24,7 @@ fn execute_rewrite_plan(
         return legacy;
     }
     ConnectorMetadataMaintenancePlanningRequest::try_new(
-        ConnectorMutationOperationId::new(),
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
         key.clone(),
         ConnectorMetadataMaintenanceOperation::optimize_manifests(
             legacy.operation().table().clone(),
@@ -80,9 +80,8 @@ fn execute_rewrite_skips_empty_table_and_one_small_data_manifest() {
 #[test]
 fn rewrite_plan_and_commit_use_refs_while_expiry_uses_all() {
     use crate::document_storage::keyed::{envelope, keys};
-    use novarocks_spi::connector::{
-        ConnectorDocumentFormat, ConnectorDocumentVersion, MV_RESULT_DOCUMENT_OWNER,
-    };
+    use novarocks_connector_api::connector::{ConnectorDocumentVersion, MV_RESULT_DOCUMENT_OWNER};
+    use novarocks_connector_types::ConnectorDocumentFormat;
 
     for (expire, managed_mv) in [(false, false), (true, false), (false, true)] {
         let (executor, _warehouse, original, key) = adapter();
@@ -405,12 +404,14 @@ fn run_rewrite_append_conflict(sql_execute: bool) {
     assert_eq!(finalization, ExternalMutationFinalization::Complete);
     assert_eq!(
         receipt.summary().manifest_rewrite_metrics,
-        sql_execute.then_some(novarocks_spi::connector::ConnectorManifestRewriteMetrics {
-            rewritten: 2,
-            added: 1,
-            kept: 1,
-            processed_entries: 2
-        })
+        sql_execute.then_some(
+            novarocks_connector_api::connector::ConnectorManifestRewriteMetrics {
+                rewritten: 2,
+                added: 1,
+                kept: 1,
+                processed_entries: 2
+            }
+        )
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let observations = captured.lock().unwrap();

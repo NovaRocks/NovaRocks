@@ -21,10 +21,10 @@ use std::time::Instant;
 
 use novarocks_execution_types::RuntimeEndpoint;
 use novarocks_proto::novarocks as proto;
-use novarocks_proto_codec::catalog_manifest::{
+use novarocks_rpc_codec::catalog_manifest::{
     CatalogManifestPageRequest, CatalogManifestPageResponse,
 };
-use novarocks_proto_codec::rpc::{RpcEndpointDomain, RpcMethod};
+use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod};
 use prost::Message;
 use tonic::Request;
 

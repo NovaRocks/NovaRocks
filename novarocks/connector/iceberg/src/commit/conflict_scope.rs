@@ -28,11 +28,11 @@ use std::sync::Arc;
 
 use arrow::datatypes::Date32Type;
 use arrow::temporal_conversions::timestamp_us_to_datetime;
-use novarocks_spi::connector::read_stack::{Bound, ConnectorValue, Domain, TupleDomain};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard,
-    ConnectorRowMutationPreparationIdentity,
+use novarocks_connector_api::connector::{
+    ConnectorPayloadRetentionGuard, ConnectorRowMutationPreparationIdentity,
 };
+use novarocks_connector_types::{Bound, ConnectorValue, Domain, TupleDomain};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use uuid::Uuid;
 
 use super::conflict::{CandidateFile, MayMatch};

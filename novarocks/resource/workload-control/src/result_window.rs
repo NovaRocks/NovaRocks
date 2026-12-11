@@ -485,8 +485,8 @@ impl Drop for WindowExecutionScope {
         });
     }
 }
-fn internal_pin_error(error: novarocks_resource_contract::RetentionPinError) -> WorkError {
-    use novarocks_resource_contract::RetentionPinError;
+fn internal_pin_error(error: novarocks_resource_api::RetentionPinError) -> WorkError {
+    use novarocks_resource_api::RetentionPinError;
     match error {
         RetentionPinError::Released => WorkError::Released,
         RetentionPinError::Conflict => WorkError::Conflict,
@@ -1032,7 +1032,7 @@ impl ResultWindowAlias {
     /// are returned unchanged instead of inventing a payload lease.
     pub fn into_internal_retention(
         self,
-    ) -> Result<novarocks_resource_contract::ExistingOwnerRetentionPin, Self> {
+    ) -> Result<novarocks_resource_api::ExistingOwnerRetentionPin, Self> {
         match self.backing {
             AliasBacking::InternalRoot { payload, .. } => Ok(payload.into_retention()),
             backing => Err(Self { backing }),

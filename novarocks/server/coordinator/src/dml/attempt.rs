@@ -19,7 +19,7 @@
 
 use std::fmt;
 
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
     LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationStatementTag,
     LakePublicationTarget, LakePublicationTerminal,
@@ -352,16 +352,15 @@ fn validate_committed_finalization(
 
 #[cfg(test)]
 mod tests {
-    use novarocks_spi::connector::{
-        LakePublicationFamily, LakePublicationId, LakePublicationStatementTag,
-        LakePublicationTarget,
+    use novarocks_connector_types::{
+        LakePublicationFamily, LakePublicationStatementTag, LakePublicationTarget,
     };
 
     use super::*;
 
     fn attempt() -> DmlPublicationAttempt {
         DmlPublicationAttempt::new(
-            LakePublicationId::new_v7(),
+            novarocks_connector_types::testkit::lake_publication_id(),
             LakePublicationFamily::Write,
             LakePublicationTarget::try_new(
                 "iceberg".to_string(),

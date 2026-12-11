@@ -36,12 +36,15 @@
 //! (refresh markers, bootstrap state, main-ancestor lineage) that has no
 //! meaning for an INSERT or a row mutation.
 
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationIntent,
     ConnectorRowMutationPreparation, ConnectorRowMutationPreparationOutcome,
-    ConnectorRowMutationPreparationRequest, ConnectorTableColumnRole,
-    ConnectorTableColumnVisibility, ConnectorTableHandle, ConnectorTableIdentity,
-    ConnectorTableMetadata, ConnectorWrite, ConnectorWriteOperationId, ConnectorWriteTargetRef,
+    ConnectorRowMutationPreparationRequest, ConnectorTableMetadata, ConnectorWrite,
+    ConnectorWriteTargetRef,
+};
+use novarocks_connector_types::{
+    ConnectorTableColumnRole, ConnectorTableColumnVisibility, ConnectorTableHandle,
+    ConnectorTableIdentity, ConnectorWriteOperationId,
 };
 
 use crate::dml::error::DmlExecutionError;
@@ -180,7 +183,7 @@ impl ConnectorWriteTargetBinding {
 fn row_mutation_preparation(
     outcome: Result<
         ConnectorRowMutationPreparationOutcome,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_types::ConnectorError,
     >,
 ) -> Result<ConnectorRowMutationPreparation, DmlExecutionError> {
     let provider_failure = |error| {
@@ -218,14 +221,13 @@ pub(crate) fn derive_write_stack_lease(
 /// Rebuilding the request from field names would let the two drift; projecting
 /// the signed shape cannot.
 pub(crate) fn write_input_request_for_shape(
-    shape: &novarocks_spi::connector::ConnectorWriteInputShape,
-) -> Result<novarocks_spi::connector::ConnectorWriteInputRequest, String> {
-    use novarocks_spi::connector::{
-        ConnectorWriteFieldRequest, ConnectorWriteInputRequest, ConnectorWriteInputShape,
-    };
+    shape: &novarocks_connector_types::ConnectorWriteInputShape,
+) -> Result<novarocks_connector_api::connector::ConnectorWriteInputRequest, String> {
+    use novarocks_connector_api::connector::ConnectorWriteInputRequest;
+    use novarocks_connector_types::{ConnectorWriteFieldRequest, ConnectorWriteInputShape};
 
     fn requests(
-        fields: &[novarocks_spi::connector::ConnectorWriteFieldBinding],
+        fields: &[novarocks_connector_types::ConnectorWriteFieldBinding],
     ) -> Result<Vec<ConnectorWriteFieldRequest>, String> {
         fields
             .iter()
@@ -275,8 +277,8 @@ pub(crate) fn write_input_request_for_shape(
 #[cfg(test)]
 mod row_mutation_preparation_tests {
     use super::*;
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_failure_types::{FailureClass, FailureProjection};
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 
     #[test]
     fn provider_row_mutation_refusal_keeps_its_original_fact_through_dml() {

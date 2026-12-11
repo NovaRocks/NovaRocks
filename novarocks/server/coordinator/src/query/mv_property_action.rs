@@ -16,6 +16,7 @@ use crate::{
     },
     query_execution::planning::sql_cancellation_observation,
 };
+use novarocks_connector_api::connector::ConnectorControlPlanningPin;
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{CommandContext, StatementBackendHealthFailure, StatementExternalEffectDisposition},
@@ -24,7 +25,6 @@ use novarocks_query::{
         GovernedStatementResidual, StatementActionValue,
     },
 };
-use novarocks_spi::connector::ConnectorControlPlanningPin;
 use novarocks_sql::{compiler::SqlCompileControl, planning::mv::SqlMvTarget};
 use novarocks_sql_parser::{
     Span,

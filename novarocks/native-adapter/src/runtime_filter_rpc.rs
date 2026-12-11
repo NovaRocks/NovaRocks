@@ -28,7 +28,7 @@ use novarocks_execution::runtime_filter::{
 use novarocks_execution_types::QueryId;
 use novarocks_proto as proto;
 #[cfg(novarocks_dev_controls)]
-use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
+use novarocks_rpc_codec::lifecycle::{AttemptId, QueryExecutionId};
 
 use novarocks_worker::runtime_filter::domain::{
     BackendAcceptStatus, BackendEnvelopeKind, BackendIngressResult, BackendParticipantIdentity,

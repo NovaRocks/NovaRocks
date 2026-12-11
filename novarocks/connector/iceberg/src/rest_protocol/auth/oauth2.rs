@@ -19,7 +19,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use novarocks_spi::connector::{CatalogActivityPhase, ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::CatalogActivityPhase;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use tokio::time::Instant;
 
 use super::{

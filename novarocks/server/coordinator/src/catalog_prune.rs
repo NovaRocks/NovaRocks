@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use novarocks_proto_codec::catalog::PruneCatalogsRequest;
+use novarocks_rpc_codec::catalog::PruneCatalogsRequest;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 

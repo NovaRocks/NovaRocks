@@ -23,7 +23,7 @@ use crate::rpc::data_runtime::RpcDialObservationForTest;
 use futures::{FutureExt, StreamExt};
 use novarocks_native_adapter::CoordinatorRpcTransport;
 use novarocks_native_adapter::rpc_transport_admission::TransportClass;
-use novarocks_proto_codec::rpc::CoordinatorRpcLane;
+use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
 use novarocks_rpc_trust::{
     DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
@@ -52,7 +52,7 @@ fn original_runtime() -> CoordinatorDataRuntime {
         tokio::runtime::Handle::current(),
         Arc::new(trust),
         CoordinatorRpcTransport::plaintext(),
-        novarocks_task_codec::TransportBudget::DEFAULT,
+        novarocks_rpc_codec::TransportBudget::DEFAULT,
     )
     .unwrap()
 }

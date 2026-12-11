@@ -25,11 +25,12 @@ use crate::query_execution::dml::mutation_match_read::{
     bind_mutation_match_read, load_row_mutation_target, mutation_match_select,
 };
 use crate::query_execution::write_session::WriteBeginReceiving;
-use novarocks_proto_codec::lifecycle::QueryOptions;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationPreparation,
-    ConnectorRowMutationStrategy, ConnectorWriteOperationId,
+    ConnectorRowMutationStrategy,
 };
+use novarocks_connector_types::ConnectorWriteOperationId;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::column_value_type::ColumnValueType;
 
 type DmlError = crate::dml::error::DmlExecutionError;
@@ -156,7 +157,7 @@ impl PreparedMutationFacts {
             Self::Merge(p) => &p.planning_pin,
         }
     }
-    fn write(&self) -> &novarocks_spi::connector::ConnectorWrite {
+    fn write(&self) -> &novarocks_connector_api::connector::ConnectorWrite {
         match self {
             Self::Update(p) => &p.write,
             Self::Merge(p) => &p.write,
@@ -191,11 +192,11 @@ impl PreparedMutationFacts {
             crate::query_execution::dml::iceberg_writer::connector_write_begin_request_on_base(
                 self.target(),
                 self.target_ref(),
-                novarocks_spi::connector::ConnectorWriteIntent::RowDelta,
+                novarocks_connector_api::connector::ConnectorWriteIntent::RowDelta,
                 mor_change_stream_input_request(self.columns(), self.signed()?.match_contract())?,
-                novarocks_spi::connector::ConnectorWriteAdmissionPurpose::OrdinaryDml,
+                novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose::OrdinaryDml,
                 Some(self.signed()?.base_version().clone()),
-                novarocks_spi::connector::write_stack::ConnectorWriteSessionFlavor::RowMutation {
+                novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::RowMutation {
                     admission: self.signed()?.admission(),
                 },
                 self.context().clone(),
@@ -318,7 +319,7 @@ pub(crate) struct RoutedMutationWrite<'a> {
     pub state: &'a DmlExecutionKernel,
     pub target: &'a crate::catalog_application::resolver::TargetBackend,
     pub execution: &'a QueryExecutionContext,
-    pub context: &'a novarocks_spi::connector::ConnectorRequestContext,
+    pub context: &'a novarocks_connector_api::connector::ConnectorRequestContext,
     pub bindings: &'a Arc<QueryTableBindingStore>,
     pub match_read: &'a crate::catalog_application::query_materializer::QueryLocalTableOverlay,
     pub session: &'a Arc<ConnectorWriteSession>,
@@ -457,7 +458,7 @@ fn install_dml_fact_source(
     state: &DmlExecutionKernel,
     execution: &QueryExecutionContext,
     target: &crate::catalog_application::resolver::TargetBackend,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
     bindings: &Arc<QueryTableBindingStore>,
     overlays: &[crate::catalog_application::query_materializer::QueryLocalTableOverlay],
     provider: &CoordinatorCompletionCustody,
@@ -567,7 +568,7 @@ fn mutation_write_assignments(
 pub(crate) fn describe_mutation_write_assignments(
     query: &ast::Query,
     kind: &DmlChangeStreamKind,
-    signed: &novarocks_spi::connector::ConnectorMutationMatchContract,
+    signed: &novarocks_connector_api::connector::ConnectorMutationMatchContract,
     control: &novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<
     Option<Arc<novarocks_sql::compiler::SqlWriteAssignments>>,
@@ -713,10 +714,11 @@ mod typed_assignment_tests {
     use arrow::datatypes::DataType;
     use novarocks_scalar_types::FunctionValueType;
     fn route(width: i32) -> DmlChangeStreamRoute {
-        use novarocks_spi::connector::write_stack::{
+        use novarocks_connector_api::connector::write_stack::{
             ConnectorWriteColocation, ConnectorWriteLayoutPreference,
-            ConnectorWriteRouteRequirements, WriteTargetOrdinal,
+            ConnectorWriteRouteRequirements,
         };
+        use novarocks_connector_types::WriteTargetOrdinal;
         use novarocks_sql::planning::dml::{
             ConnectorWriteInputBinding, DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget,
             DmlWriteTargetField,
@@ -737,7 +739,7 @@ mod typed_assignment_tests {
             namespace: "db".into(),
             table: "t".into(),
             fields: vec![DmlWriteTargetField {
-                token: novarocks_spi::connector::ConnectorWriteFieldToken::from_bytes([1; 32]),
+                token: novarocks_connector_types::ConnectorWriteFieldToken::from_bytes([1; 32]),
                 column: column.clone(),
                 storage_type: Some(FunctionValueType::new(
                     DataType::FixedSizeBinary(width),
@@ -754,9 +756,9 @@ mod typed_assignment_tests {
         )
         .unwrap();
         DmlChangeStreamRoute {
-            route_id: novarocks_spi::connector::ConnectorWriteRouteId::from_bytes([1; 32]),
+            route_id: novarocks_connector_types::ConnectorWriteRouteId::from_bytes([1; 32]),
             write_target_ordinal: WriteTargetOrdinal::try_new(1).unwrap(),
-            accepted_effects: vec![novarocks_spi::connector::ConnectorRowMutationEffect::Replace],
+            accepted_effects: vec![novarocks_connector_types::ConnectorRowMutationEffect::Replace],
             input_ordinals: Vec::new(),
             requirements: ConnectorWriteRouteRequirements {
                 colocation: ConnectorWriteColocation::None,

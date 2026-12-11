@@ -29,10 +29,12 @@ use crate::commit::model::{
     OperationToken, RequestShape,
 };
 use crate::iceberg::{NamespaceIdent, TableIdent, TableRequirement, TableUpdate};
-use novarocks_spi::connector::{
-    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationFailureKind as Kind,
-    ConnectorMutationOperationId, ConnectorProviderId, ConnectorRequestContext, ConnectorStopOwner,
-    ExternalMutationEffect, ExternalMutationFinalization, ProviderBindingEpoch,
+use novarocks_connector_api::connector::{
+    ConnectorMutationFailureKind as Kind, ConnectorRequestContext, ConnectorStopOwner,
+    ExternalMutationEffect, ExternalMutationFinalization,
+};
+use novarocks_connector_types::{
+    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -95,7 +97,7 @@ impl Fixture {
         .await
     }
     async fn catalog(&self, request: CatalogPublicationRequest) -> CatalogOutcome<CommitProof> {
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = request.freeze(operation_id.to_bytes()).unwrap();
         crate::catalog::admission_test_support::publish_catalog(
             Arc::clone(&self.owner),
@@ -109,7 +111,9 @@ impl Fixture {
     }
 }
 fn parts(requirements: Vec<TableRequirement>) -> FrozenRequestParts {
-    let token = OperationToken::from_mutation(ConnectorMutationOperationId::new());
+    let token = OperationToken::from_mutation(
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
+    );
     FrozenRequestParts {
         shape: RequestShape::MetadataOnly,
         target: TableIdent::new(NamespaceIdent::new("db".into()), "t".into()),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use novarocks_connector_types::ConnectorMaintenanceDuration;
 use novarocks_scalar_types::{CompilePhase, MAX_UNOBSERVED_COMPILE_WORK, PureCompileControl};
-use novarocks_spi::connector::ConnectorMaintenanceDuration;
 use novarocks_sql_parser::Span;
 
 use super::{QueryServiceError, invalid_procedure_argument};

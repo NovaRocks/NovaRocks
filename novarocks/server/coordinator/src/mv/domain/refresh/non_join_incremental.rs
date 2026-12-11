@@ -18,10 +18,11 @@
 use std::collections::BTreeMap;
 
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
-    ConnectorChangeWindowNotIncrementalReason, ConnectorTableObjectId,
+    ConnectorChangeWindowNotIncrementalReason,
 };
+use novarocks_connector_types::ConnectorTableObjectId;
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 
 use super::rewrite_context::{OccurrenceWindow, occurrence_window};

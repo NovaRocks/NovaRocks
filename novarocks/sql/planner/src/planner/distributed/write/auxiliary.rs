@@ -28,13 +28,14 @@ use crate::column_value_type::ColumnValueType;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use arrow::datatypes::{DataType, Schema};
-use novarocks_spi::connector::StatisticsRequiredAggregation;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::StatisticsRequiredAggregation;
+use novarocks_connector_api::connector::write_stack::{
     ROOT_WRITE_RESULT_BODY_INDEX, ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX,
     ROOT_WRITE_RESULT_PROPERTIES_INDEX, ROOT_WRITE_RESULT_TARGET_INDEX, RootWriteResultSchema,
-    WRITE_RELATION_TARGET_INDEX, WriteTargetOrdinal, WriterAuxiliaryChannel, WriterMultiplexSchema,
+    WRITE_RELATION_TARGET_INDEX, WriterAuxiliaryChannel, WriterMultiplexSchema,
     root_write_result_column_id, write_relation_column_id,
 };
+use novarocks_connector_types::WriteTargetOrdinal;
 
 use crate::analysis::{ExprKind, LiteralValue, TypedExpr, UnpivotConstant};
 use crate::binding::SqlFunctionBinding;
@@ -43,7 +44,7 @@ use novarocks_functions::ResolvedFunctionBinding;
 
 const MAX_UNPIVOT_OUTPUT_ROWS: usize = 4_096;
 const STATISTICS_UNPIVOT_BATCH_TARGET_BYTES: usize =
-    novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
+    novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
 
 #[derive(Clone, Debug)]
 pub struct WriterPartialAggregateCall {
@@ -502,7 +503,7 @@ pub fn plan_writer_statistics(
         literal_output_slot_ids: vec![
             root_write_result_column_id(ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX),
             root_write_result_column_id(
-                novarocks_spi::connector::write_stack::ROOT_WRITE_RESULT_BLOB_TYPE_INDEX,
+                novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_BLOB_TYPE_INDEX,
             ),
             root_write_result_column_id(ROOT_WRITE_RESULT_PROPERTIES_INDEX),
         ],
@@ -530,7 +531,8 @@ fn first_free_internal_slot(targets: &[WriterStatisticsTargetInput<'_>]) -> Resu
         .into_iter()
         .max()
         .unwrap_or(0);
-    let first_reserved = novarocks_spi::connector::write_stack::ROOT_WRITE_RESULT_FIRST_COLUMN_ID;
+    let first_reserved =
+        novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_FIRST_COLUMN_ID;
     if maximum >= first_reserved {
         return Err(
             "write input slot collides with the reserved write relation ranges".to_string(),
@@ -547,14 +549,15 @@ fn target_input_slot_id(ordinal: usize) -> Result<u32, String> {
         .checked_add(1)
         .and_then(|slot| u32::try_from(slot).ok())
         .filter(|slot| {
-            *slot < novarocks_spi::connector::write_stack::ROOT_WRITE_RESULT_FIRST_COLUMN_ID
+            *slot
+                < novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_FIRST_COLUMN_ID
         })
         .ok_or_else(|| "write aggregate target input slot ID overflowed".to_string())
 }
 
 fn allocate_slot(next: &mut u32) -> Result<u32, String> {
     let slot = *next;
-    if slot >= novarocks_spi::connector::write_stack::ROOT_WRITE_RESULT_FIRST_COLUMN_ID {
+    if slot >= novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_FIRST_COLUMN_ID {
         return Err("write aggregate plan exhausted internal slot IDs".to_string());
     }
     *next = slot
@@ -643,11 +646,12 @@ fn validate_plan(
 mod tests {
     use super::*;
     use crate::compiler::build_builtin_engine_function_catalog;
+    use novarocks_connector_api::connector::{
+        StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+    };
+    use novarocks_connector_types::StatisticsScanColumn;
     use novarocks_functions::{
         AggregateOverloadMetadata, EngineFunctionCatalog, FunctionVisibility,
-    };
-    use novarocks_spi::connector::{
-        StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
     };
 
     fn binary_catalog() -> EngineFunctionCatalog {
@@ -811,7 +815,7 @@ mod tests {
         assert_eq!(plan.final_plan().unpivot().unwrap().mappings().len(), 2);
         assert_eq!(
             plan.final_plan().unpivot().unwrap().max_output_bytes(),
-            novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
+            novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
         );
         let unknown = plan
             .partial_for(target(2))

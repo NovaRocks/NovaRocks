@@ -22,11 +22,12 @@ use std::time::{Duration, Instant};
 
 use arrow::array::{Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
+use novarocks_connector_api::connector::read_stack::SplitWeight;
+use novarocks_connector_types::TupleDomain;
 use novarocks_fs::{
     FileCancellation, FileIoRuntime, FileIoSpawner, FsAccessResolver, TokioFileIoRuntime,
     TokioFileIoSpawner,
 };
-use novarocks_spi::connector::read_stack::{SplitWeight, TupleDomain};
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 
@@ -1498,7 +1499,6 @@ struct FlightFixture {
     file: novarocks_fs::BoundFile,
     context: FileReadContext,
     gate: Arc<NamedArtifactGate>,
-    operations: novarocks_spi::connector::read_stack::ConnectorSourceOperations,
     reads: crate::file_reader::tests::RangeReceipts,
 }
 impl FlightFixture {
@@ -1518,7 +1518,7 @@ impl FlightFixture {
         fs::write(&path, b"immutable-delete-payload").unwrap();
         let access = FsAccessResolver::new()
             .resolve_location(
-                novarocks_spi::connector::StorageAccessDomainId::from_bytes([1; 32]),
+                novarocks_connector_types::StorageAccessDomainId::from_bytes([1; 32]),
                 path.to_string_lossy(),
                 None,
             )
@@ -1536,13 +1536,11 @@ impl FlightFixture {
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(4).unwrap(),
             gate.clone(),
-            runtime.handle().clone(),
         );
-        let operations =
-            novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test();
         let range = service.bind(
             novarocks_fs::FileRangeScope::for_test(1, 2, 1, 3, 4, 5).unwrap(),
-            operations.clone(),
+            Default::default(),
+            Default::default(),
         );
         let context = FileReadContext {
             turn: None,
@@ -1558,7 +1556,6 @@ impl FlightFixture {
             file,
             context,
             gate,
-            operations,
             reads,
         }
     }
@@ -1630,7 +1627,6 @@ fn cancelling_initializer_waiter_preserves_other_demand_and_wakes_it() {
         "{} is still owned by second demand",
         fixture.gate.name
     );
-    assert_eq!(fixture.operations.live_operations(), 1);
     fixture.gate.release.notify_one();
     fixture.runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(5), wakes.notified.notified())
@@ -1648,11 +1644,6 @@ fn cancelling_initializer_waiter_preserves_other_demand_and_wakes_it() {
     );
     assert!(cell.ready.initialized());
     assert_eq!(fixture.gate.loads.load(Ordering::Relaxed), 1);
-    fixture.operations.seal();
-    assert_eq!(
-        fixture.runtime.block_on(fixture.operations.exited()),
-        novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Exited
-    );
 }
 #[test]
 fn last_demand_drop_requests_stop_but_physical_exit_remains_owned() {
@@ -1680,7 +1671,6 @@ fn last_demand_drop_requests_stop_but_physical_exit_remains_owned() {
             .is_none(),
         "last waiter drop releases the initializer"
     );
-    assert_eq!(fixture.operations.live_operations(), 1);
     assert!(!fixture.context.cancellation.is_cancelled());
     fixture.gate.release.notify_one();
     fixture.runtime.block_on(fixture.gate.finished.notified());
@@ -1688,25 +1678,12 @@ fn last_demand_drop_requests_stop_but_physical_exit_remains_owned() {
         fixture.reads.0.lock().unwrap().is_empty(),
         "dropped request stops before object-store dispatch without source sealing"
     );
-    assert!(!fixture.operations.is_sealed());
-    // The gate marks the spawned read body's return, before the service's
-    // supervisor joins it and settles its request/ticket. This isolated
-    // fixture owns exactly this artifact's service; drain observes both
-    // request settlement and supervisor exit without cancelling or sealing.
+    // Drain observes the physical file future leaving the service.
     fixture
         .runtime
         .block_on(fixture.context.range.as_ref().unwrap().service().drain())
         .unwrap();
-    assert!(!fixture.operations.is_sealed());
     assert!(!fixture.context.cancellation.is_cancelled());
-    assert_eq!(fixture.operations.live_operations(), 0);
-    fixture.operations.seal();
-    let exited = Box::pin(fixture.operations.exited());
-    assert_eq!(
-        fixture.runtime.block_on(exited),
-        novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Exited
-    );
-    assert_eq!(fixture.operations.live_operations(), 0);
     assert!(!cell.ready.initialized());
     // A dropped initializer leaves the application slot reusable.
     let restored = fixture

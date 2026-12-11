@@ -23,7 +23,7 @@ use std::{borrow::Cow, fmt, sync::Arc};
 
 use crate::api::StatementExternalEffectDisposition;
 use crate::sql::trino_admission::TrinoStatementSource;
-use novarocks_spi::connector::{LakePublicationDisposition, LakePublicationTerminal};
+use novarocks_connector_types::{LakePublicationDisposition, LakePublicationTerminal};
 use novarocks_user_error::UserError;
 
 /// Render an execution error at the Query Application boundary. Protocol
@@ -777,12 +777,11 @@ mod publication_message_tests {
         api::{QueryExecutionError, QueryExecutionErrorKind},
         execution_error::{ExecutionFailureInput, ExecutionFailureSite},
     };
-    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorErrorKind, LakePublicationFamily, LakePublicationId,
-        LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationStatementTag,
-        LakePublicationTarget,
+    use novarocks_connector_types::{
+        ConnectorError, ConnectorErrorKind, LakePublicationFamily, LakePublicationMarkerHeader,
+        LakePublicationNextAction, LakePublicationStatementTag, LakePublicationTarget,
     };
+    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 
     #[test]
     fn declared_match_message_keeps_publication_and_effect_only_in_sidecars() {
@@ -844,7 +843,7 @@ mod publication_message_tests {
     fn publication(disposition: LakePublicationDisposition) -> LakePublicationTerminal {
         LakePublicationTerminal::new(
             LakePublicationMarkerHeader::new(
-                LakePublicationId::new_v7(),
+                novarocks_connector_types::testkit::lake_publication_id(),
                 LakePublicationFamily::Write,
             ),
             LakePublicationTarget::try_new(
@@ -976,8 +975,10 @@ mod publication_message_tests {
 
     #[test]
     fn stage_noncommit_wire_message_keeps_source_descriptor_and_negative_fact() {
+        use novarocks_connector_api::connector::{
+            ConnectorMutationFailure, ConnectorMutationFailureKind,
+        };
         use novarocks_failure_types::SharedFailureCause;
-        use novarocks_spi::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
         for kind in [
             ConnectorMutationFailureKind::Unavailable,
             ConnectorMutationFailureKind::PermissionDenied,
@@ -988,7 +989,7 @@ mod publication_message_tests {
             );
             let terminal = LakePublicationTerminal::new(
                 LakePublicationMarkerHeader::new(
-                    LakePublicationId::new_v7(),
+                    novarocks_connector_types::testkit::lake_publication_id(),
                     LakePublicationFamily::Ctas,
                 ),
                 LakePublicationTarget::try_new(

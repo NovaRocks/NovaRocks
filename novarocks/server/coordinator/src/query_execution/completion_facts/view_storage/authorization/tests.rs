@@ -69,7 +69,7 @@ fn published_storage_uses_each_layer_authority_from_the_original_statement() {
     };
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         4096,
         64 * 1024,
     )

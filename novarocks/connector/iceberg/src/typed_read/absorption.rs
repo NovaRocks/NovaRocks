@@ -18,7 +18,7 @@
 //! Prove that a source domain is a union of entire partitions.
 
 use arrow::datatypes::Date32Type;
-use novarocks_spi::connector::read_stack::{Bound, ConnectorValue, Domain};
+use novarocks_connector_types::{Bound, ConnectorValue, Domain};
 
 use crate::iceberg::spec::{Datum, PrimitiveType, Transform, Type};
 

@@ -32,7 +32,7 @@ use novarocks_plan_codec::{
     value_type_table::LogicalTypeCodecError,
 };
 use novarocks_proto::{common, plan};
-use novarocks_proto_codec::{FieldPath, ProtocolError};
+use novarocks_rpc_codec::{FieldPath, ProtocolError};
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use std::{alloc::Layout, error::Error, fmt};
 
@@ -384,7 +384,7 @@ mod tests {
     #[test]
     fn protocol_and_host_construction_project_the_original_facts_without_text_classification() {
         use novarocks_execution_types::failure::FailureClass;
-        use novarocks_proto_codec::ProtocolErrorKind;
+        use novarocks_rpc_codec::ProtocolErrorKind;
         let protocol = ProtocolError::new(
             FieldPath::root("type"),
             ProtocolErrorKind::InvalidValue,

@@ -81,7 +81,7 @@ pub(super) fn prepare_case(
             && namespace
                 .bytes()
                 .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'_')
-            && novarocks_spi::connector::is_aggregate_state_table_name(state_table),
+            && novarocks_connector_api::connector::is_aggregate_state_table_name(state_table),
         "aggregate maintenance requires the exact private Iceberg table name"
     );
     let rest = fixture.rest_uri();

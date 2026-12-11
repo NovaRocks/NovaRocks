@@ -21,10 +21,10 @@
 use crate::iceberg::spec::{PrimitiveType, Schema, Type};
 use arrow::array::{Array, ArrayRef, Int8Builder, Int16Builder, Int32Array};
 use arrow::datatypes::{DataType, SchemaRef};
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_types::{
     Bound, ConnectorValue, ConnectorValueType, Domain, Range, ValueSet,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::collections::BTreeMap;
 #[cfg(test)]
 use std::collections::HashMap;

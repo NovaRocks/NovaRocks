@@ -99,7 +99,7 @@ pub(crate) async fn load_position_deletes_async_with_metrics(
     context: &FileReadContext,
     sizing: novarocks_fs::ReaderSizing,
     mut on_decoded: impl FnMut(usize) + Send,
-) -> Result<(RoaringTreemap, usize), novarocks_spi::connector::ConnectorError> {
+) -> Result<(RoaringTreemap, usize), novarocks_connector_types::ConnectorError> {
     let mut deleted = RoaringTreemap::new();
     let mut decoded_rows = 0;
     for spec in specs {
@@ -126,8 +126,8 @@ pub(crate) async fn load_position_deletes_async_with_metrics(
                 )
                 .await?;
                 let rows = usize::try_from(cardinality).map_err(|_| {
-                    novarocks_spi::connector::ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+                    novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
                         "DV cardinality exceeds addressable row count",
                     )
                 })?;
@@ -248,7 +248,7 @@ async fn decode_deletion_vector_into_async(
     context: &FileReadContext,
     seed: RoaringTreemap,
     mut progress: impl FnMut(usize, u64, usize) + Send,
-) -> Result<(RoaringTreemap, u64), novarocks_spi::connector::ConnectorError> {
+) -> Result<(RoaringTreemap, u64), novarocks_connector_types::ConnectorError> {
     use crate::commit::puffin_dv::DeletionVectorPayloadReader;
     use crate::file_reader::{corrupt_delete_content, map_file_error};
     context.check_active().map_err(map_file_error)?;
@@ -318,7 +318,7 @@ async fn decode_deletion_vector_async(
     payload: &[u8],
     context: &FileReadContext,
     progress: impl FnMut(usize, u64, usize) + Send,
-) -> Result<(RoaringTreemap, u64), novarocks_spi::connector::ConnectorError> {
+) -> Result<(RoaringTreemap, u64), novarocks_connector_types::ConnectorError> {
     decode_deletion_vector_into_async(payload, context, RoaringTreemap::new(), progress).await
 }
 
@@ -359,7 +359,7 @@ pub(crate) async fn load_position_delete_index(
     access: &FsAccessHandle,
     context: &FileReadContext,
     sizing: novarocks_fs::ReaderSizing,
-) -> Result<PositionDeleteIndex, novarocks_spi::connector::ConnectorError> {
+) -> Result<PositionDeleteIndex, novarocks_connector_types::ConnectorError> {
     let mut index = PositionDeleteIndex {
         rows: 0,
         by_path: std::collections::BTreeMap::new(),
@@ -622,7 +622,7 @@ mod tests {
         match future.as_mut().poll(&mut cx) {
             Poll::Ready(Err(error)) => assert_eq!(
                 error.kind(),
-                novarocks_spi::connector::ConnectorErrorKind::Cancelled
+                novarocks_connector_types::ConnectorErrorKind::Cancelled
             ),
             _ => panic!("stop at container yield must finish without publishing a bitmap"),
         }
@@ -780,7 +780,7 @@ mod tests {
         fs::write(&path, &bytes).unwrap();
         let access = FsAccessResolver::new()
             .resolve_location(
-                novarocks_spi::connector::StorageAccessDomainId::from_bytes([13; 32]),
+                novarocks_connector_types::StorageAccessDomainId::from_bytes([13; 32]),
                 path.to_string_lossy(),
                 None,
             )
@@ -911,7 +911,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 error.kind(),
-                novarocks_spi::connector::ConnectorErrorKind::CorruptData
+                novarocks_connector_types::ConnectorErrorKind::CorruptData
             );
         }
     }

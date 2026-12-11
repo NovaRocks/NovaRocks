@@ -33,10 +33,10 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterProducerKind, RuntimeFilterReduction, contribution,
 };
 use novarocks_proto::{common, filter, plan};
-use novarocks_proto_codec::lifecycle::QueryExecutionId;
+use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 #[cfg(any(test, novarocks_dev_controls))]
-use novarocks_proto_codec::lifecycle::RuntimeFilterContribution;
-use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
+use novarocks_rpc_codec::lifecycle::RuntimeFilterContribution;
+use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
 
 use novarocks_worker::runtime_filter::domain::{
     BackendChannelInstall, BackendChannelLifecycle, BackendConsumerInstall, BackendCoverage,
@@ -2093,7 +2093,7 @@ mod tests {
     };
     use novarocks_execution_types::QueryId;
     use novarocks_proto::{filter, novarocks as proto_novarocks, plan};
-    use novarocks_proto_codec::{
+    use novarocks_rpc_codec::{
         FieldPath, ProtocolErrorKind,
         lifecycle::{AttemptId, QueryExecutionId, RuntimeFilterContribution},
     };
@@ -2437,6 +2437,7 @@ mod typed_domain_creation_tests {
     }
 
     use super::*;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_execution::runtime::mem_tracker::MemTracker;
     use novarocks_functions::FunctionValueType;
     use novarocks_plan_codec::execution_type_table::{
@@ -2445,7 +2446,6 @@ mod typed_domain_creation_tests {
     use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
     };
-    use novarocks_spi::connector::ConnectorStopOwner;
     use std::sync::Arc;
 
     struct SourceControl;

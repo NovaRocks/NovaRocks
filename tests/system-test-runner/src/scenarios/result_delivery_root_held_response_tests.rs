@@ -20,7 +20,7 @@
 
 use super::*;
 use novarocks_execution_types::root_result::{RootResultData, RootResultEnd};
-use novarocks_task_codec::root_result::{encode_read, encode_reply};
+use novarocks_rpc_codec::root_result::transport::{encode_read, encode_reply};
 use std::num::NonZeroU64;
 use std::sync::{
     Arc,
@@ -34,7 +34,7 @@ fn root() -> TaskIdentity {
         novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
     ))
     .unwrap();
-    novarocks_task_codec::identity::decode_task_identity(
+    novarocks_rpc_codec::identity::decode_task_identity(
         &wire,
         FieldPath::root("held_component_root"),
     )

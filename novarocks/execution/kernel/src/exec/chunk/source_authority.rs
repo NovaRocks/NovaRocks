@@ -17,7 +17,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use novarocks_spi::connector::{ConnectorOutputMemoryToken, SharedSourceHold};
+use novarocks_connector_api::connector::{ConnectorOutputMemoryToken, SharedSourceHold};
 
 use super::memory::ChunkAccounting;
 

@@ -819,10 +819,13 @@ fn observe_preparation(
         resource_preflight_v2::FragmentDecodeResourceModel,
     };
     let control = PlanControl;
-    let providers = novarocks_connector_contract::PureProviderProgramCatalog::<
-        std::convert::Infallible,
-    >::try_new(&[], vec![], &control)
-    .unwrap();
+    let providers =
+        novarocks_connector_api::PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
+            &[],
+            vec![],
+            &control,
+        )
+        .unwrap();
     let compiler = Arc::new(CompiledPackageInterpreter::new(
         FragmentDecodeResourceModel::try_new(&control).unwrap(),
         decode_limits(),

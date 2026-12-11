@@ -18,7 +18,7 @@
 //! Control for the same closed CPU call. Existing Provider obligations use
 //! their original finite context, never a freshly uncancelled statement view.
 use super::*;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorOperationControlView, ConnectorRequestContext,
     ConnectorStopView,
 };
@@ -99,7 +99,7 @@ mod tests {
     use super::*;
     #[test]
     fn existing_metadata_control_keeps_the_original_absolute_deadline() {
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let deadline = Instant::now() - std::time::Duration::from_millis(1);
         let context = ConnectorRequestContext::try_new(deadline, stop.view(), 1024, 4096).unwrap();
         let control = CpuWorkControl::existing_metadata_obligation(&context);

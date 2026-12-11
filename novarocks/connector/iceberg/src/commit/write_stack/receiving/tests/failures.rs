@@ -24,8 +24,8 @@ use crate::commit::write_stack::planning::{IcebergWriteSessionPlanInput, plan_wr
 use crate::commit::write_stack::test_support::{
     data_branch_plan, paid_fragments_counted, table_facts,
 };
-use novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction;
+use novarocks_connector_api::connector::{
     ConnectorPayloadByteBudget, ConnectorWriteAbortOutcome, ConnectorWriteAdmissionPurpose,
     ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder,
     ExternalMutationFinalization,

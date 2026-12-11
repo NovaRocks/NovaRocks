@@ -21,7 +21,7 @@ use crate::query_execution::{
     write_result::DecodedPreparedWriteSet,
     write_session::tests::{fixture_with_outcome, known_committed, request_context},
 };
-use novarocks_spi::connector::{ExternalMutationEffect, ExternalMutationOutcome};
+use novarocks_connector_api::connector::{ExternalMutationEffect, ExternalMutationOutcome};
 
 #[test]
 fn empty_mutation_finishes_with_zero_and_observes_late_cancellation() {

@@ -535,9 +535,9 @@ mod tests {
 
     #[test]
     fn selected_task_and_root_inputs_survive_statement_completion_outcomes() {
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_execution_types::{TaskFailurePhase, TaskIdentity};
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(91, 9), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),

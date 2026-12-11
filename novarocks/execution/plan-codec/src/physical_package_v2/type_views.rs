@@ -27,7 +27,7 @@ use super::type_sources::{
 };
 use crate::physical_type_v2::{BorrowedFieldTypeRoot, WriterTypeSource};
 use arrow::datatypes::Field;
-use novarocks_connector_contract::ConnectorWriteRecipeDraft;
+use novarocks_connector_types::ConnectorWriteRecipeDraft;
 use novarocks_physical_plan as p;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ControlResourceError, PureCompileControl,
@@ -988,7 +988,7 @@ mod tests {
         PackageTypeProjectionLimits, WriterTypeRootRole, encode_borrowed_type_namespaces_sources_in,
     };
     use arrow::datatypes::DataType;
-    use novarocks_connector_contract as c;
+    use novarocks_connector_types as c;
     use novarocks_scalar_types::CompilePhase;
     use std::{collections::HashMap, sync::Mutex};
 

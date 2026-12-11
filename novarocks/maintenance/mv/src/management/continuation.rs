@@ -31,7 +31,7 @@
 
 use std::sync::Mutex;
 
-use novarocks_spi::connector::{ConnectorTableIdentity, ConnectorTableObjectId};
+use novarocks_connector_types::{ConnectorTableIdentity, ConnectorTableObjectId};
 
 use super::{
     DeploymentOwner, EffectScope, IsolationEvidence, ManagementClock, ManagementEntrance,
@@ -131,7 +131,7 @@ pub struct MvManagementStatus {
     pub phase: MvManagementPhase,
     pub unsettled: Vec<MvUnsettledEffectStatus>,
     pub pending_slot_changes: usize,
-    pub latest_slot_change_conclusion: Option<novarocks_spi::connector::CommitConclusion>,
+    pub latest_slot_change_conclusion: Option<novarocks_connector_api::connector::CommitConclusion>,
     /// Issued only when a declaration could actually be used. A phase that no
     /// operator statement can change carries none, so a challenge never
     /// suggests an action that does not exist.

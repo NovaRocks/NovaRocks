@@ -63,6 +63,12 @@ use crate::query_execution::{
     mv_write::PreparedMvWriteAssembly,
     write_session::{ConnectorWriteSession, WriteBeginReceiving},
 };
+use novarocks_connector_api::connector::write_stack::ConnectorWriteNeededReady;
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorOriginalResultScope, ConnectorRequestContext,
+    ConnectorWrite, ExternalMutationEffect, ExternalMutationOutcome,
+};
+use novarocks_connector_types::ConnectorError;
 use novarocks_mv::{
     activity::{MvActivityAdmissionError, MvActivityPermit},
     management::EffectDisposition,
@@ -74,11 +80,6 @@ use novarocks_query::{
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     cancellation::QueryCancellationView,
     session_error::QueryServiceError,
-};
-use novarocks_spi::connector::write_stack::ConnectorWriteNeededReady;
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorError, ConnectorOriginalResultScope,
-    ConnectorRequestContext, ConnectorWrite, ExternalMutationEffect, ExternalMutationOutcome,
 };
 use novarocks_state_store::StateStoreExecutionRequests;
 use novarocks_workload_control::WorkScope;
@@ -129,7 +130,7 @@ pub(super) struct StepSource {
     state_create: PrivateAggregateCreateReceiving,
     precommit_registration: CurrentProjectionCapture,
     project_registration: CurrentProjectionCapture,
-    retirement: novarocks_spi::connector::ConnectorCatalogMutationReceiving,
+    retirement: novarocks_connector_api::connector::ConnectorCatalogMutationReceiving,
     closed: AtomicBool,
 }
 struct Body {
@@ -169,7 +170,7 @@ struct Body {
     state_write_preparation: Option<MvWritePreparationCustody>,
     state_create: Option<(
         PrivateAggregateCreate,
-        novarocks_spi::connector::ConnectorStagedCreateSession,
+        novarocks_connector_api::connector::ConnectorStagedCreateSession,
     )>,
     prefix_preparation: Option<AggregatePrefixPreparation>,
     prefix_assembly: Option<PreparedAggregatePrefixAssembly>,
@@ -749,8 +750,8 @@ impl StepSource {
     }
     pub(super) fn record_unknown(
         &self,
-        evidence: &novarocks_spi::connector::ExternalMutationEvidence,
-        observation: Option<Arc<novarocks_spi::connector::KeyedWriteObservation>>,
+        evidence: &novarocks_connector_api::connector::ExternalMutationEvidence,
+        observation: Option<Arc<novarocks_connector_api::connector::KeyedWriteObservation>>,
     ) -> Result<(), QueryServiceError> {
         self.record_publication_terminal(
             EffectDisposition::CommitUnknown,
@@ -761,8 +762,8 @@ impl StepSource {
         &self,
         disposition: EffectDisposition,
         recovery: Option<(
-            &novarocks_spi::connector::ExternalMutationEvidence,
-            Option<Arc<novarocks_spi::connector::KeyedWriteObservation>>,
+            &novarocks_connector_api::connector::ExternalMutationEvidence,
+            Option<Arc<novarocks_connector_api::connector::KeyedWriteObservation>>,
         )>,
     ) -> Result<(), QueryServiceError> {
         let mut loan = self.loan()?;
@@ -1030,7 +1031,7 @@ impl Body {
         let planning = target.planning_pin().clone();
         let binding = planning.binding();
         if prepared.prepared.observed_binding
-            != (novarocks_spi::connector::ConnectorProviderBindingKey {
+            != (novarocks_connector_types::ConnectorProviderBindingKey {
                 instance_id: binding.descriptor().instance_id.clone(),
                 incarnation: binding.incarnation(),
             })
@@ -1638,11 +1639,12 @@ impl Body {
         source: &StepSource,
         counts: novarocks_result_types::DeleteVerificationCounts,
     ) -> Result<(), MvPhaseFailure> {
-        use novarocks_mv::persistence::codec::{Marker, RetirementRecord};
-        use novarocks_spi::connector::{
-            ConnectorCatalogMutationOperation, ConnectorMutationOperationId,
-            ExternalMutationEffect, KeyedMutation, KeyedMutationIntent, KeyedRetirement,
+        use novarocks_connector_api::connector::{
+            ConnectorCatalogMutationOperation, ExternalMutationEffect, KeyedMutation,
+            KeyedMutationIntent, KeyedRetirement,
         };
+        use novarocks_connector_types::ConnectorMutationOperationId;
+        use novarocks_mv::persistence::codec::{Marker, RetirementRecord};
 
         let publication = self
             .intent
@@ -1689,7 +1691,7 @@ impl Body {
                 .map_err(|error| service(error.to_string()))?,
             content_fingerprint: Some(counts.fingerprint().to_le_bytes()),
         };
-        let retired = novarocks_spi::connector::LakePublicationId::try_from_bytes(
+        let retired = novarocks_connector_types::LakePublicationId::try_from_bytes(
             record
                 .retired_publication
                 .as_bytes()
@@ -1934,7 +1936,7 @@ impl Body {
                     && observation.evidence.preselected_snapshot == snapshot_id
                     && matches!(
                         observation.conclusion,
-                        novarocks_spi::connector::CommitConclusion::Committed(_)
+                        novarocks_connector_api::connector::CommitConclusion::Committed(_)
                     ) =>
             {
                 // This receipt proves the original effect, even after a
@@ -2284,8 +2286,9 @@ mod receipt_migration_tests {
     use super::super::publication_migration_tests::*;
     use super::*;
     use crate::query_execution::write_session::tests as write_session_tests;
+    use novarocks_connector_api::connector::ConnectorWriteReceipt;
+    use novarocks_connector_types::ConnectorCommittedVersion;
     use novarocks_mv::publication::MvRefreshCommittedFacts;
-    use novarocks_spi::connector::{ConnectorCommittedVersion, ConnectorWriteReceipt};
 
     #[test]
     fn a_first_refresh_commits_exactly_once_through_its_write_session() {
@@ -2363,7 +2366,7 @@ mod receipt_migration_tests {
         );
         assert_eq!(
             publication.disposition(),
-            Some(novarocks_spi::connector::LakePublicationDisposition::KnownCommitted)
+            Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted)
         );
         assert_eq!(
             publication.received_committed_effect(),
@@ -2389,8 +2392,9 @@ mod receipt_migration_tests {
             let outcome = ExternalMutationOutcome::KnownCommitted {
                 effect: ExternalMutationEffect::Applied,
                 receipt,
-                finalization: novarocks_spi::connector::ExternalMutationFinalization::Complete,
-                cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+                finalization:
+                    novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
+                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
             };
             let (fixture, publication) = publication_after_actual_call(outcome, 1, 0, Vec::new());
             let needed = publication.committed_needed().unwrap();

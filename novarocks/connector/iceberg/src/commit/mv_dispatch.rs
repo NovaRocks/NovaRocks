@@ -34,10 +34,11 @@ use crate::iceberg::{
     Error, ErrorKind, Result, TableUpdate,
     spec::{Operation, Snapshot, TableMetadata},
 };
-use novarocks_spi::connector::{
-    ConnectorMarkerKey, ConnectorTableObjectId, KeyedDispatchDeleteStage, KeyedDispatchRecord,
-    KeyedSnapshotDispatch, UnknownCommitEvidence, UnknownCommitIdentity,
+use novarocks_connector_api::connector::{
+    ConnectorMarkerKey, KeyedDispatchDeleteStage, KeyedDispatchRecord, KeyedSnapshotDispatch,
+    UnknownCommitEvidence, UnknownCommitIdentity,
 };
+use novarocks_connector_types::ConnectorTableObjectId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -255,7 +256,7 @@ impl KeyedSnapshotSelection {
             };
             if has_write_session
                 || (name == "retirement" && selected.summary().operation == Operation::Append)
-                || (name == novarocks_spi::connector::MV_STORAGE_RESET_RECORD_NAME
+                || (name == novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME
                     && selected.summary().operation == Operation::Delete)
             {
                 records.insert(key.clone(), Sha256::digest(value).into());
@@ -333,7 +334,7 @@ impl KeyedSnapshotSelection {
             preselected_snapshot: self.snapshot,
             identity: UnknownCommitIdentity::SnapshotDispatch(Box::new(KeyedSnapshotDispatch {
                 target,
-                operation_id: novarocks_spi::connector::ConnectorMutationOperationId::from_bytes(
+                operation_id: novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
                     operation_id,
                 ),
                 delete_stage: self.delete.as_ref().map(|stage| KeyedDispatchDeleteStage {

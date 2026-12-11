@@ -25,7 +25,6 @@ use novarocks_fs::{
     FileIoFuture, FileIoJob, FileIoSpawner, FileRangeScope, FileRangeService, FileReadContext,
     FileResult,
 };
-use novarocks_spi::connector::read_stack::ConnectorSourceOperations;
 
 /// Holds every spawned file task until the test adds a permit for it.
 pub(crate) struct GatedFileIoSpawner {
@@ -77,28 +76,22 @@ impl FileIoSpawner for CountingFileIoSpawner {
     }
 }
 
-/// Routes `context`'s reads through a range service whose every file task is
-/// spawned by `spawner`, as the reads of one task source; returns that
-/// source's operations.
+/// Routes the context's reads through a range service using the test spawner.
 pub(crate) fn route_reads_through(
     context: &mut FileReadContext,
     spawner: Arc<dyn FileIoSpawner>,
-    handle: tokio::runtime::Handle,
-) -> ConnectorSourceOperations {
-    let operations = ConnectorSourceOperations::for_test();
+) -> Arc<FileRangeService> {
     context.io_spawner = Arc::clone(&spawner);
-    context.range = Some(
-        FileRangeService::new(
-            NonZeroUsize::new(2).unwrap(),
-            NonZeroUsize::new(2).unwrap(),
-            NonZeroUsize::new(8).unwrap(),
-            spawner,
-            handle,
-        )
-        .bind(
-            FileRangeScope::for_test(1, 0, 1, 2, 0, 3).unwrap(),
-            operations.clone(),
-        ),
+    let service = FileRangeService::new(
+        NonZeroUsize::new(2).unwrap(),
+        NonZeroUsize::new(2).unwrap(),
+        NonZeroUsize::new(8).unwrap(),
+        spawner,
     );
-    operations
+    context.range = Some(service.bind(
+        FileRangeScope::for_test(1, 0, 1, 2, 0, 3).unwrap(),
+        Default::default(),
+        Default::default(),
+    ));
+    service
 }

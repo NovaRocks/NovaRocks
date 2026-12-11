@@ -19,7 +19,7 @@ use crate::physical_properties_v2::PhysicalPropertyProjectionLimits;
 use crate::physical_semantics_v2::pruning::{
     decode_frozen_pruning_observed, encode_frozen_pruning_observed,
 };
-use novarocks_connector_contract::ScanColumnId;
+use novarocks_connector_types::ScanColumnId;
 use novarocks_physical_plan::{
     FrozenFragmentPruning, FrozenPruningError, PredicateResponsibilityRef,
     ProviderReadOccurrenceId, PruningColumnTrace, PruningDomainField, PruningDomainSite,

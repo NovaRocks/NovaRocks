@@ -17,19 +17,20 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorDocumentManagementAdmission,
+    ConnectorDocumentStorage, ConnectorDocumentVersion, ConnectorMvStorageResetBase,
+    ConnectorMvStorageResetDefinition, ConnectorPreparedMvStorageReset, ConnectorRequestContext,
+    ConnectorStagedMvStorageProperties, ConnectorTableMetadata, KeyedMutation, KeyedMutationIntent,
+    KeyedMvStorageReset, MvStorageObservationPort,
+};
+use novarocks_connector_types::DdlPropertyValue;
 use novarocks_mv::persistence::{
     aggregate_state::AggregateStateBinding,
     codec::{ConfigurationDocument, DefinitionDocument},
     create_documents::{MvInterpretationFacts, build_mv_reset_interpretation},
     keyed_documents::{MvKeyedObservedCurrentDocuments, keyed_view_reset_document_set},
     storage_mapping::{build_storage_mapping, storage_mapping_requests},
-};
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorDocumentManagementAdmission,
-    ConnectorDocumentStorage, ConnectorDocumentVersion, ConnectorMvStorageResetBase,
-    ConnectorMvStorageResetDefinition, ConnectorPreparedMvStorageReset, ConnectorRequestContext,
-    ConnectorStagedMvStorageProperties, ConnectorTableMetadata, DdlPropertyValue, KeyedMutation,
-    KeyedMutationIntent, KeyedMvStorageReset, MvStorageObservationPort,
 };
 
 use crate::mv::domain::{
@@ -50,19 +51,21 @@ pub(crate) struct ResultStorageResetInput<'a> {
 }
 
 pub(crate) async fn purge_exact_aggregate_storage(
-    planning: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     documents: &ConnectorDocumentStorage,
-    result: &novarocks_spi::connector::ConnectorTableIdentity,
-    owner: &novarocks_spi::connector::ConnectorTableObjectId,
+    result: &novarocks_connector_types::ConnectorTableIdentity,
+    owner: &novarocks_connector_types::ConnectorTableObjectId,
     state: &AggregateStateBinding,
     context: ConnectorRequestContext,
-    receiving: &novarocks_spi::connector::ConnectorCatalogMutationReceiving,
-) -> Result<(), novarocks_spi::connector::ConnectorError> {
-    use novarocks_spi::connector::{
-        AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT, ConnectorErrorKind,
-        ConnectorMvTablePurgeCondition, ConnectorSlotName, ConnectorTableObjectBindingFailure,
-        ConnectorTableObjectId, ExternalMutationEffect, ExternalMutationFinalization,
+    receiving: &novarocks_connector_api::connector::ConnectorCatalogMutationReceiving,
+) -> Result<(), novarocks_connector_types::ConnectorError> {
+    use novarocks_connector_api::connector::{
+        AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT, ConnectorMvTablePurgeCondition,
+        ConnectorSlotName, ExternalMutationEffect, ExternalMutationFinalization,
         ExternalMutationOutcome, KeyedDocumentReadError,
+    };
+    use novarocks_connector_types::{
+        ConnectorErrorKind, ConnectorTableObjectBindingFailure, ConnectorTableObjectId,
     };
     let table = state.state_table(result);
     let object = ConnectorTableObjectId::try_new(bytes::Bytes::from(state.table_uuid.to_string()))?;
@@ -84,7 +87,7 @@ pub(crate) async fn purge_exact_aggregate_storage(
             return Ok(());
         }
         Err(error) => {
-            return Err(novarocks_spi::connector::ConnectorError::new(
+            return Err(novarocks_connector_types::ConnectorError::new(
                 ConnectorErrorKind::Unavailable,
                 error.to_string(),
             ));
@@ -92,7 +95,8 @@ pub(crate) async fn purge_exact_aggregate_storage(
     };
     let owner_slot =
         ConnectorSlotName::try_new(AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT)?;
-    let exact_owner = novarocks_spi::connector::aggregate_state_storage_owner(&observed.slots)?;
+    let exact_owner =
+        novarocks_connector_api::connector::aggregate_state_storage_owner(&observed.slots)?;
     let slot = observed
         .slots
         .get(&owner_slot)
@@ -101,7 +105,7 @@ pub(crate) async fn purge_exact_aggregate_storage(
                 && state.matches_state_table(result, &observed.table, &observed.object_id, owner)
         })
         .ok_or_else(|| {
-            novarocks_spi::connector::ConnectorError::new(
+            novarocks_connector_types::ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "MV cannot prove the retired aggregate state object's ownership",
             )
@@ -114,7 +118,9 @@ pub(crate) async fn purge_exact_aggregate_storage(
     let mutation = planning.derive_mutation_lease()?;
     mutation
         .execute_operation_async_in(
-            novarocks_spi::connector::ConnectorMutationOperationId::new(),
+            novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            ),
             operation,
             context,
             receiving,
@@ -134,13 +140,13 @@ pub(crate) async fn purge_exact_aggregate_storage(
                 ..
             },
         )) => Err(failure.connector_source().cloned().unwrap_or_else(|| {
-            novarocks_spi::connector::ConnectorError::new(
+            novarocks_connector_types::ConnectorError::new(
                 ConnectorErrorKind::Unavailable,
                 failure.to_string(),
             )
         })),
         Some(Err(error)) => Err(error.clone()),
-        _ => Err(novarocks_spi::connector::ConnectorError::new(
+        _ => Err(novarocks_connector_types::ConnectorError::new(
             ConnectorErrorKind::Internal,
             "MV aggregate storage purge returned no exact outcome",
         )),
@@ -272,7 +278,9 @@ pub(crate) fn prepare_result_storage_reset(
         .view
         .markers
         .iter()
-        .filter(|(key, _)| key.owner == novarocks_spi::connector::MV_RESULT_DOCUMENT_OWNER)
+        .filter(|(key, _)| {
+            key.owner == novarocks_connector_api::connector::MV_RESULT_DOCUMENT_OWNER
+        })
         .map(|(key, marker)| (key.clone(), marker.digest(key)))
         .collect();
     Ok(ConnectorCatalogMutationOperation::KeyedDocuments {
@@ -293,6 +301,6 @@ fn invalid(message: impl Into<String>) -> MvApplicationError {
     MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, message)
 }
 
-fn provider(error: novarocks_spi::connector::ConnectorError) -> MvApplicationError {
+fn provider(error: novarocks_connector_types::ConnectorError) -> MvApplicationError {
     MvApplicationError::from_connector(MvApplicationErrorKind::Engine, error)
 }

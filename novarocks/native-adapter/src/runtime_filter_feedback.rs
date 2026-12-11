@@ -50,7 +50,7 @@ use novarocks_execution::runtime_filter::RuntimeFilterChannelId;
 use novarocks_execution_types::task_execution::domain::DomainVersion;
 use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_proto::filter;
-use novarocks_task_codec::domain::wire_task_dynamic_filter;
+use novarocks_rpc_codec::domain::wire_task_dynamic_filter;
 
 use novarocks_worker::runtime_filter::domain::{
     WorkerCoordinatorFeedbackOutcome, WorkerCoordinatorFeedbackPublication,
@@ -356,7 +356,7 @@ mod tests {
             .expect("the payload is retained");
         assert_eq!(version.get(), 1);
         let response =
-            novarocks_task_codec::domain::encode_task_dynamic_filter_domain(version, payload)
+            novarocks_rpc_codec::domain::encode_task_dynamic_filter_domain(version, payload)
                 .expect("a projectable payload");
         let envelope = response
             .envelope
@@ -412,7 +412,7 @@ mod tests {
         let read = status.dynamic_filters();
         let (version, payload) = read.dynamic_filter_payload().expect("retained");
         let response =
-            novarocks_task_codec::domain::encode_task_dynamic_filter_domain(version, payload)
+            novarocks_rpc_codec::domain::encode_task_dynamic_filter_domain(version, payload)
                 .expect("projectable");
         let envelope = response.envelope.as_ref().expect("envelope");
         assert_eq!(envelope.channel_id, 8);

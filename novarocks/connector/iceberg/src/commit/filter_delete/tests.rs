@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use std::error::Error as _;
 use std::sync::Mutex;
 
-use novarocks_spi::connector::ConnectorMutationFailure;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::ConnectorMutationFailure;
+use novarocks_connector_types::{
     Bound, ConnectorValue, ConnectorValueType, Domain, Range, TupleDomain, ValueSet,
 };
 
@@ -683,7 +683,7 @@ fn assert_summary(metadata: &TableMetadata, expected: &[(&str, &str)], absent: &
 fn partition_replace_intent(
     fixture: &Fixture,
     base: &TableMetadata,
-    transform: novarocks_spi::connector::MvExactPartitionTransform,
+    transform: novarocks_connector_api::connector::MvExactPartitionTransform,
     added: Vec<AddedContent>,
 ) -> OperationIntent {
     use crate::commit::model::{
@@ -691,7 +691,7 @@ fn partition_replace_intent(
         StartSnapshot, TableTarget, WriterSchemaSpec,
     };
     use bytes::Bytes;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         MvExactPartitionField,
         read_stack::{ConnectorMvPartitionValue, ConnectorMvTargetPartitionSelection},
     };
@@ -759,7 +759,7 @@ fn partition_replace_intent(
 #[tokio::test]
 async fn partition_replace_keeps_unselected_files_and_inherits_filtered_totals() {
     use crate::commit::fast_append::FullRefreshAppendFixture;
-    use novarocks_spi::connector::MvExactPartitionTransform;
+    use novarocks_connector_api::connector::MvExactPartitionTransform;
     let fixture = Fixture::new();
     let partition = |value: Option<i32>| {
         Struct::from_iter([value.map(|value| Literal::Primitive(PrimitiveLiteral::Int(value)))])
@@ -841,12 +841,12 @@ async fn partition_replace_keeps_unselected_files_and_inherits_filtered_totals()
 
 #[tokio::test]
 async fn partition_removal_proof_counts_visible_rows_on_the_original_selection_and_main() {
+    use novarocks_connector_api::connector::MvExactPartitionTransform;
+    use novarocks_connector_api::connector::read_stack::{
+        ConnectorMvPartitionValue, ConnectorMvTargetPartitionSelection,
+    };
     use novarocks_failure_types::{
         FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
-    };
-    use novarocks_spi::connector::MvExactPartitionTransform;
-    use novarocks_spi::connector::read_stack::{
-        ConnectorMvPartitionValue, ConnectorMvTargetPartitionSelection,
     };
 
     let fixture = Fixture::new();
@@ -943,10 +943,10 @@ async fn partition_removal_proof_counts_visible_rows_on_the_original_selection_a
 
 #[tokio::test]
 async fn partition_replace_rejects_live_files_with_only_historical_partition_proof() {
+    use novarocks_connector_api::connector::MvExactPartitionTransform;
     use novarocks_failure_types::{
         FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
     };
-    use novarocks_spi::connector::MvExactPartitionTransform;
     let fixture = Fixture::new();
     let initial = conditional_metadata(PrimitiveType::Int, Some(Transform::Identity));
     let initial = seed(

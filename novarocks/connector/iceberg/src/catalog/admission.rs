@@ -21,7 +21,7 @@
 
 use super::error::CatalogUnsupported;
 use super::{CatalogCreateIntent, CatalogNamespaceName, CatalogTableName};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CatalogOperation {

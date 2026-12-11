@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::ConnectorError;
-use novarocks_spi::connector::read_stack::{Range, TupleDomain};
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_types::{Range, TupleDomain};
 
 use crate::iceberg::spec::{
     FieldSummary, FormatVersion, ManifestContentType, ManifestFile, PartitionSpec, PrimitiveType,

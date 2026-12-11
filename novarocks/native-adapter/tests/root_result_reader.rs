@@ -1026,8 +1026,8 @@ fn start_node(
     (owner, Arc::new(tokio::sync::Semaphore::new(requests)))
 }
 fn observation_projection() -> ObservationProjection {
-    use novarocks_task_codec::operation::wire_size::revision_quiesce_fact_size_bound;
-    use novarocks_task_codec::operation::{
+    use novarocks_rpc_codec::operation::wire_size::revision_quiesce_fact_size_bound;
+    use novarocks_rpc_codec::operation::{
         CoveredStatusStreamEvent, CoveredStatusStreamFact as WireFact,
         RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, encode_revision_status_event,
     };
@@ -2187,7 +2187,7 @@ fn framed_reply_len(
         accepted_consumed,
         outcome,
     };
-    let expected = novarocks_task_codec::root_result::encode_reply(&reply).unwrap();
+    let expected = novarocks_rpc_codec::root_result::transport::encode_reply(&reply).unwrap();
     5 + expected.encoded_len()
 }
 
@@ -2202,14 +2202,14 @@ fn framed_data_reply_len(read: &RootResultRead, bytes: Bytes) -> usize {
 }
 
 fn unary_request(read: &RootResultRead) -> axum::http::Request<axum::body::Body> {
-    let message = novarocks_task_codec::root_result::encode_read(read);
+    let message = novarocks_rpc_codec::root_result::transport::encode_read(read);
     let mut bytes = Vec::with_capacity(5 + message.encoded_len());
     bytes.push(0);
     bytes.extend_from_slice(&(message.encoded_len() as u32).to_be_bytes());
     message.encode(&mut bytes).unwrap();
     axum::http::Request::builder()
         .uri(
-            novarocks_proto_codec::rpc::RpcMethod::FetchRootResult
+            novarocks_rpc_codec::rpc::RpcMethod::FetchRootResult
                 .contract()
                 .path,
         )
@@ -2246,12 +2246,12 @@ fn unary_decoded_response(
     maximum_delivered_consumed: u64,
 ) -> RootReadResponse {
     let raw = &data[5..];
-    novarocks_task_codec::resource_preflight::check_root_result_reply(raw).unwrap();
-    let response = novarocks_task_codec::root_result::decode_response(
+    novarocks_rpc_codec::resource_preflight::check_root_result_reply(raw).unwrap();
+    let response = novarocks_rpc_codec::root_result::transport::decode_response(
         unary_message(data),
         request,
         maximum_delivered_consumed,
-        novarocks_proto_codec::FieldPath::root("root_reply"),
+        novarocks_rpc_codec::FieldPath::root("root_reply"),
     )
     .unwrap();
     assert_binding(&response, request);
@@ -2326,13 +2326,15 @@ async fn unary_last_data_slice_outlives_body_and_participation_seal() {
     assert_eq!(data.len(), framed_bytes);
     send_snapshot().live_alias(data.as_ptr(), data.len());
     let message = unary_message(&data);
-    let RootReadResponse::Reply(decoded) = novarocks_task_codec::root_result::decode_response(
-        message,
-        &fixture.request(Some(1), 0, 1),
-        0,
-        novarocks_proto_codec::FieldPath::root("root_reply"),
-    )
-    .unwrap() else {
+    let RootReadResponse::Reply(decoded) =
+        novarocks_rpc_codec::root_result::transport::decode_response(
+            message,
+            &fixture.request(Some(1), 0, 1),
+            0,
+            novarocks_rpc_codec::FieldPath::root("root_reply"),
+        )
+        .unwrap()
+    else {
         panic!("expected an actual ACK receipt");
     };
     let RootReadOutcome::Data(payload) = decoded.outcome else {
@@ -2662,13 +2664,15 @@ async fn unary_count_only_end_uses_the_same_frozen_codec_without_row_payload() {
     send_snapshot().live_alias(data.as_ptr(), data.len());
     let message = unary_message(&data);
     drop(data);
-    let RootReadResponse::Reply(reply) = novarocks_task_codec::root_result::decode_response(
-        message,
-        &read,
-        0,
-        novarocks_proto_codec::FieldPath::root("root_reply"),
-    )
-    .unwrap() else {
+    let RootReadResponse::Reply(reply) =
+        novarocks_rpc_codec::root_result::transport::decode_response(
+            message,
+            &read,
+            0,
+            novarocks_rpc_codec::FieldPath::root("root_reply"),
+        )
+        .unwrap()
+    else {
         panic!("expected an actual ACK receipt");
     };
     let RootReadOutcome::End(end) = reply.outcome else {
@@ -2708,13 +2712,15 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     assert!(data.len() < SEGMENT / 1024);
     assert_eq!(before.live_alias(data.as_ptr(), 1), allocation);
     let message = unary_message(&data);
-    let RootReadResponse::Reply(decoded) = novarocks_task_codec::root_result::decode_response(
-        message,
-        &fixture.request(Some(1), 0, 1),
-        0,
-        novarocks_proto_codec::FieldPath::root("root_reply"),
-    )
-    .unwrap() else {
+    let RootReadResponse::Reply(decoded) =
+        novarocks_rpc_codec::root_result::transport::decode_response(
+            message,
+            &fixture.request(Some(1), 0, 1),
+            0,
+            novarocks_rpc_codec::FieldPath::root("root_reply"),
+        )
+        .unwrap()
+    else {
         panic!("expected an actual ACK receipt");
     };
     let RootReadOutcome::Data(payload) = decoded.outcome else {

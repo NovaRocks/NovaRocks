@@ -33,12 +33,12 @@ use arrow::array::{
 use arrow::buffer::{Buffer, MutableBuffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
+use novarocks_connector_types::{
+    MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
+};
 use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_local_program::SlotId;
 use novarocks_result_types::RootProfileV1;
-use novarocks_spi::connector::{
-    MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
-};
 
 use crate::exec::chunk::{
     Chunk, ChunkSchemaRef, RootArrayStorageLimits, borrowed_root_chunk_schema_storage,

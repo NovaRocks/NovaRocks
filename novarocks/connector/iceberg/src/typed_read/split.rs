@@ -26,12 +26,13 @@
 use std::sync::Arc;
 
 use crate::wire::dto;
-use novarocks_proto_codec::connector_read::{
+use novarocks_connector_api::connector::read_stack::{ConnectorSplit, HostAddress, SplitWeight};
+use novarocks_connector_types::TupleDomain;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_rpc_codec::connector_read::{
     MAX_AFFINITY_KEY_BYTES, MAX_DELETES_PER_SPLIT, MAX_ENCRYPTION_MATERIAL_BYTES,
     MAX_EQUALITY_FIELD_IDS, MAX_JSON_BYTES, MAX_PATH_BYTES,
 };
-use novarocks_spi::connector::read_stack::{ConnectorSplit, HostAddress, SplitWeight, TupleDomain};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 
 use crate::delete_semantics::{PinnedEndpointFacts, ReadDomain, ReadObservationId};
 use crate::iceberg::spec::{DataFileFormat, PartitionSpec, Schema};
@@ -951,13 +952,14 @@ impl IcebergSplit {
                     + column.type_json().len()
                     + size_of_val(column.field_id_path());
                 for range in domain.values().ranges() {
-                    retained += range.low().value().map_or(
-                        0,
-                        novarocks_spi::connector::read_stack::ConnectorValue::payload_bytes,
-                    ) + range.high().value().map_or(
-                        0,
-                        novarocks_spi::connector::read_stack::ConnectorValue::payload_bytes,
-                    );
+                    retained += range
+                        .low()
+                        .value()
+                        .map_or(0, novarocks_connector_types::ConnectorValue::payload_bytes)
+                        + range
+                            .high()
+                            .value()
+                            .map_or(0, novarocks_connector_types::ConnectorValue::payload_bytes);
                 }
             }
         }
@@ -1111,7 +1113,7 @@ pub fn iceberg_split_weight(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use novarocks_spi::connector::read_stack::STANDARD_SPLIT_WEIGHT_RAW;
+    use novarocks_connector_api::connector::read_stack::STANDARD_SPLIT_WEIGHT_RAW;
 
     use super::*;
     pub(crate) fn read_domain() -> Arc<ReadDomain> {

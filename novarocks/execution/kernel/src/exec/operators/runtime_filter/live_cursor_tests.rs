@@ -27,7 +27,7 @@ use crate::runtime_filter::{
     UnavailableReason,
 };
 use arrow::datatypes::DataType;
-use novarocks_spi::connector::ConnectorScalarValue;
+use novarocks_connector_types::ConnectorScalarValue;
 use std::sync::Arc;
 
 struct UnusedQuery;

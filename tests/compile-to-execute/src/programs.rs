@@ -22,7 +22,11 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_connector_contract::*;
+use novarocks_connector_api::{
+    ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
+    PureProviderProgramDefinition,
+};
+use novarocks_connector_types::*;
 use novarocks_functions::*;
 use novarocks_local_compiler::{
     LocalCompileOptions, compile_fragment, compile_fragment_with_creation,
@@ -118,7 +122,7 @@ impl ConnectorReadProgramCompiler for Port {
         )
         .map_err(|error| {
             PureProviderCompileError::Provider(ConnectorError::new(
-                novarocks_connector_contract::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 error.to_string(),
             ))
         });

@@ -1718,9 +1718,9 @@ mod tests {
                     "{sql}: fragment {id} sink branches are the plan edges' destinations"
                 );
 
-                let carried = novarocks_task_codec::creation::decode_static_package(
+                let carried = novarocks_rpc_codec::creation::decode_static_package(
                     artifact.content(),
-                    novarocks_proto_codec::FieldPath::root("frozen_fragment"),
+                    novarocks_rpc_codec::FieldPath::root("frozen_fragment"),
                 )
                 .unwrap_or_else(|error| {
                     panic!("{sql}: fragment {id} is a compiled carrier: {error}")
@@ -1864,7 +1864,7 @@ mod tests {
         novarocks_physical_plan::FragmentId,
         novarocks_local_program::LocalProgram,
     > {
-        use novarocks_connector_contract::PureProviderProgramCatalog;
+        use novarocks_connector_api::PureProviderProgramCatalog;
         use novarocks_local_compiler::{
             LocalCompileOptions, compile_fragment, validate_fragment_providers,
         };
@@ -2485,7 +2485,13 @@ mod tests {
     fn wide_statistics_insert_plan_freezes_with_production_limits() {
         use arrow::datatypes::{DataType, Field};
         use novarocks_catalog_types::schema::ColumnDef;
-        use novarocks_connector_contract::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+            ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+            ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+            ConnectorWriteInputShape,
+        };
+        use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
         use novarocks_plan_codec::physical_package_v2::{
             CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits,
             decode_fragment_package,
@@ -2493,12 +2499,6 @@ mod tests {
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
         use novarocks_scalar_types::FunctionValueType;
-        use novarocks_spi::connector::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-            ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-            ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-            ConnectorWriteInputShape,
-        };
         use novarocks_sql::binding::SqlTableBindingAllocator;
         use novarocks_sql::compiler::{
             RootDistributionRequirement, SqlAnalyzeRequest, SqlCompiler, SqlOptimizeRequest,
@@ -3043,14 +3043,14 @@ mod tests {
     }
 
     fn fixture_payload(
-        category: novarocks_connector_contract::ConnectorCodecCategory,
+        category: novarocks_connector_types::ConnectorCodecCategory,
         byte: u8,
-    ) -> novarocks_connector_contract::ConnectorEncodedPayload {
-        use novarocks_connector_contract::{
+    ) -> novarocks_connector_types::ConnectorEncodedPayload {
+        use novarocks_connector_types::{
             CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId,
             ConnectorProviderId,
         };
-        novarocks_connector_contract::ConnectorEncodedPayload::new(
+        novarocks_connector_types::ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
                 ConnectorProviderId::parse("iceberg").expect("provider id"),
                 CatalogHandle::new(
@@ -3065,7 +3065,7 @@ mod tests {
 
     /// One validated single-scan program with no freeze behind it.
     fn scan_plan() -> PhysicalPlan {
-        use novarocks_connector_contract::{
+        use novarocks_connector_types::{
             CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorInstanceDescriptor,
             ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding,
             ConnectorReadRelationKind, ConnectorReadRelationPayload,

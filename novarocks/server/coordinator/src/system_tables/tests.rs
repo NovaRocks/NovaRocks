@@ -24,6 +24,11 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use async_trait::async_trait;
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+};
 use novarocks_mv::freshness::{MvSourceObservation, MvSourceState};
 use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence, PublicationInput};
 use novarocks_mv::persistence::identity::{NativeDataVersion, ObjectIdentity};
@@ -35,10 +40,6 @@ use novarocks_query::{
     view::{LocalViewSnapshot, QueryViewService, ViewService},
 };
 use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorRequestContext, ConnectorStopOwner,
-    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-};
 use novarocks_sql::system_table::{
     SystemTableBinding, SystemTableDeclaration, SystemTableKeyConstraint, SystemTableKeyValues,
 };
@@ -130,10 +131,11 @@ impl StatementSystemTableSource for Source {
         catalog: &str,
         schema: &str,
         name: &str,
-    ) -> Result<Option<novarocks_spi::connector::ConnectorCurrentView>, SystemTableError> {
-        use novarocks_spi::connector::{
-            ConnectorCurrentView, ConnectorIcebergViewVersion, ConnectorInstanceId,
-            ConnectorObjectKind, ConnectorStorageTableIdentifier, ConnectorViewIdentity,
+    ) -> Result<Option<novarocks_connector_types::ConnectorCurrentView>, SystemTableError> {
+        use novarocks_connector_types::ConnectorInstanceId;
+        use novarocks_connector_types::{
+            ConnectorCurrentView, ConnectorIcebergViewVersion, ConnectorObjectKind,
+            ConnectorStorageTableIdentifier, ConnectorViewIdentity,
         };
         self.call(format!("load-view:{name}"));
         let unavailable =
@@ -171,9 +173,10 @@ impl StatementSystemTableSource for Source {
         _: &str,
         _: &str,
         _: &str,
-        _: Option<novarocks_spi::connector::DiscoveryRelationKind>,
-        _: novarocks_spi::connector::DiscoveryProjection,
-    ) -> Result<Option<novarocks_spi::connector::DiscoveredRelation>, SystemTableError> {
+        _: Option<novarocks_connector_api::connector::DiscoveryRelationKind>,
+        _: novarocks_connector_api::connector::DiscoveryProjection,
+    ) -> Result<Option<novarocks_connector_api::connector::DiscoveredRelation>, SystemTableError>
+    {
         Ok(None)
     }
     async fn schema_names(
@@ -608,7 +611,7 @@ async fn unsupported_views_are_empty_but_table_and_io_errors_keep_the_original_f
     let mut source = Source::new();
     source.views = Err(ConnectorError::from_domain_static(
         ConnectorErrorKind::Unsupported,
-        novarocks_spi::connector::DiscoveryViewDomainUnavailable("view listing"),
+        novarocks_connector_api::connector::DiscoveryViewDomainUnavailable("view listing"),
         "no view listing",
     ));
     assert!(
@@ -878,7 +881,7 @@ impl novarocks_query::view::ViewEngine for ViewEngine {
         &self,
         _target: &novarocks_query::view::ViewTarget,
         _context: &ConnectorRequestContext,
-        _policy: novarocks_spi::connector::DropPolicy,
+        _policy: novarocks_connector_types::DropPolicy,
     ) -> Result<(), novarocks_query::api::CommandError> {
         panic!("local fixture never drops an external view")
     }
@@ -1090,7 +1093,7 @@ async fn state_mv(
         ),
         publication.then_some(1),
     );
-    fixture.object_id = novarocks_spi::connector::ConnectorTableObjectId::try_new(
+    fixture.object_id = novarocks_connector_types::ConnectorTableObjectId::try_new(
         bytes::Bytes::copy_from_slice(facts.target_uuid.as_deref().unwrap().as_bytes()),
     )
     .unwrap();

@@ -15,15 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{ConnectorObjectKind, ConnectorViewIdentity};
 use novarocks_mv::freshness::{
     MV_GRACE_PERIOD_PROPERTY, MV_WHEN_STALE_PROPERTY, MvRefreshPolicy, MvWhenStale,
 };
 use novarocks_query::{
     api::{CatalogTableReadBinding, LocalResultProducer, OwnedLocalResult},
     session_error::QueryServiceError,
-};
-use novarocks_spi::connector::{
-    ConnectorObjectKind, ConnectorRequestContext, ConnectorViewIdentity,
 };
 use novarocks_sql::analyze_error::AnalyzeError;
 use novarocks_sql_parser::{
@@ -76,9 +75,10 @@ pub(crate) async fn execute(
         Some(view) if matches!(view.kind, ConnectorObjectKind::MaterializedView { .. }) => view,
         Some(_) => return Err(wrong_kind("view")),
         None => {
-            use novarocks_spi::connector::{
-                ConnectorErrorKind, ConnectorTableRequest, ConnectorTableResolution,
+            use novarocks_connector_api::connector::{
+                ConnectorTableRequest, ConnectorTableResolution,
             };
+            use novarocks_connector_types::ConnectorErrorKind;
             match crate::connector::schema_creation::load_coordinator_table_async(
                 planning.binding().metadata().as_ref(),
                 ConnectorTableRequest {

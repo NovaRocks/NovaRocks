@@ -18,7 +18,7 @@
 use super::*;
 #[test]
 fn rewrite_summary_carries_exact_record_bytes_and_refuses_malformed_current_record() {
-    let record = novarocks_spi::connector::ConnectorSnapshotRecord {
+    let record = novarocks_connector_api::connector::ConnectorSnapshotRecord {
         owner: "example.application".into(),
         name: "state".into(),
         binding: None,
@@ -49,7 +49,7 @@ struct RewriteArtifacts {
 impl RewriteArtifacts {
     fn new() -> Self {
         let token = crate::commit::model::OperationToken::from_write(
-            novarocks_spi::connector::ConnectorWriteOperationId::from_bytes([41; 16]),
+            novarocks_connector_types::ConnectorWriteOperationId::from_bytes([41; 16]),
         );
         Self {
             io: FileIO::new_with_memory(),
@@ -187,10 +187,14 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
     use crate::iceberg::spec::*;
     use crate::iceberg::{NamespaceIdent, TableIdent};
     use bytes::Bytes;
-    use novarocks_spi::connector::{
-        ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorInstanceId,
-        ConnectorMutationOperationId, ConnectorMvVersionCarry, ConnectorProviderBindingKey,
-        ConnectorSnapshotRecord, ConnectorStorageTableIdentifier, DocumentIdentity,
+    use novarocks_connector_api::connector::{
+        ConnectorDocumentVersion, ConnectorMvVersionCarry, ConnectorSnapshotRecord,
+        DocumentIdentity,
+    };
+    use novarocks_connector_types::ConnectorDocumentFormat;
+    use novarocks_connector_types::ConnectorStorageTableIdentifier;
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderBindingKey,
         ProviderBindingEpoch,
     };
 

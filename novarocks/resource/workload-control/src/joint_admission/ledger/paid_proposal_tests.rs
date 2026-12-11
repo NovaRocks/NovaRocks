@@ -18,7 +18,7 @@
 //! Paid construction through the actual original queue/proof/receipt authors.
 
 use super::*;
-use novarocks_resource_contract::NetworkServiceOrigin;
+use novarocks_resource_api::NetworkServiceOrigin;
 use std::{
     future::Future,
     task::{Context, Poll, Waker},

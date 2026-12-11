@@ -22,7 +22,7 @@ use super::*;
 use crate::connector::SourcePageConverter;
 use crate::exec::pipeline::operator::ConstructionFailure;
 use arrow::array::ArrayRef;
-use novarocks_spi::connector::read_stack::SourcePage;
+use novarocks_connector_api::connector::read_stack::SourcePage;
 
 fn converted_plain_page(consumer: &Consumer) -> Chunk {
     // These are independent page allocations. Only the frozen declaration is
@@ -107,7 +107,7 @@ fn compiled_ordered_page_source_plain_page_is_admitted_before_filter_and_limit()
     assert!(source.pull().unwrap().is_none());
     assert_eq!(source.source.pages.closes.load(Ordering::SeqCst), 1);
     assert!(source.operator.pending_finish().is_none());
-    assert!(source.source.pages.operations.is_exited());
+    assert!(source.source.pages.exit.is_exited());
     let data = output.columns()[1].to_data();
     let last = data.buffers()[0].clone();
     drop(data);
@@ -149,16 +149,7 @@ fn compiled_ordered_page_source_first_whole_charge_refusal_precedes_live_queries
     let limit = current.checked_add(bytes).unwrap().checked_sub(1).unwrap();
     source.consumer.tracker.install_limit_once(limit).unwrap();
     source.source.pages.push(page);
-    let stop_observed = Arc::new(AtomicBool::new(false));
-    let stopped = stop_observed.clone();
-    let ticket = source
-        .source
-        .pages
-        .operations
-        .admit(Arc::new(move || {
-            stopped.store(true, Ordering::SeqCst);
-        }))
-        .unwrap();
+    let ticket = source.source.pages.exit.hold();
     let error = source.pull().unwrap_err();
     let ExecutionFailureCause::Construction(ConstructionFailure::Memory(cause)) = error.cause()
     else {
@@ -182,12 +173,12 @@ fn compiled_ordered_page_source_first_whole_charge_refusal_precedes_live_queries
     assert_eq!(source.source.pages.consumed.load(Ordering::SeqCst), 0);
     source.operator.retire_data().unwrap();
     source.poll_exit();
-    assert!(stop_observed.load(Ordering::SeqCst));
+    assert!(source.source.pages.exit.is_requested());
     assert!(matches!(
         source.operator.pending_finish(),
         Some(FinishWatch::Notify(_))
     ));
-    ticket.end(novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited);
+    ticket.request_stop();
     source.poll_exit();
     assert!(source.operator.pending_finish().is_none());
     source.finish();

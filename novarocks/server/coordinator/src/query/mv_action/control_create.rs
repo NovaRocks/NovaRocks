@@ -45,6 +45,9 @@ use crate::{
     },
     state_store::execution::StateStoreOriginalOwner,
 };
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ExternalMutationEffect,
+};
 use novarocks_mv::{
     ports::{MvCreateProgressPort, MvProviderFailure, MvProviderFailureKind},
     product::{
@@ -58,9 +61,6 @@ use novarocks_query::{
     cancellation::QueryCancellationView,
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
-};
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorRequestContext, ExternalMutationEffect,
 };
 use novarocks_sql::planning::mv::SqlMvTarget;
 use novarocks_state_store::StateStoreExecutionRequests;
@@ -264,7 +264,7 @@ impl MvCreateStepOriginal {
         self.planning = Some(planning.clone());
         let reader = MvRefreshPreparationOriginal::for_create(
             MvCreatePreparationInput {
-                operation: novarocks_spi::connector::ConnectorMutationOperationId::from_bytes(
+                operation: novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
                     *self.operation.as_bytes(),
                 ),
                 ports: self.input.ports.clone(),
@@ -984,8 +984,8 @@ mod tests {
     async fn actual_create_product_noop_never_aborts_and_preserves_the_original_phase_failure() {
         let (service, _) = crate::mv::domain::test_admission::keyed_product().await;
         let operations = service.original_operations();
-        let original = novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unavailable,
+        let original = novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Unavailable,
             "original NoOp finalization failure",
         );
         let expected = original.failure_fact();
@@ -1190,7 +1190,7 @@ mod create_contract_tests {
             }
             Poll::Ready(Ok(MvCreatePublicationOutcome::Applied(MvCreatedTarget {
                 target: staged.target.clone(),
-                object_id: novarocks_spi::connector::ConnectorTableObjectId::try_new(
+                object_id: novarocks_connector_types::ConnectorTableObjectId::try_new(
                     bytes::Bytes::from_static(b"mv-object"),
                 )
                 .unwrap(),

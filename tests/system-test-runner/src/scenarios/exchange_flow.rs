@@ -2036,7 +2036,7 @@ fn require_unknown_route_refusal(
     use novarocks_execution_types::ordered_retained_stream::exchange::{
         ExchangeBatchRange, ExchangeEnd, ExchangeUnitRange, ExchangeUnitSequence,
     };
-    use novarocks_task_codec::exchange_unit_codec as codec;
+    use novarocks_rpc_codec::exchange_unit_codec as codec;
     let sequence = ExchangeUnitSequence::FIRST;
     let exchange = codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
         stream,
@@ -2071,7 +2071,7 @@ fn require_unknown_route_refusal(
             first: sequence,
             last: sequence,
         },
-        novarocks_proto_codec::FieldPath::root("unknown_exchange_probe"),
+        novarocks_rpc_codec::FieldPath::root("unknown_exchange_probe"),
     )?;
     ensure!(
         matches!(outcome,codec::DecodedExchangeDeliveryOutcome::Refused(fact) if fact.reason().code()==460),

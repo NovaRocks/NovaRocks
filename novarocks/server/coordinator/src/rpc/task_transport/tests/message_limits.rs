@@ -21,7 +21,7 @@ use crate::task_execution::creation::{
 };
 use crate::task_execution::intent::{RequestWindows, TaskOperationQueuePreparation};
 use novarocks_execution_types::failure::{FailureClass, FailureProjection};
-use novarocks_task_codec::TransportMessageLimits;
+use novarocks_rpc_codec::TransportMessageLimits;
 use prost::Message;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -292,16 +292,17 @@ async fn a_create_above_the_old_grouping_target_reaches_the_production_decoder()
         assert_eq!(
             request.encoded_len(),
             bytes
-                + novarocks_task_codec::operation::wire_size::apply_response_limit_size(
+                + novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(
                     NonZeroU64::new(request.response_max_bytes).unwrap(),
                 ),
         );
         let encoded = request.encode_to_vec();
-        novarocks_task_codec::resource_preflight::check_operation_batch(&encoded).unwrap();
-        let decoded = novarocks_task_codec::operation::decode_operation_batch(
+        novarocks_rpc_codec::resource_preflight::check_operation_batch(&encoded).unwrap();
+        let decoded = novarocks_rpc_codec::operation::decode_operation_batch(
             &request,
             transport,
-            novarocks_proto_codec::FieldPath::root("request"),
+            novarocks_rpc_codec::FieldPath::root("request"),
+            std::time::Instant::now(),
         )
         .unwrap();
         assert_eq!(decoded.len(), 1);
@@ -315,7 +316,7 @@ async fn exact_message_limit_with_larger_queued_carrier_fits_minimum_windows() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let intent = create(backend, 1024);
     let exact = intent.encoded_protobuf_bytes().unwrap()
-        + novarocks_task_codec::operation::wire_size::apply_response_limit_size(
+        + novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(
             NonZeroU64::new(TransportMessageLimits::DEFAULT.ordinary_response_max_bytes as u64)
                 .unwrap(),
         );

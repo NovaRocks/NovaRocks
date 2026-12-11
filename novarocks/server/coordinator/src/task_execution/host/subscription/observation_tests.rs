@@ -1397,8 +1397,8 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
     };
     use novarocks_control_runtime_core::{completion::ConsumerKind, identity::ConsumerId};
     use novarocks_proto::novarocks::TaskStatusStreamEvent;
-    use novarocks_proto_codec::ProtocolError;
-    use novarocks_task_codec::operation::{
+    use novarocks_rpc_codec::ProtocolError;
+    use novarocks_rpc_codec::operation::{
         CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
         RevisionStatusSubscription, encode_revision_status_event,
     };
@@ -3029,14 +3029,14 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
     let runtime_history = HistoryCapture::new(4096);
     let layout = scenario.map(|_| {
         RpcTransportCapacity::from_transport(
-            novarocks_task_codec::TransportBudget::new(
+            novarocks_rpc_codec::TransportBudget::new(
                 1,
                 128,
-                novarocks_task_codec::TransportMessageLimits::DEFAULT,
+                novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
                 2,
-                novarocks_task_codec::TransportBudget::DEFAULT.max_query_backend_queued_bytes(),
+                novarocks_rpc_codec::TransportBudget::DEFAULT.max_query_backend_queued_bytes(),
                 4,
-                novarocks_task_codec::TransportBudget::DEFAULT.max_backend_queued_bytes(),
+                novarocks_rpc_codec::TransportBudget::DEFAULT.max_backend_queued_bytes(),
                 Duration::from_secs(1),
             )
             .unwrap(),

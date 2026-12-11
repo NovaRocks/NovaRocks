@@ -28,14 +28,14 @@ use crate::typed_read::IcebergPlannedDataFile;
 use crate::typed_read::prepared_source_proof::{
     validate_prepared_endpoint, validate_referenced_specs, validate_window_lineage,
 };
-use novarocks_spi::connector::read_stack::ConnectorReadSourceProjection;
-use novarocks_spi::connector::read_stack::adapter::{
+use novarocks_connector_api::connector::read_stack::adapter::{
     ProviderReadRuntime, ProviderReadSplitOpenRequest, ProviderReadSplitSource,
 };
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
     ProviderMetadataCpuPort,
 };
+use novarocks_connector_types::ConnectorReadSourceProjection;
 use std::{
     future::Future,
     pin::Pin,
@@ -98,7 +98,7 @@ enum Phase {
 /// finish every hard data check before any To endpoint proof can begin.
 pub(crate) struct PreparedSplitEndpoint {
     pub(crate) files: Vec<IcebergPlannedDataFile>,
-    pub(crate) pruning: novarocks_spi::connector::read_stack::SplitPruningLedger,
+    pub(crate) pruning: novarocks_connector_api::connector::read_stack::SplitPruningLedger,
     pub(crate) retention: ConnectorPayloadRetentionGuard,
 }
 

@@ -27,7 +27,7 @@ use crate::{
     FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
 };
 use arrow_schema::DataType;
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionId, FunctionKind, FunctionOverloadId,
     InstalledPureKernel, PureEngineFunctionCatalog, PureImplementationDeclaration,

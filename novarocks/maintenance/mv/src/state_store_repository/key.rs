@@ -17,7 +17,7 @@
 
 use crate::state_family::MV_ACCELERATOR_STATE_FAMILY;
 use novarocks_catalog_types::naming::normalize_identifier;
-use novarocks_spi::connector::ConnectorInstanceId;
+use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_state_store::Key;
 
 use crate::dependency::MvDependencyObjectRef;

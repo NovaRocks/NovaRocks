@@ -11,10 +11,11 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-connector-api.workspace = true
 arrow.workspace = true
 novarocks-sql.workspace = true
 novarocks-physical-plan.workspace = true
-novarocks-connector-contract.workspace = true
+novarocks-connector-types.workspace = true
 novarocks-local-compiler.workspace = true
 novarocks-local-program.workspace = true
 novarocks-expression.workspace = true
@@ -27,6 +28,7 @@ runtime-inputs = []
 env-inputs = []
 
 [dev-dependencies]
+novarocks-connector-api.workspace = true
 novarocks-execution.workspace = true
 novarocks-memory.workspace = true
 novarocks-sql-testkit.workspace = true

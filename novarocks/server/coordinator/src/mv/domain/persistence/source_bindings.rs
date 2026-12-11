@@ -30,6 +30,16 @@ use crate::catalog_application::query_bindings::{
 use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
 use crate::mv::domain::storage_observation as storage;
 use bytes::Bytes;
+use novarocks_connector_api::connector::{
+    ConnectorMvSourceName, ConnectorRequestContext, MvSourceEndpointVisibility,
+    MvSourceFieldCoordinate, MvSourceFieldKind, MvSourceFieldPath, MvSourceObjectKind,
+    MvSourceSchemaObservation, MvStorageObservationPort,
+};
+use novarocks_connector_types::ConnectorIcebergViewVersion;
+use novarocks_connector_types::{
+    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorReadSelector,
+    ConnectorTableObjectId,
+};
 use novarocks_mv::persistence::{
     aggregate_bindings::{MvCreateRelationObservation, MvCreateSourceFieldObservation},
     codec::{
@@ -42,12 +52,6 @@ use novarocks_mv::persistence::{
     identity::{FieldIdentity, ObjectIdentity},
 };
 use novarocks_scalar_types::CanonicalFactWriter;
-use novarocks_spi::connector::{
-    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorIcebergViewVersion,
-    ConnectorMvSourceName, ConnectorReadSelector, ConnectorRequestContext, ConnectorTableObjectId,
-    MvSourceEndpointVisibility, MvSourceFieldCoordinate, MvSourceFieldKind, MvSourceFieldPath,
-    MvSourceObjectKind, MvSourceSchemaObservation, MvStorageObservationPort,
-};
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::mv::{
     SqlMvCreatePersistenceFacts, SqlMvPersistenceRelationOccurrenceFacts, SqlMvReadSelection,
@@ -102,7 +106,7 @@ pub(crate) struct MvNestedViewObservation {
     pub(crate) publication_snapshot: Option<i64>,
     pub(crate) publication_version: Option<i32>,
     pub(crate) sources_exact: bool,
-    pub(crate) original_metadata: novarocks_spi::connector::ConnectorTableMetadata,
+    pub(crate) original_metadata: novarocks_connector_api::connector::ConnectorTableMetadata,
 }
 
 impl MvNestedViewObservation {
@@ -510,7 +514,7 @@ fn upstream_unavailable(target: &impl std::fmt::Display) -> MvApplicationError {
 }
 
 fn nested_view_dependency(
-    fact: &novarocks_spi::connector::MvSourceBindingObservation,
+    fact: &novarocks_connector_api::connector::MvSourceBindingObservation,
     object_id: &ObjectIdentity,
     version: ConnectorIcebergViewVersion,
 ) -> BindingDependency {
@@ -536,12 +540,12 @@ fn invalid(message: impl Into<String>) -> crate::mv::domain::application::MvAppl
     )
 }
 fn provider(
-    error: novarocks_spi::connector::ConnectorError,
+    error: novarocks_connector_types::ConnectorError,
     context: impl std::fmt::Display,
 ) -> crate::mv::domain::application::MvApplicationError {
     use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
     let message = format!("{context}: {error}");
-    let kind = if error.kind() == novarocks_spi::connector::ConnectorErrorKind::Unavailable {
+    let kind = if error.kind() == novarocks_connector_types::ConnectorErrorKind::Unavailable {
         MvApplicationErrorKind::Unavailable
     } else {
         MvApplicationErrorKind::Engine
@@ -604,7 +608,7 @@ fn bind_relation_fields(
 }
 
 fn validate_same_generation(
-    metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     observed: &MvSourceSchemaObservation,
 ) -> Result<(), String> {
     if observed.table() != &metadata.identity {
@@ -643,7 +647,7 @@ fn validate_same_generation(
 
 /// The declared columns of an admitted source, in schema order.
 fn declared_metadata_fields(
-    metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
 ) -> Result<Vec<arrow::datatypes::FieldRef>, String> {
     let column_facts = metadata.planning_facts.column_facts();
     if !column_facts.is_empty() && column_facts.len() != metadata.schema().fields().len() {
@@ -660,7 +664,7 @@ fn declared_metadata_fields(
         .enumerate()
         .filter(|(ordinal, _)| {
             !column_facts.get(*ordinal).is_some_and(|fact| {
-                fact.role() == novarocks_spi::connector::ConnectorTableColumnRole::RowLineageSystem
+                fact.role() == novarocks_connector_types::ConnectorTableColumnRole::RowLineageSystem
             })
         })
         .map(|(_, field)| field.clone())
@@ -674,15 +678,17 @@ mod tests {
 
     use super::validate_same_generation;
     use bytes::Bytes;
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorRequestContext, ConnectorTableIdentity,
-        ConnectorTableObjectId, MvObservedSourceField, MvSourceSchemaObservation,
+    use novarocks_connector_api::connector::{
+        ConnectorRequestContext, MvObservedSourceField, MvSourceSchemaObservation,
+    };
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
     };
 
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             4096,
             16 * 1024,
         )
@@ -697,13 +703,13 @@ mod tests {
             table: Arc::from("source"),
         };
         let metadata = crate::connector::schema_creation::declared_test_metadata(
-            novarocks_spi::connector::ConnectorTableMetadataHeader {
+            novarocks_connector_api::connector::ConnectorTableMetadataHeader {
                 identity: identity.clone(),
-                planning_facts: novarocks_spi::connector::ConnectorTablePlanningFacts::empty(),
-                definition_facts: novarocks_spi::connector::ConnectorTableDefinitionFacts::empty(),
+                planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
+                definition_facts: novarocks_connector_types::ConnectorTableDefinitionFacts::empty(),
                 version: Some(Bytes::from_static(b"schema-1")),
                 statistics_data_version: None,
-                table: novarocks_spi::connector::ConnectorTableHandle::try_new(
+                table: novarocks_connector_types::ConnectorTableHandle::try_new(
                     identity.instance_id.clone(),
                     Bytes::from_static(b"provider-table"),
                 )
@@ -721,7 +727,7 @@ mod tests {
             identity,
             ConnectorTableObjectId::try_new(Bytes::from_static(b"object-1")).expect("object"),
             Bytes::from_static(b"schema-2"),
-            novarocks_spi::connector::MvSourceFormatVersion::V3,
+            novarocks_connector_api::connector::MvSourceFormatVersion::V3,
             Some(1),
             true,
             vec![

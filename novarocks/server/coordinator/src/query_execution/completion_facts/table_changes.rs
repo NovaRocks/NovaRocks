@@ -23,17 +23,17 @@ use crate::catalog_application::query_bindings::{
 };
 use crate::connector::schema_creation;
 use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadOriginalTableObservation, ConnectorReadRelationPreparationKind,
+    ConnectorReadRelationPreparationRequest, SchemaTableName,
+};
+use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution};
+use novarocks_connector_types::ConnectorReadChangeWindow;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorReadSelector, ConnectorTableIdentity,
+};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::preparation::TableChangesFactPort;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorReadSelector, ConnectorTableIdentity,
-    ConnectorTableRequest, ConnectorTableResolution,
-    read_stack::{
-        ConnectorReadChangeWindow, ConnectorReadOriginalTableObservation,
-        ConnectorReadRelationPreparationKind, ConnectorReadRelationPreparationRequest,
-        SchemaTableName,
-    },
-};
 use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_sql::compiler::{TableChangesFact, TableChangesNeed, TableChangesSelectors};
 
@@ -250,8 +250,8 @@ impl CoordinatorTableChangesFacts {
 }
 
 pub(super) struct TableChangesDescriptionInput {
-    metadata: Arc<dyn novarocks_spi::connector::read_stack::ConnectorReadMetadata>,
-    preparation: novarocks_spi::connector::read_stack::ConnectorReadRelationPreparation,
+    metadata: Arc<dyn novarocks_connector_api::connector::read_stack::ConnectorReadMetadata>,
+    preparation: novarocks_connector_api::connector::read_stack::ConnectorReadRelationPreparation,
     session: ConnectorSession,
     context: ConnectorRequestContext,
 }

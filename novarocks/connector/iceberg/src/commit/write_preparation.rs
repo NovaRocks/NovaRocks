@@ -24,12 +24,15 @@
 
 use arrow::datatypes::{DataType, Field};
 use bytes::Bytes;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
+    ConnectorWriteAdmissionPurpose, ConnectorWriteBaseVersion, ConnectorWriteInputRequest,
+    ConnectorWriteIntent, ConnectorWritePreparation, ConnectorWritePreparationOutcome,
+    ConnectorWritePreparationRequest,
+};
+use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ConnectorTableHandle,
-    ConnectorWriteAdmissionPurpose, ConnectorWriteBaseVersion, ConnectorWriteFieldBinding,
-    ConnectorWriteFieldRequest, ConnectorWriteFieldToken, ConnectorWriteInputRequest,
-    ConnectorWriteInputShape, ConnectorWriteIntent, ConnectorWritePreparation,
-    ConnectorWritePreparationOutcome, ConnectorWritePreparationRequest,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldRequest, ConnectorWriteFieldToken,
+    ConnectorWriteInputShape,
 };
 use sha2::{Digest, Sha256};
 
@@ -102,7 +105,7 @@ pub(crate) fn prepare_write(
         }
     };
     if matches!(request.purpose, ConnectorWriteAdmissionPurpose::OrdinaryDml)
-        && (novarocks_spi::connector::is_private_mv_table_name(&table.table)
+        && (novarocks_connector_api::connector::is_private_mv_table_name(&table.table)
             || binding.is_some()
             || metadata
                 .properties()
@@ -146,7 +149,7 @@ pub(crate) fn prepare_write(
     })?;
     let snapshot = snapshot_token(target_snapshot_id);
     let base_version = if request.purpose == ConnectorWriteAdmissionPurpose::MaterializedViewRefresh
-        && novarocks_spi::connector::is_aggregate_state_table_name(&table.table)
+        && novarocks_connector_api::connector::is_aggregate_state_table_name(&table.table)
     {
         super::write_shared::mv_aggregate_state_base(
             table_uuid,
@@ -375,7 +378,7 @@ fn bind_write_input(
 pub(crate) fn freeze_write_input_request(
     metadata: &TableMetadata,
     input: &ConnectorWriteInputRequest,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<ConnectorWriteInputRequest, ConnectorError> {
     crate::metadata::with_pure_schema_creation(context, |creation| {
         Ok(match input {
@@ -432,7 +435,7 @@ pub(crate) fn freeze_write_input_request(
 pub(crate) fn freeze_rewrite_write_input_request(
     metadata: &TableMetadata,
     input: &ConnectorWriteInputRequest,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<ConnectorWriteInputRequest, ConnectorError> {
     crate::metadata::with_pure_schema_creation(context, |creation| {
         let data_fields =
@@ -464,7 +467,7 @@ pub(crate) fn freeze_position_mutation_input(
     target_ref: &str,
     snapshot_id: Option<i64>,
     input: &ConnectorWriteInputRequest,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<ConnectorWriteInputRequest, ConnectorError> {
     let query_schema = crate::commit::write_shared::position_mutation_read_schema(
         metadata,
@@ -527,7 +530,7 @@ pub(crate) fn freeze_position_mutation_input(
 pub(crate) fn validate_session_write_input_request(
     proposed: &ConnectorWriteInputRequest,
     authored: &ConnectorWriteInputRequest,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<(), ConnectorError> {
     crate::metadata::with_pure_schema_creation(context, |creation| {
         let mut fields = |proposed: &[ConnectorWriteFieldRequest],
@@ -734,7 +737,7 @@ pub(crate) fn validate_session_write_input_request(
 fn exact_data_write_fields(
     metadata: &TableMetadata,
     requested: &[ConnectorWriteFieldRequest],
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     for request in requested {
         if metadata
@@ -765,7 +768,7 @@ fn exact_data_write_fields(
 fn exact_row_lineage_data_write_fields(
     metadata: &TableMetadata,
     requested: &[ConnectorWriteFieldRequest],
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let is_lineage = |request: &ConnectorWriteFieldRequest| {
         is_iceberg_row_id(request.field().name())
@@ -789,7 +792,7 @@ fn exact_row_lineage_data_write_fields(
 fn exact_partition_source_write_fields(
     metadata: &TableMetadata,
     requested: &[ConnectorWriteFieldRequest],
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let authored = position_delete_partition_field_requests(metadata, creation)?;
     if requested.is_empty() {
@@ -827,7 +830,7 @@ fn exact_partition_source_write_fields(
 /// the frozen Iceberg metadata is still available.
 fn position_delete_partition_field_requests(
     metadata: &TableMetadata,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let declarations = crate::scalar_integer_domain::of_schema(
         metadata.current_schema(),
@@ -891,7 +894,7 @@ fn bind_write_fields(
                     "Iceberg writer field has no complete provider declaration",
                 )
             })?;
-            novarocks_connector_contract::write_input_projection_identity_observed(
+            novarocks_connector_types::write_input_projection_identity_observed(
                 Some(value),
                 request.storage_type(),
                 |bytes| {
@@ -917,9 +920,8 @@ mod tests {
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorRequestContext, ConnectorWriteTargetRef, ProviderBindingEpoch,
-    };
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorWriteTargetRef};
+    use novarocks_connector_types::{ConnectorInstanceId, ProviderBindingEpoch};
 
     use crate::iceberg::spec::{
         FormatVersion, NestedField, PartitionSpec, PrimitiveType, Schema, SortOrder,
@@ -933,7 +935,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024 * 1024,
             4 * 1024 * 1024,
         )

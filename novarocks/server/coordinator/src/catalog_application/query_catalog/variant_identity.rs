@@ -23,7 +23,7 @@
 
 use arrow::datatypes::{DataType, Field, TimeUnit};
 use novarocks_catalog_types::schema::SqlType;
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     ConnectorTableColumnSemanticKind, ConnectorTableDefinitionFacts,
     ConnectorTableDefinitionType as D,
 };
@@ -165,10 +165,11 @@ fn ordinary_carrier_matches(declared: &D, actual: &DataType) -> bool {
 mod tests {
     use super::*;
     use arrow::datatypes::Schema;
-    use novarocks_spi::connector::{
-        ConnectorRequestContext, ConnectorStopOwner, ConnectorTableColumnPlanningFact,
-        ConnectorTableColumnRole, ConnectorTableColumnVisibility, ConnectorTableDefinitionColumn,
-        ConnectorTableDefinitionStructField, ConnectorTablePlanningFacts,
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::{
+        ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnVisibility,
+        ConnectorTableDefinitionColumn, ConnectorTableDefinitionStructField,
+        ConnectorTablePlanningFacts,
     };
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -194,7 +195,7 @@ mod tests {
                 None,
             )],
             None,
-            &context(),
+            context().max_total_payload_bytes(),
         )
         .unwrap()
     }
@@ -476,7 +477,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            &context(),
+            context().max_total_payload_bytes(),
         )
         .unwrap();
         let definitions = ConnectorTableDefinitionFacts::try_new(
@@ -492,7 +493,7 @@ mod tests {
                 ConnectorTableDefinitionColumn::new(2, D::Variant, true, None),
             ],
             None,
-            &context(),
+            context().max_total_payload_bytes(),
         )
         .unwrap();
         for ordinal in [0, 1] {

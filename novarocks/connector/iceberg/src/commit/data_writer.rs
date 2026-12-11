@@ -35,6 +35,7 @@ use super::partition_key::PartitionRows;
 use super::write_adaptation::{WriteAdaptationError, adapt_batch, adapt_temporal_batch};
 use crate as novarocks_iceberg;
 use arrow::record_batch::RecordBatch;
+use novarocks_connector_api::connector::ConnectorExecutionResources;
 use novarocks_iceberg::iceberg::arrow::schema_to_arrow_schema;
 use novarocks_iceberg::iceberg::spec::{
     DataFile, DataFileBuilder, DataFileFormat, PartitionSpecRef, SchemaRef, TableMetadata,
@@ -46,7 +47,6 @@ use novarocks_iceberg::iceberg::writer::file_writer::location_generator::{
 };
 use novarocks_iceberg::iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder;
 use novarocks_iceberg::iceberg::writer::{IcebergWriter, IcebergWriterBuilder};
-use novarocks_spi::connector::ConnectorExecutionResources;
 use parquet::file::properties::WriterProperties;
 
 use novarocks_iceberg::commit::report as iceberg_report;
@@ -1489,7 +1489,7 @@ mod tests {
         for path in [sdk_path, unhinted.to_str().unwrap()] {
             let access = FsAccessResolver::new()
                 .resolve_location(
-                    novarocks_spi::connector::StorageAccessDomainId::from_bytes([18; 32]),
+                    novarocks_connector_types::StorageAccessDomainId::from_bytes([18; 32]),
                     path,
                     None,
                 )

@@ -26,7 +26,7 @@ use crate::{
     physical_binding_v2::BindingCodecError,
     physical_connector_payload_v2::{arc_str_bytes, arc_str_bytes_for_mode},
 };
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorIdentityError, ConnectorInstanceDescriptor,
     ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding, ConnectorWriteBinding,
 };

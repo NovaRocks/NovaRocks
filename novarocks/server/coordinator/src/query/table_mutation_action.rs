@@ -37,6 +37,14 @@ use crate::mv::domain::{
 use crate::query_execution::{
     internal_result_cpu::InternalResultCpu, maintenance::io_admission::MetadataIoAdmission,
 };
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
+    ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest,
+    ConnectorCatalogMutationRequest, ConnectorOperationControl, ConnectorRequestContext,
+    ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationOutcome,
+    MvStorageObservationPort, ProviderMetadataCpuPort,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_query::{
     api::{
         CatalogNamespacePropertyBinding, CatalogTablePropertyBinding, CommandContext, CommandError,
@@ -47,13 +55,6 @@ use novarocks_query::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
         StatementActionValue, StatementCommandCompletion,
     },
-};
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
-    ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest,
-    ConnectorCatalogMutationRequest, ConnectorError, ConnectorErrorKind, ConnectorOperationControl,
-    ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence,
-    ExternalMutationOutcome, MvStorageObservationPort, ProviderMetadataCpuPort,
 };
 use novarocks_workload_control::{ResultWindowAlias, WorkError};
 use std::{
@@ -209,13 +210,13 @@ enum MutationBinding {
     Namespace(CatalogNamespacePropertyBinding),
 }
 impl MutationBinding {
-    fn mutation(&self) -> &novarocks_spi::connector::ConnectorCatalogMutationSession {
+    fn mutation(&self) -> &novarocks_connector_api::connector::ConnectorCatalogMutationSession {
         match self {
             Self::Table(binding) => binding.mutation(),
             Self::Namespace(binding) => binding.mutation(),
         }
     }
-    fn planning(&self) -> &novarocks_spi::connector::ConnectorControlPlanningPin {
+    fn planning(&self) -> &novarocks_connector_api::connector::ConnectorControlPlanningPin {
         match self {
             Self::Table(binding) => binding.planning(),
             Self::Namespace(binding) => binding.planning(),
@@ -930,7 +931,12 @@ fn prepare_mutation_owned(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::*;
+    use novarocks_connector_api::connector::*;
+    use novarocks_connector_types::{
+        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey,
+        ConnectorProviderId, ConnectorTableIdentity, DdlPropertyChange, DdlPropertyValue,
+        ProviderBindingEpoch,
+    };
     use std::{
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
         task::Waker,
@@ -954,7 +960,7 @@ mod tests {
                     provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
                     instance_id: ConnectorInstanceId::parse("c").unwrap(),
                 },
-                epoch: ProviderBindingEpoch::new(),
+                epoch: novarocks_connector_types::testkit::provider_binding_epoch(),
                 released: AtomicBool::new(false),
                 calls: AtomicUsize::new(0),
                 drops: AtomicUsize::new(0),
@@ -973,14 +979,14 @@ mod tests {
         ) -> Call {
             let session = ConnectorCatalogMutationSession::new(
                 self.descriptor.clone(),
-                ConnectorControlRuntimeId::new(),
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 self.epoch,
                 self.clone(),
                 || {},
             )
             .unwrap();
             let request = ConnectorCatalogMutationRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 target: ConnectorProviderBindingKey {
                     instance_id: self.descriptor.instance_id.clone(),
                     incarnation: self.epoch,
@@ -1009,7 +1015,7 @@ mod tests {
                         columns: Vec::new(),
                         comment: None,
                         properties: Vec::new(),
-                        policy: CreatePolicy::FailIfExists,
+                        policy: novarocks_connector_types::CreatePolicy::FailIfExists,
                     }
                 },
                 context: ConnectorRequestContext::try_new(
@@ -1294,7 +1300,7 @@ mod tests {
             1,
             provider.descriptor.clone(),
             provider.epoch,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "create-table",
             bytes::Bytes::from_static(b"original"),
         )

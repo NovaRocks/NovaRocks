@@ -16,7 +16,7 @@
 // under the License.
 
 //! Immutable proof facts shared by prepared adapters and the sole journal.
-use novarocks_spi::connector::ExternalMutationEffect;
+use novarocks_connector_api::connector::ExternalMutationEffect;
 use std::sync::Arc;
 
 /// Proof that a specific publication is present in the catalog.

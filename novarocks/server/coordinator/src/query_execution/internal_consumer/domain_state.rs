@@ -44,8 +44,8 @@ impl From<&str> for InternalDomainFailure {
         Self::Diagnostic(message.to_owned())
     }
 }
-impl From<novarocks_spi::connector::ConnectorError> for InternalDomainFailure {
-    fn from(source: novarocks_spi::connector::ConnectorError) -> Self {
+impl From<novarocks_connector_types::ConnectorError> for InternalDomainFailure {
+    fn from(source: novarocks_connector_types::ConnectorError) -> Self {
         Self::Source(novarocks_failure_types::SharedFailureCause::new(source))
     }
 }

@@ -275,7 +275,7 @@ mod tests {
     use super::*;
     use crate::commit::model::{ArtifactKind, ArtifactRecord, AttemptToken, OperationToken};
     use crate::iceberg::spec::ManifestContentType;
-    use novarocks_spi::connector::ConnectorWriteOperationId;
+    use novarocks_connector_types::ConnectorWriteOperationId;
 
     fn descriptor(path: &str) -> ManifestFile {
         ManifestFile {

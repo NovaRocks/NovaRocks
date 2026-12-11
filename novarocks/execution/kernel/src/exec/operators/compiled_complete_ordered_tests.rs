@@ -93,7 +93,7 @@ fn complete_fixture_with_types(
         &mut builder,
         source,
         &types,
-        vec![novarocks_connector_contract::StaticScanDynamicFilter::new(
+        vec![novarocks_connector_types::StaticScanDynamicFilter::new(
             FILTER.get(),
             Arc::from("v0"),
         )],
@@ -652,7 +652,7 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
     let effects = Arc::new(Effects::default());
     let mut operator = factory.create(1, 0);
     let (mut connector_host, turn) =
-        novarocks_spi::connector::read_stack::ConnectorTurnControl::new();
+        crate::exec::pipeline::driver_step::ConnectorTurnControl::new();
     connector_host.begin(std::time::Instant::now() + std::time::Duration::from_secs(30));
     operator.bind_connector_turn(turn, connector_host.observation());
     operator.set_mem_tracker(tracker.clone());
@@ -688,7 +688,7 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
     ));
     drop(processor);
     operator.close().unwrap();
-    assert!(source.pages.operations.is_exited());
+    assert!(source.pages.exit.is_exited());
     let exit = operator.observe_exit();
     assert!(matches!(
         exit.progress,

@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use crate::iceberg::io::FileIO;
 use crate::iceberg::puffin::{Blob, PuffinWriter};
 use crate::iceberg::spec::{BlobMetadata, StatisticsFile, TableMetadata};
-use novarocks_spi::connector::StatisticsArtifactDraft;
+use novarocks_connector_api::connector::StatisticsArtifactDraft;
 
 /// Formation invoice for the actual session's drafts. Original guarded body
 /// bytes are borrowed; only the largest sequential Puffin body copy coexists.
@@ -35,9 +35,9 @@ use novarocks_spi::connector::StatisticsArtifactDraft;
 pub(crate) fn statistics_publication_owned_bytes(
     drafts: &[StatisticsArtifactDraft],
     table: &crate::iceberg::table::Table,
-    expectations: &[novarocks_spi::connector::StatisticsArtifactIdentity],
-) -> Result<std::num::NonZeroU64, novarocks_spi::connector::ConnectorError> {
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    expectations: &[novarocks_connector_api::connector::StatisticsArtifactIdentity],
+) -> Result<std::num::NonZeroU64, novarocks_connector_types::ConnectorError> {
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use std::mem::size_of;
     let overflow = || {
         ConnectorError::new(
@@ -87,7 +87,7 @@ pub(crate) fn statistics_publication_owned_bytes(
     for expected in expectations {
         metadata = metadata
             .checked_add(size_of::<
-                novarocks_spi::connector::StatisticsArtifactIdentity,
+                novarocks_connector_api::connector::StatisticsArtifactIdentity,
             >())
             .and_then(|n| {
                 n.checked_add(
@@ -117,7 +117,7 @@ pub(crate) fn statistics_publication_owned_bytes(
         .and_then(|n| n.checked_mul(6))
         .and_then(|n| n.checked_add(body))
         .and_then(|n| {
-            n.checked_add(2 * novarocks_spi::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES)
+            n.checked_add(2 * novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES)
         })
         .ok_or_else(overflow)?;
     std::num::NonZeroU64::new(u64::try_from(peak).map_err(|_| overflow())?).ok_or_else(overflow)
@@ -131,7 +131,7 @@ pub const COLLECT_ON_WRITE_PROPERTY: &str = "novarocks.statistics.collect-on-wri
 #[derive(Debug)]
 enum PuffinWriteFailure {
     Legacy(String),
-    Scoped(novarocks_spi::connector::ConnectorError),
+    Scoped(novarocks_connector_types::ConnectorError),
 }
 impl From<String> for PuffinWriteFailure {
     fn from(message: String) -> Self {
@@ -149,8 +149,8 @@ impl std::fmt::Display for PuffinWriteFailure {
 impl PuffinWriteFailure {
     fn into_preparation_error(self) -> crate::iceberg::Error {
         let error = match self {
-            Self::Legacy(message) => novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unavailable,
+            Self::Legacy(message) => novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::Unavailable,
                 message,
             ),
             Self::Scoped(error) => error,
@@ -182,9 +182,9 @@ pub async fn write_puffin_artifacts(
     .map_err(|error| error.to_string())
 }
 type PuffinArtifactCpu<'a> = (
-    &'a std::sync::Arc<dyn novarocks_spi::connector::StatisticsCpuPort>,
-    &'a novarocks_spi::connector::ConnectorInstanceDescriptor,
-    novarocks_spi::connector::ProviderBindingEpoch,
+    &'a std::sync::Arc<dyn novarocks_connector_api::connector::StatisticsCpuPort>,
+    &'a novarocks_connector_types::ConnectorInstanceDescriptor,
+    novarocks_connector_types::ProviderBindingEpoch,
     &'a std::sync::Arc<[StatisticsArtifactDraft]>,
 );
 
@@ -354,9 +354,9 @@ pub(crate) async fn write_puffin_artifacts_allocated_scoped(
     snapshot_id: i64,
     sequence_number: i64,
     drafts: std::sync::Arc<[StatisticsArtifactDraft]>,
-    cpu: std::sync::Arc<dyn novarocks_spi::connector::StatisticsCpuPort>,
-    descriptor: &novarocks_spi::connector::ConnectorInstanceDescriptor,
-    incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+    cpu: std::sync::Arc<dyn novarocks_connector_api::connector::StatisticsCpuPort>,
+    descriptor: &novarocks_connector_types::ConnectorInstanceDescriptor,
+    incarnation: novarocks_connector_types::ProviderBindingEpoch,
 ) -> crate::iceberg::Result<Option<StatisticsFile>> {
     writer.check_active()?;
     if drafts.is_empty() {
@@ -437,7 +437,7 @@ impl PuffinCopyGeometry {
 }
 
 fn invalid_copy_extent() -> crate::iceberg::Error {
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     let message = "Iceberg statistics file or footer differs from its registration";
     crate::iceberg::Error::new(crate::iceberg::ErrorKind::DataInvalid, message).with_source(
         ConnectorError::new(ConnectorErrorKind::CorruptData, message),
@@ -453,7 +453,7 @@ pub(crate) fn statistics_carry_backing(
     source: &StatisticsFile,
     output_path: usize,
 ) -> crate::iceberg::Result<StatisticsCarryBacking> {
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use std::mem::size_of;
     let overflow = || {
         let message = "Iceberg statistics registration backing is not representable";
@@ -546,10 +546,9 @@ pub(crate) fn carried_statistics_registration(
 #[cfg(test)]
 mod scoped_refusal_tests {
     use super::*;
+    use novarocks_connector_api::connector::ConnectorMutationFailureKind;
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_failure_types::{FailureFact, FailureProjection};
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorErrorKind, ConnectorMutationFailureKind,
-    };
 
     #[derive(Debug)]
     struct OriginalRefusal(ConnectorErrorKind);

@@ -21,7 +21,7 @@ mod logical_finish_graph {
     use super::*;
     use crate::runtime::task::io::ExchangeReceiverKey;
     use novarocks_physical_plan as p;
-    use novarocks_spi::connector::write_stack::RootRowKind;
+    use novarocks_connector_api::connector::write_stack::RootRowKind;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const SUMMARY_EDGE: p::EdgeId = p::EdgeId::new(77);

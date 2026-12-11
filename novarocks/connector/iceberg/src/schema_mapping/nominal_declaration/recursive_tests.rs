@@ -19,10 +19,10 @@ use super::*;
 use crate::iceberg::spec::{
     FormatVersion, NestedField, PartitionSpec, SortOrder, TableMetadataBuilder,
 };
-use novarocks_scalar_types::ValueLogicalType;
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     ConnectorColumnDefinition, ConnectorDataType as D, ConnectorStructField,
 };
+use novarocks_scalar_types::ValueLogicalType;
 use std::sync::Arc;
 
 pub(crate) fn columns() -> Vec<ConnectorColumnDefinition> {
@@ -91,11 +91,12 @@ fn recursive_declarations_survive_sdk_create_and_author_complete_values() {
     validate_frozen_schema(schema, &declarations).unwrap();
     let mut request = |_: std::alloc::Layout| Ok(());
     let mut work = |_: usize| Ok(());
-    let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-        &mut request,
-        &mut work,
-    );
+    let mut creation =
+        novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+            &mut request,
+            &mut work,
+        );
     let public =
         crate::schema_mapping::catalog_value::table(&metadata, schema, &[], &mut creation).unwrap();
     let root = public.binding(0).unwrap();

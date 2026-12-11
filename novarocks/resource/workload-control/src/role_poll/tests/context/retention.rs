@@ -75,8 +75,7 @@ async fn declined_early_failure_remains_owned_after_stop_or_driver_exit() {
             bank.stop_ingress();
             drop(driver.take());
             assert!(matches!(
-                admission
-                    .register_dependency(novarocks_resource_contract::SharedDependency::LocalHost),
+                admission.register_dependency(novarocks_resource_api::SharedDependency::LocalHost),
                 Err(WorkError::Closed),
             ));
         }

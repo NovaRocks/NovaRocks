@@ -24,14 +24,14 @@ pub(crate) mod validation;
 use std::collections::{BTreeMap, LinkedList};
 use std::sync::Arc;
 
-use novarocks_spi::connector::read_stack::runtime::ConnectorRewrittenTargetFact;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+use novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact;
+use novarocks_connector_api::connector::write_stack::{
     ConnectorCommitFragment, ConnectorWriteProductionProof, ConnectorWriteQueryIdentity,
-    WriteTargetOrdinal, validate_query_target_ordinals, validate_write_fragment_targets,
+    validate_query_target_ordinals, validate_write_fragment_targets,
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard, ConnectorProviderBindingKey,
-};
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
 
 use crate::commit::conflict_scope::{
     ConflictScope, IcebergRewrittenTargetFact, RewrittenTargetBinding, WrittenPartitionCollector,
@@ -495,7 +495,7 @@ impl IcebergReceiving {
                 "Iceberg rewrite receiving does not cover every frozen group",
             ));
         }
-        let mut seen = [false; novarocks_connector_contract::MAX_CONNECTOR_WRITE_TARGETS];
+        let mut seen = [false; novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS];
         for query in self.queries.values() {
             let [ordinal] = query.targets.as_slice() else {
                 return Err(ConnectorError::new(

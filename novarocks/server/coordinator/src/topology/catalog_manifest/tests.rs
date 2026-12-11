@@ -19,11 +19,11 @@ use super::*;
 use crate::topology::{ClusterWorkerOpenConfig, NodeVersionStatus};
 use novarocks_cluster_types::ClusterRole;
 use novarocks_cluster_types::NodeVersion;
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
 use novarocks_execution_types::{CatalogManifest, WorkerProcessDescriptor};
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyPort,
 };
-use novarocks_spi::connector::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
 use tokio::sync::Notify;
 
 const LOCAL_VERSION: &str = "novarocks-00000006";

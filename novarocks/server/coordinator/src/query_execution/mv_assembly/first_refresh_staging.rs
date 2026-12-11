@@ -154,7 +154,7 @@ fn sql_snapshot_pin(
 /// branches written by nobody.
 pub(crate) fn sole_publication_write_target(
     write_session: &ConnectorWriteSession,
-) -> Result<&novarocks_spi::connector::write_stack::ConnectorWriteTargetPlan, String> {
+) -> Result<&novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan, String> {
     match write_session.targets() {
         [write_target] => Ok(write_target),
         targets => Err(format!(
@@ -203,7 +203,7 @@ pub(crate) fn finish_frozen_mv_rewrite_context_original(
     expected_target_snapshot_id: Option<i64>,
     facts: &MvFirstRefreshLogicalContext,
     target_binding: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<
     Arc<crate::mv::domain::rewrite::context::IcebergMvRewriteContext>,
     crate::mv::domain::application::MvApplicationError,
@@ -292,11 +292,11 @@ mod tests {
     use super::*;
     use crate::mv::domain::test_admission::KeyedProjectionFixture as ProjectionFixture;
     use bytes::Bytes;
-    use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
-    use novarocks_mv::product::MvTarget;
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId,
     };
+    use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+    use novarocks_mv::product::MvTarget;
 
     fn projection() -> StoredKeyedMvProjection {
         StoredKeyedMvProjection {

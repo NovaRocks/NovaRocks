@@ -29,7 +29,7 @@ use crate::commit::write_stack::test_support::{
 use crate::commit::write_stack::tests::{
     data_fragment, dv_session, final_vector, fixed_delete_recipe, fixed_dv_fragment,
 };
-use novarocks_spi::connector::ConnectorWriteAdmissionPurpose;
+use novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose;
 
 use super::*;
 

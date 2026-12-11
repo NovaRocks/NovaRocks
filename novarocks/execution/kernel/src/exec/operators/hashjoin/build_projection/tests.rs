@@ -21,7 +21,7 @@ use super::super::{
     join_completion::tests::{Control, fixture},
 };
 use super::*;
-use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use std::{
     collections::BTreeSet,
     num::{NonZeroU32, NonZeroU64},

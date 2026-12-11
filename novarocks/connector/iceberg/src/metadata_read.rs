@@ -174,7 +174,7 @@ pub(crate) async fn read_metadata_table_rows_with_control(
     table: &Table,
     file_io: &FileIO,
     ty: MetadataTableType,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
 ) -> Result<String, String> {
     let check_active = || -> Result<(), String> {
         if let Some(control) = control {

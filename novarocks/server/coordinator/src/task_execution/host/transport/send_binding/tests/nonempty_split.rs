@@ -37,6 +37,7 @@ use novarocks_attempt::{
     start::{FrozenCreation, FrozenTask, FrozenTaskGraph},
 };
 use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
+use novarocks_connector_api::connector::{self as spi, read_stack as read};
 use novarocks_control_runtime::transaction::RuntimeLedger;
 use novarocks_control_runtime_core::{
     capacity::{ReservationResources, ResourceVector},
@@ -48,7 +49,6 @@ use novarocks_execution_types::{
     TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
 };
 use novarocks_execution_types::{StageId, TaskId};
-use novarocks_spi::connector::{self as spi, read_stack as read};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct Column;
@@ -61,8 +61,8 @@ impl read::ConnectorSplit for Unit {
     }
 }
 struct Provider {
-    descriptor: spi::ConnectorInstanceDescriptor,
-    catalog: spi::CatalogHandle,
+    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+    catalog: novarocks_connector_types::CatalogHandle,
 }
 impl read::adapter::ProviderReadRuntime for Provider {
     type Table = ();
@@ -70,16 +70,16 @@ impl read::adapter::ProviderReadRuntime for Provider {
     type Column = Column;
     type Transaction = ();
     type Split = Unit;
-    fn descriptor(&self) -> &spi::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
         &self.descriptor
     }
-    fn catalog_handle(&self) -> &spi::CatalogHandle {
+    fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
         &self.catalog
     }
     fn transaction(&self) -> Self::Transaction {}
 }
 struct Encoder {
-    payload: spi::ConnectorEncodedPayload,
+    payload: novarocks_connector_types::ConnectorEncodedPayload,
 }
 impl spi::ConnectorReadWireEncoder for Encoder {
     fn owner(&self) -> &str {
@@ -88,46 +88,60 @@ impl spi::ConnectorReadWireEncoder for Encoder {
     fn encode_relation_payload(
         &self,
         _: &read::ConnectorReadRelation,
-    ) -> Result<spi::ConnectorReadRelationPayload, spi::ConnectorCodecError> {
+    ) -> Result<
+        novarocks_connector_types::ConnectorReadRelationPayload,
+        novarocks_connector_types::ConnectorCodecError,
+    > {
         unreachable!("this delivery component never encodes a relation")
     }
     fn encode_column_payload(
         &self,
         _: &read::ConnectorReadColumnHandle,
-    ) -> Result<spi::ConnectorEncodedPayload, spi::ConnectorCodecError> {
+    ) -> Result<
+        novarocks_connector_types::ConnectorEncodedPayload,
+        novarocks_connector_types::ConnectorCodecError,
+    > {
         unreachable!("this delivery component never encodes a column")
     }
     fn encode_transaction_payload(
         &self,
         _: &read::ConnectorReadTransactionHandle,
-    ) -> Result<spi::ConnectorEncodedPayload, spi::ConnectorCodecError> {
+    ) -> Result<
+        novarocks_connector_types::ConnectorEncodedPayload,
+        novarocks_connector_types::ConnectorCodecError,
+    > {
         unreachable!("this delivery component never encodes a transaction")
     }
     fn encode_split_payload(
         &self,
         _: &read::ConnectorReadSplit,
-    ) -> Result<spi::ConnectorReadSplitPayload, spi::ConnectorCodecError> {
-        Ok(spi::ConnectorReadSplitPayload::new(
-            spi::ConnectorReadSplitCategory::SystemRelation,
+    ) -> Result<
+        novarocks_connector_types::ConnectorReadSplitPayload,
+        novarocks_connector_types::ConnectorCodecError,
+    > {
+        Ok(novarocks_connector_types::ConnectorReadSplitPayload::new(
+            novarocks_connector_types::ConnectorReadSplitCategory::SystemRelation,
             self.payload.clone(),
         ))
     }
 }
 fn original_request(target: &AssignmentTarget, node: PlanNodeId) -> TaskUpdateRequest {
-    let instance = spi::ConnectorInstanceId::parse("original.nonempty").unwrap();
-    let catalog = spi::CatalogHandle::new(
+    let instance =
+        novarocks_connector_types::ConnectorInstanceId::parse("original.nonempty").unwrap();
+    let catalog = novarocks_connector_types::CatalogHandle::new(
         instance.clone(),
-        spi::CatalogVersion::from_bytes([0x29; 32]),
+        novarocks_connector_types::CatalogVersion::from_bytes([0x29; 32]),
     );
-    let descriptor = spi::ConnectorInstanceDescriptor {
-        provider_id: spi::ConnectorProviderId::parse("original-nonempty").unwrap(),
+    let descriptor = novarocks_connector_types::ConnectorInstanceDescriptor {
+        provider_id: novarocks_connector_types::ConnectorProviderId::parse("original-nonempty")
+            .unwrap(),
         instance_id: instance,
     };
-    let payload = spi::ConnectorEncodedPayload::new(
-        spi::ConnectorEnvelopeHeader::new(
+    let payload = novarocks_connector_types::ConnectorEncodedPayload::new(
+        novarocks_connector_types::ConnectorEnvelopeHeader::new(
             descriptor.provider_id.clone(),
             catalog.clone(),
-            spi::ConnectorCodecCategory::ReadSplit,
+            novarocks_connector_types::ConnectorCodecCategory::ReadSplit,
         ),
         vec![0x42].into(),
     );

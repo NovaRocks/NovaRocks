@@ -23,8 +23,8 @@ use std::sync::Arc;
 
 use arrow::array::{ArrayRef, StructArray};
 use arrow::datatypes::{DataType, Field, Fields};
-use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
-use novarocks_spi::connector::{ConnectorError, ConnectorWriteFieldRequest};
+use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_connector_types::{ConnectorError, ConnectorWriteFieldRequest};
 
 use crate::iceberg::spec::{
     FormatVersion, Literal, NestedField, PartitionSpec, PrimitiveType, Schema, Struct, StructType,
@@ -275,7 +275,7 @@ impl MutationMetadataSchema {
 
     pub(crate) fn arrow_fields(&self) -> Result<[Arc<Field>; 2], ConnectorError> {
         let hidden = std::collections::HashMap::from([(
-            novarocks_spi::connector::CONNECTOR_FIELD_HIDDEN_FROM_SQL.to_owned(),
+            novarocks_connector_types::CONNECTOR_FIELD_HIDDEN_FROM_SQL.to_owned(),
             "true".to_owned(),
         )]);
         Ok([
@@ -402,7 +402,7 @@ pub(crate) fn field_value(
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     novarocks_scalar_types::FunctionValueType,
-    novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+    novarocks_connector_types::PureProviderCompileError<ConnectorError>,
 > {
     Ok(
         typed_value::from_declaration(&field.field_type, !field.required, None, None, creation)?

@@ -31,9 +31,9 @@ use std::sync::Arc;
 pub(super) const HEARTBEAT_PATH: &str = "/novarocks.NovaRocksGrpc/Heartbeat";
 
 pub(super) const RAW_ORDINARY_RESPONSE_MAX_BYTES: u64 =
-    novarocks_task_codec::TransportMessageLimits::DEFAULT.ordinary_response_max_bytes as u64;
+    novarocks_rpc_codec::TransportMessageLimits::DEFAULT.ordinary_response_max_bytes as u64;
 pub(super) const RAW_CONTROL_RESPONSE_MAX_BYTES: u64 =
-    novarocks_task_codec::TransportMessageLimits::DEFAULT.control_response_max_bytes as u64;
+    novarocks_rpc_codec::TransportMessageLimits::DEFAULT.control_response_max_bytes as u64;
 
 pub(super) fn raw_participation(backend: WorkerProcessId) -> proto::ParticipationRef {
     proto::ParticipationRef {
@@ -188,9 +188,9 @@ pub(super) fn only_successful_receipt(
         receipts.len()
     );
     let receipt = receipts.remove(0);
-    novarocks_task_codec::operation::decode_receipt_header(
+    novarocks_rpc_codec::operation::decode_receipt_header(
         &receipt,
-        novarocks_proto_codec::FieldPath::root("scenario_receipt"),
+        novarocks_rpc_codec::FieldPath::root("scenario_receipt"),
     )?;
     Ok(receipt)
 }

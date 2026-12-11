@@ -17,7 +17,7 @@
 
 //! Catalog-scoped engine wrappers around validated connector carriers.
 
-use novarocks_spi::connector::read_stack::ConnectorReadSplit;
+use novarocks_connector_api::connector::read_stack::ConnectorReadSplit;
 
 /// One split as the coordinator sees it, for placement only.
 ///

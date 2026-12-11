@@ -80,9 +80,7 @@ impl GovernedWireRole {
                 .unwrap()
                 .into_owned();
             proposal
-                .push_dependency(&novarocks_resource_contract::SharedDependency::Network(
-                    origin,
-                ))
+                .push_dependency(&novarocks_resource_api::SharedDependency::Network(origin))
                 .unwrap();
         }
         proposal.end_change().unwrap();
@@ -300,7 +298,7 @@ async fn original_settlement_crosses_wire_after_last_result_window_alias_exits()
 #[tokio::test(flavor = "multi_thread")]
 async fn unpublished_paid_input_withdrawal_recycles_queue_but_keeps_retained_payload() {
     use crate::task_execution::intent::TaskOperationSink;
-    use novarocks_resource_contract::ExistingOwnerRetentionPin;
+    use novarocks_resource_api::ExistingOwnerRetentionPin;
     use novarocks_workload_control::WorkloadShutdownError;
 
     let backend = novarocks_cluster_types::testkit::worker_process_id();

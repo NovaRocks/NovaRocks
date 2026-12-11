@@ -17,10 +17,9 @@
 
 //! The provider's partition-field string grammar, without schema binding.
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorPartitionTransform,
-    DdlPropertyValue,
-};
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::ConnectorPartitionTransform;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, DdlPropertyValue};
 use std::sync::Arc;
 
 /// Parse an already evaluated ARRAY<VARCHAR>, retaining input order.
@@ -35,7 +34,7 @@ pub fn parse_table_partitioning_property(
     control: &dyn ConnectorOperationControl,
 ) -> Result<Vec<ConnectorPartitionTransform>, ConnectorError> {
     parse_table_partitioning_property_inner(value, control)
-        .map_err(novarocks_spi::connector::InvalidTableProperty::from_property_error)
+        .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)
 }
 
 fn parse_table_partitioning_property_inner(
@@ -82,7 +81,7 @@ pub fn parse_table_partitioning_element(
     control: &dyn ConnectorOperationControl,
 ) -> Result<ConnectorPartitionTransform, ConnectorError> {
     parse_table_partitioning_element_inner(field, control)
-        .map_err(novarocks_spi::connector::InvalidTableProperty::from_property_error)
+        .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)
 }
 
 fn parse_table_partitioning_element_inner(

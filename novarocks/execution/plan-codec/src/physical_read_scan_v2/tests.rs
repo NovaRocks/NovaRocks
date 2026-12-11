@@ -889,7 +889,7 @@ fn residual_field_variable_value_and_typed_null_use_the_original_algebra() {
     else {
         unreachable!()
     };
-    v.value_type = Some(novarocks_proto_codec::connector_read::encode_value_type(
+    v.value_type = Some(novarocks_rpc_codec::connector_read::encode_value_type(
         c::ConnectorValueType::BigInt,
     ));
     ordinary(decode_run(&raw, limits(), None).0);

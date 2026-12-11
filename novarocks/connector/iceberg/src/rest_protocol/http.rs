@@ -108,7 +108,7 @@ impl RestHttpClient {
         request: Result<RestRequest, NotWrittenCause>,
         success_statuses: &[u16],
         context: &RequestContext,
-    ) -> Result<(DispatchStage, Option<ResponseBody>), novarocks_spi::connector::ConnectorError>
+    ) -> Result<(DispatchStage, Option<ResponseBody>), novarocks_connector_types::ConnectorError>
     {
         let request = match request.and_then(|request| request.build(&self.inner)) {
             Ok(request) => request,
@@ -118,10 +118,10 @@ impl RestHttpClient {
         // dispatch. The same original receipt continues in the raw body.
         let io = match &context.original {
             Some(original) => {
-                let fact = match novarocks_spi::connector::NetworkServiceOrigin::from_selected_url(
+                let fact = match novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
                     request.url(),
                 ) {
-                    Ok(origin) => novarocks_spi::connector::SharedDependency::Network(origin),
+                    Ok(origin) => novarocks_resource_api::SharedDependency::Network(origin),
                     Err(_) => return Ok((DispatchStage::NotWritten(NotWrittenCause::Url), None)),
                 };
                 original.admit_selected_io(fact).await?
@@ -293,7 +293,7 @@ impl RestRequest {
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct RequestContext {
     deadline: Option<Instant>,
-    original: Option<novarocks_spi::connector::ConnectorRequestContext>,
+    original: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
 }
 
 impl fmt::Debug for RequestContext {
@@ -318,7 +318,7 @@ impl RequestContext {
         }
     }
     pub(crate) fn from_connector(
-        original: &novarocks_spi::connector::ConnectorRequestContext,
+        original: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Self {
         Self {
             deadline: Some(original.deadline().into()),
@@ -326,7 +326,7 @@ impl RequestContext {
         }
     }
     pub(crate) fn for_binding(
-        original: Option<&novarocks_spi::connector::ConnectorRequestContext>,
+        original: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
     ) -> Self {
         original
             .map(Self::from_connector)
@@ -352,7 +352,7 @@ pub(crate) struct ResponseBody {
     response: reqwest::Response,
     deadline: Option<Instant>,
     // Declared after the raw response: actual body Drop precedes this alias.
-    _io: Option<novarocks_spi::connector::ConnectorIoPermit>,
+    _io: Option<novarocks_connector_api::connector::ConnectorIoPermit>,
 }
 
 impl fmt::Debug for ResponseBody {
@@ -799,12 +799,13 @@ mod original_admission_tests {
     use crate::rest_protocol::test_server::{
         CoordinatorFixture, Reply, Script, TestServer, oauth2_identity,
     };
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorErrorKind, ConnectorIoAdmissionPort, ConnectorIoCleanupFuture,
-        ConnectorIoProgressSource, ConnectorIoRequest, ConnectorIoRequestSource,
-        ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorStopOwner,
-        SharedDependency,
+    use novarocks_connector_api::connector::{
+        ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoProgressSource,
+        ConnectorIoRequest, ConnectorIoRequestSource, ConnectorPayloadRetentionGuard,
+        ConnectorRequestContext, ConnectorStopOwner,
     };
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_resource_api::SharedDependency;
     use std::{
         future::Future,
         num::NonZeroU64,
@@ -950,7 +951,7 @@ mod original_admission_tests {
             Ok(_) => panic!("unadmitted HTTP cannot dispatch"),
         };
         assert_eq!(error, original);
-        let selected = novarocks_spi::connector::NetworkServiceOrigin::from_selected_url(
+        let selected = novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
             &Url::parse(&url).unwrap(),
         )
         .unwrap();

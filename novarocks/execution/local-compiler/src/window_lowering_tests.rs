@@ -25,7 +25,7 @@
 use super::*;
 use arrow_array::{Array, Int64Array};
 use arrow_schema::{DataType, Field};
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression_types::{
     BoundFunction, ExprKind, PhysicalCallRequest, RootOrdinal, RootScope,
 };

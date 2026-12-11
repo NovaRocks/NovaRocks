@@ -369,15 +369,15 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ProviderOu
 // No Ready/physical-exit capability is fabricated by this component.
 #[tokio::test]
 async fn originating_mutation_failure_keeps_one_cause_through_product_and_statement() {
+    use novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion;
+    use novarocks_connector_api::connector::{
+        ConnectorMutationFailure, ConnectorWriteAbortOutcome, ExternalMutationEffect,
+        ExternalMutationFinalization, ExternalMutationOutcome,
+    };
+    use novarocks_connector_types::{ConnectorError, LakePublicationFamily, LakePublicationTarget};
     use novarocks_failure_types::SharedFailureCause;
     use novarocks_scalar_types::{
         CompileControlError, owned_resources::layout::LayoutResourceError,
-    };
-    use novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion;
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorMutationFailure, ConnectorWriteAbortOutcome,
-        ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
-        LakePublicationFamily, LakePublicationId, LakePublicationTarget,
     };
     let control =
         CompileControlError::Source(SharedFailureCause::new(LayoutResourceError::Arithmetic));
@@ -387,7 +387,7 @@ async fn originating_mutation_failure_keeps_one_cause_through_product_and_statem
     let expected = mutation.failure_fact();
     for case in 0..6 {
         let attempt = crate::dml::attempt::DmlPublicationAttempt::new(
-            LakePublicationId::new_v7(),
+            novarocks_connector_types::testkit::lake_publication_id(),
             LakePublicationFamily::DataMutation,
             LakePublicationTarget::try_new(
                 "catalog".into(),
@@ -546,7 +546,7 @@ async fn originating_mutation_failure_keeps_one_cause_through_product_and_statem
 
 #[tokio::test]
 async fn provider_terminal_message_and_original_cause_survive_statement_projection() {
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         ConnectorError, ConnectorErrorKind, ConnectorTableObjectBindingFailure,
     };
     for error in [
@@ -612,7 +612,7 @@ fn generic_terminal_failure_keeps_its_neutral_detail_without_formatting() {
     impl std::error::Error for PrivateFailure {}
     impl FailureProjection for PrivateFailure {
         fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported.failure_fact()
+            novarocks_connector_types::ConnectorErrorKind::Unsupported.failure_fact()
         }
     }
     let fact = PrivateFailure.failure_fact();
@@ -632,7 +632,7 @@ fn generic_terminal_failure_keeps_its_neutral_detail_without_formatting() {
 
 #[test]
 fn unmarked_connector_diagnostics_cannot_replace_the_neutral_terminal_detail() {
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     let error = ConnectorError::new(
         ConnectorErrorKind::Unsupported,
         "private SDK response context must remain retained",

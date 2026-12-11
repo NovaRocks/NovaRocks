@@ -57,6 +57,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use novarocks_connector_api::connector::{ConnectorExecutionRoleBinding, ConnectorStorageResolver};
+use novarocks_connector_types::CatalogProperties;
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution_types::CatalogManagementMode;
 use novarocks_execution_types::QueryExecutionId;
@@ -65,12 +67,9 @@ use novarocks_execution_types::task_execution::identity::{ParticipationRef, Task
 use novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate;
 use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_proto::novarocks as proto;
-use novarocks_proto_codec::lifecycle::QueryTerminationReason;
-use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
-use novarocks_spi::connector::{
-    CatalogProperties, ConnectorExecutionRoleBinding, ConnectorStorageResolver,
-};
-use novarocks_task_codec::domain::{WireCredential, stored_message};
+use novarocks_rpc_codec::domain::{WireCredential, stored_message};
+use novarocks_rpc_codec::lifecycle::QueryTerminationReason;
+use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use tracing::error;
 
 use super::catalog_authority::{
@@ -536,8 +535,8 @@ impl RpcParticipationHost {
         &self,
         participation: ParticipationRef,
         declaration_frozen: bool,
-    ) -> Result<Option<usize>, novarocks_task_codec::operation::wire_size::WireSizeError> {
-        use novarocks_task_codec::operation::wire_size::terminal_runtime_filter_reply_bound;
+    ) -> Result<Option<usize>, novarocks_rpc_codec::operation::wire_size::WireSizeError> {
+        use novarocks_rpc_codec::operation::wire_size::terminal_runtime_filter_reply_bound;
         let snapshot = {
             let participations = self
                 .participations
@@ -557,7 +556,7 @@ impl RpcParticipationHost {
             return Ok(None);
         }
         let section_max =
-            novarocks_proto_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES;
+            novarocks_rpc_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES;
         let (channels, producer_streams, routes, consumers) = snapshot.flatten().map_or(
             (section_max, section_max, section_max, section_max),
             |participant| {
@@ -1344,7 +1343,7 @@ impl novarocks_native_adapter::catalog_prune_rpc::CatalogReachabilityAuthority
 {
     fn prune_unreachable_catalogs(
         &self,
-        reachable: std::collections::BTreeSet<novarocks_spi::connector::CatalogHandle>,
+        reachable: std::collections::BTreeSet<novarocks_connector_types::CatalogHandle>,
     ) -> CatalogPruneResult {
         let result = self.catalog_manager.prune_unreachable(&reachable);
         self.publish_catalog_lease_metrics();
@@ -1895,15 +1894,16 @@ use novarocks_execution_types::task_execution::domain::{CodecOwnedContent, Domai
 use novarocks_proto::filter;
 
 use crate::worker_task_execution::execution_host::TaskParticipationFacts;
-use novarocks_spi::connector::{
-    CatalogHandle, ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding,
+use novarocks_connector_api::connector::{
+    ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding,
 };
+use novarocks_connector_types::CatalogHandle;
 
 impl TaskParticipationFacts for RpcParticipationHost {
     fn validate_task_catalogs(
         &self,
         execution: QueryExecutionId,
-        handles: Option<&[novarocks_spi::connector::CatalogHandle]>,
+        handles: Option<&[novarocks_connector_types::CatalogHandle]>,
     ) -> Result<bool, HostRejection> {
         let Some(mode) = self.catalog_management_mode else {
             return Ok(false);
@@ -2272,6 +2272,18 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, Mutex};
 
+    use novarocks_connector_api::connector::{
+        ConnectorExecutionRoleBinding, ConnectorExecutionRoleBindingFactory,
+        ConnectorMaterializationError, ConnectorMaterializationErrorClass,
+        ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
+    };
+    use novarocks_connector_api::connector::{
+        CredentialLeaseDescriptor, CredentialLeaseProvider, StorageAccessRequest,
+    };
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+        StorageAccessDomainId, StorageCredentialScopePrefix,
+    };
     use novarocks_execution_types::ConfidentialContent;
     use novarocks_execution_types::task_execution::domain::{
         CodecOwnedContent, CredentialDomainId, CredentialEpoch, DomainVersion,
@@ -2283,20 +2295,10 @@ mod tests {
     use novarocks_execution_types::task_execution::status::TaskFailureCategory;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_proto::{filter, novarocks as proto};
-    use novarocks_proto_codec::FieldPath;
-    use novarocks_proto_codec::catalog::CatalogSet;
-    use novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor;
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-        CredentialLeaseDescriptor, CredentialLeaseProvider, StorageAccessDomainId,
-        StorageAccessRequest, StorageCredentialScopePrefix,
-    };
-    use novarocks_spi::connector::{
-        ConnectorExecutionRoleBinding, ConnectorExecutionRoleBindingFactory,
-        ConnectorMaterializationError, ConnectorMaterializationErrorClass,
-        ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
-    };
-    use novarocks_task_codec::domain::{WireContent, WireCredential};
+    use novarocks_rpc_codec::FieldPath;
+    use novarocks_rpc_codec::catalog::CatalogSet;
+    use novarocks_rpc_codec::domain::{WireContent, WireCredential};
+    use novarocks_rpc_codec::lifecycle::encode_credential_lease_descriptor;
 
     use super::super::execution_host::TaskParticipationFacts;
     use crate::worker_task_execution::tests::node_fixture::{
@@ -2512,8 +2514,8 @@ mod tests {
 
     // ------------------------------------------------------------- credentials
 
-    fn lease_id(seed: u8) -> novarocks_spi::connector::CredentialLeaseId {
-        novarocks_spi::connector::CredentialLeaseId::try_from_bytes([seed; 16])
+    fn lease_id(seed: u8) -> novarocks_connector_api::connector::CredentialLeaseId {
+        novarocks_connector_api::connector::CredentialLeaseId::try_from_bytes([seed; 16])
             .expect("legal lease id")
     }
 
@@ -2816,8 +2818,8 @@ mod tests {
         use novarocks_execution_types::CatalogManagementMode;
         use novarocks_execution_types::descriptor::CATALOG_NOT_AVAILABLE_REASON;
         use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureProjection};
-        use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
-        use novarocks_task_codec::domain::MANAGED_CATALOG_DOMAIN_TAG;
+        use novarocks_rpc_codec::catalog::ParticipationCatalogAssignment;
+        use novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG;
         use novarocks_worker::{StaticCatalogDefinitionError, StaticCatalogDefinitions};
 
         let mut fixture = Fixture::new();

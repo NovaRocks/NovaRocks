@@ -183,7 +183,7 @@ impl FileRangeOperation {
 mod tests {
     use super::*;
     use crate::{FileIdentity, FileIoFuture, FsAccessResolver, TokioFileIoSpawner};
-    use novarocks_spi::connector::StorageAccessDomainId;
+    use novarocks_connector_types::StorageAccessDomainId;
 
     fn local_file() -> (tempfile::TempDir, BoundFile) {
         let directory = tempfile::tempdir().expect("temporary directory");

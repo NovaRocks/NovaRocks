@@ -1292,7 +1292,7 @@ pub(crate) fn validate_router_writer_contract(
             && route.accepted_effects.iter().all(|effect| {
                 !matches!(
                     effect,
-                    novarocks_connector_contract::ConnectorRowMutationEffect::Insert
+                    novarocks_connector_types::ConnectorRowMutationEffect::Insert
                 )
             })
             && writer.inputs.iter().zip(&spec.inputs).any(|(node, input)| {
@@ -1756,7 +1756,7 @@ pub(crate) fn validate_write_layout_recipes<'a>(
     recipes: impl IntoIterator<
         Item = (
             NodeId,
-            &'a novarocks_connector_contract::ConnectorWriteLayoutRecipeDraft,
+            &'a novarocks_connector_types::ConnectorWriteLayoutRecipeDraft,
         ),
     >,
     errors: &mut ValidationContext,

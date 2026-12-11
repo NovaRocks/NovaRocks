@@ -22,7 +22,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_connector_contract::{ConnectorRowMutationEffect as Effect, WriteTargetOrdinal};
+use novarocks_connector_types::{ConnectorRowMutationEffect as Effect, WriteTargetOrdinal};
 use novarocks_execution_types::{DataStreamPartitionType, ExchangeDeliveryRequirement};
 use novarocks_expression::{
     CompiledExprSet, EvaluationEnvironment, ScopeColumn, ScopeLayout, ScopeLayouts,
@@ -602,9 +602,9 @@ fn prepare_with_dop(state: RuntimeState, dop: usize) -> (PreparedPipelineExecuti
         None,
         None,
         i32::try_from(dop).unwrap(),
-        novarocks_spi::connector::ScanOutputPolicy {
+        novarocks_connector_api::connector::ScanOutputPolicy {
             max_rows: std::num::NonZeroU32::MIN,
-            ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+            ..novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
         },
         state.clone(),
         Arc::new(NoopTaskEventSink),
@@ -938,9 +938,9 @@ fn run_content_apply_target_phase(verify_only: bool) {
         capture.drive_for_test(&state).unwrap().next,
         NextStep::Finished
     ));
-    let pages = WorkPages::new(novarocks_spi::connector::ScanOutputPolicy {
+    let pages = WorkPages::new(novarocks_connector_api::connector::ScanOutputPolicy {
         max_rows: std::num::NonZeroU32::MIN,
-        ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+        ..novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
     });
     let mut turn = DriverTurn::with_pages(std::num::NonZeroU64::MIN, pages);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();

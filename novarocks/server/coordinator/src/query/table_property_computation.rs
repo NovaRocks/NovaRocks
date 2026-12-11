@@ -20,6 +20,11 @@
 use super::{
     property_cpu_context::PropertyCpuContext, table_mutation_action::PreparedTableMutationInput,
 };
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorTableMetadata,
+};
+use novarocks_connector_types::CreatePolicy;
+use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorProviderBindingKey};
 use novarocks_query::{
     api::{CatalogTablePropertyBinding, CommandContext},
     session_error::{QueryServiceError, QueryServiceErrorKind},
@@ -28,11 +33,6 @@ use novarocks_query::{
     },
 };
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest,
-    ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorTableMetadata,
-    CreatePolicy,
-};
 use novarocks_sql::{
     compiler::SqlCompileControl,
     semantic::{TableColumnDef, command::CreateTableSqlCommand},
@@ -181,7 +181,7 @@ fn freeze_mutation(
     operation: ConnectorCatalogMutationOperation,
 ) -> Result<PreparedTableMutationInput, QueryServiceError> {
     let request = ConnectorCatalogMutationRequest {
-        operation_id: ConnectorMutationOperationId::new(),
+        operation_id: ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         target: ConnectorProviderBindingKey {
             instance_id: binding.mutation().descriptor().instance_id.clone(),
             incarnation: binding.planning().binding().incarnation(),

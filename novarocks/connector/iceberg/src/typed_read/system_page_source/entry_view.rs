@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::ConnectorError;
+use novarocks_connector_types::ConnectorError;
 
 use crate::iceberg::spec::{Manifest, ManifestEntry, ManifestStatus};
 use crate::manifest::binding::{EntrySequences, RowIdBinding};

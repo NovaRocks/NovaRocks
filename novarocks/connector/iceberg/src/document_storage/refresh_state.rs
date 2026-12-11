@@ -18,10 +18,10 @@
 //! Iceberg's standard materialized view refresh-state snapshot summary.
 // Design: ADR-0305 (docs/adr/ADR-0305-iceberg-mv-publication-and-query-freshness.md)
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMvRefreshState, ConnectorMvSourceName,
-    ConnectorMvSourceState,
+use novarocks_connector_api::connector::{
+    ConnectorMvRefreshState, ConnectorMvSourceName, ConnectorMvSourceState,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, value::RawValue};
 use uuid::Uuid;

@@ -34,7 +34,7 @@ pub use catalog_manifest::{
     CATALOG_MANIFEST_ROOT_BYTES, CatalogManifest, CatalogManifestError, CatalogManifestPage,
     CatalogManifestProgress, CatalogManifestReader, CatalogManifestRoot, VerifiedCatalogManifest,
 };
-pub use novarocks_connector_contract::CatalogManagementMode;
+pub use novarocks_connector_types::CatalogManagementMode;
 
 const MAX_DEPLOYMENT_ID_BYTES: usize = 256;
 const MAX_BUILD_IDENTITY_BYTES: usize = 256;

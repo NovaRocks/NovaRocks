@@ -24,7 +24,7 @@
 
 use std::sync::Arc;
 
-use novarocks_spi::connector::ConnectorControlRegistry;
+use novarocks_connector_api::connector::ConnectorControlRegistry;
 
 use crate::catalog_application::query_catalog::QueryCatalogService;
 use crate::catalog_application::{command as catalog_command, iceberg_ref_command};
@@ -36,10 +36,10 @@ use crate::query_execution::maintenance::TableMaintenanceService;
 use crate::query_execution::maintenance::command as maintenance_command;
 use crate::query_execution::package_freeze::CompiledPackageCarrier;
 use novarocks_catalog::CatalogApplicationPort;
+use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_query::api::WorkerTopologyService;
 use novarocks_query::system_tables::SystemTableRegistry;
 use novarocks_query::view::ViewService;
-use novarocks_spi::connector::MvStorageObservationPort;
 
 use crate::mv::{CoordinatorMvProductAdapter, command as mv_command};
 use crate::statistics::application::StatisticsApplicationPort;

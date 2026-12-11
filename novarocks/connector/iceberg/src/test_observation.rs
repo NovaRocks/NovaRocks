@@ -456,7 +456,7 @@ impl IcebergObservationSlot {
     }
     pub(crate) fn reader(
         &self,
-        scope: novarocks_spi::connector::ConnectorRangeScope,
+        scope: novarocks_connector_types::ConnectorRangeScope,
         emit: impl FnOnce(),
     ) {
         self.record(
@@ -497,7 +497,7 @@ impl IcebergObservationSlot {
     pub(crate) fn writer(
         &self,
         session: [u8; 16],
-        context: Option<&novarocks_spi::connector::ConnectorRequestContext>,
+        context: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
         emit: impl FnOnce(),
     ) {
         self.record(
@@ -810,9 +810,9 @@ mod exact_statement_tests {
                 .iter()
                 .any(|o| matches!(o.event, "hit" | "claimed"))
         );
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let make_context = || {
-            novarocks_spi::connector::ConnectorRequestContext::try_new(
+            novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(5),
                 stop.view(),
                 1024,

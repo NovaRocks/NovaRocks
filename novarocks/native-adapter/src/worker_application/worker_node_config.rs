@@ -26,7 +26,7 @@ use crate::{
     },
 };
 use novarocks_execution_types::result_support::ResultSupportGeometry;
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 use novarocks_worker::{
     LeaseBounds, METRIC_PUBLISH_MIN_INTERVAL, NODE_CONTROL_STEP_BUDGET,
     NODE_PARTICIPATION_STEP_BUDGET, NodeAdmissionTicketConfig, NodeControlConfig, NodeGeometry,

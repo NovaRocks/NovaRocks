@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use novarocks_catalog_types::naming::{
     DEFAULT_CATALOG, TableIdentity, normalize_identifier, resolve_catalog_namespace_name,
 };
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
 };
 use novarocks_sql_parser::ast::{Ident, ObjectName};
@@ -175,7 +175,7 @@ fn quoted_catalog<'a>(
 #[cfg(test)]
 pub(crate) fn iceberg_metadata_qualifications_for_test(catalog: &str) -> CatalogQualifications {
     let provider = ConnectorProviderId::parse("iceberg").unwrap();
-    let binding = novarocks_spi::connector::ConnectorProviderBinding::try_new(
+    let binding = novarocks_connector_types::ConnectorProviderBinding::try_new(
         provider.clone(),
         catalog,
         [51; 16],

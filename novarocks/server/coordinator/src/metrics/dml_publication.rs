@@ -20,7 +20,7 @@
 use once_cell::sync::Lazy;
 use prometheus::{IntCounterVec, Opts, Registry};
 
-use novarocks_spi::connector::{LakePublicationDisposition, LakePublicationFamily};
+use novarocks_connector_types::{LakePublicationDisposition, LakePublicationFamily};
 
 use crate::dml::attempt::{
     DmlPublicationFinalization, DmlPublicationPhase, publication_disposition_name,

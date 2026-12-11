@@ -49,6 +49,9 @@ use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, Int32Array, new_null_array};
 use arrow::datatypes::{DataType, Field};
+use novarocks_connector_api::connector::write_stack::{
+    target_ordinal_from_wire, target_ordinal_to_wire,
+};
 use novarocks_functions::{
     AggregateCallContract, AggregateKernelPhase, AggregateStateAllocator, AggregateStateColumn,
     EvaluatedArgument, KernelEvaluationControl, KernelFailure, PreparedAggregateHandle,
@@ -59,7 +62,6 @@ use novarocks_local_program::{
     LocalProgram, ProgramCallSite, ProgramNodeId, ProgramNodeKind, ProgramRootRef,
     ProgramStateTemplate, StaticLayout, UnpivotConstant, WriterGroupedUnpivotPlan,
 };
-use novarocks_spi::connector::write_stack::{target_ordinal_from_wire, target_ordinal_to_wire};
 
 use super::compiled_expression::{RuntimeKernelControl, evaluate_projected_chunk_all, instances};
 use super::compiled_unpivot::{
@@ -1946,9 +1948,8 @@ impl CompiledWriterFinalAggregate {
             .try_reserve_exact(count)
             .map_err(|_| KernelFailure::ResourceExhausted)?;
         for (target, group) in &self.groups {
-            let target =
-                novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(*target)
-                    .map_err(ExecutionFailure::from_domain)?;
+            let target = novarocks_connector_types::WriteTargetOrdinal::try_new(*target)
+                .map_err(ExecutionFailure::from_domain)?;
             targets.push(target_ordinal_to_wire(target));
             indices.push(*group);
             statistics_work(owner.as_ref(), 1)?;

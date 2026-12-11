@@ -12,7 +12,7 @@ doctest = false
 
 [dependencies]
 novarocks-cluster-types.workspace = true
-novarocks-connector-contract.workspace = true
+novarocks-connector-types.workspace = true
 novarocks-failure-types.workspace = true
 bytes.workspace = true
 novarocks-result-types.workspace = true

@@ -16,31 +16,34 @@
 // under the License.
 
 use super::*;
-use novarocks_spi::connector as spi;
+use novarocks_connector_api::connector as spi;
 use std::time::{Duration, Instant};
 
 struct BeginSink;
 impl spi::ConnectorVendedCredentialLeaseSink for BeginSink {
     fn offer_vended_s3_credential_lease(
         &self,
-        _: &spi::CatalogProperties,
+        _: &novarocks_connector_types::CatalogProperties,
         _: spi::VendedS3CredentialLeaseContribution,
     ) -> Result<(), ConnectorError> {
         panic!("the scripted begin provider contributes no credential response")
     }
 }
 
-fn nonempty_properties() -> spi::CatalogProperties {
-    spi::CatalogProperties::new(
+fn nonempty_properties() -> novarocks_connector_types::CatalogProperties {
+    novarocks_connector_types::CatalogProperties::new(
         catalog_handle(),
-        spi::ConnectorProviderId::parse("iceberg").unwrap(),
+        novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
         1,
-        vec![spi::CatalogProperty::new("uri", "http://127.0.0.1:12345").unwrap()],
         vec![
-            spi::CatalogCredentialBinding::try_new(
-                spi::CatalogCredentialPurpose::ObjectStoreData,
-                spi::CredentialConsumerRole::Worker,
-                spi::CatalogCredentialMode::Vended,
+            novarocks_connector_types::CatalogProperty::new("uri", "http://127.0.0.1:12345")
+                .unwrap(),
+        ],
+        vec![
+            novarocks_connector_types::CatalogCredentialBinding::try_new(
+                novarocks_connector_types::CatalogCredentialPurpose::ObjectStoreData,
+                novarocks_connector_types::CredentialConsumerRole::Worker,
+                novarocks_connector_types::CatalogCredentialMode::Vended,
             )
             .unwrap(),
         ],
@@ -72,16 +75,16 @@ fn unopened_begin() -> (ConnectorWriteStackPin, Arc<Mutex<Recorded>>) {
     (lease, recorded)
 }
 
-struct BoundLegacyControl(spi::ConnectorProviderBindingKey);
+struct BoundLegacyControl(novarocks_connector_types::ConnectorProviderBindingKey);
 impl LegacyWriteControl for BoundLegacyControl {
-    fn binding_key(&self) -> &spi::ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &novarocks_connector_types::ConnectorProviderBindingKey {
         &self.0
     }
 }
 
 fn exact_write_lease(
     stack: &ConnectorWriteStackPin,
-    properties: spi::CatalogProperties,
+    properties: novarocks_connector_types::CatalogProperties,
 ) -> spi::ConnectorWrite {
     let key = stack.session().binding_key().clone();
     spi::ConnectorWrite::new_with_control_runtime_id(
@@ -99,7 +102,7 @@ fn assert_attempt_at_provider(
     captured: &ConnectorRequestContext,
     original: &ConnectorRequestContext,
     sink: &Arc<dyn spi::ConnectorVendedCredentialLeaseSink>,
-    properties: &spi::CatalogProperties,
+    properties: &novarocks_connector_types::CatalogProperties,
 ) {
     assert_eq!(captured.deadline(), original.deadline());
     assert!(!captured.is_cancelled());
@@ -117,13 +120,13 @@ fn assert_attempt_at_provider(
 }
 
 fn property_inputs(
-    runtime: spi::ConnectorControlRuntimeId,
-    binding: &spi::ConnectorProviderBindingKey,
+    runtime: novarocks_connector_types::ConnectorControlRuntimeId,
+    binding: &novarocks_connector_types::ConnectorProviderBindingKey,
 ) -> Arc<novarocks_query::sql::session::registry::SessionPropertyInputs> {
     use novarocks_query::sql::session::registry::*;
-    struct Factory(spi::ConnectorProviderId);
+    struct Factory(novarocks_connector_types::ConnectorProviderId);
     impl CatalogPropertyDeclarationFactory for Factory {
-        fn provider_id(&self) -> &spi::ConnectorProviderId {
+        fn provider_id(&self) -> &novarocks_connector_types::ConnectorProviderId {
             &self.0
         }
         fn declarations(
@@ -141,7 +144,7 @@ fn property_inputs(
             )?])
         }
     }
-    let provider_id = spi::ConnectorProviderId::parse("iceberg").unwrap();
+    let provider_id = novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap();
     let instance_id = catalog_handle().catalog_name().clone();
     let registry = SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(Factory(
         provider_id.clone(),

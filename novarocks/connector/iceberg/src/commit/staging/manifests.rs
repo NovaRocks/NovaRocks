@@ -28,9 +28,8 @@ use crate::iceberg::spec::{
     ManifestWriterBuilder, PartitionSpec, PrimitiveLiteral, SchemaRef, TableMetadata,
 };
 use crate::iceberg::{Error, ErrorKind, Result};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard,
-};
+use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 pub enum ManifestEntryWrite {
     Added(AddedContent),

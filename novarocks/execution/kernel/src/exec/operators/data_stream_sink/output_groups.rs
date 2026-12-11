@@ -20,10 +20,10 @@ use crate::exec::chunk::Chunk;
 use crate::exec::chunk::output_batch::{OutputBatchBuilder, OutputBatchRows, SealedParts};
 use crate::exec::pipeline::driver_step::WorkPages;
 use crate::exec::pipeline::operator::InputConstructionFactory;
+use novarocks_connector_api::connector::ScanOutputPolicy;
 use novarocks_execution_types::ExchangeStreamIdentity;
 use novarocks_functions::KernelEvaluationControl;
 use novarocks_local_program::{ExchangeInputOrder, LimitScope, LocalProgramGraph, ProgramNodeKind};
-use novarocks_spi::connector::ScanOutputPolicy;
 use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
@@ -38,7 +38,7 @@ pub(crate) struct StreamOutputPolicy {
 impl StreamOutputPolicy {
     #[cfg(test)]
     pub(super) const TEST: Self = Self {
-        policy: novarocks_spi::connector::ENGINE_OUTPUT_POLICY,
+        policy: novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY,
         order: ExchangeInputOrder::Unordered,
         eager: false,
     };

@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorEncodedPayload, ConnectorReadBinding, ConnectorReadRelationPayload,
 };
 
 use crate::{IdentityError, PhysicalProperties, RootOrdinal, ValueType, stable_identity};
 
-pub use novarocks_connector_contract::ConnectorReadInputVersion as ExactInputVersion;
+pub use novarocks_connector_types::ConnectorReadInputVersion as ExactInputVersion;
 
 /// Frozen, no-I/O provider relation reference.
 ///

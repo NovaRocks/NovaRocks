@@ -65,10 +65,9 @@ impl IcebergCatalogRuntime {
     {
         let handle = self.handle.clone();
         // Retained through join, including panic and statement cancellation.
-        let _bridge = self
-            .activity
-            .as_ref()
-            .map(|owner| owner.enter(novarocks_spi::connector::CatalogActivityPhase::Bridge));
+        let _bridge = self.activity.as_ref().map(|owner| {
+            owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::Bridge)
+        });
         // The named synchronous P05 consumers borrow their original session;
         // a scoped join does not require a cloneable commit authority. New
         // asynchronous consumers never enter this transitional bridge.

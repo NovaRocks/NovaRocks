@@ -27,11 +27,10 @@ use crate::iceberg::spec::{
     FormatVersion, PartitionField, TableMetadata, Transform, UnboundPartitionField,
 };
 use crate::iceberg::{ErrorKind, TableRequirement};
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::ConnectorPartitionTransform;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, InvalidTableProperty};
 use novarocks_failure_types::{FailureFact, FailureProjection};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorPartitionTransform,
-    InvalidTableProperty,
-};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn prepare_full_partitioning_change(

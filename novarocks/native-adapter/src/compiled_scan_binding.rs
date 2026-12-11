@@ -45,9 +45,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_connector_contract::{
-    ConnectorReadDistribution, ConnectorReadProgramRecipe, ConnectorReadRelationKind,
-    FrozenConnectorRead, FrozenConnectorScan, ScanColumnId,
+use novarocks_connector_api::ConnectorReadProgramRecipe;
+use novarocks_connector_api::connector::ConnectorStopView;
+use novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment;
+use novarocks_connector_api::connector::read_stack::{
+    Assignment, CompleteAllDynamicFilter, ConnectorDataCacheOptions,
+    ConnectorPageSourceProviderOptions, ConnectorReadColumnHandle, ConnectorReadDynamicFilter,
+};
+use novarocks_connector_types::{
+    ConnectorReadDistribution, ConnectorReadRelationKind, FrozenConnectorRead, FrozenConnectorScan,
+    ScanColumnId,
 };
 use novarocks_execution::exec::chunk::ChunkSchema;
 use novarocks_execution::exec::node::scan::ScanSource;
@@ -58,12 +65,6 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterContractViolationKind, RuntimeFilterSessionRef,
 };
 use novarocks_local_program::{FilterConsumerAtExpr, LocalProgram, ProgramNodeKind, StaticLayout};
-use novarocks_spi::connector::ConnectorStopView;
-use novarocks_spi::connector::read_stack::runtime::ConnectorReadAssignment;
-use novarocks_spi::connector::read_stack::{
-    Assignment, CompleteAllDynamicFilter, ConnectorDataCacheOptions,
-    ConnectorPageSourceProviderOptions, ConnectorReadColumnHandle, ConnectorReadDynamicFilter,
-};
 use novarocks_worker::typed_connector_runtime::TypedConnectorScanSource;
 use novarocks_worker::typed_scan_filter::TypedScanLiveDynamicFilterFactory;
 use novarocks_worker::{TypedConnectorReadDescriptor, TypedScanRuntime};
@@ -86,7 +87,7 @@ pub(crate) struct CompiledScanTaskFacts<'a> {
     pub(crate) scan_sources: novarocks_worker::TaskScanSourceIssuer,
     pub(crate) query_options: &'a QueryOptions,
     pub(crate) stop: ConnectorStopView,
-    pub(crate) physical_input_bytes: novarocks_spi::connector::ConnectorIoBytes,
+    pub(crate) physical_input_bytes: novarocks_connector_api::connector::ConnectorIoBytes,
     /// The runtime-filter bindings the task's package numbers.
     pub(crate) runtime_filters: &'a CompiledRuntimeFilterEndpoints,
 }
@@ -182,6 +183,7 @@ enum ScanBindingContractFailure {
         assignments: usize,
     },
     WrongBinding,
+    WrongTask,
     WrongRelation {
         decoded: ConnectorReadRelationKind,
         expected: ConnectorReadRelationKind,
@@ -217,6 +219,9 @@ impl fmt::Display for ScanBindingContractFailure {
             ),
             Self::WrongBinding => {
                 f.write_str("compiled scan binding does not match the installed read execution")
+            }
+            Self::WrongTask => {
+                f.write_str("compiled scan binding and split queues belong to different Tasks")
             }
             Self::WrongRelation { decoded, expected } => write!(
                 f,
@@ -261,6 +266,7 @@ impl novarocks_execution_types::failure::FailureProjection for ScanBindingContra
             Self::MissingOrdinal { .. } => 9710,
             Self::NonFirstOrdinal { .. } => 9711,
             Self::Observation(_) => 9712,
+            Self::WrongTask => 9713,
         };
         let class = match self {
             Self::UnsupportedRelation(_) => FailureClass::Dependency,
@@ -430,19 +436,27 @@ pub(crate) fn bind_compiled_scan(
     let dynamic_filter = complete_all_dynamic_filter(scan, &assignments);
     let descriptor = TypedConnectorReadDescriptor::new(relation, assignments, dynamic_filter);
 
-    let (range_scope, operations) = task
+    if !task
+        .scan_sources
+        .owns_split_queues(task.runtime.queues().key())
+    {
+        return Err(CompiledScanBindingError::at_domain(
+            scan_node,
+            ScanBindingContractFailure::WrongTask,
+        ));
+    }
+    let binding = task
         .scan_sources
         .issue(scan_node)
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
-    // One execution source per Task and scan node: its requests' I/O is
-    // scheduled under this scope and admitted to these operations.
+    // This scan uses the Task's original scheduling scope, stop and memory.
     let request = task
         .query_options
         .connector_request_context(task.stop.clone())
         .map(|request| {
             request
                 .with_storage_resolver(task.runtime.storage_resolver())
-                .with_execution_source(range_scope, operations)
+                .with_execution_source(binding)
                 .with_physical_read_bytes(task.physical_input_bytes.child())
         })
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;

@@ -525,7 +525,7 @@ fn compiled_generate_series_source_complete_signed_endpoints_nonzero_pool_and_hi
 
 #[test]
 fn compiled_generate_series_compile_three_causes_return_at_original_callback_prefix() {
-    use novarocks_connector_contract::PureProviderProgramCatalog;
+    use novarocks_connector_api::PureProviderProgramCatalog;
     use novarocks_local_compiler::{
         FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
     };
@@ -606,7 +606,7 @@ fn compiled_generate_series_batch_uses_actual_creator_through_last_buffer_alias(
         Arc::clone(&program),
         program.graph().root(),
         Arc::new(RuntimeErrorState::default()),
-        novarocks_spi::connector::ENGINE_OUTPUT_POLICY.max_rows,
+        novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY.max_rows,
     )
     .unwrap();
     let mut missing = factory.create(1, 0);
@@ -734,7 +734,7 @@ fn compiled_generate_series_batch_allocation_refusal_is_observed_before_publicat
         Arc::clone(&program),
         program.graph().root(),
         state.error_state(),
-        novarocks_spi::connector::ENGINE_OUTPUT_POLICY.max_rows,
+        novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY.max_rows,
     )
     .unwrap();
     let mut operator = factory.create(1, 0);
@@ -746,7 +746,7 @@ fn compiled_generate_series_batch_allocation_refusal_is_observed_before_publicat
     operator.prepare().unwrap();
     let prepared_bytes = tracker.current();
     let batch_bytes = i64::from(
-        novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+        novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
             .max_rows
             .get(),
     ) * 8;

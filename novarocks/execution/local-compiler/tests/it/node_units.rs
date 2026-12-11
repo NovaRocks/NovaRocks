@@ -19,7 +19,7 @@
 //! These fixed inputs use no relation or scalar call; actual constants remain
 //! source-owned pools. No SQL, provider runtime or execution dependency is needed.
 use arrow_schema::DataType;
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_constant_types::{ConstantPoolId, ConstantPools, ConstantReference};
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::{ConstantValidation, ConstantValue, EngineFunctionCatalogBuilder};

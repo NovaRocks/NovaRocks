@@ -33,7 +33,8 @@ pub struct CoordinatorRoleConfig {
     pub application: CoordinatorApplicationOpenConfig,
     pub management: CoordinatorManagementConfig,
     pub serving: CoordinatorServingConfig,
-    pub mv_storage_observation: Arc<dyn novarocks_spi::connector::MvStorageObservationPort>,
+    pub mv_storage_observation:
+        Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>,
 }
 
 /// Stable process aggregate field. The role future only borrows this owner.

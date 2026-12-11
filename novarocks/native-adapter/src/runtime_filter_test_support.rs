@@ -20,7 +20,7 @@ pub fn participant_for_test(
 ) -> std::sync::Arc<crate::runtime_filter_participant::RuntimeFilterParticipant> {
     use crate::runtime_filter_participant::WorkerRuntimeFilterParticipantFactory;
 
-    let contribution = novarocks_proto_codec::lifecycle::RuntimeFilterContribution::parse(
+    let contribution = novarocks_rpc_codec::lifecycle::RuntimeFilterContribution::parse(
         novarocks_proto::novarocks::RuntimeFilterContribution {
             participant_id: 1,
             lifecycle: Some(
@@ -55,7 +55,7 @@ pub fn participant_for_test(
 }
 
 /// The attempt `participant_for_test` installs on.
-pub fn participant_execution_id() -> novarocks_proto_codec::lifecycle::QueryExecutionId {
+pub fn participant_execution_id() -> novarocks_rpc_codec::lifecycle::QueryExecutionId {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     QueryExecutionId::new(

@@ -17,7 +17,7 @@
 
 //! SHOW STATS runs in the original SQL Source, with its exact metadata binding.
 use crate::statistics::application;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -54,6 +54,14 @@ impl StatisticsReadService {
 }
 
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, ConnectorOperationControlView, ConnectorOriginalResultScope,
+    ConnectorOriginalResultScopeCheck, ConnectorRequestContext, ConnectorStatisticsSession,
+    ConnectorTableRequest, ConnectorTableResolution, OriginalResultCheckClass as Class,
+    OriginalResultCheckError as ScopeFailure, StatisticsCpuPort, StatisticsSummaryReadOriginal,
+};
+use novarocks_connector_types::TableStatisticsSummary;
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
 use novarocks_failure_types::FailureProjection;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
@@ -63,14 +71,6 @@ use novarocks_query::{
         StatementActionValue,
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
-};
-use novarocks_spi::connector::{
-    ConnectorInstanceId, ConnectorOperationControl, ConnectorOperationControlView,
-    ConnectorOriginalResultScope, ConnectorOriginalResultScopeCheck, ConnectorRequestContext,
-    ConnectorStatisticsSession, ConnectorTableIdentity, ConnectorTableRequest,
-    ConnectorTableResolution, OriginalResultCheckClass as Class,
-    OriginalResultCheckError as ScopeFailure, StatisticsCpuPort, StatisticsSummaryReadOriginal,
-    TableStatisticsSummary,
 };
 use novarocks_workload_control::{ResultWindowAlias, WorkError};
 use std::task::{Context, Poll};
@@ -99,7 +99,7 @@ struct StatisticsReadAction {
     origin: ResultWindowAlias,
     scope: novarocks_workload_control::WorkScope,
     // This exact generation is kept from pure target resolution through close.
-    planning: Option<novarocks_spi::connector::ConnectorControlPlanningPin>,
+    planning: Option<novarocks_connector_api::connector::ConnectorControlPlanningPin>,
     statistics_session: Option<ConnectorStatisticsSession>,
     target: application::StatisticsTableTarget,
     context: Option<ConnectorRequestContext>,
@@ -108,10 +108,10 @@ struct StatisticsReadAction {
     cancellation: novarocks_query::cancellation::QueryCancellationView,
     wake: Arc<StatisticsReadWake>,
     cpu: Option<Arc<dyn StatisticsCpuPort>>,
-    metadata_cpu: Option<Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>>,
+    metadata_cpu: Option<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>>,
     source: Option<Arc<dyn StatisticsSummaryReadOriginal>>,
-    future: Option<novarocks_spi::connector::StatisticsSessionFuture<'static, ()>>,
-    outcome: Option<Result<TableStatisticsSummary, novarocks_spi::connector::ConnectorError>>,
+    future: Option<novarocks_connector_api::connector::StatisticsSessionFuture<'static, ()>>,
+    outcome: Option<Result<TableStatisticsSummary, novarocks_connector_types::ConnectorError>>,
     receiver: Arc<Mutex<Option<Result<TableStatisticsSummary, ConnectorError>>>>,
     io_failure: Option<WorkError>,
     health_failure: Option<StatementBackendHealthFailure>,
@@ -136,7 +136,7 @@ fn work_error(error: WorkError) -> QueryServiceError {
         ),
     )
 }
-fn connector_error(error: novarocks_spi::connector::ConnectorError) -> QueryServiceError {
+fn connector_error(error: novarocks_connector_types::ConnectorError) -> QueryServiceError {
     if tracing::enabled!(tracing::Level::DEBUG) {
         tracing::debug!(fact = ?error.failure_fact(), error = %error, "Statistics original read failed");
         // Only closed first-party control authors supply private detail. Do not
@@ -597,8 +597,8 @@ fn target_error(
 async fn read_summary(
     source: Arc<dyn StatisticsSummaryReadOriginal>,
     cpu: Arc<dyn StatisticsCpuPort>,
-    metadata: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
-    planning: novarocks_spi::connector::ConnectorControlPlanningPin,
+    metadata: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+    planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     target: application::StatisticsTableTarget,
     context: ConnectorRequestContext,
 ) -> Result<TableStatisticsSummary, ConnectorError> {
@@ -615,8 +615,8 @@ async fn read_summary(
             // A table miss is not evidence of a view. Ask the original view
             // metadata author through the same exact generation and context.
             if let Some(views) = planning.binding().view_metadata() {
-                let request = novarocks_spi::connector::ConnectorViewRequest {
-                    view: novarocks_spi::connector::ConnectorViewIdentity {
+                let request = novarocks_connector_api::connector::ConnectorViewRequest {
+                    view: novarocks_connector_types::ConnectorViewIdentity {
                         instance_id: planning.binding().descriptor().instance_id.clone(),
                         namespace: target.namespace.as_str().into(),
                         view: target.table.as_str().into(),
@@ -651,10 +651,10 @@ async fn read_summary(
         .observe_keyed_documents_async(request)
         .await
         .map_err(|error| match error {
-            novarocks_spi::connector::document_storage::KeyedDocumentReadError::Invalid(error) => {
+            novarocks_connector_api::connector::document_storage::KeyedDocumentReadError::Invalid(error) => {
                 error
             }
-            novarocks_spi::connector::document_storage::KeyedDocumentReadError::LegacyFormat {
+            novarocks_connector_api::connector::document_storage::KeyedDocumentReadError::LegacyFormat {
                 ..
             } => unsupported_relation("legacy application documents"),
         })?;

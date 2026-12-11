@@ -27,10 +27,11 @@ use std::num::NonZeroU64;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 
-use novarocks_spi::connector::{
-    ConnectorErrorKind, ConnectorExecutionResources, ConnectorRequestContext,
-    ConnectorResourceClass, ConnectorResourceReservation,
+use novarocks_connector_api::connector::{
+    ConnectorExecutionResources, ConnectorRequestContext, ConnectorResourceClass,
+    ConnectorResourceReservation,
 };
+use novarocks_connector_types::ConnectorErrorKind;
 
 use crate::access_binding::IcebergReadBinding;
 
@@ -1102,7 +1103,7 @@ fn composite_bytes(index: &DeleteCandidateIndex, sources: usize) -> u64 {
         )
 }
 
-fn storage_failure(cause: novarocks_spi::connector::ConnectorError) -> Error {
+fn storage_failure(cause: novarocks_connector_types::ConnectorError) -> Error {
     Error::new(
         ErrorKind::Unexpected,
         "Iceberg target scope storage or memory access failed",

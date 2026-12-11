@@ -30,11 +30,12 @@ use novarocks_fs::{
 };
 
 use novarocks_cluster_types::ClusterRole;
-use novarocks_spi::connector::{ConnectorMaintenanceDuration, SelectedThriftServiceOrigin};
-pub use novarocks_spi::connector::{
+use novarocks_connector_types::ConnectorMaintenanceDuration;
+pub use novarocks_connector_types::{
     EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
     REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
 };
+use novarocks_resource_api::SelectedThriftServiceOrigin;
 
 pub use crate::catalog::publication::EVIDENCE_TIMEOUT as PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
 use crate::rest_protocol::binding::{is_authentication_header, is_protocol_header};
@@ -400,8 +401,8 @@ impl IcebergCatalogSessionConfig {
 }
 
 impl IcebergCatalogConfiguration {
-    pub fn session_defaults(&self) -> novarocks_spi::connector::ConnectorSessionDefaults {
-        use novarocks_spi::connector::{
+    pub fn session_defaults(&self) -> novarocks_connector_api::connector::ConnectorSessionDefaults {
+        use novarocks_connector_api::connector::{
             ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V,
         };
         let project = |name, value| {

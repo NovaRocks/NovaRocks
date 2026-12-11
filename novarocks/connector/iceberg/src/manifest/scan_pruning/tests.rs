@@ -18,9 +18,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_spi::connector::read_stack::{
-    Bound, ConnectorValue, ConnectorValueType, Domain, ValueSet,
-};
+use novarocks_connector_types::{Bound, ConnectorValue, ConnectorValueType, Domain, ValueSet};
 
 use crate::iceberg::spec::{Datum, NestedField, SortOrder, TableMetadataBuilder};
 

@@ -22,7 +22,8 @@ use crate::persistence::documents::MvDocumentError;
 use crate::process_runtime::{ProcessRuntime, ProjectionOrder, TargetReadiness};
 use crate::product::MvTarget;
 use crate::repository::{MvProjectionInventoryEntry, MvRepositoryError, MvRepositoryErrorKind};
-use novarocks_spi::connector::{CatalogHandle, ConnectorRequestContext, LakePublicationId};
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{CatalogHandle, LakePublicationId};
 use std::sync::Arc;
 use uuid::Uuid;
 pub struct MvPublicationPermit {
@@ -141,8 +142,9 @@ impl From<MvRepositoryError> for MvProjectionError {
 }
 impl From<MvDocumentError> for MvProjectionError {
     fn from(error: MvDocumentError) -> Self {
+        use novarocks_connector_api::connector::KeyedDocumentReadError;
+        use novarocks_connector_types::ConnectorErrorKind as K;
         use novarocks_failure_types::SharedFailureCause;
-        use novarocks_spi::connector::{ConnectorErrorKind as K, KeyedDocumentReadError};
         let message = error.to_string();
         match error {
             MvDocumentError::KeyedStorage(legacy @ KeyedDocumentReadError::LegacyFormat { .. }) => {
@@ -885,8 +887,8 @@ impl MvKeyedReadinessExecution {
     pub async fn retire_storage_projection(
         &self,
         operation: Uuid,
-        catalog: &novarocks_spi::connector::ConnectorInstanceId,
-        object: &novarocks_spi::connector::ConnectorTableObjectId,
+        catalog: &novarocks_connector_types::ConnectorInstanceId,
+        object: &novarocks_connector_types::ConnectorTableObjectId,
         public_view_uuid: Option<[u8; 16]>,
     ) -> Result<(), MvProjectionError> {
         let matches_identity =
@@ -1185,15 +1187,15 @@ mod keyed_tests {
             .unwrap();
         let catalog = CatalogHandle::new(
             facts.source_revision().target.instance_id.clone(),
-            novarocks_spi::connector::CatalogVersion::from_bytes([1; 32]),
+            novarocks_connector_types::CatalogVersion::from_bytes([1; 32]),
         );
         let decoded = observed_current_keyed(&facts, catalog.clone());
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             stop.view(),
-            novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         )
         .unwrap();
         (
@@ -1317,7 +1319,7 @@ mod keyed_tests {
         let hold = service
             .begin_publication(
                 target,
-                LakePublicationId::try_from_uuid(Uuid::now_v7()).unwrap(),
+                novarocks_connector_types::testkit::lake_publication_id(),
             )
             .unwrap();
         assert!(service.ensure_no_active_publications().is_err());
@@ -1374,7 +1376,7 @@ impl ReadinessRepository {
     }
     async fn find_keyed_by_target_object(
         &self,
-        object: &novarocks_spi::connector::ConnectorTableObjectId,
+        object: &novarocks_connector_types::ConnectorTableObjectId,
     ) -> Result<
         Option<crate::state_store_repository::keyed::LoadedKeyedMvProjection>,
         MvRepositoryError,
@@ -1493,8 +1495,9 @@ impl ReadinessRepository {
 #[cfg(test)]
 mod keyed_original_failure_tests {
     use super::*;
+    use novarocks_connector_api::connector::KeyedDocumentReadError;
+    use novarocks_connector_types::ConnectorError;
     use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause, domain};
-    use novarocks_spi::connector::{ConnectorError, KeyedDocumentReadError};
 
     #[test]
     fn document_projection_keeps_connector_origin_for_both_actual_envelopes() {

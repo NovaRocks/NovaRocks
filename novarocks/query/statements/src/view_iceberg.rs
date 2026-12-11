@@ -25,9 +25,8 @@ use crate::view::{
     ViewStatementResult, ViewTarget,
 };
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
-use novarocks_spi::connector::{
-    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorObjectKind, DropPolicy,
-};
+use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
+use novarocks_connector_types::{ConnectorObjectKind, DropPolicy};
 use novarocks_sql_parser::{
     Span,
     ast::{ObjectName, TrinoDropView},

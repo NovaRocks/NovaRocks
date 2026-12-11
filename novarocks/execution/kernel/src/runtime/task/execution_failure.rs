@@ -937,7 +937,7 @@ mod tests {
     #[test]
     fn status_diagnostic_uses_facts_without_copying_arbitrary_provider_text() {
         use super::super::connector_failure::{ConnectorCallFailure, ConnectorOperation};
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let secret = "private-provider-credential-marker";
         let source = ConnectorError::new(ConnectorErrorKind::PermissionDenied, secret);
         let failure: ExecutionFailure =
@@ -956,10 +956,10 @@ mod tests {
     #[test]
     fn connector_domain_reasons_preserve_the_source_and_only_render_safe_facts() {
         use super::super::connector_failure::{ConnectorCallFailure, ConnectorOperation};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_failure_types::{
             FailureClass, FailureFact, FailureProjection, FailureReason, domain,
         };
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
         use std::num::NonZeroU16;
 
         #[derive(Debug)]

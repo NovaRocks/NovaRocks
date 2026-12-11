@@ -218,7 +218,7 @@ mod t8b_tests {
     use crate::iceberg::io::FileIO;
     use crate::iceberg::spec::*;
     use crate::iceberg::{NamespaceIdent, TableIdent};
-    use novarocks_spi::connector::ConnectorWriteOperationId;
+    use novarocks_connector_types::ConnectorWriteOperationId;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 

@@ -20,7 +20,7 @@
 //! Worker owns the observation and its semantics. This adapter only encodes
 //! that immutable snapshot as terminal telemetry for the RPC carrier.
 
-use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionV1;
+use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionV1;
 use novarocks_worker::RuntimeFilterContractError;
 use novarocks_worker::runtime_filter::observation::{
     RuntimeFilterChannelTerminal, RuntimeFilterConsumerOutcome, RuntimeFilterObservationSnapshot,
@@ -176,7 +176,7 @@ fn terminal_profile_contribution(
         .collect();
     QueryTerminalProfileContributionV1::seal(wire::QueryTerminalProfileContributionV1 {
         version:
-            novarocks_proto_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1,
+            novarocks_rpc_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1,
         channels,
         producer_streams,
         transport_routes,
@@ -208,7 +208,7 @@ pub fn capture_runtime_filter_terminal_profile_contribution(
         }
         return Ok(wire::QueryTerminalProfileContributionTelemetry {
             telemetry: Some(Telemetry::Available(wire::QueryTerminalProfileContributionV1 {
-                version: novarocks_proto_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1,
+                version: novarocks_rpc_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1,
                 ..Default::default()
             })),
         });
@@ -234,7 +234,7 @@ pub fn capture_runtime_filter_terminal_profile_contribution(
 }
 
 fn protocol_contract_error(
-    error: novarocks_proto_codec::ProtocolError,
+    error: novarocks_rpc_codec::ProtocolError,
 ) -> RuntimeFilterContractError {
     RuntimeFilterContractError::invalid_contract(error.to_string())
 }
@@ -252,7 +252,7 @@ mod tests {
         };
         assert_eq!(
             contribution.version,
-            novarocks_proto_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1
+            novarocks_rpc_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1
         );
         assert!(contribution.channels.is_empty());
     }

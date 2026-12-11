@@ -19,14 +19,13 @@
 //!
 //! This normalizes a property value; it does not execute a property mutation.
 
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, DdlPropertyValue};
 use novarocks_failure_types::{FailureFact, FailureProjection};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, DdlPropertyValue,
-};
 use std::{error::Error, fmt};
 
-pub use novarocks_spi::connector::DataSizeParseFailure;
-pub(crate) use novarocks_spi::connector::parse_airlift_data_size;
+pub use novarocks_connector_types::DataSizeParseFailure;
+pub(crate) use novarocks_connector_types::parse_airlift_data_size;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DataSizeProperty {

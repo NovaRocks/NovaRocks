@@ -37,7 +37,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, Weak};
 
 use novarocks_cluster_types::WorkerProcessId;
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 
 /// Refusal to install one attempt's process transport readiness registration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1172,7 +1172,7 @@ mod tests {
         let transport = TransportBudget::new(
             2,
             10,
-            novarocks_task_codec::TransportMessageLimits::DEFAULT,
+            novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
             2,
             256 * 1024 * 1024,
             4,

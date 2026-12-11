@@ -21,7 +21,7 @@ use super::*;
 use crate::test_units::{PureUnitFixture, compiled_root, input_ordinal};
 use arrow_array::{Array, ListArray};
 use arrow_schema::{DataType, Field};
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression_types::RootScope;
 use novarocks_functions::{
     ConstantPool, EngineFunctionCatalogBuilder, FunctionId, FunctionKind, FunctionOverloadId,
@@ -306,9 +306,9 @@ fn try_fixture(
                 None
             },
             effect: [
-                novarocks_connector_contract::ConnectorRowMutationEffect::Delete,
-                novarocks_connector_contract::ConnectorRowMutationEffect::Replace,
-                novarocks_connector_contract::ConnectorRowMutationEffect::Insert,
+                novarocks_connector_types::ConnectorRowMutationEffect::Delete,
+                novarocks_connector_types::ConnectorRowMutationEffect::Replace,
+                novarocks_connector_types::ConnectorRowMutationEffect::Insert,
             ][index % 3],
             assignments: if index % 2 == 0 {
                 Box::from([

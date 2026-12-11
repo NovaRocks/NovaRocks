@@ -31,8 +31,8 @@ use crate::query_execution::{
     maintenance::io_admission::MetadataIoAdmission,
     write_session::WriteBeginReceiving,
 };
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_query::session_control::GovernedStatementAction;
-use novarocks_spi::connector::ConnectorRequestContext;
 
 struct InsertFamily;
 
@@ -47,9 +47,8 @@ impl WriteStatementFamily for InsertFamily {
     async fn prepare(
         input: Arc<PreparationInput>,
     ) -> Result<Arc<PreparedIcebergWrite>, crate::dml::error::DmlExecutionError> {
-        use novarocks_spi::connector::{
-            ConnectorTableIdentity, ConnectorTableRequest, ConnectorTableResolution,
-        };
+        use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution};
+        use novarocks_connector_types::ConnectorTableIdentity;
         let context =
             crate::connector::context_for_planning_pin(&input.planning_pin, input.context.clone())?;
         let table = crate::connector::schema_creation::load_coordinator_table_async(
@@ -117,11 +116,12 @@ pub(crate) async fn describe(
     novarocks_query::session_error::QueryServiceError,
 > {
     use crate::query_execution::dml::insert::PreparedInsertDescription;
-    use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
-    use novarocks_spi::connector::{
-        ConnectorTableIdentity, ConnectorTableRequest, ConnectorTableResolution,
-        ConnectorWriteInputRequest, ConnectorWriteIntent,
+    use novarocks_connector_api::connector::{
+        ConnectorTableRequest, ConnectorTableResolution, ConnectorWriteInputRequest,
+        ConnectorWriteIntent,
     };
+    use novarocks_connector_types::ConnectorTableIdentity;
+    use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
     use novarocks_sql::analyze_error::AnalyzeError;
     use novarocks_sql::compiler::{SqlWriteAssignmentSite, SqlWriteAssignments};
 
@@ -157,7 +157,7 @@ pub(crate) async fn describe(
     )
     .await
     .map_err(|cause| {
-        let missing = cause.kind() == novarocks_spi::connector::ConnectorErrorKind::NotFound;
+        let missing = cause.kind() == novarocks_connector_types::ConnectorErrorKind::NotFound;
         let original = novarocks_failure_types::SharedFailureCause::new(cause);
         if missing {
             QueryServiceError::from_user_error_with_cause(
@@ -251,7 +251,7 @@ struct PreparationInput {
     reference: String,
     context: ConnectorRequestContext,
     execution: novarocks_query::admitted_query_context::QueryExecutionContext,
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     begin_receiving: Arc<WriteBeginReceiving>,
 }
 pub(crate) fn prepare(
@@ -320,11 +320,13 @@ pub(crate) fn prepare(
         Arc::clone(&session_receiving),
         Arc::clone(input.context.execution().session_property_inputs()),
     );
-    let publication_id = novarocks_spi::connector::LakePublicationId::new_v7();
+    let publication_id =
+        novarocks_connector_types::LakePublicationId::try_from_uuid(uuid::Uuid::now_v7())
+            .expect("a freshly generated UUIDv7 is a valid lake publication ID");
     let attempt = DmlPublicationAttempt::new(
         publication_id,
-        novarocks_spi::connector::LakePublicationFamily::Write,
-        novarocks_spi::connector::LakePublicationTarget::try_new(
+        novarocks_connector_types::LakePublicationFamily::Write,
+        novarocks_connector_types::LakePublicationTarget::try_new(
             target.catalog.clone(),
             target.namespace.clone(),
             Some(target.table.clone()),

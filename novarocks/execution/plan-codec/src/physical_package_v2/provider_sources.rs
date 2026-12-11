@@ -32,7 +32,7 @@ use crate::physical_schema_v2::SchemaSource;
 use crate::physical_type_v2::WriterTypeSource;
 use crate::physical_writer_recipe_v2::WriterRecipeSource;
 use arrow::datatypes::Schema;
-use novarocks_connector_contract as c;
+use novarocks_connector_types as c;
 use novarocks_physical_plan as p;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, PureCompileControl};
 use std::{fmt, ops::Range};

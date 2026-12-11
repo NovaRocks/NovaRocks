@@ -629,12 +629,13 @@ mod tests {
     };
     use crate::iceberg::table::Table;
     use crate::iceberg::{Catalog, NamespaceIdent, TableCreation, TableIdent};
-    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_spi::connector::{
-        ConnectorRequestContext, ConnectorStopOwner, ConnectorWriteOperationId,
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-        MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES;
+    use novarocks_connector_types::{
+        ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
+    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     fn local_test_binding() -> crate::access_binding::IcebergReadBinding {
         let runtime = tokio::runtime::Handle::current();
@@ -672,7 +673,7 @@ mod tests {
         crate::catalog::admission_test_support::create_static_fixture_table_with_owner(
             Arc::clone(&owner),
             binding.clone(),
-            novarocks_spi::connector::ProviderBindingEpoch::from_bytes([0x66; 16]),
+            novarocks_connector_types::ProviderBindingEpoch::from_bytes([0x66; 16]),
             crate::catalog::CatalogNamespaceName::new("db"),
             TableCreation::builder()
                 .name("t".to_string())
@@ -770,23 +771,23 @@ mod tests {
                 }
                 Ok(())
             });
-        let generation = novarocks_spi::connector::ProviderBindingEpoch::from_bytes([0x66; 16]);
+        let generation = novarocks_connector_types::ProviderBindingEpoch::from_bytes([0x66; 16]);
         fixture
             .owner
             .bind_publication_generation(generation)
             .unwrap();
-        let evidence = novarocks_spi::connector::ExternalMutationEvidence::try_new(
+        let evidence = novarocks_connector_api::connector::ExternalMutationEvidence::try_new(
             2,
-            novarocks_spi::connector::ConnectorInstanceDescriptor {
-                provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+            novarocks_connector_types::ConnectorInstanceDescriptor {
+                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                     .unwrap(),
-                instance_id: novarocks_spi::connector::ConnectorInstanceId::parse(
+                instance_id: novarocks_connector_types::ConnectorInstanceId::parse(
                     "overwrite-fixture",
                 )
                 .unwrap(),
             },
             generation,
-            novarocks_spi::connector::ConnectorMutationOperationId::from_bytes(token.to_bytes()),
+            novarocks_connector_types::ConnectorMutationOperationId::from_bytes(token.to_bytes()),
             "append_fixture",
             bytes::Bytes::from_static(b"{}"),
         )
@@ -841,7 +842,7 @@ mod tests {
     }
 
     fn keyed_record_properties() -> (BTreeMap<String, String>, (String, String)) {
-        let record = novarocks_spi::connector::ConnectorSnapshotRecord {
+        let record = novarocks_connector_api::connector::ConnectorSnapshotRecord {
             owner: "example.application".into(),
             name: "state".into(),
             binding: None,
@@ -1022,7 +1023,7 @@ mod tests {
         assert!(
             matches!(
                 outcome,
-                novarocks_spi::connector::ExternalMutationOutcome::KnownCommitted { .. }
+                novarocks_connector_api::connector::ExternalMutationOutcome::KnownCommitted { .. }
             ),
             "{outcome:?}"
         );
@@ -1078,9 +1079,10 @@ pub(crate) mod preparer_tests {
         TableMetadataBuilder, Type,
     };
     use crate::iceberg::{NamespaceIdent, TableIdent};
-    use novarocks_spi::connector::{
-        ConnectorRequestContext, ConnectorStopOwner, ConnectorWriteOperationId,
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::{
+        ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -1242,7 +1244,9 @@ pub(crate) mod preparer_tests {
             // Each seed is a separate logical publication, rather than a retry
             // of this fixture's operation. Its fresh token also keeps output paths unique.
             let operation = IcebergCommitOperation::new(
-                OperationToken::from_write(ConnectorWriteOperationId::new()),
+                OperationToken::from_write(
+                    novarocks_connector_types::testkit::connector_write_operation_id(),
+                ),
                 format!("file://{}", self.directory.path().display()),
                 self.binding.clone(),
                 self.operation.request_context().clone(),
@@ -1400,11 +1404,12 @@ pub(crate) mod preparer_tests {
         use crate::document_storage::keyed::{keys, view, write};
         use crate::iceberg::TableRequirement;
         use bytes::Bytes;
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_LATEST_SLOT,
-            AGGREGATE_STATE_RECORD_NAME, ConnectorDocumentFormat, ConnectorDocumentVersion,
-            ConnectorSlotName, ConnectorSnapshotRecord, KeyedPublication,
+            AGGREGATE_STATE_RECORD_NAME, ConnectorDocumentVersion, ConnectorSlotName,
+            ConnectorSnapshotRecord, KeyedPublication,
         };
+        use novarocks_connector_types::ConnectorDocumentFormat;
         let fixture = Fixture::new();
         let base = fixture.metadata(FormatVersion::V3);
         let old_path = "s3://b/old-state.parquet";

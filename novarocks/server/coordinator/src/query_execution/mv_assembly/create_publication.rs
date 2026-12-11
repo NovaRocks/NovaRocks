@@ -24,21 +24,22 @@ use crate::mv::domain::{
 use crate::query_execution::write_session::{
     ConnectorWriteSession, WriteBeginReceiving, WritePublicationCall,
 };
-use novarocks_mv::persistence::aggregate_state::AggregateStateBinding;
-use novarocks_mv::persistence::create_documents::MvCreateDocuments;
-use novarocks_spi::connector::document_storage::{
+use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementAdmission, KeyedCreateIntent,
 };
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteBeginRequest, ConnectorWriteNeededReady, ConnectorWriteSessionFlavor,
 };
-use novarocks_spi::connector::{
-    ConnectorColumnDefinition, ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
-    ConnectorRequestContext, ConnectorStagedCreateSession, ConnectorStagedTableHandle,
-    ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof, ConnectorWriteAdmissionPurpose,
-    ConnectorWriteInputRequest, ConnectorWriteIntent, ConnectorWriteTargetRef, DdlPropertyValue,
-    ExternalMutationFinalization,
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorStagedCreateSession,
+    ConnectorStagedTableHandle, ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof,
+    ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent,
+    ConnectorWriteTargetRef, ExternalMutationFinalization,
 };
+use novarocks_connector_types::ConnectorColumnDefinition;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, DdlPropertyValue};
+use novarocks_mv::persistence::aggregate_state::AggregateStateBinding;
+use novarocks_mv::persistence::create_documents::MvCreateDocuments;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -57,7 +58,7 @@ pub(crate) enum CreatePublicationInput {
     },
     Publication {
         plan: Arc<IcebergMvCreatePlan>,
-        storage_observation: Arc<dyn novarocks_spi::connector::MvStorageObservationPort>,
+        storage_observation: Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>,
         seed: Arc<MvCreateProjectionSeed>,
         staged: ConnectorStagedCreateSession,
         handle: ConnectorStagedTableHandle,
@@ -68,7 +69,7 @@ pub(crate) enum CreatePublicationInput {
 }
 pub(crate) struct CreatedAggregateState {
     pub(crate) binding: AggregateStateBinding,
-    pub(crate) layout: novarocks_spi::connector::ConnectorDocumentVersion,
+    pub(crate) layout: novarocks_connector_api::connector::ConnectorDocumentVersion,
 }
 pub(crate) struct CreateStorageDeclarations {
     pub(crate) visible_partition_sources: Vec<Arc<str>>,
@@ -281,7 +282,7 @@ impl EmptyCreateWrite {
         std::future::poll_fn(|cx| self.call.as_mut().unwrap().poll_retirement(cx)).await;
         let call = self.call.as_ref().unwrap();
         match call.outcome() {
-            Some(Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, .. })) => {
+            Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { needed, .. })) => {
                 match needed.finalization() {
                     ExternalMutationFinalization::Complete => {},
                     ExternalMutationFinalization::Failed(failure) => return Err(seal_failure(failure)),
@@ -291,8 +292,8 @@ impl EmptyCreateWrite {
                 self.proof = Some(proof);
                 Ok(())
             }
-            Some(Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownUncommitted { failure, .. }))
-            | Some(Ok(novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { failure, .. })) => {
+            Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownUncommitted { failure, .. }))
+            | Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { failure, .. })) => {
                 Err(seal_failure(failure))
             }
             Some(Err(error)) => Err(error.clone()),
@@ -301,7 +302,7 @@ impl EmptyCreateWrite {
         }
     }
     pub(crate) fn allows_staged_abort(&self) -> bool {
-        use novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion as C;
+        use novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion as C;
         match self.call.as_ref() {
             None => true,
             Some(call) => matches!(
@@ -334,7 +335,9 @@ impl EmptyCreateWrite {
     }
 }
 
-fn seal_failure(failure: &novarocks_spi::connector::ConnectorMutationFailure) -> ConnectorError {
+fn seal_failure(
+    failure: &novarocks_connector_api::connector::ConnectorMutationFailure,
+) -> ConnectorError {
     failure.connector_source().cloned().unwrap_or_else(|| {
         ConnectorError::from_domain_static(
             ConnectorErrorKind::Internal,
@@ -350,18 +353,20 @@ mod tests {
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
     #[test]
     fn empty_seal_failure_keeps_actual_connector_fact_and_shared_cause_identity() {
-        let cause =
-            SharedFailureCause::new(novarocks_spi::connector::ConnectorMutationFailure::new(
-                novarocks_spi::connector::ConnectorMutationFailureKind::PermissionDenied,
+        let cause = SharedFailureCause::new(
+            novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                novarocks_connector_api::connector::ConnectorMutationFailureKind::PermissionDenied,
                 "actual refusal",
-            ));
+            ),
+        );
         let original = ConnectorError::from_domain_static(
             ConnectorErrorKind::PermissionDenied,
             cause.clone(),
             "actual seal refusal",
         );
-        let failure =
-            novarocks_spi::connector::ConnectorMutationFailure::from_connector(original.clone());
+        let failure = novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(
+            original.clone(),
+        );
         let retained = seal_failure(&failure);
         assert_eq!(retained, original);
         assert_eq!(retained.failure_fact(), cause.failure_fact());

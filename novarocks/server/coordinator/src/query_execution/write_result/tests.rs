@@ -262,8 +262,8 @@ fn records(rows: Vec<Row>) -> Vec<Vec<u8>> {
 #[test]
 fn relayed_record_sink_keeps_original_resource_fact_through_domain_projection() {
     use novarocks_failure_types::FailureProjection;
-    let original = novarocks_spi::connector::ConnectorError::new(
-        novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+    let original = novarocks_connector_types::ConnectorError::new(
+        novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
         "original test resource refused a write record",
     );
     let expected = original.failure_fact();
@@ -288,7 +288,7 @@ fn relayed_record_sink_keeps_original_resource_fact_through_domain_projection() 
         unreachable!()
     };
     assert_eq!(
-        source.downcast_ref::<novarocks_spi::connector::ConnectorError>(),
+        source.downcast_ref::<novarocks_connector_types::ConnectorError>(),
         Some(&original)
     );
 }
@@ -305,10 +305,10 @@ fn production_write_decoder_without_author_is_refused_even_in_tests() {
         error
             .source
             .unwrap()
-            .downcast_ref::<novarocks_spi::connector::ConnectorError>()
+            .downcast_ref::<novarocks_connector_types::ConnectorError>()
             .unwrap()
             .kind(),
-        novarocks_spi::connector::ConnectorErrorKind::InvalidRequest
+        novarocks_connector_types::ConnectorErrorKind::InvalidRequest
     );
     assert_eq!(decoder.relay_assembly.retained_bytes(), 0);
     assert!(decoder.fragments.is_empty());
@@ -369,10 +369,10 @@ fn original_result_budget_refuses_partial_header_before_backing_and_preserves_so
     let original = error.source.unwrap();
     assert_eq!(
         original
-            .downcast_ref::<novarocks_spi::connector::ConnectorError>()
+            .downcast_ref::<novarocks_connector_types::ConnectorError>()
             .unwrap()
             .kind(),
-        novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted
+        novarocks_connector_types::ConnectorErrorKind::ResourceExhausted
     );
     assert_eq!(decoder.relay_assembly.retained_bytes(), 0);
     assert_eq!(window.retained_payload_bytes(), 0);
@@ -402,10 +402,10 @@ fn partial_replacement_needs_old_and_new_bytes_and_last_partial_exit_refunds() {
         error
             .source
             .unwrap()
-            .downcast_ref::<novarocks_spi::connector::ConnectorError>()
+            .downcast_ref::<novarocks_connector_types::ConnectorError>()
             .unwrap()
             .kind(),
-        novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted
+        novarocks_connector_types::ConnectorErrorKind::ResourceExhausted
     );
     assert_eq!(decoder.relay_assembly.retained_bytes(), header);
     assert_eq!(window.retained_payload_bytes(), header as u64);
@@ -429,7 +429,7 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
         observations.push((bytes, window.retained_payload_bytes()));
         window
             .reserve_payload_bytes(bytes as u64)
-            .map(novarocks_spi::connector::ConnectorPayloadRetentionGuard::new)
+            .map(novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::new)
             .map_err(RootWriteDecodeFailure::source)
     };
     assembly
@@ -441,8 +441,8 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
     assert_eq!(observations, [(header, 0), (record.len(), header as u64)]);
     assert_eq!(assembly.retained_bytes(), record.len());
     assert_eq!(window.retained_payload_bytes(), record.len() as u64);
-    let original = novarocks_spi::connector::ConnectorError::new(
-        novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+    let original = novarocks_connector_types::ConnectorError::new(
+        novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
         "original test resource refused a write record",
     );
     let error = assembly
@@ -451,7 +451,7 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
             |bytes| {
                 window
                     .reserve_payload_bytes(bytes as u64)
-                    .map(novarocks_spi::connector::ConnectorPayloadRetentionGuard::new)
+                    .map(novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::new)
                     .map_err(RootWriteDecodeFailure::source)
             },
             |received| {
@@ -465,7 +465,7 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
         error
             .source
             .unwrap()
-            .downcast_ref::<novarocks_spi::connector::ConnectorError>(),
+            .downcast_ref::<novarocks_connector_types::ConnectorError>(),
         Some(&original)
     );
     assert_eq!(window.retained_payload_bytes(), record.len() as u64);

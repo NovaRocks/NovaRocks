@@ -26,10 +26,10 @@
 use std::collections::BTreeSet;
 use std::mem::size_of;
 
-use novarocks_spi::connector::write_stack::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
-use novarocks_spi::connector::{
-    ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext, ConnectorDecodeLimits,
-    ConnectorFieldPath, ConnectorPayloadRetentionGuard,
+use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorPayloadRetentionGuard};
+use novarocks_connector_types::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
+use novarocks_connector_types::{
+    ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLimits, ConnectorFieldPath,
 };
 use prost::Message;
 
@@ -1741,11 +1741,11 @@ mod compile_control_tests {
     use super::*;
     use std::sync::Mutex;
 
-    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
         ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
     };
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use parquet::basic::Compression;
 
     use crate::commit::report::IcebergColumnStats;
@@ -1873,7 +1873,7 @@ mod compile_control_tests {
         .try_with_mutation_read(
             mutation,
             Some(
-                novarocks_connector_contract::ConnectorMutationContributionGroupId::from_bytes(
+                novarocks_connector_types::ConnectorMutationContributionGroupId::from_bytes(
                     [1; 32],
                 ),
             ),

@@ -17,8 +17,8 @@
 
 use super::*;
 use crate::exec::pipeline::driver_step::WorkPages;
+use novarocks_connector_api::connector::ScanOutputPolicy;
 use novarocks_local_program::{ExchangeInputOrder, LimitScope, ProgramNodeId, ProgramNodeKind};
-use novarocks_spi::connector::ScanOutputPolicy;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Barrier;
 
@@ -67,7 +67,7 @@ fn all_units(sink: &DataStreamSinkOperator, fixture: &Fixture) -> Vec<Vec<i64>> 
 
 #[test]
 fn partition_budget_uses_effective_groups_and_task_policy() {
-    let engine = novarocks_spi::connector::ENGINE_OUTPUT_POLICY;
+    let engine = novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
     let budget = crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES;
     for (destinations, expected_bytes) in [(1, 1_048_576), (48, 699_050), (256, 131_072)] {
         let group = output_groups::group_output_policy(

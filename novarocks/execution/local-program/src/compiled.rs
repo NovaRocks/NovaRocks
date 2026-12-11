@@ -25,7 +25,7 @@ use crate::{
     LocalProgramGraph, ProgramCallSite, ProgramNodeId, ProgramNodeKind, ProgramProvenance,
     ProgramResolvedCalls, ProgramStateTemplate, ProgramTypedChannels, ProviderLinkError,
 };
-use novarocks_connector_contract::ConnectorWriteRecipe;
+use novarocks_connector_api::ConnectorWriteRecipe;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };

@@ -55,16 +55,16 @@ use novarocks_attempt::{
     start::{AttemptStart, PayloadRef},
 };
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 use novarocks_coordination_types::{AttemptActionId, AttemptActivationIdentity};
 use novarocks_execution_types::{
     ParticipationRef, ReleaseOutcome, SafeDetail, TaskIdentity, failure::FailureProjection,
 };
-use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use novarocks_query::{
     api::{ComputationReadyToken, QueryExecutionError},
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };
-use novarocks_spi::connector::read_stack::SplitSourceProfile;
+use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// A read-only projection of the original Source's frozen graph binding.

@@ -140,7 +140,7 @@ pub(crate) struct RuntimeFilterTerminalConsumerTotals {
 /// borrowed. The developer observation holds only the diagnostic value.
 pub(crate) fn project_release_contribution(
     process_id: WorkerProcessId,
-    telemetry: &novarocks_proto_codec::lifecycle::QueryTerminalProfileContributionTelemetry,
+    telemetry: &novarocks_rpc_codec::lifecycle::QueryTerminalProfileContributionTelemetry,
 ) -> RuntimeFilterParticipantTerminalTelemetry {
     let telemetry = if let Some(contribution) = telemetry.available_ref() {
         RuntimeFilterParticipantTerminalTelemetryValue::Available(
@@ -205,7 +205,7 @@ pub(crate) fn rollup_projected_release_contributions(
 pub(crate) fn rollup_from_release_contributions(
     contributions: &[(
         WorkerProcessId,
-        novarocks_proto_codec::lifecycle::QueryTerminalProfileContributionTelemetry,
+        novarocks_rpc_codec::lifecycle::QueryTerminalProfileContributionTelemetry,
     )],
 ) -> RuntimeFilterTerminalRollup {
     rollup_projected_release_contributions(
@@ -306,7 +306,7 @@ mod tests {
         RuntimeFilterTerminalTotalsTelemetry, RuntimeFilterTerminalTotalsUnavailable,
     };
     use novarocks_proto::{common, novarocks};
-    use novarocks_proto_codec::lifecycle::QueryTerminalProfileContributionTelemetry;
+    use novarocks_rpc_codec::lifecycle::QueryTerminalProfileContributionTelemetry;
 
     /// Pairs one fixture contribution with the backend that released it, which
     /// is exactly what the live rollup consumes.

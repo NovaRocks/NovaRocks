@@ -20,7 +20,9 @@ use crate::commit::operation::OperationLimits;
 use crate::commit::statistics_carry::CarryForwardStatisticsPreparer;
 use crate::iceberg::puffin::{Blob, CompressionCodec, PuffinReader, PuffinWriter};
 use crate::iceberg::spec::{BlobMetadata, Operation};
-use novarocks_spi::connector::{ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard};
+use novarocks_connector_api::connector::{
+    ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard,
+};
 
 struct StagedReplace;
 

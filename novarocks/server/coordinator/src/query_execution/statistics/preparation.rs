@@ -31,6 +31,7 @@ use crate::query_execution::{
     provider_read_facts::FrozenProviderRead,
 };
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
     api::{QueryExecutionError, ReservedExecutionIdentity},
@@ -39,7 +40,6 @@ use novarocks_query::{
         ReadAccessSink,
     },
 };
-use novarocks_spi::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::sync::Arc;
 
@@ -114,7 +114,7 @@ pub(crate) enum StatisticsPreparationFailure {
 pub(crate) struct PreparedStatisticsComputationAssembly {
     description: FrozenExecutionDescription,
     template: PreparedDistributedAttemptTemplate,
-    options: novarocks_proto_codec::lifecycle::QueryOptions,
+    options: novarocks_rpc_codec::lifecycle::QueryOptions,
     program: StatisticsCollectionProgram,
 }
 impl PreparedStatisticsComputationAssembly {
@@ -320,10 +320,11 @@ impl StatisticsPlanCpuInput {
         fact: novarocks_sql::compiler::ProviderReadFact,
         access: FinalPlanRuntimeAccess<FrozenProviderRead>,
     ) -> Self {
-        use novarocks_spi::connector::{
-            ConnectorInstanceId, ConnectorTableHandle, StatisticsArtifactIdentity,
-            StatisticsRequiredAggregation, StatisticsScanColumn,
+        use novarocks_connector_api::connector::{
+            StatisticsArtifactIdentity, StatisticsRequiredAggregation,
         };
+        use novarocks_connector_types::StatisticsScanColumn;
+        use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
         let program = StatisticsCollectionProgram::try_new(
             ConnectorTableHandle::try_new(
                 ConnectorInstanceId::parse("catalog.analytics").unwrap(),
@@ -459,8 +460,8 @@ pub(super) fn prepare_statistics_scan(
         return Err(DistributedQueryError::from_source(
             DistributedQueryErrorKind::Rejected,
             novarocks_failure_types::SharedFailureCause::new(
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Unsupported,
                     "statistics collection on system tables is unsupported",
                 ),
             ),
@@ -506,7 +507,7 @@ pub(super) fn prepare_statistics_scan(
 struct StatisticsPlanParts {
     encoded: crate::query_execution::physical_encoding::PreparedStaticPlan,
     description: FrozenExecutionDescription,
-    options: novarocks_proto_codec::lifecycle::QueryOptions,
+    options: novarocks_rpc_codec::lifecycle::QueryOptions,
     version: novarocks_physical_plan::PlanVersionId,
 }
 fn build_statistics_plan_parts(
@@ -638,10 +639,10 @@ mod tests {
         Arc<std::sync::atomic::AtomicUsize>,
     ) {
         use arrow::datatypes::DataType;
-        use novarocks_spi::connector::{
-            ConnectorInstanceId, ConnectorTableHandle, StatisticsArtifactIdentity,
-        };
-        use novarocks_spi::connector::{StatisticsRequiredAggregation, StatisticsScanColumn};
+        use novarocks_connector_api::connector::StatisticsArtifactIdentity;
+        use novarocks_connector_api::connector::StatisticsRequiredAggregation;
+        use novarocks_connector_types::StatisticsScanColumn;
+        use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
         let instance = ConnectorInstanceId::parse(catalog).unwrap();
         let program = StatisticsCollectionProgram::try_new(
             ConnectorTableHandle::try_new(
@@ -724,8 +725,8 @@ mod tests {
     }
     #[test]
     fn fixed_statistics_scan_refuses_system_targets_before_topology_and_binding() {
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
         use std::error::Error;
         for live in [false, true] {
             for (catalog, namespace, table) in [

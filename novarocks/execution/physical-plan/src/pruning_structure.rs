@@ -25,7 +25,7 @@ use crate::{
     PredicateResponsibilityRef, PredicateSourceError, ProviderReadOccurrenceId, ValueId,
     ValueOrigin,
 };
-use novarocks_connector_contract::{FrozenConnectorRead, ScanColumnId, TupleDomain};
+use novarocks_connector_types::{FrozenConnectorRead, ScanColumnId, TupleDomain};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, ExpressionEffectContext,
     MAX_CONTROL_DEPTH, MAX_CONTROL_USE_REFERENCES, PureCompileControl,

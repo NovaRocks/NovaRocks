@@ -20,7 +20,7 @@
 use super::*;
 use crate::*;
 use arrow_schema::DataType;
-use novarocks_connector_contract::*;
+use novarocks_connector_types::*;
 use novarocks_expression_types::BoundFunction;
 use novarocks_scalar_types::{
     AggregateStateArgumentContract, AggregateStateFormatId, FunctionId, FunctionKind,

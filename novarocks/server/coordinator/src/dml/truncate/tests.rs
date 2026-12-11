@@ -26,10 +26,10 @@ use crate::query_execution::dml::truncate::{
     TruncatePrepared, TruncateReceipt,
 };
 use novarocks_cluster_types::ClusterRole;
+use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
 use novarocks_query::api::WorkerTopologySnapshot;
 use novarocks_query::cancellation::QueryCancellationSource;
-use novarocks_spi::connector::LakePublicationDisposition;
 
 #[derive(Clone, Copy)]
 enum Mode {

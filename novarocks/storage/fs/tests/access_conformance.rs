@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
 use novarocks_fs::{
     FileCancellation, FileErrorKind, FileIdentity, FileReadRange, FsAccessResolver, FsLocation,
     FsScheme, ObjectStoreAccessContext, ObjectStoreConfig, ObjectStoreProviderPool,
     ObjectStoreProviderPoolOptions, SecretValue,
 };
-use novarocks_spi::connector::{StaticCredentialReference, StorageAccessDomainId};
 
 fn domain(value: u8) -> StorageAccessDomainId {
     StorageAccessDomainId::from_bytes([value; 32])

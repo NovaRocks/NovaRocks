@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::iceberg::spec::{DataFileBuilder, DataFileFormat, Summary};
-use novarocks_spi::connector::ConnectorPayloadByteBudget;
+use novarocks_connector_api::connector::ConnectorPayloadByteBudget;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, Default)]

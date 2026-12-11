@@ -40,7 +40,7 @@ use novarocks_execution::task_execution::{
     RenewParticipationLease, TaskDomainUpdate, TaskOperationId, UpdateParticipation, UpdateTask,
     UpdateTaskReceipt, status::SafeDetail,
 };
-use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
+use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 
 /// What one queued operation costs in queue bytes on top of its payload.
 ///
@@ -66,8 +66,8 @@ pub struct RequestWindows {
 }
 
 impl RequestWindows {
-    pub fn for_transport(transport: novarocks_task_codec::TransportBudget) -> Result<Self, String> {
-        use novarocks_task_codec::domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES};
+    pub fn for_transport(transport: novarocks_rpc_codec::TransportBudget) -> Result<Self, String> {
+        use novarocks_rpc_codec::domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES};
         let limits = transport.message_limits();
         let overflow = || "Request window arithmetic overflow".to_owned();
         let close = size_of::<novarocks_execution::task_execution::TaskIdentity>()
@@ -216,7 +216,7 @@ impl OperationIntent {
     /// Lifecycle operations and `CancelTask` consume the process transport's
     /// control reserve even though they retain independent dispatcher lanes.
     /// Exact destination closes keep the Task's one-at-a-time Update lane.
-    pub(crate) fn method(&self) -> novarocks_proto_codec::rpc::RpcMethod {
+    pub(crate) fn method(&self) -> novarocks_rpc_codec::rpc::RpcMethod {
         let only_close = match self {
             Self::UpdateTask(request) => {
                 !request.domains().is_empty()
@@ -224,13 +224,13 @@ impl OperationIntent {
             }
             _ => false,
         };
-        novarocks_proto_codec::rpc::operation_method(self.shape(), only_close)
+        novarocks_rpc_codec::rpc::operation_method(self.shape(), only_close)
     }
     /// Original immutable grouping fact before dispatcher dequeue. This
     /// neither encodes a DTO nor reserves any local or Joint capacity.
     pub(crate) fn backend_run_key(
         &self,
-    ) -> (novarocks_proto_codec::rpc::RpcMethod, std::time::Duration) {
+    ) -> (novarocks_rpc_codec::rpc::RpcMethod, std::time::Duration) {
         let wait = match self {
             Self::AcquireParticipationAdmissionTicket(request) => {
                 request.envelope().max_wait().get()
@@ -250,7 +250,7 @@ impl OperationIntent {
         (self.method(), wait)
     }
     pub(crate) fn requires_control_progress(&self) -> bool {
-        use novarocks_proto_codec::rpc::{CoordinatorRpcLane, RpcTrafficClass};
+        use novarocks_rpc_codec::rpc::{CoordinatorRpcLane, RpcTrafficClass};
         self.method().contract().traffic
             == RpcTrafficClass::Coordinator(CoordinatorRpcLane::LifecycleControl)
     }
@@ -279,8 +279,8 @@ impl OperationIntent {
     /// The codec's allocation-free author is also used for the final batch.
     pub(crate) fn encoded_protobuf_bytes(
         &self,
-    ) -> novarocks_task_codec::operation::wire_size::SizeResult {
-        use novarocks_task_codec::operation::wire_size as size;
+    ) -> novarocks_rpc_codec::operation::wire_size::SizeResult {
+        use novarocks_rpc_codec::operation::wire_size as size;
         let control = self.requires_control_progress();
         let item = match self {
             OperationIntent::AcquireParticipationAdmissionTicket(value) => size::acquire(*value),
@@ -398,7 +398,7 @@ pub struct TaskOperationQueueRequest {
     lane: DispatchLane,
     control_progress: bool,
     queued_bytes: usize,
-    encoded_bytes: novarocks_task_codec::operation::wire_size::SizeResult,
+    encoded_bytes: novarocks_rpc_codec::operation::wire_size::SizeResult,
     pub(crate) input: Option<novarocks_workload_control::joint_admission::RpcQueuedInputQuote>,
 }
 
@@ -410,7 +410,7 @@ impl TaskOperationQueueRequest {
     pub(crate) const fn create_task(
         backend: WorkerProcessId,
         queued_bytes: usize,
-        encoded_bytes: novarocks_task_codec::operation::wire_size::SizeResult,
+        encoded_bytes: novarocks_rpc_codec::operation::wire_size::SizeResult,
     ) -> Self {
         Self {
             backend,
@@ -446,7 +446,7 @@ impl TaskOperationQueueRequest {
 
     pub(crate) const fn encoded_bytes(
         self,
-    ) -> novarocks_task_codec::operation::wire_size::SizeResult {
+    ) -> novarocks_rpc_codec::operation::wire_size::SizeResult {
         self.encoded_bytes
     }
 
@@ -653,7 +653,7 @@ impl OperationAcknowledgement {
     pub(crate) fn bind_canonical_telemetry(
         &mut self,
         owner: std::sync::Weak<
-            dyn novarocks_proto_codec::lifecycle::terminal::CanonicalTerminalTelemetry,
+            dyn novarocks_rpc_codec::lifecycle::terminal::CanonicalTerminalTelemetry,
         >,
         ordinal: usize,
     ) {

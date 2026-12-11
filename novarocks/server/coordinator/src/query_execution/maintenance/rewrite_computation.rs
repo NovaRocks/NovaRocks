@@ -122,12 +122,12 @@ impl RewriteCohortComputation {
     }
     pub(crate) fn preparation_context(
         &self,
-        original: novarocks_spi::connector::ConnectorRequestContext,
+        original: novarocks_connector_api::connector::ConnectorRequestContext,
         #[cfg(novarocks_dev_controls)] nomination: Option<
             &Arc<novarocks_failpoint::target_binding::StatementWorkNomination>,
         >,
     ) -> Result<
-        novarocks_spi::connector::ConnectorRequestContext,
+        novarocks_connector_api::connector::ConnectorRequestContext,
         crate::query_execution::contract::DistributedQueryError,
     > {
         self.computation.preparation_connector_context(

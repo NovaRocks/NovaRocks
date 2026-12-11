@@ -21,6 +21,15 @@ use crate::query_execution::completion_facts::test_support::FinalPlanCompletionD
 use crate::query_execution::lifecycle_plan::{
     AttemptCredentialLeaseCollector, AttemptCredentialStorage,
 };
+use novarocks_connector_api::connector::{
+    ConnectorVendedCredentialLeaseSink, VendedS3CredentialLeaseContribution,
+    VendedS3CredentialLeaseEntry,
+};
+use novarocks_connector_types::{
+    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
+    CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+    CredentialConsumerRole, StorageCredentialScopePrefix,
+};
 use novarocks_coordination_types::{ExecutionEffect, RecoveryMode};
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_query::api::QueryExecutionKind;
@@ -29,12 +38,6 @@ use novarocks_query::preparation::{
     FrozenEstimateUnknownReason, FrozenExecutionDescription, OutputContract,
 };
 use novarocks_secret::SecretValue;
-use novarocks_spi::connector::{
-    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-    CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorVendedCredentialLeaseSink, CredentialConsumerRole, StorageCredentialScopePrefix,
-    VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry,
-};
 use std::sync::Arc;
 /// Profile is an effect-free read that can replace its attempt only before
 /// the original actor accepts computation readiness. Statistics/Write fixtures

@@ -17,7 +17,7 @@
 
 use super::*;
 use arrow::datatypes::TimeUnit;
-use novarocks_connector_contract as c;
+use novarocks_connector_types as c;
 use novarocks_physical_plan as p;
 use novarocks_proto::plan;
 use std::{

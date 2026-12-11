@@ -19,7 +19,7 @@
 //! This is not CoordinatorCompletionCustody close or the full close_session path.
 
 use super::*;
-use novarocks_spi::connector::ConnectorError;
+use novarocks_connector_types::ConnectorError;
 
 pub(crate) type SessionPublicationCloseFuture =
     Pin<Box<dyn Future<Output = Result<StatisticsPublicationClose, ConnectorError>> + Send>>;

@@ -26,11 +26,12 @@ use crate::iceberg::spec::{
 use arrow::array::{ArrayRef, Int64Array};
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
 use arrow::record_batch::RecordBatch;
-use novarocks_spi::connector::{
-    ConnectorAddFilesRecursion, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard,
-    ConnectorRequestInitiation, ConnectorStopOwner, ConnectorTableIdentity, ConnectorTableRequest,
-    ConnectorTableResolution,
+use novarocks_connector_api::connector::{
+    ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorRequestInitiation,
+    ConnectorStopOwner, ConnectorTableRequest, ConnectorTableResolution,
 };
+use novarocks_connector_types::ConnectorAddFilesRecursion;
+use novarocks_connector_types::ConnectorTableIdentity;
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use std::path::{Path, PathBuf};
@@ -121,7 +122,7 @@ fn request(
                 resolution: ConnectorTableResolution::StrictBaseTable,
                 context: context.clone(),
             },
-            &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+            &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
                 novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 &mut |_| Ok(()),
                 &mut |_| Ok(()),
@@ -131,7 +132,7 @@ fn request(
     let plan = adapter
         .plan_mutation(
             ConnectorDataMutationPlanningRequest::try_new(
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 adapter.binding_key().clone(),
                 ConnectorDataMutationOperation::register_existing_files(
                     table.table,

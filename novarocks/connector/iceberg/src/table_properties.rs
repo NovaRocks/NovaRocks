@@ -59,9 +59,10 @@ use crate::catalog_control::catalog_mutation::{
     reject_variant_shredding_property, reserved_property,
 };
 use crate::iceberg::spec::FormatVersion;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorPropertyChange, DdlPropertyDeclaration,
-    DdlPropertyDeclarationError, DdlPropertyType, DdlPropertyValue,
+use novarocks_connector_types::ConnectorPropertyChange;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, DdlPropertyDeclaration, DdlPropertyDeclarationError,
+    DdlPropertyType, DdlPropertyValue,
 };
 use std::{collections::HashSet, sync::Arc};
 

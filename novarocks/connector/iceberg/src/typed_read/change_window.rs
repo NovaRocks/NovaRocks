@@ -44,13 +44,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::wire::dto;
-use novarocks_proto_codec::connector_read::{
-    MAX_DELETES_PER_SPLIT, MAX_JSON_BYTES, MAX_SCAN_ASSIGNMENTS,
-};
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorSplit, ConnectorTableFunctionHandle, HostAddress, SchemaTableName, SplitWeight,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_rpc_codec::connector_read::{
+    MAX_DELETES_PER_SPLIT, MAX_JSON_BYTES, MAX_SCAN_ASSIGNMENTS,
+};
 
 use crate::iceberg::spec::{NestedField, PartitionSpec, PrimitiveType, Schema, Type};
 
@@ -466,7 +466,7 @@ pub struct TableChangesSplit {
     decryption_data: Option<ParquetFileDecryptionData>,
     split_weight: SplitWeight,
     retained_size_in_bytes: u64,
-    retention: Option<novarocks_spi::connector::ConnectorPayloadRetentionGuard>,
+    retention: Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
 }
 
 impl TableChangesSplit {
@@ -578,7 +578,7 @@ impl TableChangesSplit {
 
     pub(crate) fn with_retention(
         mut self,
-        retention: novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+        retention: novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
     ) -> Self {
         self.retention = Some(retention);
         self
@@ -1584,7 +1584,7 @@ fn decode_data_split(
 
 #[cfg(test)]
 mod tests {
-    use novarocks_spi::connector::read_stack::TupleDomain;
+    use novarocks_connector_types::TupleDomain;
 
     use super::super::split::{IcebergSplitParams, tests::position_delete};
     use super::super::table_handle::tests::partitioned_schema;

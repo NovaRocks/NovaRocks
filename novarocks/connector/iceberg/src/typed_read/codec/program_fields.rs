@@ -32,15 +32,15 @@ use crate::typed_read::{
     IcebergSystemTableType, IcebergTableHandle, TableChangesColumnRole, change_op_column_handle,
 };
 use arrow::datatypes::{DataType, Field, FieldRef, TimeUnit};
-use novarocks_connector_contract::{ConnectorReadPublicFacts, PureProviderCompileError};
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, ValueLogicalType,
-};
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadPublicSchema, ConnectorTableHandle, SchemaTableName,
 };
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     ConnectorCodecError, ConnectorCodecErrorKind, ConnectorError, ConnectorFieldPath,
+};
+use novarocks_connector_types::{ConnectorReadPublicFacts, PureProviderCompileError};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, ValueLogicalType,
 };
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 use std::{collections::BTreeMap, sync::Arc};
@@ -218,7 +218,7 @@ pub(crate) fn public_read_schema(
     relation: &IcebergRuntimeRelation,
     columns: &[&IcebergColumnHandle],
 
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<ConnectorReadPublicSchema, PureProviderCompileError<ConnectorError>> {
     typed_source::publish(relation, columns, creation)
 }
@@ -235,7 +235,7 @@ pub(crate) fn system_public_read_schema(
     columns: &[&IcebergColumnHandle],
     schema: &Schema,
     specs: &[&crate::iceberg::spec::PartitionSpec],
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<ConnectorReadPublicSchema, PureProviderCompileError<ConnectorError>> {
     crate::typed_read::system_page_source::publish_read_schema(
         kind, columns, schema, specs, creation,
@@ -823,14 +823,15 @@ mod tests {
         IcebergSystemTableReference, IcebergSystemTableReferenceParams, IcebergSystemTableType,
         IcebergTableHandleParams,
     };
-    use novarocks_connector_contract::{
+    use novarocks_connector_api::connector::read_stack::{
+        ConnectorReadSchemaCreation, SchemaTableName,
+    };
+    use novarocks_connector_types::TupleDomain;
+    use novarocks_connector_types::{
         ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadInputVersion,
         ConnectorReadProperties, ConnectorReadStaticFacts,
     };
     use novarocks_scalar_types::{CompilePhase, PureCompileControl};
-    use novarocks_spi::connector::read_stack::{
-        ConnectorReadSchemaCreation, SchemaTableName, TupleDomain,
-    };
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -914,12 +915,12 @@ mod tests {
         typed_public(source, fields, logical, false)
     }
     fn typed_public(
-        source: ConnectorReadStaticFacts<novarocks_connector_contract::ScanColumnId>,
+        source: ConnectorReadStaticFacts<novarocks_connector_types::ScanColumnId>,
         fields: Vec<FieldRef>,
         logical: Vec<ValueLogicalType>,
         system: bool,
     ) -> ConnectorReadPublicFacts {
-        use novarocks_connector_contract::{
+        use novarocks_connector_types::{
             ConnectorReadExecutionSchema, ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape,
         };
         use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
@@ -952,7 +953,7 @@ mod tests {
             .zip(logical)
             .map(|(field, domain)| {
                 if system {
-                    use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
+                    use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
                     let mut request = |_| Ok(());
                     let mut work = |_| Ok(());
                     let mut creation =
@@ -1337,8 +1338,8 @@ mod tests {
                 ValueLogicalType::Physical,
             ],
         );
+        use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
         use novarocks_scalar_types::ValueTypeStorageLifetime;
-        use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
         let storage = ValueTypeStorageLifetime::pure();
         let mut request = |_| Ok(());
         let mut observe = |_| Ok(());
@@ -1492,11 +1493,12 @@ mod tests {
         let mut request = |_| Ok(());
         let mut observe = |_| Ok(());
         let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
-        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            storage.clone(),
-            &mut request,
-            &mut observe,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                storage.clone(),
+                &mut request,
+                &mut observe,
+            );
         let mut publish = |relation: &IcebergRuntimeRelation, column: &IcebergColumnHandle| {
             public_read_schema(relation, &[column], &mut creation)
         };
@@ -1514,7 +1516,7 @@ mod tests {
                 };
                 assert_eq!(
                     error.kind(),
-                    novarocks_spi::connector::ConnectorErrorKind::Unsupported
+                    novarocks_connector_types::ConnectorErrorKind::Unsupported
                 );
                 assert!(error.message().contains("db.events field legacy (ID 2)"));
             }
@@ -1629,7 +1631,7 @@ mod tests {
         let original = source.downcast_ref::<ConnectorError>().unwrap();
         assert_eq!(
             original.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported
+            novarocks_connector_types::ConnectorErrorKind::Unsupported
         );
         let expected = FailureFact::new(
             FailureClass::Unsupported,
@@ -1887,7 +1889,7 @@ mod tests {
         let original = source.downcast_ref::<ConnectorError>().unwrap();
         assert_eq!(
             original.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported
+            novarocks_connector_types::ConnectorErrorKind::Unsupported
         );
         let expected = FailureFact::new(
             FailureClass::Unsupported,
@@ -2096,10 +2098,10 @@ mod tests {
 
     #[test]
     fn opaque_source_keeps_exact_resource_fact_and_original_source_before_late_control() {
-        use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        use novarocks_spi::connector::{
+        use novarocks_connector_types::{
             ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorErrorKind,
         };
+        use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use std::error::Error;
         let mut ledger =
             ConnectorDecodeLedger::new(ConnectorDecodeLimits::try_new(8, 8, 8, 8, 8).unwrap());

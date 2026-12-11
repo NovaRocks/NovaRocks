@@ -20,8 +20,10 @@ use crate::mv::domain::staged_create::reset_storage::{
     ResultStorageResetInput, prepare_result_storage_reset,
 };
 use crate::query_execution::mv_assembly::create_preparation::ObservedMvReplacement;
+use novarocks_connector_api::connector::{
+    CommitConclusion, ConnectorDocumentVersion, ConnectorTableRequest,
+};
 use novarocks_mv::management::EffectResponsibility;
-use novarocks_spi::connector::{CommitConclusion, ConnectorDocumentVersion, ConnectorTableRequest};
 
 impl CreateOriginal {
     pub(super) fn reset_committed(&self) -> bool {
@@ -181,7 +183,7 @@ impl Body {
             .document_storage
             .project_keyed_documents_from_observed(&original, self.input.context.clone())
             .map_err(|error| invalid(error.to_string()))?;
-        let owner = novarocks_spi::connector::aggregate_state_storage_owner(&view.slots)
+        let owner = novarocks_connector_api::connector::aggregate_state_storage_owner(&view.slots)
             .map_err(provider)?;
         if !owner.as_ref().is_some_and(|owner| {
             owner == &replacement.current.view.object_id
@@ -342,7 +344,7 @@ impl Body {
                 }
                 let error = call.err().unwrap_or_else(|| {
                     ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::Internal,
+                        novarocks_connector_types::ConnectorErrorKind::Internal,
                         "MV storage reset returned no terminal receipt",
                     )
                 });

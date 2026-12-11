@@ -33,7 +33,7 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterChannelId, RuntimeFilterContractViolation, RuntimeFilterContractViolationKind,
     RuntimeFilterSessionRef,
 };
-use novarocks_proto_codec::lifecycle::{QueryExecutionId, QueryTerminationReason};
+use novarocks_rpc_codec::lifecycle::{QueryExecutionId, QueryTerminationReason};
 
 use crate::{
     WorkerDataRuntime,
@@ -1082,7 +1082,7 @@ mod tests {
         SnapshotAcquireOutcome, UnavailableReason, contribution,
     };
     use novarocks_execution_types::QueryId;
-    use novarocks_proto_codec::lifecycle::AttemptId;
+    use novarocks_rpc_codec::lifecycle::AttemptId;
 
     use super::*;
     use crate::runtime_filter_transport::{

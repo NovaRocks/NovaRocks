@@ -19,7 +19,7 @@
 
 use super::*;
 use hyper::http::HeaderValue;
-use novarocks_proto_codec::rpc::RPC_METHODS;
+use novarocks_rpc_codec::rpc::RPC_METHODS;
 use std::future::{Ready, ready};
 use std::sync::atomic::AtomicUsize;
 

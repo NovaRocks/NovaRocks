@@ -24,25 +24,27 @@ use crate::commit::model::{
 use crate::document_storage::{keyed, observation};
 use crate::iceberg::spec::{SnapshotReference, SnapshotRetention, TableMetadata};
 use crate::iceberg::table::Table;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     AGGREGATE_STATE_DOCUMENT_OWNER as STATE_OWNER, AGGREGATE_STATE_LAYOUT_NAME,
     AGGREGATE_STATE_RECORD_NAME, ConnectorAggregateStateHead, ConnectorAggregateStateHistory,
     ConnectorAggregateStateSnapshot, ConnectorDocumentStorage, ConnectorDocumentVersion,
     ConnectorSnapshotRecord, FullKeyedDocumentView, KeyedDocumentObservationRequest, KeyedExpiry,
     KeyedMutation, KeyedPublication, aggregate_state_create_documents, aggregate_state_table_name,
 };
+use novarocks_connector_types::ConnectorDocumentFormat;
 use std::collections::BTreeSet;
 
 const NS: &str = "aggregate_retention";
 
 #[test]
 fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication() {
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         CommitConclusion, CommitProof, ConnectorMvStorageResetBase,
-        ConnectorMvStorageResetDefinition, ConnectorStagedMvStorageProperties, DdlPropertyValue,
-        KeyedCreate, KeyedMutationIntent, KeyedMvStorageReset, MV_RESULT_DOCUMENT_OWNER as OWNER,
+        ConnectorMvStorageResetDefinition, ConnectorStagedMvStorageProperties, KeyedCreate,
+        KeyedMutationIntent, KeyedMvStorageReset, MV_RESULT_DOCUMENT_OWNER as OWNER,
         MV_STORAGE_RESET_RECORD_NAME, mv_storage_table_name,
     };
+    use novarocks_connector_types::DdlPropertyValue;
 
     let (_executor, _warehouse, provider) = document_provider();
     create_namespace(&provider, NS);
@@ -91,7 +93,9 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
     );
     let result = table(
         &provider,
-        &mv_storage_table_name(ConnectorMutationOperationId::new()),
+        &mv_storage_table_name(
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
+        ),
         properties,
     );
     let old_p = ConnectorSnapshotRecord {
@@ -110,7 +114,7 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
     let lease = document_storage_lease(&provider);
     let observed = observation_request(&lease, &result);
     let table = load(&provider, &observed.target);
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let resolve = |snapshot, parent, binding| {
         let record = ConnectorSnapshotRecord {
             owner: OWNER.into(),
@@ -133,7 +137,7 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
             .unwrap();
         lease.resolve_keyed_commit(observed.clone(), proof).unwrap()
     };
-    let unobserved = novarocks_spi::connector::DocumentIdentity::from_bytes([7; 32]);
+    let unobserved = novarocks_connector_api::connector::DocumentIdentity::from_bytes([7; 32]);
     assert_eq!(
         resolve(837, Some(836), unobserved),
         CommitConclusion::StillUnknown
@@ -289,7 +293,9 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
     create_namespace(&provider, NS);
     let result = table(&provider, "result_storage", HashMap::new());
     let s_object = observation::table_object_id(result.metadata()).unwrap();
-    let private_name = aggregate_state_table_name(ConnectorMutationOperationId::new());
+    let private_name = aggregate_state_table_name(
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
+    );
     let state = table(
         &provider,
         &private_name,
@@ -743,7 +749,9 @@ fn publish_fixture_change(
         requirements,
         updates,
         artifacts: AttemptArtifacts::empty(AttemptToken::new(
-            OperationToken::from_mutation(ConnectorMutationOperationId::new()),
+            OperationToken::from_mutation(
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            ),
             0,
         )),
     })

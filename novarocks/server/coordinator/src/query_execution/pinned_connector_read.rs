@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 
-use novarocks_connector_contract::ConnectorReadExecutionSchema;
+use novarocks_connector_types::ConnectorReadExecutionSchema;
 
 use crate::catalog_application::query_bindings::{
     QueryFrozenCohortRead, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,

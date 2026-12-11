@@ -31,7 +31,7 @@ use crate::{
     physical_type_v2::TypeCodecError,
     physical_value_v2::{DecodedValues, EncodedValues, ValueCodecError},
 };
-use novarocks_connector_contract::ConnectorIdentityError;
+use novarocks_connector_types::ConnectorIdentityError;
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
@@ -70,7 +70,7 @@ pub enum NodeCodecError {
     Payload(ConnectorPayloadCodecError),
     Constant(p::ConstantReferenceError),
     Identity(ConnectorIdentityError),
-    Root(novarocks_proto_codec::ProtocolError),
+    Root(novarocks_rpc_codec::ProtocolError),
     InvalidShape(&'static str),
 }
 impl From<CompileControlError> for NodeCodecError {

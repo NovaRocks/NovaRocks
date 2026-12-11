@@ -28,7 +28,7 @@
 
 use std::cmp::Ordering;
 
-use novarocks_spi::connector::read_stack::{Bound, ConnectorValue, Domain, Range};
+use novarocks_connector_types::{Bound, ConnectorValue, Domain, Range};
 
 /// Statistics one row group reports for one column.
 ///
@@ -207,7 +207,7 @@ fn compare(
 
 #[cfg(test)]
 mod tests {
-    use novarocks_spi::connector::read_stack::{ConnectorValueType, ValueSet};
+    use novarocks_connector_types::{ConnectorValueType, ValueSet};
 
     use super::*;
 

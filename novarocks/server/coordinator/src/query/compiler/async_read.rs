@@ -55,7 +55,7 @@ impl CoordinatorQueryCompiler {
         query_options: Option<QueryOptions>,
         scope: &novarocks_workload_control::WorkScope,
         ports: CoordinatorCompletionPorts<'_>,
-        io: Arc<dyn novarocks_spi::connector::ConnectorIoAdmissionPort>,
+        io: Arc<dyn novarocks_connector_api::connector::ConnectorIoAdmissionPort>,
         state_store: Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>,
         #[cfg(novarocks_dev_controls)] rewrite_statement: Option<
             crate::mv::test_controls::MvRewriteStatementTarget,
@@ -96,7 +96,7 @@ impl CoordinatorQueryCompiler {
         purpose: CoordinatorQueryPurpose,
         sql: ReadSqlInput,
         query_options: Option<QueryOptions>,
-        connector_planning_context: novarocks_spi::connector::ConnectorPlanningContext,
+        connector_planning_context: novarocks_connector_api::connector::ConnectorPlanningContext,
         execution: &QueryExecutionContext,
         ports: CoordinatorCompletionPorts<'_>,
         scope: &novarocks_workload_control::WorkScope,

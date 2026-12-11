@@ -17,12 +17,12 @@
 
 use std::sync::Arc;
 
+use novarocks_connector_types::{
+    ConnectorColumnDefinition, ConnectorDataType, ConnectorDefaultValue,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, connector_reason};
 use novarocks_scalar_types::{TemporalType, ValueKind, ValueTypeRef};
-use novarocks_spi::connector::{
-    ConnectorColumnDefinition, ConnectorDataType, ConnectorDefaultValue, ConnectorError,
-    ConnectorErrorKind,
-};
 
 use crate::iceberg::spec::{
     FormatVersion, ListType, Literal, MapType, NestedField, PrimitiveLiteral, PrimitiveType,
@@ -512,8 +512,8 @@ pub(crate) fn default_literal(
 mod tests {
     use super::*;
     use bytes::Bytes;
+    use novarocks_connector_types::ConnectorStructField;
     use novarocks_scalar_types::TemporalPrecision;
-    use novarocks_spi::connector::ConnectorStructField;
 
     #[test]
     fn temporal_defaults_use_the_version_precision_once() {

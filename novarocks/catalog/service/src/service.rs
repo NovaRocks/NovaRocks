@@ -42,11 +42,11 @@ use crate::{
     CatalogDesiredStateSourceMode, CatalogDropCommand, CatalogLogicalConfig,
     CatalogRuntimeObservation, CatalogRuntimePublisherSink,
 };
-use novarocks_spi::connector::{
-    CatalogHandle, ConnectorControlResolver, ConnectorInstanceId,
-    ConnectorMaterializationRetryDisposition, ConnectorProviderId, MaterializationContext,
+use novarocks_connector_api::connector::{
+    ConnectorControlResolver, ConnectorMaterializationRetryDisposition, MaterializationContext,
     NormalizedCatalogProperties,
 };
+use novarocks_connector_types::{CatalogHandle, ConnectorInstanceId, ConnectorProviderId};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use uuid::Uuid;
 
@@ -113,17 +113,17 @@ struct ProjectionAttempt {
 }
 
 struct CatalogMaterializer {
-    identity: novarocks_spi::connector::CatalogScopeIdentity,
-    factory: Arc<dyn novarocks_spi::connector::ProviderCatalogControlFactory>,
-    reader: Option<Arc<dyn novarocks_spi::connector::CatalogActivityReader>>,
+    identity: novarocks_connector_api::connector::CatalogScopeIdentity,
+    factory: Arc<dyn novarocks_connector_api::connector::ProviderCatalogControlFactory>,
+    reader: Option<Arc<dyn novarocks_connector_api::connector::CatalogActivityReader>>,
 }
 
 #[derive(Default)]
 struct CatalogMaterializers {
     current: BTreeMap<ConnectorInstanceId, CatalogMaterializer>,
     draining: Vec<(
-        novarocks_spi::connector::CatalogScopeIdentity,
-        std::sync::Weak<dyn novarocks_spi::connector::CatalogActivityReader>,
+        novarocks_connector_api::connector::CatalogScopeIdentity,
+        std::sync::Weak<dyn novarocks_connector_api::connector::CatalogActivityReader>,
     )>,
 }
 impl CatalogMaterializers {
@@ -145,7 +145,7 @@ struct MaterializationSubmission {
     entry: CatalogDesiredStateEntry,
     provider_id: ConnectorProviderId,
     properties: NormalizedCatalogProperties,
-    factory: Arc<dyn novarocks_spi::connector::ProviderCatalogControlFactory>,
+    factory: Arc<dyn novarocks_connector_api::connector::ProviderCatalogControlFactory>,
     key: CatalogHandle,
     token: u64,
     context: MaterializationContext,
@@ -181,7 +181,7 @@ enum LocalProjection {
         provider_id: ConnectorProviderId,
         generation: u64,
         configuration: Arc<CatalogLogicalConfig>,
-        binding_key: novarocks_spi::connector::ConnectorProviderBindingKey,
+        binding_key: novarocks_connector_types::ConnectorProviderBindingKey,
     },
 }
 
@@ -450,12 +450,12 @@ impl CatalogApplicationService {
     fn install_created(
         &self,
         entry: &CatalogDesiredStateEntry,
-        binding: novarocks_spi::connector::ConnectorControlRoleBinding,
+        binding: novarocks_connector_api::connector::ConnectorControlRoleBinding,
     ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
         let attachment_id = entry.identity().as_uuid();
         let instance_id = entry.config().instance_id();
         let provider_id = entry.config().provider_id();
-        let binding_key = novarocks_spi::connector::ConnectorProviderBindingKey {
+        let binding_key = novarocks_connector_types::ConnectorProviderBindingKey {
             instance_id: instance_id.clone(),
             incarnation: binding.control().incarnation(),
         };
@@ -721,7 +721,7 @@ impl CatalogApplicationService {
         let factory = match self.control.role_factory(&provider_id) {
             Ok(factory) => factory,
             Err(error)
-                if error.kind() == novarocks_spi::connector::ConnectorErrorKind::NotFound =>
+                if error.kind() == novarocks_connector_types::ConnectorErrorKind::NotFound =>
             {
                 return Ok((false, None));
             }
@@ -735,7 +735,7 @@ impl CatalogApplicationService {
                     error.to_string(),
                 )
             })?;
-        let identity = novarocks_spi::connector::CatalogScopeIdentity::new(
+        let identity = novarocks_connector_api::connector::CatalogScopeIdentity::new(
             provider_id.clone(),
             instance_id.clone(),
             attachment_id,
@@ -933,8 +933,8 @@ impl CatalogApplicationService {
             .await
             .unwrap_or_else(|_| {
                 Err(
-                    novarocks_spi::connector::ConnectorMaterializationError::new(
-                        novarocks_spi::connector::ConnectorMaterializationErrorClass::Timeout,
+                    novarocks_connector_api::connector::ConnectorMaterializationError::new(
+                        novarocks_connector_api::connector::ConnectorMaterializationErrorClass::Timeout,
                         ConnectorMaterializationRetryDisposition::Transient,
                         "connector materialization deadline elapsed",
                     ),
@@ -1193,7 +1193,10 @@ impl CatalogApplicationPort for CatalogApplicationService {
 
     fn catalog_activity_sources(
         &self,
-    ) -> Result<Vec<novarocks_spi::connector::CatalogActivitySource>, CatalogApplicationError> {
+    ) -> Result<
+        Vec<novarocks_connector_api::connector::CatalogActivitySource>,
+        CatalogApplicationError,
+    > {
         let mut owners = self.catalog_materializers.lock().map_err(|_| {
             CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Internal,
@@ -1206,19 +1209,22 @@ impl CatalogApplicationPort for CatalogApplicationService {
         let mut sources = owners
             .current
             .values()
-            .map(|owner| novarocks_spi::connector::CatalogActivitySource {
-                identity: owner.identity.clone(),
-                current: true,
-                reader: owner.reader.clone(),
-            })
+            .map(
+                |owner| novarocks_connector_api::connector::CatalogActivitySource {
+                    identity: owner.identity.clone(),
+                    current: true,
+                    reader: owner.reader.clone(),
+                },
+            )
             .collect::<Vec<_>>();
         sources.extend(owners.draining.iter().filter_map(|(identity, weak)| {
-            weak.upgrade()
-                .map(|reader| novarocks_spi::connector::CatalogActivitySource {
+            weak.upgrade().map(
+                |reader| novarocks_connector_api::connector::CatalogActivitySource {
                     identity: identity.clone(),
                     current: false,
                     reader: Some(reader),
-                })
+                },
+            )
         }));
         Ok(sources)
     }
@@ -1455,8 +1461,8 @@ fn parse_catalog_provider_id(
     })
 }
 
-fn connector_error(error: novarocks_spi::connector::ConnectorError) -> CatalogApplicationError {
-    use novarocks_spi::connector::ConnectorErrorKind;
+fn connector_error(error: novarocks_connector_types::ConnectorError) -> CatalogApplicationError {
+    use novarocks_connector_types::ConnectorErrorKind;
 
     let kind = match error.kind() {
         ConnectorErrorKind::Interrupted => CatalogApplicationErrorKind::Interrupted,
@@ -1475,9 +1481,9 @@ fn connector_error(error: novarocks_spi::connector::ConnectorError) -> CatalogAp
 }
 
 fn materialization_error(
-    error: &novarocks_spi::connector::ConnectorMaterializationError,
+    error: &novarocks_connector_api::connector::ConnectorMaterializationError,
 ) -> CatalogApplicationError {
-    use novarocks_spi::connector::ConnectorMaterializationErrorClass;
+    use novarocks_connector_api::connector::ConnectorMaterializationErrorClass;
 
     let kind = match error.class() {
         ConnectorMaterializationErrorClass::Interrupted => CatalogApplicationErrorKind::Interrupted,
@@ -1497,11 +1503,11 @@ fn materialization_error(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_iceberg::access_binding::{IcebergCredentialResolver, IcebergRestAuthMaterial};
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, ConnectorError,
         ConnectorErrorKind, CredentialConsumerRole, StaticCredentialReference,
     };
+    use novarocks_iceberg::access_binding::{IcebergCredentialResolver, IcebergRestAuthMaterial};
 
     #[tokio::test]
     async fn reserved_system_catalog_rejection_precedes_source_and_property_admission() {
@@ -1553,8 +1559,8 @@ mod tests {
 
     #[test]
     fn catalog_boundary_retains_connector_author_facts_and_occurrence() {
+        use novarocks_connector_types::{ConnectorError, ConnectorIdentityError};
         use novarocks_failure_types::FailureProjection;
-        use novarocks_spi::connector::{ConnectorError, ConnectorIdentityError};
         let raw = ConnectorIdentityError::InvalidWriteTargetOrdinal;
         let expected = raw.failure_fact();
         let connector = ConnectorError::from(raw);
@@ -1594,22 +1600,22 @@ mod tests {
         calls: Arc<AtomicUsize>,
     }
 
-    impl novarocks_spi::connector::ConnectorControlRoleBindingFactory for FailingRoleFactory {
-        fn provider_id(&self) -> novarocks_spi::connector::ConnectorProviderId {
-            novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+    impl novarocks_connector_api::connector::ConnectorControlRoleBindingFactory for FailingRoleFactory {
+        fn provider_id(&self) -> novarocks_connector_types::ConnectorProviderId {
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                 .expect("static provider ID")
         }
 
         fn normalize_and_validate(
             &self,
-            properties: novarocks_spi::connector::CatalogProperties,
+            properties: novarocks_connector_types::CatalogProperties,
         ) -> Result<
             NormalizedCatalogProperties,
-            novarocks_spi::connector::ConnectorMaterializationError,
+            novarocks_connector_api::connector::ConnectorMaterializationError,
         > {
             NormalizedCatalogProperties::try_new(properties).map_err(|detail| {
-                novarocks_spi::connector::ConnectorMaterializationError::new(
-                    novarocks_spi::connector::ConnectorMaterializationErrorClass::InvalidDefinition,
+                novarocks_connector_api::connector::ConnectorMaterializationError::new(
+                    novarocks_connector_api::connector::ConnectorMaterializationErrorClass::InvalidDefinition,
                     ConnectorMaterializationRetryDisposition::UntilDefinitionChanges,
                     detail,
                 )
@@ -1618,13 +1624,13 @@ mod tests {
 
         fn open_catalog(
             &self,
-            _identity: novarocks_spi::connector::CatalogScopeIdentity,
-        ) -> Arc<dyn novarocks_spi::connector::ProviderCatalogControlFactory> {
+            _identity: novarocks_connector_api::connector::CatalogScopeIdentity,
+        ) -> Arc<dyn novarocks_connector_api::connector::ProviderCatalogControlFactory> {
             Arc::new(self.clone())
         }
     }
 
-    impl novarocks_spi::connector::ProviderCatalogControlFactory for FailingRoleFactory {
+    impl novarocks_connector_api::connector::ProviderCatalogControlFactory for FailingRoleFactory {
         fn materialize(
             &self,
             _properties: NormalizedCatalogProperties,
@@ -1632,16 +1638,16 @@ mod tests {
         ) -> futures::future::BoxFuture<
             'static,
             Result<
-                novarocks_spi::connector::ConnectorControlRoleBinding,
-                novarocks_spi::connector::ConnectorMaterializationError,
+                novarocks_connector_api::connector::ConnectorControlRoleBinding,
+                novarocks_connector_api::connector::ConnectorMaterializationError,
             >,
         > {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let disposition = self.disposition;
             async move {
                 Err(
-                    novarocks_spi::connector::ConnectorMaterializationError::new(
-                        novarocks_spi::connector::ConnectorMaterializationErrorClass::Unavailable,
+                    novarocks_connector_api::connector::ConnectorMaterializationError::new(
+                        novarocks_connector_api::connector::ConnectorMaterializationErrorClass::Unavailable,
                         disposition,
                         "injected projection failure",
                     ),
@@ -1731,22 +1737,24 @@ mod tests {
         calls: Arc<AtomicUsize>,
     }
 
-    impl novarocks_spi::connector::ConnectorControlRoleBindingFactory for CountingRoleFactory {
-        fn provider_id(&self) -> novarocks_spi::connector::ConnectorProviderId {
-            novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+    impl novarocks_connector_api::connector::ConnectorControlRoleBindingFactory
+        for CountingRoleFactory
+    {
+        fn provider_id(&self) -> novarocks_connector_types::ConnectorProviderId {
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                 .expect("static provider ID")
         }
 
         fn normalize_and_validate(
             &self,
-            properties: novarocks_spi::connector::CatalogProperties,
+            properties: novarocks_connector_types::CatalogProperties,
         ) -> Result<
             NormalizedCatalogProperties,
-            novarocks_spi::connector::ConnectorMaterializationError,
+            novarocks_connector_api::connector::ConnectorMaterializationError,
         > {
             NormalizedCatalogProperties::try_new(properties).map_err(|detail| {
-                novarocks_spi::connector::ConnectorMaterializationError::new(
-                    novarocks_spi::connector::ConnectorMaterializationErrorClass::InvalidDefinition,
+                novarocks_connector_api::connector::ConnectorMaterializationError::new(
+                    novarocks_connector_api::connector::ConnectorMaterializationErrorClass::InvalidDefinition,
                     ConnectorMaterializationRetryDisposition::UntilDefinitionChanges,
                     detail,
                 )
@@ -1755,13 +1763,13 @@ mod tests {
 
         fn open_catalog(
             &self,
-            _identity: novarocks_spi::connector::CatalogScopeIdentity,
-        ) -> Arc<dyn novarocks_spi::connector::ProviderCatalogControlFactory> {
+            _identity: novarocks_connector_api::connector::CatalogScopeIdentity,
+        ) -> Arc<dyn novarocks_connector_api::connector::ProviderCatalogControlFactory> {
             Arc::new(self.clone())
         }
     }
 
-    impl novarocks_spi::connector::ProviderCatalogControlFactory for CountingRoleFactory {
+    impl novarocks_connector_api::connector::ProviderCatalogControlFactory for CountingRoleFactory {
         fn materialize(
             &self,
             properties: NormalizedCatalogProperties,
@@ -1769,8 +1777,8 @@ mod tests {
         ) -> futures::future::BoxFuture<
             'static,
             Result<
-                novarocks_spi::connector::ConnectorControlRoleBinding,
-                novarocks_spi::connector::ConnectorMaterializationError,
+                novarocks_connector_api::connector::ConnectorControlRoleBinding,
+                novarocks_connector_api::connector::ConnectorMaterializationError,
             >,
         > {
             use futures::FutureExt;
@@ -1787,14 +1795,14 @@ mod tests {
                     incarnation,
                 )
                 .with_catalog_properties(properties.as_catalog_properties().clone())
-                .map_err(novarocks_spi::connector::ConnectorMaterializationError::from)?;
-                novarocks_spi::connector::ConnectorControlRoleBinding::try_new(
+                .map_err(novarocks_connector_api::connector::ConnectorMaterializationError::from)?;
+                novarocks_connector_api::connector::ConnectorControlRoleBinding::try_new(
                     properties,
                     Arc::new(control),
                     None,
                     None,
                 )
-                .map_err(novarocks_spi::connector::ConnectorMaterializationError::from)
+                .map_err(novarocks_connector_api::connector::ConnectorMaterializationError::from)
             }
             .boxed()
         }
@@ -1964,10 +1972,12 @@ mod tests {
         fn resolve_object_store_static(
             &self,
             _: &StaticCredentialReference,
-        ) -> Result<novarocks_fs::ObjectStoreSecretMaterial, novarocks_spi::connector::ConnectorError>
-        {
-            Err(novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+        ) -> Result<
+            novarocks_fs::ObjectStoreSecretMaterial,
+            novarocks_connector_types::ConnectorError,
+        > {
+            Err(novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "test owns only catalog-control identity",
             ))
         }
@@ -1976,7 +1986,7 @@ mod tests {
             reference: &StaticCredentialReference,
         ) -> Result<
             novarocks_iceberg::access_binding::IcebergRestAuthMaterial,
-            novarocks_spi::connector::ConnectorError,
+            novarocks_connector_types::ConnectorError,
         > {
             use std::sync::atomic::Ordering::SeqCst;
             assert_eq!(reference.name(), "control");
@@ -2009,11 +2019,11 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn activity_draining_scope_survives_wrapper_deadline_until_actual_worker_exit() {
+        use novarocks_connector_api::connector::CatalogActivityPhase as P;
         use novarocks_iceberg::{
             IcebergControlRoleBindingFactory, access_binding::IcebergReadBinding,
             resources::IcebergMetadataResources,
         };
-        use novarocks_spi::connector::CatalogActivityPhase as P;
         use std::sync::atomic::Ordering::SeqCst;
         let resolver = Arc::new(DrainingControlResolver {
             entered: tokio::sync::Notify::new(),
@@ -2112,7 +2122,7 @@ mod tests {
         ) -> Vec<(
             Uuid,
             bool,
-            novarocks_spi::connector::CatalogActivitySnapshot,
+            novarocks_connector_api::connector::CatalogActivitySnapshot,
         )> {
             port.catalog_activity_sources()
                 .unwrap()
@@ -2380,19 +2390,21 @@ mod tests {
 
     mod generation_expiry_ref {
         use super::*;
+        use novarocks_connector_api::connector::{
+            CatalogActivityPhase, ConnectorCatalogMutationOperation,
+            ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession,
+            ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceOperation,
+            ConnectorMetadataMaintenanceResolver, ConnectorMutationFailureKind, ConnectorRefAction,
+            ConnectorRequestContext, ConnectorStopOwner, ExternalMutationEffect,
+            ExternalMutationOutcome,
+        };
+        use novarocks_connector_types::{
+            ConnectorError, ConnectorTableHandle, ConnectorTableIdentity,
+        };
+        use novarocks_connector_types::{ConnectorRefKind, CreateOrReplacePolicy};
         use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
         use novarocks_iceberg::access_binding::IcebergReadBinding;
         use novarocks_iceberg::{IcebergControlRoleBindingFactory, iceberg};
-        use novarocks_spi::connector::{
-            CatalogActivityPhase, ConnectorCatalogMutationOperation,
-            ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession, ConnectorError,
-            ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceOperation,
-            ConnectorMetadataMaintenanceResolver, ConnectorMutationFailureKind,
-            ConnectorMutationOperationId, ConnectorRefAction, ConnectorRefKind,
-            ConnectorRequestContext, ConnectorStopOwner, ConnectorTableHandle,
-            ConnectorTableIdentity, CreateOrReplacePolicy, ExternalMutationEffect,
-            ExternalMutationOutcome,
-        };
         use serde_json::{Value, json};
         use std::io::{Read, Write};
         use std::net::{TcpListener, TcpStream};
@@ -2671,7 +2683,9 @@ mod tests {
             name: &str,
             context: ConnectorRequestContext,
         ) -> impl FnOnce() -> Result<
-            ExternalMutationOutcome<novarocks_spi::connector::ConnectorCatalogMutationReceipt>,
+            ExternalMutationOutcome<
+                novarocks_connector_api::connector::ConnectorCatalogMutationReceipt,
+            >,
             ConnectorError,
         > + Send
         + 'static {
@@ -2689,11 +2703,19 @@ mod tests {
                     expected_table_uuid: None,
                 },
             };
-            move || lease.execute_operation(ConnectorMutationOperationId::new(), operation, context)
+            move || {
+                lease.execute_operation(
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
+                    operation,
+                    context,
+                )
+            }
         }
         fn assert_stopped(
             outcome: Result<
-                ExternalMutationOutcome<novarocks_spi::connector::ConnectorCatalogMutationReceipt>,
+                ExternalMutationOutcome<
+                    novarocks_connector_api::connector::ConnectorCatalogMutationReceipt,
+                >,
                 ConnectorError,
             >,
             expected: ConnectorMutationFailureKind,
@@ -2842,7 +2864,7 @@ mod tests {
             let planning = context(&stop, Duration::from_secs(20));
             let plan = first
                 .plan_operation(
-                    ConnectorMutationOperationId::new(),
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     ConnectorMetadataMaintenanceOperation::expire_table_versions(
                         handle,
                         Some(i64::MAX),
@@ -3176,7 +3198,7 @@ mod tests {
             let control = crate::test_support::test_control_binding_for(instance.clone(), 200)
                 .with_catalog_properties(properties.as_catalog_properties().clone())
                 .unwrap();
-            let binding = novarocks_spi::connector::ConnectorControlRoleBinding::try_new(
+            let binding = novarocks_connector_api::connector::ConnectorControlRoleBinding::try_new(
                 properties,
                 Arc::new(control),
                 None,

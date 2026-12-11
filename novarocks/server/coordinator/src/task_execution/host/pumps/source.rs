@@ -997,12 +997,12 @@ mod tests {
         },
         wake::CountingWake,
     };
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_control_runtime::transaction::RuntimeLedger;
     use novarocks_control_runtime_core::scope::WorkAdmission;
     use novarocks_execution_types::failure::FailureProjection;
     use novarocks_execution_types::{AttemptId, QueryId};
-    use novarocks_proto_codec::lifecycle::QueryExecutionId;
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_rpc_codec::lifecycle::QueryExecutionId;
     use std::{
         collections::BTreeMap,
         sync::{atomic::Ordering, mpsc},

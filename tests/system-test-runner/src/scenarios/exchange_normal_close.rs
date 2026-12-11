@@ -571,9 +571,9 @@ fn start_live_capture(
     receiver_session: &RawBackendSession,
     receiver: &FrozenTask,
 ) -> Result<()> {
-    let execution = novarocks_task_codec::identity::decode_task_identity(
+    let execution = novarocks_rpc_codec::identity::decode_task_identity(
         &receiver.identity,
-        novarocks_proto_codec::FieldPath::root("receiver"),
+        novarocks_rpc_codec::FieldPath::root("receiver"),
     )?
     .query_execution_id();
     let bounds = RootReplyFaultBounds::default();
@@ -607,8 +607,8 @@ fn await_granted_data(
     receiver: &FrozenTask,
     producer: &FrozenTask,
 ) -> Result<GrantedData> {
-    use novarocks_proto_codec::FieldPath;
-    use novarocks_task_codec::identity::decode_task_identity;
+    use novarocks_rpc_codec::FieldPath;
+    use novarocks_rpc_codec::identity::decode_task_identity;
 
     let a = decode_task_identity(&receiver.identity, FieldPath::root("receiver"))?;
     let p = decode_task_identity(&producer.identity, FieldPath::root("producer"))?;

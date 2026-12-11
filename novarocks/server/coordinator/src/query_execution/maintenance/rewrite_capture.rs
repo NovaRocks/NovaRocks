@@ -18,13 +18,14 @@
 //! Rewrite borrows the SAME positive metadata Root payload for formation.
 use super::io_admission::MetadataIoAdmission;
 use crate::query_execution::internal_result_cpu::InternalResultRetention;
-use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorOperationControl, ConnectorOperationControlView,
-    ConnectorOriginalResultScope, ConnectorOriginalResultScopeCheck, ConnectorPayloadByteBudget,
-    ConnectorPayloadRetentionGuard, ConnectorRequestContext, OriginalResultCheckClass as Class,
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, ConnectorOperationControlView, ConnectorOriginalResultScope,
+    ConnectorOriginalResultScopeCheck, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard,
+    ConnectorRequestContext, OriginalResultCheckClass as Class,
     OriginalResultCheckError as Failure,
 };
+use novarocks_connector_types::ConnectorError;
+use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use std::{sync::Arc, time::Instant};
 
 struct OriginalRewriteCapture {

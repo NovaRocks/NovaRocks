@@ -38,13 +38,13 @@ impl ControlProjectionRequests {
     }
     pub(super) fn select_applied(
         &self,
-        receiving: &novarocks_spi::connector::ConnectorCatalogMutationReceiving,
+        receiving: &novarocks_connector_api::connector::ConnectorCatalogMutationReceiving,
         io: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
         root: &novarocks_workload_control::WorkScope,
         owner: &crate::state_store::execution::StateStoreOriginalOwner,
         duration: std::time::Duration,
     ) -> Result<
-        novarocks_spi::connector::ConnectorRequestContext,
+        novarocks_connector_api::connector::ConnectorRequestContext,
         novarocks_query::session_error::QueryServiceError,
     > {
         use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};

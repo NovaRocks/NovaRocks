@@ -17,8 +17,8 @@
 
 use super::*;
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_connector_contract::ConnectorRowMutationEffect;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::ConnectorRowMutationEffect;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 struct Keys {
     fail: bool,

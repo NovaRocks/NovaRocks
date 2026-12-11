@@ -800,7 +800,9 @@ mod tests {
     }
 
     async fn close_original_payload(pause_drop: bool) {
-        use novarocks_spi::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
+        use novarocks_connector_api::connector::{
+            ConnectorPayloadRetentionGuard, StatisticsArtifactDraft,
+        };
         use std::sync::atomic::{AtomicBool, Ordering};
         struct DropProbe {
             custody: std::sync::Weak<DomainCpuCustody>,
@@ -956,7 +958,7 @@ pub(crate) mod root_action_tests {
     use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
     use crate::query_execution::statistics::StatisticsRootResultDecoder;
     use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
-    use novarocks_resource_contract::SharedDependency;
+    use novarocks_resource_api::SharedDependency;
     use novarocks_workload_control::joint_admission::*;
     use novarocks_workload_control::{
         ControlStorageConfig, WorkClass, WorkOwner, WorkRequest, WorkScope, WorkloadConfig,

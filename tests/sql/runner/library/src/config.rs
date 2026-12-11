@@ -294,7 +294,7 @@ impl FixtureEndpoints {
                 "invalid OSS fixture region"
             );
             for name in [&metadata_name, &data_name] {
-                novarocks_spi::connector::NodeLocalCredentialReference::try_new(name, &generation)
+                novarocks_connector_types::NodeLocalCredentialReference::try_new(name, &generation)
                     .map_err(|_| anyhow::anyhow!("invalid OSS fixture source reference"))?;
             }
             anyhow::ensure!(

@@ -23,7 +23,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_connector_contract::{
+use novarocks_connector_api::connector::read_stack::adapter::{
+    ProviderReadRuntime, ReadRuntimeAdapter,
+};
+use novarocks_connector_api::connector::read_stack::{
+    Assignment, ColumnHandle, ConnectorReadConstraint, ConnectorReadPublicSchema, ConnectorSplit,
+};
+use novarocks_connector_types::ConnectorValueType;
+use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
     ConnectorReadArtifactCoverage, ConnectorReadBinding, ConnectorReadDistribution,
@@ -31,6 +38,7 @@ use novarocks_connector_contract::{
     ConnectorReadRelationKind, ConnectorReadRelationPayload, ConnectorReadStaticFacts,
     ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape, TupleDomain,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_physical_plan::{
     DataRelation, Distribution, FragmentBuilder, FragmentId, FragmentSink, NodeKind, PhysicalPlan,
     PhysicalProperties, PipelineDopDomain, PlanBuilder, PlanVersionId, ProviderColumnReference,
@@ -39,12 +47,6 @@ use novarocks_physical_plan::{
 };
 use novarocks_query::api::RuntimeSplitPlacement;
 use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
-use novarocks_spi::connector::read_stack::adapter::{ProviderReadRuntime, ReadRuntimeAdapter};
-use novarocks_spi::connector::read_stack::{
-    Assignment, ColumnHandle, ConnectorReadConstraint, ConnectorReadPublicSchema, ConnectorSplit,
-    ConnectorValueType,
-};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::compiler::SqlCompileControl;
 
 use super::author_frozen_reads;
@@ -102,7 +104,7 @@ fn encoded(
 }
 
 pub(crate) fn runtime_filter_test_column()
--> novarocks_spi::connector::read_stack::ConnectorReadColumnHandle {
+-> novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle {
     fixture().1.values().next().unwrap().assignments[0]
         .column()
         .clone()
@@ -256,7 +258,7 @@ fn a_complete_frozen_read_is_authored() {
 #[test]
 fn frozen_exact_filter_restores_only_representable_temporal_bounds() {
     use super::{Bound, ConnectorValue, Domain, FrozenConnectorScan, Range, scan_domain};
-    use novarocks_connector_contract::{
+    use novarocks_connector_types::{
         ScanColumnId, StaticConnectorScanError, StaticScanAssignment, ValueSet,
     };
     use novarocks_scalar_types::{TemporalMicros, TemporalPrecision, TemporalType, TemporalValue};

@@ -26,6 +26,7 @@ use super::FragmentId;
 use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
 use novarocks_cluster_types::UniqueId;
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_connector_types::CatalogHandle;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::AdmissionEpochCapability;
 use novarocks_execution_types::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
@@ -34,7 +35,6 @@ use novarocks_query::api::{BackendScanWork, PlanScanIdentity};
 use novarocks_query::coordination::{
     AttemptSchedule, ScheduledFrozenUnits, ScheduledScanAssignment,
 };
-use novarocks_spi::connector::CatalogHandle;
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
@@ -954,7 +954,7 @@ impl TaskManifestBinding {
 
     pub(crate) fn write_root_targets(
         &self,
-    ) -> Option<&[novarocks_spi::connector::write_stack::WriteTargetOrdinal]> {
+    ) -> Option<&[novarocks_connector_types::WriteTargetOrdinal]> {
         self.compiled_template
             .template
             .plan_facts()
@@ -1023,8 +1023,8 @@ impl TaskManifestBinding {
         transport: &'a novarocks_native_adapter::CoordinatorRpcTransport,
     ) -> impl Iterator<
         Item = Result<
-            novarocks_resource_contract::SelectedNetworkOrigin<'a>,
-            novarocks_resource_contract::DependencyFactError,
+            novarocks_resource_api::SelectedNetworkOrigin<'a>,
+            novarocks_resource_api::DependencyFactError,
         >,
     > + 'a {
         self.participations.iter().flat_map(move |participation| {

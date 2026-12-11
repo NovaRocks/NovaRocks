@@ -19,13 +19,16 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use arrow_schema::{DataType, Field};
 use bytes::Bytes;
-use novarocks_connector_contract::{
+use novarocks_connector_api::{
+    ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
+    PureProviderProgramDefinition,
+};
+use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
     ConnectorMutationContributionGroupId, ConnectorProviderId, ConnectorWriteBinding,
     ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-    ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft, PureProviderCompileError,
-    PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
+    ConnectorWriteRecipeDraft, PureProviderCompileError,
 };
 use novarocks_expression::testkit::HarnessControl;
 use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
@@ -396,7 +399,7 @@ fn position_shard(
 struct IdentityWriteCompiler;
 
 impl ConnectorWriteRecipeCompiler for IdentityWriteCompiler {
-    type Error = novarocks_connector_contract::ConnectorError;
+    type Error = novarocks_connector_types::ConnectorError;
 
     fn compile_private(
         &self,

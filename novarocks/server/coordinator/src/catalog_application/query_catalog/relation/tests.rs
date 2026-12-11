@@ -16,10 +16,19 @@
 // under the License.
 
 use super::*;
-use novarocks_connector_contract::PureProviderCompileError;
+use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_connector_types::ConnectorObjectKind;
+use novarocks_connector_types::PureProviderCompileError;
+use novarocks_connector_types::{
+    ConnectorControlRuntimeId, ConnectorCurrentView, ConnectorExactSemanticRevision,
+    ConnectorInstanceDescriptor, ConnectorProviderBindingKey, ConnectorProviderId,
+    ConnectorReadNamedReference, ConnectorReadReferenceFacts, ConnectorReadReferenceKind,
+    ConnectorStorageTableIdentifier, ConnectorTableDefinitionFacts, ConnectorTableHandle,
+    ConnectorTableObjectId, ConnectorTablePlanningFacts, ConnectorViewColumn,
+    ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity,
+    ConnectorViewMetadataValue, ProviderBindingEpoch,
+};
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_spi::connector::ConnectorObjectKind;
-use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
 use std::collections::HashMap;
 use std::sync::{
     Mutex,
@@ -114,7 +123,7 @@ impl ObservedMetadata {
                 snapshot_id: 10,
             }],
             Some(20),
-            &request.context,
+            request.context.max_total_payload_bytes(),
         )
     }
 }
@@ -323,13 +332,13 @@ impl ObservedView {
                 .into(),
             },
             version,
-            Some(novarocks_spi::connector::ConnectorIcebergViewVersion {
+            Some(novarocks_connector_types::ConnectorIcebergViewVersion {
                 uuid: [7; 16],
                 version_id: 8,
             }),
             None,
             vec![],
-            &request.context,
+            request.context.max_total_payload_bytes(),
         )
     }
 }
@@ -485,6 +494,7 @@ fn fixture(
     let binding = ConnectorControlBinding::try_new(
         base.descriptor().clone(),
         base.incarnation(),
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         metadata,
         base.planning().clone(),
         base.execution_distribution().clone(),

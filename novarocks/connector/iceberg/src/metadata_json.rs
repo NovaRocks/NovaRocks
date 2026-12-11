@@ -25,7 +25,7 @@
 
 // Design: ADR-0214 (docs/adr/ADR-0214-iceberg-schema-depth-by-decoder-owner.md)
 use crate::rest_protocol::json::{ScanError, validate_document_with_depth};
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorTableFormatVersionUnsupported,
 };
 use serde::Deserialize;
@@ -72,8 +72,8 @@ impl Error {
 
     pub(crate) fn connector_kind(
         &self,
-        invalid: novarocks_spi::connector::ConnectorErrorKind,
-    ) -> novarocks_spi::connector::ConnectorErrorKind {
+        invalid: novarocks_connector_types::ConnectorErrorKind,
+    ) -> novarocks_connector_types::ConnectorErrorKind {
         match self {
             Self::UnsupportedDepth { .. } => ConnectorErrorKind::Unsupported,
             Self::MissingNextRowId => ConnectorErrorKind::CorruptData,
@@ -354,8 +354,8 @@ mod tests {
             .unwrap_err();
             assert!(error.is_unsupported());
             assert_eq!(
-                error.connector_kind(novarocks_spi::connector::ConnectorErrorKind::CorruptData),
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported
+                error.connector_kind(novarocks_connector_types::ConnectorErrorKind::CorruptData),
+                novarocks_connector_types::ConnectorErrorKind::Unsupported
             );
         }
     }

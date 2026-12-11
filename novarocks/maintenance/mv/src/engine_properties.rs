@@ -19,11 +19,11 @@
 
 use std::{collections::BTreeSet, error::Error, fmt};
 
-use novarocks_query::sql::property_evaluation::EvaluatedDdlProperty;
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyDeclarationError, DdlPropertyType,
     DdlPropertyValue,
 };
+use novarocks_query::sql::property_evaluation::EvaluatedDdlProperty;
 
 use crate::repository::InitialMvRefreshConfiguration;
 

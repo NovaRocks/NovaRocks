@@ -35,7 +35,7 @@ use novarocks_attempt::{
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::actor::Actor;
 use novarocks_proto::novarocks::TaskStatusStreamEvent;
-use novarocks_task_codec::operation::{
+use novarocks_rpc_codec::operation::{
     RevisionStatusSubscription, encode_revision_status_subscription,
 };
 use std::{alloc::Layout, future::Future, sync::Arc};

@@ -23,10 +23,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorRequestContext, ConnectorTableColumnVisibility,
-    ConnectorTableDefinitionColumn, ConnectorTableDefinitionFacts,
-    ConnectorTableDefinitionStructField, ConnectorTableDefinitionType, ConnectorTablePlanningFacts,
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorTableColumnVisibility, ConnectorTableDefinitionColumn,
+    ConnectorTableDefinitionFacts, ConnectorTableDefinitionStructField,
+    ConnectorTableDefinitionType, ConnectorTablePlanningFacts,
 };
 
 use crate::iceberg::spec::{PrimitiveType, Schema, Type};
@@ -59,7 +60,7 @@ pub fn table_definition_facts(
         .map(|(ordinal, field)| {
             let ordinal = u32::try_from(ordinal).map_err(|_| {
                 ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+                    novarocks_connector_types::ConnectorErrorKind::CorruptData,
                     "Iceberg table definition ordinal does not fit u32",
                 )
             })?;
@@ -77,19 +78,19 @@ pub fn table_definition_facts(
         planning_facts,
         columns,
         table_comment.map(Arc::from),
-        context,
+        context.max_total_payload_bytes(),
     )
 }
 
 pub(crate) fn discover_columns(
     metadata: &crate::iceberg::spec::TableMetadata,
-    projection: novarocks_spi::connector::DiscoveryColumnProjection,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    projection: novarocks_connector_api::connector::DiscoveryColumnProjection,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
-    Vec<novarocks_spi::connector::DiscoveredColumn>,
-    novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+    Vec<novarocks_connector_api::connector::DiscoveredColumn>,
+    novarocks_connector_types::PureProviderCompileError<ConnectorError>,
 > {
-    use novarocks_spi::connector::DiscoveredColumn;
+    use novarocks_connector_api::connector::DiscoveredColumn;
 
     let schema = metadata.current_schema();
     let fields = schema.as_struct().fields();
@@ -225,7 +226,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use arrow::datatypes::{DataType, Field as ArrowField, Schema as ArrowSchema};
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
         ConnectorTableColumnSemanticKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
@@ -238,7 +239,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(10),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         )
@@ -356,7 +357,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            &context(),
+            context().max_total_payload_bytes(),
         )
         .expect("planning facts");
 

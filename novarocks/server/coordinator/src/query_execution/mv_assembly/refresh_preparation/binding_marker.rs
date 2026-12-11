@@ -8,20 +8,21 @@ use crate::mv::domain::{
     iceberg_refresh::IcebergMvCorePorts,
     staged_create::CommittedMvMarker,
 };
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
+    ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
+    ConnectorControlPlanningPin, ConnectorDocumentManagementAdmissionRequest,
+    ConnectorDocumentManagementOperation, ConnectorOperationControl, ConnectorRequestContext,
+    ExternalMutationFinalization, ExternalMutationOutcome, KeyedMarkerWrite, KeyedMutation,
+    KeyedMutationIntent,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorMutationOperationId};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_mv::{
     management::{
         EffectDisposition, EffectIdentity, EffectResponsibility, EffectScope, ManagementRequest,
     },
     persistence::{codec::Marker, keyed_documents::MvKeyedObservedCurrentDocuments},
-};
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
-    ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
-    ConnectorControlPlanningPin, ConnectorDocumentManagementAdmissionRequest,
-    ConnectorDocumentManagementOperation, ConnectorError, ConnectorMutationOperationId,
-    ConnectorOperationControl, ConnectorRequestContext, ExternalMutationFinalization,
-    ExternalMutationOutcome, KeyedMarkerWrite, KeyedMutation, KeyedMutationIntent,
 };
 use std::{collections::BTreeMap, future::Future};
 
@@ -58,7 +59,7 @@ pub(crate) async fn write_binding_marker(
     let documents = planning
         .derive_document_storage_lease()
         .map_err(connector)?;
-    let operation = ConnectorMutationOperationId::new();
+    let operation = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
     let action = ConnectorDocumentManagementOperation::SingleTargetUpdate;
     let mut management = entrance
         .acquire_async(

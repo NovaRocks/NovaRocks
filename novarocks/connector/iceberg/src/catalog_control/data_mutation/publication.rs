@@ -46,7 +46,8 @@ use crate::commit::operation::{IcebergCommitAttempt, IcebergCommitOperation, Ope
 use crate::commit::publication_descriptor::PublicationDescriptor;
 use crate::commit::staging::{PreparedChange, StagingBase};
 use async_trait::async_trait;
-use novarocks_spi::connector::{ProviderBindingEpoch, REGISTER_EXISTING_FILES_KIND};
+use novarocks_connector_types::ProviderBindingEpoch;
+use novarocks_connector_types::REGISTER_EXISTING_FILES_KIND;
 use registration_checks::RegistrationChecks;
 
 pub(super) fn format_error(error: ConnectorError) -> crate::iceberg::Error {

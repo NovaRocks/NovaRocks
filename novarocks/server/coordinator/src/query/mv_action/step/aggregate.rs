@@ -23,13 +23,12 @@ use super::{
 };
 use crate::query::statement_publication::{CommittedWriteEffect, StatementPublication};
 use crate::query_execution::mv_assembly::aggregate_prefix::AggregatePrefixBasis;
+use novarocks_connector_api::connector::{ConnectorRequestContext, ExternalMutationEffect};
+use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_mv::aggregate_refresh::{AggregateStateWindow, AggregateStateWrite};
 use novarocks_query::{
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     session_error::{QueryServiceError, QueryServiceErrorKind},
-};
-use novarocks_spi::connector::{
-    ConnectorRequestContext, ExternalMutationEffect, LakePublicationDisposition,
 };
 use std::task::{Context, Poll};
 

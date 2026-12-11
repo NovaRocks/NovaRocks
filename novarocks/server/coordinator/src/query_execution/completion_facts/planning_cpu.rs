@@ -99,7 +99,7 @@ pub(crate) struct ReadEncodingInput {
     pub(crate) capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     pub(crate) purpose: ReadEncodingPurpose,
     pub(crate) version: novarocks_physical_plan::PlanVersionId,
-    pub(crate) options: Option<novarocks_proto_codec::lifecycle::QueryOptions>,
+    pub(crate) options: Option<novarocks_rpc_codec::lifecycle::QueryOptions>,
     pub(crate) family: Option<novarocks_result_types::ClientPresentationFamily>,
     pub(crate) carrier: CompiledPackageCarrier,
     pub(crate) control: SqlCompileControl,
@@ -162,7 +162,7 @@ struct CatalogQualificationSource {
 impl CatalogQualificationSource {
     fn observe(
         &self,
-        candidates: &[novarocks_spi::connector::ConnectorInstanceId],
+        candidates: &[novarocks_connector_types::ConnectorInstanceId],
     ) -> Result<novarocks_sql::compiler::CatalogQualifications, SqlCompileError> {
         self.bindings
             .observe_catalog_qualifications(candidates, Some(self.application.as_ref()))

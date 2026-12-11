@@ -19,16 +19,18 @@
 
 use super::staged_create::{CaptureFailure, CurrentMetadataCapture, CurrentProjectionMetadataCpu};
 use async_trait::async_trait;
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableObjectCaptureRequest,
+    ConnectorTableResolution, MvStorageObservationPort,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorReadSelector,
+    ConnectorTableIdentity, ConnectorTableObjectSelector,
+};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_mv::freshness::{MvSourceObservation, MvSourceState};
 use novarocks_mv::persistence::codec::BindingOccurrence;
 use novarocks_mv::persistence::exact_revision::persist_exact_connector_revision;
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind, ConnectorInstanceId,
-    ConnectorReadSelector, ConnectorRequestContext, ConnectorTableIdentity,
-    ConnectorTableObjectCaptureRequest, ConnectorTableObjectSelector, ConnectorTableResolution,
-    MvStorageObservationPort,
-};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -189,10 +191,11 @@ pub(crate) async fn observe_current_source_with_pin(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_mv::persistence::identity::{NativeDataVersion, ObjectIdentity};
-    use novarocks_spi::connector::{
-        ConnectorStopOwner, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_connector_types::{
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
+    use novarocks_mv::persistence::identity::{NativeDataVersion, ObjectIdentity};
     use std::sync::atomic::{AtomicUsize, Ordering};
     #[test]
     fn only_typed_table_capture_not_found_becomes_missing() {

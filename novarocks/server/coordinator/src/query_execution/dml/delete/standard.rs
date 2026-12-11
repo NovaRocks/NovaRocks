@@ -44,12 +44,13 @@ use novarocks_sql_parser::ast::{Expr, FunctionCall, LiteralKind, Predicate, Quer
 
 use super::PreparedPredicateDelete;
 use novarocks_catalog_types::schema::{ColumnDef, SqlType};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationIntent,
+    ConnectorRowMutationStrategy,
+};
+use novarocks_connector_types::ConnectorWriteOperationId;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_scalar_types::TemporalType;
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationIntent,
-    ConnectorRowMutationStrategy, ConnectorWriteOperationId,
-};
 use novarocks_sql::compiler::SqlPreparedParameters;
 use novarocks_sql::planning::dml::DmlWriteSinkMode;
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
@@ -137,7 +138,7 @@ pub(super) async fn describe_predicate_delete(
     let predicate = delete_where_expr(statement, &target_binding, Some(parameters))?;
     let (_, mutation) = target_binding.prepare_row_mutation(
         target_ref,
-        ConnectorWriteOperationId::new(),
+        ConnectorWriteOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         ConnectorRowMutationIntent::Delete,
         connector_context.clone(),
     )?;
@@ -170,7 +171,7 @@ pub(super) async fn prepare_delete_statement_async(
     target_ref: &str,
     target_binding: ConnectorWriteTargetBinding,
     execution: QueryExecutionContext,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     operation_id: ConnectorWriteOperationId,
     begin_receiving: Arc<crate::query_execution::write_session::WriteBeginReceiving>,
 ) -> Result<super::PreparedDeleteWrite, crate::dml::error::DmlExecutionError> {
@@ -201,11 +202,11 @@ pub(super) async fn prepare_delete_statement_async(
         crate::query_execution::dml::iceberg_writer::connector_write_begin_request_on_base(
             target,
             target_ref,
-            novarocks_spi::connector::ConnectorWriteIntent::RowDelta,
+            novarocks_connector_api::connector::ConnectorWriteIntent::RowDelta,
             delete_input_request(deletion_vectors)?,
-            novarocks_spi::connector::ConnectorWriteAdmissionPurpose::OrdinaryDml,
+            novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose::OrdinaryDml,
             Some(mutation.base_version().clone()),
-            novarocks_spi::connector::write_stack::ConnectorWriteSessionFlavor::RowMutation {
+            novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::RowMutation {
                 admission: mutation.admission(),
             },
             connector_context.clone(),
@@ -270,7 +271,7 @@ fn bind_delete_write(
     target_ref: &str,
     where_expr: &Expr,
     sink_mode: DmlWriteSinkMode,
-    planning_pin: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     write_session: &crate::query_execution::write_session::ConnectorWriteSession,
 ) -> Result<(Query, super::DeleteWritePlan, Arc<QueryTableBindingStore>), String> {
     // A DELETE writes exactly one branch, so the session must have sealed
@@ -400,8 +401,9 @@ fn delete_match_query(
 /// admitted metadata, so SQL never reconstructs them.
 fn delete_input_request(
     deletion_vectors: bool,
-) -> Result<novarocks_spi::connector::ConnectorWriteInputRequest, String> {
-    use novarocks_spi::connector::{ConnectorWriteFieldRequest, ConnectorWriteInputRequest};
+) -> Result<novarocks_connector_api::connector::ConnectorWriteInputRequest, String> {
+    use novarocks_connector_api::connector::ConnectorWriteInputRequest;
+    use novarocks_connector_types::ConnectorWriteFieldRequest;
 
     let identity_fields = vec![
         ConnectorWriteFieldRequest::try_new_typed(
@@ -437,7 +439,7 @@ fn delete_input_request(
 }
 
 fn write_input_columns(
-    input: &novarocks_spi::connector::ConnectorWriteInputShape,
+    input: &novarocks_connector_types::ConnectorWriteInputShape,
 ) -> Vec<ColumnDef> {
     input
         .fields()
@@ -494,8 +496,8 @@ fn validate_bound_where(
     if queries.0 {
         return Err(crate::dml::error::DmlExecutionError::Compilation(
             novarocks_failure_types::SharedFailureCause::new(
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Unsupported,
                     "subqueries are unsupported in DELETE predicates",
                 ),
             ),
@@ -1184,11 +1186,11 @@ mod tests {
                 panic!("capability refusal must retain its typed source");
             };
             let connector = source
-                .downcast_ref::<novarocks_spi::connector::ConnectorError>()
+                .downcast_ref::<novarocks_connector_types::ConnectorError>()
                 .expect("original capability author");
             assert_eq!(
                 connector.kind(),
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported
+                novarocks_connector_types::ConnectorErrorKind::Unsupported
             );
         }
     }
@@ -1205,7 +1207,7 @@ mod tests {
     /// strategy; another mutation strategy cannot silently choose a fallback.
     #[test]
     fn signed_delete_strategy_selects_its_sink_and_file_shuffle_requirement() {
-        use novarocks_spi::connector::ConnectorRowMutationStrategy as Strategy;
+        use novarocks_connector_api::connector::ConnectorRowMutationStrategy as Strategy;
         use novarocks_sql::planning::dml::DmlWriteSinkMode;
         let (shuffle, sink) = super::delete_write_mode(Strategy::DeletionVector).unwrap();
         assert!(shuffle);
@@ -1224,7 +1226,7 @@ mod tests {
     #[test]
     fn delete_position_sink_query_projects_row_identity_and_partition_sources() {
         let target = crate::catalog_application::resolver::TargetBackend {
-            provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                 .expect("static Iceberg provider ID"),
             catalog: "ice".to_string(),
             namespace: "db".to_string(),
@@ -1275,7 +1277,7 @@ mod tests {
     #[test]
     fn delete_position_sink_query_pins_branch_read_snapshot() {
         let target = crate::catalog_application::resolver::TargetBackend {
-            provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                 .expect("static Iceberg provider ID"),
             catalog: "ice".to_string(),
             namespace: "db".to_string(),
@@ -1319,7 +1321,7 @@ mod tests {
     #[test]
     fn delete_position_sink_keeps_branch_bytes_and_user_predicate_positions() {
         let target = crate::catalog_application::resolver::TargetBackend {
-            provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg").unwrap(),
+            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
             catalog: "ice".into(),
             namespace: "db".into(),
             table: "orders".into(),
@@ -1360,7 +1362,7 @@ mod tests {
             }
         }
         let target = crate::catalog_application::resolver::TargetBackend {
-            provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg").unwrap(),
+            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
             catalog: "ice".into(),
             namespace: "db".into(),
             table: "orders".into(),

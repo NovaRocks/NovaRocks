@@ -265,7 +265,7 @@ fn fixture_with_source_parameters(
                 &mut builder,
                 source,
                 &types,
-                vec![novarocks_connector_contract::StaticScanDynamicFilter::new(
+                vec![novarocks_connector_types::StaticScanDynamicFilter::new(
                     ordered_tests::FILTER.get(),
                     Arc::from("v0"),
                 )],

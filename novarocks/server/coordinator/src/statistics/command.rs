@@ -60,7 +60,7 @@ impl StatisticsCommandExecutor {
         &self,
         properties: crate::query::analyze_property_computation::AnalyzeProperties,
         admission: &novarocks_query::admitted_query_context::RequestContext,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<
         Box<dyn novarocks_query::session_control::GovernedStatementAction>,
         novarocks_query::api::CommandError,
@@ -87,7 +87,7 @@ impl StatisticsCommandExecutor {
         current_catalog: Option<&str>,
         current_database: &str,
         execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
         family: novarocks_result_types::ClientPresentationFamily,
     ) -> Result<
         Box<dyn novarocks_query::session_control::GovernedStatementAction>,

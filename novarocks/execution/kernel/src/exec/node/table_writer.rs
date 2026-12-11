@@ -34,13 +34,13 @@ use arrow::datatypes::DataType;
 use novarocks_scalar_types::{BorrowedTypedValueBinding, TypedValueBinding, ValueKind};
 use novarocks_value_arrays::{ValueError, ValueFailure, ValueViolation};
 
-use novarocks_connector_contract::ConnectorMutationContributionGroupId;
-use novarocks_execution_types::descriptor::ExchangeSource;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorPositionShardSource, ConnectorWriteExecution, ConnectorWriterHandle,
     ConnectorWriterPhysicalContext,
 };
-use novarocks_spi::connector::{ConnectorExecutionResources, ConnectorRequestContext};
+use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorRequestContext};
+use novarocks_connector_types::ConnectorMutationContributionGroupId;
+use novarocks_execution_types::descriptor::ExchangeSource;
 
 use crate::exec::fragment::error::{ExecPlanBuildError, ExecPlanInvariant};
 use crate::exec::node::table_write_relation::ConnectorCommitFragmentEncoder;
@@ -959,7 +959,7 @@ mod required_value_source_properties {
 /// A pure local program never owns any of these values.
 pub struct TableWriterRuntimeBinding {
     pub(crate) resources: Option<ConnectorExecutionResources>,
-    pub(crate) physical_written_bytes: Option<novarocks_spi::connector::ConnectorIoBytes>,
+    pub(crate) physical_written_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytes>,
     pub(crate) position_shards: Option<Arc<PositionShardWriterSources>>,
     pub(crate) handle: ConnectorWriterHandle,
     pub(crate) execution: Arc<dyn ConnectorWriteExecution>,
@@ -1004,7 +1004,7 @@ impl TableWriterRuntimeBinding {
 
     pub fn with_physical_written_bytes(
         mut self,
-        bytes: novarocks_spi::connector::ConnectorIoBytes,
+        bytes: novarocks_connector_api::connector::ConnectorIoBytes,
     ) -> Self {
         self.physical_written_bytes = Some(bytes);
         self

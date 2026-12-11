@@ -40,7 +40,7 @@ pub enum DmlStatisticsEvidence {
         binding: crate::binding::SqlTableBindingId,
         label: String,
         columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
-        evidence: novarocks_spi::connector::StatisticsEvidence,
+        evidence: novarocks_connector_types::StatisticsEvidence,
     },
     Missing {
         binding: crate::binding::SqlTableBindingId,
@@ -169,14 +169,14 @@ fn match_failure(
 /// it in both directions, is still better input than the missing-stats
 /// fallback. What it must never do is claim to be exact.
 pub(super) fn evidence_to_base_statistics(
-    evidence: &novarocks_spi::connector::StatisticsEvidence,
+    evidence: &novarocks_connector_types::StatisticsEvidence,
     columns: &[novarocks_catalog_types::schema::ColumnDef],
 ) -> crate::optimizer::stats_input::BaseTableStatistics {
     use crate::optimizer::statistics::Confidence;
     use crate::optimizer::stats_input::{
         BaseColumnStatistics, BaseTableStatistics, StatValue, StatsMissingReason, StatsSource,
     };
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource,
         StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
     };
@@ -373,7 +373,7 @@ impl From<DmlWriteSinkMode> for crate::planner::distributed::write::contract::Sq
 #[derive(Clone, Debug, PartialEq)]
 pub struct DmlWriteTargetField {
     pub storage_type: Option<novarocks_scalar_types::FunctionValueType>,
-    pub token: novarocks_spi::connector::ConnectorWriteFieldToken,
+    pub token: novarocks_connector_types::ConnectorWriteFieldToken,
     pub column: novarocks_catalog_types::schema::ColumnDef,
     pub is_hidden: bool,
 }
@@ -398,8 +398,8 @@ pub struct DmlWritePlanInput(crate::planner::distributed::write::contract::SqlWr
 
 /// One provider-sealed write target admitted for final plan completion.
 pub struct DmlFinalizedWriteTarget {
-    pub ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
-    pub handle: novarocks_spi::connector::ConnectorEncodedPayload,
+    pub ordinal: novarocks_connector_types::WriteTargetOrdinal,
+    pub handle: novarocks_connector_types::ConnectorEncodedPayload,
 }
 
 /// Value-only completion input keyed by the exact target ordinal.
@@ -512,7 +512,7 @@ impl DmlWritePlanInput {
     /// Carry the Provider route's original placement preference into planning.
     pub fn with_write_layout(
         mut self,
-        layout: novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference,
+        layout: novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference,
     ) -> Self {
         self.0.write_layout = layout;
         self
@@ -585,7 +585,7 @@ impl DmlWritePlanInput {
     /// Bind this final shard writer to the Provider's exact raw contribution group.
     pub fn with_position_materialization(
         mut self,
-        group: novarocks_spi::connector::write_stack::ConnectorMutationContributionGroup,
+        group: novarocks_connector_api::connector::write_stack::ConnectorMutationContributionGroup,
     ) -> Self {
         self.0.position_materialization = Some(std::sync::Arc::new(group));
         self
@@ -649,7 +649,7 @@ impl DmlWritePlanInput {
                 contract: SqlWriteSinkContract::try_new(mode.into(), target, input_columns)?,
                 position_materialization: None,
                 write_layout:
-                    novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference::None,
+                    novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference::None,
                 input,
                 finish_count_mode: novarocks_physical_plan::FinishCountMode::WriterReported,
                 root_output_exprs: None,
@@ -701,8 +701,8 @@ fn final_plan_construction_error(
 pub fn build_final_frozen_connector_write_plan(
     source: crate::planning::query_execution::FrozenConnectorScanPlan,
     sink: DmlWritePlanInput,
-    write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
-    statistics: &[novarocks_spi::connector::StatisticsRequiredAggregation],
+    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
+    statistics: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     settings: &crate::compiler::SessionOptimizerSettings,
@@ -795,7 +795,7 @@ pub struct DmlWriteCompletion {
     physical: crate::planner::physical::PhysicalPlanNode,
     system_needs: Box<[crate::compiler::SystemTableSnapshotNeed]>,
     sink: DmlWritePlanInput,
-    write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
+    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
     auxiliary: crate::planner::distributed::write::auxiliary::WriterAuxiliaryPlan,
 }
 
@@ -803,8 +803,8 @@ pub struct DmlWriteCompletion {
 pub fn begin_final_connector_write_plan(
     request: crate::compiler::SqlOptimizeRequest<'_>,
     sink: DmlWritePlanInput,
-    write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
-    statistics: &[novarocks_spi::connector::StatisticsRequiredAggregation],
+    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
+    statistics: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     settings: &crate::compiler::SessionOptimizerSettings,
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> Result<
@@ -928,8 +928,8 @@ impl DmlWriteCompletion {
 pub fn compile_final_connector_write_plan(
     request: crate::compiler::SqlOptimizeRequest<'_>,
     sink: DmlWritePlanInput,
-    write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
-    statistics: &[novarocks_spi::connector::StatisticsRequiredAggregation],
+    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
+    statistics: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     settings: &crate::compiler::SessionOptimizerSettings,
     final_write: DmlFinalWritePlanContext,
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
@@ -981,7 +981,7 @@ fn complete_connector_write_plan(
     mut physical: crate::planner::physical::PhysicalPlanNode,
     query_statistics: &crate::optimizer::stats_input::QueryStatsSnapshot,
     sink: crate::planner::distributed::write::contract::SqlWritePlanInput,
-    write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
+    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
     auxiliary: &crate::planner::distributed::write::auxiliary::WriterAuxiliaryPlan,
     settings: &crate::compiler::SessionOptimizerSettings,
     final_write: DmlFinalWritePlanContext,
@@ -1148,8 +1148,8 @@ pub fn compile_ctas_source(
 pub fn begin_final_ctas_connector_write_plan(
     source: &DmlCtasSourcePlan,
     mut sink: DmlWritePlanInput,
-    write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
-    statistics: &[novarocks_spi::connector::StatisticsRequiredAggregation],
+    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
+    statistics: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     settings: &crate::compiler::SessionOptimizerSettings,
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     control: &crate::compiler::SqlCompileControl,
@@ -1267,17 +1267,18 @@ fn bind_ctas_write_projection(
 /// application reconstructs identity from display names.
 #[derive(Clone, Debug)]
 pub struct DmlChangeStreamRoute {
-    pub route_id: novarocks_spi::connector::ConnectorWriteRouteId,
+    pub route_id: novarocks_connector_types::ConnectorWriteRouteId,
     /// The begin session's dense, query-local ordinal for the logical write
     /// target this branch feeds. It is the branch's whole identity: nothing
     /// downstream recovers a cohort, an operation, or a placement from it.
-    pub write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
-    pub accepted_effects: Vec<novarocks_spi::connector::ConnectorRowMutationEffect>,
+    pub write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
+    pub accepted_effects: Vec<novarocks_connector_types::ConnectorRowMutationEffect>,
     /// Provider-signed bindings from target-field token to the exact producer
     /// output occurrence. SQL validates these ordinals against the completed
     /// producer; it never recovers them from display names.
-    pub input_ordinals: Vec<novarocks_spi::connector::ConnectorMutationRouteInput>,
-    pub requirements: novarocks_spi::connector::write_stack::ConnectorWriteRouteRequirements,
+    pub input_ordinals: Vec<novarocks_connector_api::connector::ConnectorMutationRouteInput>,
+    pub requirements:
+        novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements,
 
     pub sink: DmlWritePlanInput,
 }
@@ -1287,8 +1288,8 @@ pub struct DmlChangeStreamRoute {
 /// that the requirements cover the same closed target set as the router.
 #[derive(Clone, Debug)]
 pub struct DmlChangeStreamStatisticsTarget {
-    pub write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
-    pub requirements: Vec<novarocks_spi::connector::StatisticsRequiredAggregation>,
+    pub write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
+    pub requirements: Vec<novarocks_connector_api::connector::StatisticsRequiredAggregation>,
 }
 
 /// SQL-only specification of a generated row-mutation producer.
@@ -1615,9 +1616,9 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
 
 #[derive(Clone, Debug)]
 pub struct DmlFinalChangeStreamWriterRoute {
-    pub route_id: novarocks_spi::connector::ConnectorWriteRouteId,
-    pub write_target_ordinal: novarocks_spi::connector::write_stack::WriteTargetOrdinal,
-    pub accepted_effects: Vec<novarocks_spi::connector::ConnectorRowMutationEffect>,
+    pub route_id: novarocks_connector_types::ConnectorWriteRouteId,
+    pub write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
+    pub accepted_effects: Vec<novarocks_connector_types::ConnectorRowMutationEffect>,
     pub writer_fragment_id: novarocks_physical_plan::FragmentId,
 }
 
@@ -2189,7 +2190,7 @@ fn build_delete_change_event_expand(
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::optimizer::OptimizedOperatorNode, crate::compiler::SqlCompileError> {
     use arrow::datatypes::DataType;
-    use novarocks_spi::connector::ConnectorRowMutationEffect;
+    use novarocks_connector_types::ConnectorRowMutationEffect;
 
     let mut arena = clone_scalar_arena(&child, "DELETE")?;
     let mut outputs = Vec::with_capacity(5);
@@ -2374,7 +2375,7 @@ fn build_update_change_event_expand(
         effect.column_id,
         vec![crate::optimizer::operator::ChangeEventSpec {
             predicate: None,
-            effect: novarocks_spi::connector::ConnectorRowMutationEffect::Replace,
+            effect: novarocks_connector_types::ConnectorRowMutationEffect::Replace,
             assignments,
         }],
     )
@@ -2501,7 +2502,7 @@ fn build_merge_change_event_expand(
                 control,
                 functions,
             )?),
-            effect: novarocks_spi::connector::ConnectorRowMutationEffect::Replace,
+            effect: novarocks_connector_types::ConnectorRowMutationEffect::Replace,
             assignments: reuse_assignments,
         });
     }
@@ -2514,7 +2515,7 @@ fn build_merge_change_event_expand(
                 control,
                 functions,
             )?),
-            effect: novarocks_spi::connector::ConnectorRowMutationEffect::Delete,
+            effect: novarocks_connector_types::ConnectorRowMutationEffect::Delete,
             assignments: delete_assignments,
         });
     }
@@ -2527,7 +2528,7 @@ fn build_merge_change_event_expand(
                 control,
                 functions,
             )?),
-            effect: novarocks_spi::connector::ConnectorRowMutationEffect::Insert,
+            effect: novarocks_connector_types::ConnectorRowMutationEffect::Insert,
             assignments: fresh_assignments,
         });
     }
@@ -2885,7 +2886,7 @@ pub struct StatisticsConnectorScan {
     pub namespace: String,
     pub table: String,
     pub version_ordinal: i64,
-    pub columns: Vec<novarocks_spi::connector::StatisticsScanColumn>,
+    pub columns: Vec<novarocks_connector_types::StatisticsScanColumn>,
 }
 
 /// The provider-read occurrence one ANALYZE attempt scans.
@@ -2938,7 +2939,7 @@ pub fn statistics_provider_read_need(
 /// statistics materialization and the Unpivot byte field is its grouping target.
 pub fn build_final_statistics_connector_plan(
     scan: StatisticsConnectorScan,
-    required: &[novarocks_spi::connector::StatisticsRequiredAggregation],
+    required: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     functions: &dyn crate::compiler::SqlFunctionCatalog,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     settings: &crate::compiler::SessionOptimizerSettings,
@@ -3001,7 +3002,7 @@ pub fn build_final_statistics_connector_plan(
 
 fn build_statistics_connector_physical(
     scan: StatisticsConnectorScan,
-    required: &[novarocks_spi::connector::StatisticsRequiredAggregation],
+    required: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     functions: &dyn crate::compiler::SqlFunctionCatalog,
     scan_occurrence: novarocks_physical_plan::ProviderReadOccurrenceId,
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
@@ -3388,7 +3389,7 @@ fn build_statistics_connector_physical(
         value_mappings,
         root_columns.clone(),
         4096,
-        novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES,
         constant_policy,
         control,
     )?;
@@ -3441,7 +3442,7 @@ mod tests {
     use crate::compiler::SessionOptimizerSettings;
     use crate::optimizer::statistics::Confidence;
     use crate::optimizer::stats_input::StatsSource;
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence,
         StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
         StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
@@ -3491,7 +3492,7 @@ mod tests {
     fn plain_delete_emits_exactly_one_event_per_selected_row() {
         use crate::optimizer::operator::{Operator, ValuesOp};
         use arrow::datatypes::{DataType, Fields};
-        use novarocks_spi::connector::ConnectorRowMutationEffect;
+        use novarocks_connector_types::ConnectorRowMutationEffect;
         let mut producer = mor_match_producer();
         producer.output_columns = [
             ("file_slot", DataType::Utf8, false),
@@ -3550,7 +3551,7 @@ mod tests {
     fn mor_update_and_merge_carry_old_file_slots_only_on_deletion() {
         use crate::optimizer::operator::Operator;
         use arrow::datatypes::{DataType, Fields};
-        use novarocks_spi::connector::ConnectorRowMutationEffect;
+        use novarocks_connector_types::ConnectorRowMutationEffect;
         let mut producer = mor_match_producer();
         let first = producer.output_columns.len();
         for (index, ty) in [DataType::Int32, DataType::Struct(Fields::empty())]
@@ -3626,7 +3627,7 @@ mod tests {
         producer: &crate::optimizer::OptimizedOperatorNode,
     ) {
         use crate::optimizer::operator::Operator;
-        use novarocks_spi::connector::ConnectorRowMutationEffect;
+        use novarocks_connector_types::ConnectorRowMutationEffect;
         let Operator::PhysicalChangeEventExpand(expand) = &producer.op else {
             panic!("expected change-event expand");
         };
@@ -4146,7 +4147,7 @@ mod tests {
             table: "t".into(),
             version_ordinal: 42,
             columns: vec![
-                novarocks_spi::connector::StatisticsScanColumn::try_new(0, "u", value_type)
+                novarocks_connector_types::StatisticsScanColumn::try_new(0, "u", value_type)
                     .unwrap(),
             ],
         }
@@ -4154,8 +4155,8 @@ mod tests {
 
     #[test]
     fn statistics_provider_need_preserves_uuid_and_physical_fixed16_identity() {
+        use novarocks_connector_types::ConnectorValueType;
         use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
-        use novarocks_spi::connector::read_stack::value::ConnectorValueType;
         for (value_type, connector_type) in [
             (
                 FunctionValueType::new(arrow::datatypes::DataType::FixedSizeBinary(16), true),
@@ -4180,10 +4181,11 @@ mod tests {
 
     #[test]
     fn statistics_pinned_scan_rejects_equal_carrier_with_different_root_domain() {
-        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
-        use novarocks_spi::connector::{
-            StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
+        use novarocks_connector_api::connector::{
+            StatisticsArtifactIdentity, StatisticsRequiredAggregation,
         };
+        use novarocks_connector_types::StatisticsScanColumn;
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         let source = FunctionValueType::try_with_logical_type(
             arrow::datatypes::DataType::FixedSizeBinary(16),
             true,
@@ -4222,16 +4224,16 @@ mod tests {
     }
 
     pub(super) fn statistics_final_context() -> super::DmlFinalPlanContext {
-        use novarocks_physical_plan::{
-            ExactInputVersion, PipelineDopDomain, PlanVersionId, ProviderColumnReference,
-            ProviderReadReference, ValueType,
-        };
-        use novarocks_spi::connector::read_stack::ConnectorReadBinding;
-        use novarocks_spi::connector::read_stack::value::ConnectorValueType;
-        use novarocks_spi::connector::{
+        use novarocks_connector_types::ConnectorReadBinding;
+        use novarocks_connector_types::ConnectorValueType;
+        use novarocks_connector_types::{
             CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
             ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
             ConnectorProviderId, ConnectorReadRelationPayload,
+        };
+        use novarocks_physical_plan::{
+            ExactInputVersion, PipelineDopDomain, PlanVersionId, ProviderColumnReference,
+            ProviderReadReference, ValueType,
         };
 
         let sql_binding = crate::binding::SqlTableBindingId::new_for_test(1);
@@ -4284,10 +4286,8 @@ mod tests {
                 crate::compiler::ProviderReadRelationNeed::Metadata { .. }
             )
             .then(|| {
-                novarocks_spi::connector::read_stack::ConnectorReadMetadataKind::try_new(
-                    "$fixture-metadata",
-                )
-                .expect("fixture metadata kind")
+                novarocks_connector_types::ConnectorReadMetadataKind::try_new("$fixture-metadata")
+                    .expect("fixture metadata kind")
             }),
             selection_digest: [8; 32],
             schema: Box::from([crate::compiler::ProviderReadColumnFact::new(
@@ -4323,12 +4323,12 @@ mod tests {
     fn frozen_cohort_gathers_distributed_scans_into_one_streaming_writer() {
         use super::*;
         use arrow::datatypes::{DataType, Field, Schema};
-        use novarocks_physical_plan::{Distribution, NodeKind, StagePlacementPolicy};
-        use novarocks_spi::connector::{
+        use novarocks_connector_types::{
             CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
             ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
             ConnectorWriteFieldToken,
         };
+        use novarocks_physical_plan::{Distribution, NodeKind, StagePlacementPolicy};
         use std::sync::Arc;
         let binding = crate::binding::SqlTableBindingId::new_for_test(1);
         let source = crate::planning::query_execution::build_frozen_connector_scan_plan(
@@ -4363,8 +4363,7 @@ mod tests {
             ConnectorWriteInputBinding::RootOutputByOrdinal,
         )
         .unwrap();
-        let ordinal =
-            novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(0).unwrap();
+        let ordinal = novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap();
         let handle = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
                 ConnectorProviderId::parse("iceberg").unwrap(),
@@ -4433,9 +4432,10 @@ mod tests {
 
     #[test]
     fn analyze_statistics_authors_mappings_just_below_the_constant_boundary() {
-        use novarocks_spi::connector::{
-            StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
+        use novarocks_connector_api::connector::{
+            StatisticsArtifactIdentity, StatisticsRequiredAggregation,
         };
+        use novarocks_connector_types::StatisticsScanColumn;
 
         let label = "x".repeat(65_520);
         let scan_column = StatisticsScanColumn::try_new(
@@ -4488,7 +4488,7 @@ mod tests {
         assert_eq!(node.mappings.len(), 256);
         assert_eq!(
             node.max_output_bytes,
-            novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES as u64
+            novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES as u64
         );
         let constant_bytes = requirements
             .iter()
@@ -4501,10 +4501,11 @@ mod tests {
 
     #[test]
     fn analyze_statistics_uses_ordinary_two_phase_aggregate_unpivot_and_result_sink() {
-        use novarocks_physical_plan::{AggregatePhase, FragmentSink, NodeKind};
-        use novarocks_spi::connector::{
-            StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
+        use novarocks_connector_api::connector::{
+            StatisticsArtifactIdentity, StatisticsRequiredAggregation,
         };
+        use novarocks_connector_types::StatisticsScanColumn;
+        use novarocks_physical_plan::{AggregatePhase, FragmentSink, NodeKind};
 
         let functions = crate::functions::test_installed_blob_aggregate_catalog();
         let requirement = StatisticsRequiredAggregation::try_new(
@@ -4777,7 +4778,7 @@ mod tests {
                         unpivot += 1;
                         assert_eq!(
                             spec.max_output_bytes,
-                            novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
+                            novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
                                 as u64
                         );
                     }
@@ -5097,19 +5098,19 @@ mod tests {
 
     fn statistics_route(target: u32) -> DmlChangeStreamRoute {
         DmlChangeStreamRoute {
-            requirements: novarocks_spi::connector::write_stack::ConnectorWriteRouteRequirements {
-                colocation: novarocks_spi::connector::write_stack::ConnectorWriteColocation::None,
-                layout: novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference::None,
+            requirements: novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements {
+                colocation: novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::None,
+                layout: novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference::None,
             },
-            route_id: novarocks_spi::connector::ConnectorWriteRouteId::from_bytes([
+            route_id: novarocks_connector_types::ConnectorWriteRouteId::from_bytes([
                 u8::try_from(target + 1).expect("small target");
                 32
             ]),
             write_target_ordinal:
-                novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(target)
+                novarocks_connector_types::WriteTargetOrdinal::try_new(target)
                     .expect("bounded target"),
             accepted_effects: vec![
-                novarocks_spi::connector::ConnectorRowMutationEffect::Insert,
+                novarocks_connector_types::ConnectorRowMutationEffect::Insert,
             ],
             input_ordinals: Vec::new(),
 
@@ -5123,9 +5124,8 @@ mod tests {
 
     fn empty_statistics_target(target: u32) -> DmlChangeStreamStatisticsTarget {
         DmlChangeStreamStatisticsTarget {
-            write_target_ordinal:
-                novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(target)
-                    .expect("bounded target"),
+            write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal::try_new(target)
+                .expect("bounded target"),
             requirements: Vec::new(),
         }
     }
@@ -5195,7 +5195,7 @@ mod tests {
         assert!(
             auxiliary
                 .partial_for(
-                    novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(0)
+                    novarocks_connector_types::WriteTargetOrdinal::try_new(0)
                         .expect("bounded target")
                 )
                 .expect("known target")
@@ -5208,10 +5208,11 @@ mod tests {
 
     #[test]
     fn change_stream_statistics_production_helper_plans_nonempty_requirements() {
-        use novarocks_functions::{AggregateOverloadMetadata, FunctionVisibility};
-        use novarocks_spi::connector::{
-            StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
+        use novarocks_connector_api::connector::{
+            StatisticsArtifactIdentity, StatisticsRequiredAggregation,
         };
+        use novarocks_connector_types::StatisticsScanColumn;
+        use novarocks_functions::{AggregateOverloadMetadata, FunctionVisibility};
 
         let functions = crate::functions::test_exact_aggregate_catalog(
             "$test_change_stream_blob",
@@ -5250,15 +5251,13 @@ mod tests {
             &[statistics_route(0), statistics_route(1)],
             vec![
                 DmlChangeStreamStatisticsTarget {
-                    write_target_ordinal:
-                        novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(0)
-                            .expect("target"),
+                    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal::try_new(0)
+                        .expect("target"),
                     requirements: vec![requirement(0)],
                 },
                 DmlChangeStreamStatisticsTarget {
-                    write_target_ordinal:
-                        novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(1)
-                            .expect("target"),
+                    write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal::try_new(1)
+                        .expect("target"),
                     requirements: vec![requirement(1)],
                 },
             ],
@@ -5273,7 +5272,7 @@ mod tests {
             assert_eq!(
                 auxiliary
                     .partial_for(
-                        novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(target)
+                        novarocks_connector_types::WriteTargetOrdinal::try_new(target)
                             .expect("target")
                     )
                     .expect("known target")
@@ -5818,7 +5817,7 @@ mod tests {
         first.column.data_type = DataType::Binary;
         first.storage_type = Some(FunctionValueType::new(DataType::FixedSizeBinary(4), false));
         let mut second = first.clone();
-        second.token = novarocks_spi::connector::ConnectorWriteFieldToken::from_bytes([2; 32]);
+        second.token = novarocks_connector_types::ConnectorWriteFieldToken::from_bytes([2; 32]);
         second.column.name = "copy".into();
         second.storage_type = Some(FunctionValueType::new(DataType::FixedSizeBinary(8), false));
         input.contract.target.fields.push(second);

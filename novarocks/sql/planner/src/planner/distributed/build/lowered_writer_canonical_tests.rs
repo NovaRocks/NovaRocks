@@ -27,6 +27,10 @@ use crate::planner::distributed::write::auxiliary::{
 };
 use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
 use arrow::datatypes::{Field, Schema};
+use novarocks_connector_api::connector::{
+    StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+};
+use novarocks_connector_types::StatisticsScanColumn;
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionArgument, FunctionBindingError, FunctionBindingRequest,
     FunctionBindingSelection, FunctionId, FunctionKind, FunctionOverloadId,
@@ -38,9 +42,6 @@ use novarocks_iceberg_functions::{
 };
 use novarocks_physical_plan::{PhysicalCallSite, PhysicalNode};
 use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
-use novarocks_spi::connector::{
-    StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
-};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -539,7 +540,7 @@ enum LicensedWriterProjectionFixture {
 fn assert_licensed_nested_writer_projection(mode: LicensedWriterProjectionFixture) {
     use crate::analysis::{ExprKind, TypedExpr};
     use novarocks_catalog_types::schema::ColumnDef;
-    use novarocks_spi::connector::ConnectorWriteFieldToken;
+    use novarocks_connector_types::ConnectorWriteFieldToken;
 
     let nested =
         |leaf, nullable| DataType::Struct(vec![Arc::new(Field::new("f", leaf, nullable))].into());

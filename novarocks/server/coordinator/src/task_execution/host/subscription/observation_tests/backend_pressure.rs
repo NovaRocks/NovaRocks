@@ -43,8 +43,8 @@ use novarocks_execution_types::{
     ParticipationConvergenceReceipt, ParticipationConvergenceState,
     ParticipationConvergenceVersion, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
 };
-use novarocks_proto_codec::FieldPath;
-use novarocks_task_codec::operation::{
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::operation::{
     CoveredStatusStreamEvent, CoveredStatusStreamFact, decode_revision_status_subscription,
     encode_revision_status_event,
 };

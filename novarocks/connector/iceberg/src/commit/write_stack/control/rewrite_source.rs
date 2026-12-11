@@ -20,7 +20,7 @@
 use crate::commit::write_stack::domain::{IcebergDataBranchRecipe, IcebergWriteTableFacts};
 use crate::iceberg::spec::TableMetadata;
 use crate::metadata::existing_serde_projection::{self as projection, OriginalScope};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::fmt;
 
 pub(super) enum Failure<E> {
@@ -54,7 +54,7 @@ fn exact<E>(text: &str) -> Result<String, Failure<E>> {
 pub(super) struct LoadedFacts {
     facts: IcebergWriteTableFacts,
     // Same neutral holder; fields above exit before it. No activity lease.
-    _original: novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+    _original: novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
 }
 impl LoadedFacts {
     pub(super) fn into_facts(self) -> IcebergWriteTableFacts {
@@ -215,26 +215,27 @@ pub(super) fn data_recipe<E>(
     Ok(recipe)
 }
 pub(super) struct SignedInput {
-    shape: novarocks_spi::connector::ConnectorWriteInputShape,
-    _original: novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+    shape: novarocks_connector_types::ConnectorWriteInputShape,
+    _original: novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
 }
 impl SignedInput {
     #[cfg(test)]
-    pub(super) fn shape(&self) -> &novarocks_spi::connector::ConnectorWriteInputShape {
+    pub(super) fn shape(&self) -> &novarocks_connector_types::ConnectorWriteInputShape {
         &self.shape
     }
-    pub(super) fn into_shape(self) -> novarocks_spi::connector::ConnectorWriteInputShape {
+    pub(super) fn into_shape(self) -> novarocks_connector_types::ConnectorWriteInputShape {
         self.shape
     }
 }
 pub(super) fn signed_input<E>(
     facts: &IcebergWriteTableFacts,
-    request: &novarocks_spi::connector::ConnectorWriteInputRequest,
+    request: &novarocks_connector_api::connector::ConnectorWriteInputRequest,
     scope: &dyn OriginalScope<E>,
 ) -> Result<SignedInput, Failure<E>> {
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::ConnectorWriteInputRequest;
+    use novarocks_connector_types::{
         ConnectorWriteFieldBinding, ConnectorWriteFieldRequest, ConnectorWriteFieldToken,
-        ConnectorWriteInputRequest, ConnectorWriteInputShape,
+        ConnectorWriteInputShape,
     };
     use sha2::{Digest, Sha256};
     scope.check_active().map_err(Failure::Original)?;
@@ -269,7 +270,7 @@ pub(super) fn signed_input<E>(
             )
             .map_err(|_| Failure::ShapeChanged)?;
             hasher.update([u8::from(field.field().is_nullable())]);
-            novarocks_connector_contract::write_input_projection_identity_observed(
+            novarocks_connector_types::write_input_projection_identity_observed(
                 field.execution_type(),
                 field.storage_type(),
                 |bytes| {
@@ -344,10 +345,11 @@ pub(super) fn signed_input<E>(
 mod signed_input_type_tests {
     use super::*;
     use arrow::datatypes::{DataType, Field};
-    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
-    use novarocks_spi::connector::{
-        ConnectorPayloadRetentionGuard, ConnectorWriteFieldRequest, ConnectorWriteInputRequest,
+    use novarocks_connector_api::connector::{
+        ConnectorPayloadRetentionGuard, ConnectorWriteInputRequest,
     };
+    use novarocks_connector_types::ConnectorWriteFieldRequest;
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
     use std::cell::RefCell;
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -570,9 +572,11 @@ mod target_schema_tests {
             }
         }
 
-        fn original_guard(&self) -> novarocks_spi::connector::ConnectorPayloadRetentionGuard {
+        fn original_guard(
+            &self,
+        ) -> novarocks_connector_api::connector::ConnectorPayloadRetentionGuard {
             self.minted.fetch_add(1, Ordering::SeqCst);
-            novarocks_spi::connector::ConnectorPayloadRetentionGuard::new(Holder(
+            novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::new(Holder(
                 self.exited.clone(),
             ))
         }

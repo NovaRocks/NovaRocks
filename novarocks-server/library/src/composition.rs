@@ -25,6 +25,19 @@ use crate::rpc_trust::{RpcTrustSnapshot, RpcTrustTransport};
 use crate::state_store_config::SQLITE_STATE_STORE_PROVIDER_ID;
 use crate::state_store_limits::resolve_state_store_limits;
 use novarocks_attempt::config::{CoordinationBudgets, DispatchBudget, TaskUpdateRetryPolicy};
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext,
+    ConnectorTableMetadata, MvCreatedTargetObservation, MvMaintenanceMetadataObservation,
+    MvObservedField, MvObservedMaintenancePolicy, MvObservedPartitionField,
+    MvObservedPartitionSpec, MvObservedPartitionTransform, MvObservedRefreshMarker,
+    MvObservedSnapshot, MvObservedSourceField, MvRefreshBaseObservation,
+    MvRefreshTargetObservation, MvSchemaValidationObservation, MvSourceBindingObservation,
+    MvSourceFieldPath, MvSourceSchemaObservation, MvStorageObservationPort,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{
+    MvCurrentStorageMapping, MvObservedStorageMapping, MvStorageColumnRequest,
+};
 use novarocks_coordinator::{
     ClusterWorkerOpenConfig, CoordinatorApplicationOpenConfig, CoordinatorCapacityInputs,
     CoordinatorExecutionConfig, CoordinatorLogicalExecutionRuntimeConfig,
@@ -46,16 +59,6 @@ use novarocks_native_adapter::CoordinatorTaskTransportBudget;
 use novarocks_native_adapter::worker_application::{BackendCatalogDeployment, WorkerServerConfig};
 use novarocks_query::coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig};
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
-    ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext, ConnectorTableMetadata,
-    MvCreatedTargetObservation, MvCurrentStorageMapping, MvMaintenanceMetadataObservation,
-    MvObservedField, MvObservedMaintenancePolicy, MvObservedPartitionField,
-    MvObservedPartitionSpec, MvObservedPartitionTransform, MvObservedRefreshMarker,
-    MvObservedSnapshot, MvObservedSourceField, MvObservedStorageMapping, MvRefreshBaseObservation,
-    MvRefreshTargetObservation, MvSchemaValidationObservation, MvSourceBindingObservation,
-    MvSourceFieldPath, MvSourceSchemaObservation, MvStorageColumnRequest, MvStorageObservationPort,
-};
 
 use novarocks_cluster_types::NodeVersion;
 use novarocks_state_store_runtime::{
@@ -155,12 +158,12 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
 
     fn map_reset_storage(
         &self,
-        target: &novarocks_spi::connector::ConnectorPreparedMvStorageReset,
-        columns: &[novarocks_spi::connector::MvStorageColumnRequest],
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        target: &novarocks_connector_api::connector::ConnectorPreparedMvStorageReset,
+        columns: &[novarocks_connector_types::MvStorageColumnRequest],
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<
-        Vec<novarocks_spi::connector::MvObservedStorageMapping>,
-        novarocks_spi::connector::ConnectorError,
+        Vec<novarocks_connector_types::MvObservedStorageMapping>,
+        novarocks_connector_types::ConnectorError,
     > {
         self.inspector.map_reset_storage(target, columns, context)
     }
@@ -237,13 +240,13 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
             observed.schema_version,
             match observed.format_version {
                 novarocks_iceberg::iceberg::spec::FormatVersion::V1 => {
-                    novarocks_spi::connector::MvSourceFormatVersion::V1
+                    novarocks_connector_api::connector::MvSourceFormatVersion::V1
                 }
                 novarocks_iceberg::iceberg::spec::FormatVersion::V2 => {
-                    novarocks_spi::connector::MvSourceFormatVersion::V2
+                    novarocks_connector_api::connector::MvSourceFormatVersion::V2
                 }
                 novarocks_iceberg::iceberg::spec::FormatVersion::V3 => {
-                    novarocks_spi::connector::MvSourceFormatVersion::V3
+                    novarocks_connector_api::connector::MvSourceFormatVersion::V3
                 }
             },
             observed.selected_snapshot_id,
@@ -1122,16 +1125,15 @@ pub(crate) fn compose_backend_file_resources(
     memory: &novarocks_memory::LocalMemoryManager,
 ) -> anyhow::Result<FsAccessResources> {
     let transport = memory.create_service_observation();
-    let observation =
-        novarocks_spi::connector::read_stack::ConnectorWorkObservation::new(move |step| {
-            transport.run_service(step)
-        });
+    let observation = novarocks_connector_api::connector::read_stack::ConnectorWorkObservation::new(
+        move |step| transport.run_service(step),
+    );
     compose_connector_file_resources(runtime, observation)
 }
 
 fn compose_connector_file_resources(
     runtime: tokio::runtime::Handle,
-    observation: novarocks_spi::connector::read_stack::ConnectorWorkObservation,
+    observation: novarocks_connector_api::connector::read_stack::ConnectorWorkObservation,
 ) -> anyhow::Result<FsAccessResources> {
     let pool = std::sync::Arc::new(
         ObjectStoreProviderPool::new_observed(

@@ -21,8 +21,8 @@ use crate::mv::domain::refresh::schema_contract::MvOccurrenceFieldRebind;
 use novarocks_catalog_types::naming::TableIdentity;
 
 pub(crate) fn validate_observed_schema_locator(
-    observed: &novarocks_spi::connector::ConnectorTableIdentity,
-    identity: &novarocks_spi::connector::ConnectorTableIdentity,
+    observed: &novarocks_connector_types::ConnectorTableIdentity,
+    identity: &novarocks_connector_types::ConnectorTableIdentity,
 ) -> Result<(), String> {
     if observed != identity {
         return Err(

@@ -17,7 +17,9 @@
 
 //! Stateful materialized-view analysis adapter.
 
-use novarocks_spi::connector::{IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType};
+use novarocks_connector_types::{
+    IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType,
+};
 
 use crate::mv::domain::analysis::{MvAnalysis, prepare_mv_select_for_catalog_provider};
 /// Lightweight projection of the iceberg base table that
@@ -280,8 +282,8 @@ mod captured_create_analysis_tests {
                 arrow::datatypes::Field::new("id", arrow::datatypes::DataType::Int64, true),
             ])),
             binding: bindings.allocate().unwrap(),
-            selector: novarocks_spi::connector::ConnectorReadSelector::Current,
-            planning_facts: novarocks_spi::connector::ConnectorTablePlanningFacts::empty(),
+            selector: novarocks_connector_types::ConnectorReadSelector::Current,
+            planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
         })
         .unwrap();
         let fact = CatalogRelationFact::resolved(need, table.into_resolved_table()).unwrap();

@@ -22,7 +22,14 @@ use novarocks_config_declaration::{
     CatalogDeclarationSet, CatalogPropertyDeclaration, Component, DefaultPolicy, Policy, Recovery,
     ValueSyntax,
 };
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind,
+    ConnectorExactSemanticRevision, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorNamespaceIdentity, ConnectorProviderBinding, ConnectorProviderId,
+    ConnectorReadReferenceFacts, ConnectorReadSelector, ConnectorScanHandle, ConnectorTableHandle,
+    ConnectorTableIdentity, ProviderBindingEpoch,
+};
 use std::sync::Arc;
 pub const PAIMON_CATALOG_TYPE_KEY: &str = "paimon.catalog.type";
 pub const PAIMON_WAREHOUSE_KEY: &str = "warehouse";
@@ -132,35 +139,40 @@ impl ConnectorMetadata for PaimonGenericControl {
     fn discover_table_async(
         &self,
         _request: ConnectorTableRequest,
-        _projection: novarocks_spi::connector::DiscoveryProjection,
-        _cpu: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
-    ) -> BoxFuture<'_, Result<novarocks_spi::connector::DiscoveredRelation, ConnectorError>> {
+        _projection: novarocks_connector_api::connector::DiscoveryProjection,
+        _cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+    ) -> BoxFuture<'_, Result<novarocks_connector_api::connector::DiscoveredRelation, ConnectorError>>
+    {
         Box::pin(async { Err(suspended()) })
     }
 
     fn prepare_table(
         &self,
         _request: ConnectorTableRequest,
-    ) -> novarocks_spi::connector::ConnectorTablePreparationFuture<'_> {
+    ) -> novarocks_connector_api::connector::ConnectorTablePreparationFuture<'_> {
         Box::pin(async { Err(suspended()) })
     }
     fn create_prepared_table(
         &self,
-        _preparation: novarocks_spi::connector::ConnectorTablePreparation,
-        _creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        _preparation: novarocks_connector_api::connector::ConnectorTablePreparation,
+        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         Err(suspended().into())
     }
     fn load_table(
         &self,
         _request: ConnectorTableRequest,
-        _creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         Err(suspended().into())
     }
@@ -277,7 +289,10 @@ impl ProviderCatalogControlFactory for PaimonControlRoleBindingFactory {
             });
             let control = ConnectorControlBinding::try_new(
                 descriptor,
-                ProviderBindingEpoch::new(),
+                ProviderBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes()),
+                novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
+                    uuid::Uuid::now_v7().into_bytes(),
+                ),
                 generic.clone(),
                 generic.clone(),
                 generic,
@@ -427,6 +442,9 @@ fn invalid_definition(detail: impl AsRef<str>) -> ConnectorMaterializationError 
 #[cfg(test)]
 mod suspension_tests {
     use super::*;
+    use novarocks_connector_types::{
+        CatalogProperty, CatalogVersion, ConnectorScanSelection, ConnectorTableObjectSelector,
+    };
     use std::num::NonZeroUsize;
     use std::time::{Duration, Instant};
 
@@ -512,10 +530,10 @@ mod suspension_tests {
     }
 
     fn assert_schema_refused<T>(
-        result: Result<T, novarocks_connector_contract::PureProviderCompileError<ConnectorError>>,
+        result: Result<T, novarocks_connector_types::PureProviderCompileError<ConnectorError>>,
     ) {
         match result {
-            Err(novarocks_connector_contract::PureProviderCompileError::Provider(error)) => {
+            Err(novarocks_connector_types::PureProviderCompileError::Provider(error)) => {
                 assert_suspended(error);
             }
             _ => panic!("schema access must preserve the typed suspension refusal"),
@@ -614,11 +632,12 @@ mod suspension_tests {
         // Refusal precedes any schema allocation or provider preparation.
         let mut request = |_| panic!("suspended schema access must not request capacity");
         let mut work = |_| panic!("suspended schema access must not start work");
-        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut request,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                &mut request,
+                &mut work,
+            );
         assert_schema_refused(metadata.load_table(table.clone(), &mut creation));
         assert_schema_refused(metadata.create_prepared_table(
             ConnectorTablePreparation::new(table.table.instance_id, ()),

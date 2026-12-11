@@ -32,6 +32,11 @@ use crate::{
         required_constant_eval::RequiredConstantInterpreter,
     },
 };
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest,
+};
+use novarocks_connector_types::CreatePolicy;
+use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorProviderBindingKey};
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{
@@ -47,10 +52,6 @@ use novarocks_query::{
         ProductCommandRouter, dml_admission::DmlAdmissionError, lower_object_name,
         property_evaluation::prepare_trino_create_schema,
     },
-};
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest,
-    ConnectorMutationOperationId, ConnectorProviderBindingKey, CreatePolicy,
 };
 use novarocks_sql::{compiler::SqlCompileControl, semantic::CatalogSqlCommand};
 use novarocks_sql_parser::{Span, ast::TrinoCreateSchema};
@@ -113,7 +114,9 @@ impl SchemaPropertyInput {
             ));
         };
         let request = ConnectorCatalogMutationRequest {
-            operation_id: ConnectorMutationOperationId::new(),
+            operation_id: ConnectorMutationOperationId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            ),
             target: ConnectorProviderBindingKey {
                 instance_id: binding.namespace().instance_id.clone(),
                 incarnation: binding.planning().binding().incarnation(),

@@ -18,7 +18,7 @@
 //! Observes the exact owned-artifact ledger and frozen coverage rules.
 
 use super::*;
-use novarocks_spi::connector::ConnectorWriteOperationId;
+use novarocks_connector_types::ConnectorWriteOperationId;
 
 fn object(path: &str) -> ObjectIdentity {
     ObjectIdentity::new(path).unwrap()

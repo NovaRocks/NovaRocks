@@ -19,11 +19,12 @@
 
 use crate::iceberg::spec::{PrimitiveType, TableMetadata, Transform, Type};
 use crate::typed_read::system_page_source::{metadata_row_value, value_for_primitive};
-use novarocks_connector_contract::{ConnectorReadExecutionSchema, PureProviderCompileError};
-use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
-use novarocks_spi::connector::{
-    ConnectorDerivedView, ConnectorError, ConnectorErrorKind, ConnectorViewColumn,
-    ConnectorViewDefinition, ConnectorViewDialect,
+use novarocks_connector_api::connector::ConnectorDerivedView;
+use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorReadExecutionSchema, PureProviderCompileError};
+use novarocks_connector_types::{
+    ConnectorViewColumn, ConnectorViewDefinition, ConnectorViewDialect,
 };
 use novarocks_sql_parser::{SYNTHETIC, ast, build, printer};
 use std::{alloc::Layout, sync::Arc};

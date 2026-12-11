@@ -17,7 +17,7 @@
 
 //! Production binding for coordinator-owned incremental MV refresh writes.
 
-use novarocks_spi::connector::ConnectorControlPlanningPin;
+use novarocks_connector_api::connector::ConnectorControlPlanningPin;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::query_execution::planning::write_sink::{
@@ -37,11 +37,11 @@ use crate::query_execution::write_session::ConnectorWriteSession;
 /// holding ordinal `i`, so a permuted list would silently feed one branch
 /// another branch's rows.
 fn change_stream_routed_targets(
-    sealed_targets: &[novarocks_spi::connector::write_stack::ConnectorWriteTargetPlan],
+    sealed_targets: &[novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan],
 ) -> Result<
     Vec<(
-        &novarocks_spi::connector::write_stack::ConnectorWriteTargetPlan,
-        &novarocks_spi::connector::write_stack::ConnectorWriteRouteFacts,
+        &novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan,
+        &novarocks_connector_api::connector::write_stack::ConnectorWriteRouteFacts,
     )>,
     String,
 > {
@@ -56,13 +56,13 @@ pub(crate) fn incremental_change_stream_routes(
     target_bindings: &QueryTableBindingStore,
     planning_pin: &ConnectorControlPlanningPin,
 ) -> Result<Vec<novarocks_sql::planning::dml::DmlChangeStreamRoute>, String> {
-    use novarocks_spi::connector::ConnectorWriteInputShape;
+    use novarocks_connector_types::ConnectorWriteInputShape;
 
     let routed_targets = change_stream_routed_targets(write_session.targets())?;
     let mut routes = Vec::with_capacity(routed_targets.len());
     use crate::query_execution::dml::mutation_flow::signed_change_stream_route;
     let mut last_sink: Option<(
-        novarocks_spi::connector::write_stack::WriteTargetOrdinal,
+        novarocks_connector_types::WriteTargetOrdinal,
         novarocks_sql::planning::dml::DmlWritePlanInput,
     )> = None;
     for (write_target, route) in routed_targets {
@@ -142,15 +142,17 @@ pub(crate) fn incremental_change_stream_statistics_targets(
 
 #[cfg(test)]
 mod tests {
-    use novarocks_spi::connector::write_stack::{
+    use novarocks_connector_api::connector::write_stack::{
         ConnectorWriteRouteFacts, ConnectorWriteTargetPlan, ProviderWriteRuntime,
-        WriteRuntimeAdapter, WriteTargetOrdinal,
+        WriteRuntimeAdapter,
     };
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::WriteTargetOrdinal;
+    use novarocks_connector_types::{
         CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorRowMutationEffect, ConnectorWriteFieldBinding,
-        ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRouteId,
+        ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+        ConnectorWriteInputShape,
     };
+    use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 
     use super::change_stream_routed_targets;
 
@@ -222,15 +224,15 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(ordinal, field)| {
-                    novarocks_spi::connector::ConnectorMutationRouteInput::new(
+                    novarocks_connector_api::connector::ConnectorMutationRouteInput::new(
                         field.token(),
                         u32::try_from(ordinal).expect("bounded test input"),
                     )
                 })
                 .collect(),
-            novarocks_spi::connector::write_stack::ConnectorWriteRouteRequirements {
-                colocation: novarocks_spi::connector::write_stack::ConnectorWriteColocation::None,
-                layout: novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference::None,
+            novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements {
+                colocation: novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::None,
+                layout: novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference::None,
             },
         )
         .expect("route facts")

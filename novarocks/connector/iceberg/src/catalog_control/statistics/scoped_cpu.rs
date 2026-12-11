@@ -26,7 +26,7 @@ use crate::commit::model::FrozenRequest;
 use crate::commit::operation::IcebergCommitOperation;
 use crate::iceberg::puffin::Blob;
 use crate::iceberg::spec::BlobMetadata;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorTablePreparation, ConnectorViewPreparation, DiscoveredRelation, DiscoveryAllocation,
     DiscoveryProjection, StatisticsCpuInput, StatisticsCpuPort,
 };
@@ -53,7 +53,7 @@ struct DiscoveryWork {
     provider: IcebergMetadata,
     preparation: Option<DiscoveryPreparation>,
     projection: DiscoveryProjection,
-    context: novarocks_spi::connector::ConnectorRequestContext,
+    context: novarocks_connector_api::connector::ConnectorRequestContext,
     allocation: Arc<dyn DiscoveryAllocation>,
     result: Option<Result<DiscoveredRelation, ConnectorError>>,
 }
@@ -67,11 +67,12 @@ impl DiscoveryWork {
             self.allocation.request(layout)
         };
         let mut work = |_| control();
-        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            Arc::clone(&self.allocation).retention(),
-            &mut request,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                Arc::clone(&self.allocation).retention(),
+                &mut request,
+                &mut work,
+            );
         self.result = Some(
             match preparation {
                 DiscoveryPreparation::Table(preparation) => self.provider.discover_prepared_table(
@@ -109,11 +110,11 @@ enum CpuBody {
     MetadataBinding {
         provider: IcebergMetadata,
         facts: crate::metadata::IcebergPreparedTableFacts,
-        expected: Option<novarocks_spi::connector::ConnectorTableObjectId>,
+        expected: Option<novarocks_connector_types::ConnectorTableObjectId>,
         result: Option<
             Result<
                 (
-                    novarocks_spi::connector::ConnectorTableObjectBinding,
+                    novarocks_connector_api::connector::ConnectorTableObjectBinding,
                     Option<i64>,
                 ),
                 ConnectorError,
@@ -154,8 +155,8 @@ struct OriginalBody {
     body: CpuBody,
 }
 pub(crate) struct IcebergMetadataCpuOriginal {
-    descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-    incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+    incarnation: novarocks_connector_types::ProviderBindingEpoch,
     state: Mutex<Option<OriginalBody>>,
 }
 pub(crate) type StatisticsCpuOriginal = IcebergMetadataCpuOriginal;
@@ -183,8 +184,8 @@ impl Drop for BodyLoan<'_> {
 }
 impl IcebergMetadataCpuOriginal {
     pub(in crate::catalog_control) fn orphan_decode(
-        descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-        incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+        incarnation: novarocks_connector_types::ProviderBindingEpoch,
         work: DecodeWork,
     ) -> Arc<Self> {
         Self::new(
@@ -205,8 +206,8 @@ impl IcebergMetadataCpuOriginal {
     }
 
     pub(in crate::catalog_control) fn catalog_create(
-        descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-        incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+        incarnation: novarocks_connector_types::ProviderBindingEpoch,
         work: crate::catalog_control::catalog_mutation::create_cpu::Work,
     ) -> Arc<Self> {
         Self::new(
@@ -227,7 +228,7 @@ impl IcebergMetadataCpuOriginal {
 
     pub(crate) fn view_listing(
         provider: IcebergMetadata,
-        request: novarocks_spi::connector::ConnectorListViewsRequest,
+        request: novarocks_connector_api::connector::ConnectorListViewsRequest,
         listing: crate::catalog_control::views::async_listing::Listing,
     ) -> Arc<Self> {
         Self::new(
@@ -238,7 +239,9 @@ impl IcebergMetadataCpuOriginal {
             )),
         )
     }
-    pub(crate) fn view_listing_context(&self) -> novarocks_spi::connector::ConnectorRequestContext {
+    pub(crate) fn view_listing_context(
+        &self,
+    ) -> novarocks_connector_api::connector::ConnectorRequestContext {
         let original = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let CpuBody::ViewListing(work) = &original.as_ref().expect("same listing source").body
         else {
@@ -272,8 +275,8 @@ impl IcebergMetadataCpuOriginal {
     }
 
     pub(crate) fn compaction_source(
-        descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-        incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+        incarnation: novarocks_connector_types::ProviderBindingEpoch,
         work: crate::catalog_control::metadata_maintenance::observation::CompactionWork,
     ) -> Arc<Self> {
         Self::new(descriptor, incarnation, CpuBody::Compaction(work))
@@ -292,8 +295,12 @@ impl IcebergMetadataCpuOriginal {
     }
     pub(crate) fn compaction_received_result(
         &self,
-    ) -> Option<Result<novarocks_spi::connector::ConnectorMaxCompactableDataFiles, ConnectorError>>
-    {
+    ) -> Option<
+        Result<
+            novarocks_connector_api::connector::ConnectorMaxCompactableDataFiles,
+            ConnectorError,
+        >,
+    > {
         let mut loan = BodyLoan::take(self);
         let CpuBody::Compaction(work) = &mut loan.body.as_mut().unwrap().body else {
             panic!("same compaction source");
@@ -311,8 +318,8 @@ impl IcebergMetadataCpuOriginal {
     }
 
     pub(in crate::catalog_control) fn retained_partition_specs(
-        descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-        incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+        incarnation: novarocks_connector_types::ProviderBindingEpoch,
         work: crate::catalog_control::metadata_maintenance::expiry_metadata::Work,
     ) -> Arc<Self> {
         Self::new(
@@ -333,8 +340,8 @@ impl IcebergMetadataCpuOriginal {
     }
 
     fn new(
-        descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-        incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+        incarnation: novarocks_connector_types::ProviderBindingEpoch,
         body: CpuBody,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -350,7 +357,7 @@ impl IcebergMetadataCpuOriginal {
         provider: IcebergMetadata,
         preparation: DiscoveryPreparation,
         projection: DiscoveryProjection,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
         allocation: Arc<dyn DiscoveryAllocation>,
     ) -> Arc<Self> {
         Self::new(
@@ -378,7 +385,7 @@ impl IcebergMetadataCpuOriginal {
     pub(crate) fn metadata_binding(
         provider: IcebergMetadata,
         facts: crate::metadata::IcebergPreparedTableFacts,
-        expected: Option<novarocks_spi::connector::ConnectorTableObjectId>,
+        expected: Option<novarocks_connector_types::ConnectorTableObjectId>,
     ) -> Arc<Self> {
         Self::new(
             provider.descriptor().clone(),
@@ -393,7 +400,8 @@ impl IcebergMetadataCpuOriginal {
     }
     pub(crate) fn take_binding_result(
         &self,
-    ) -> Result<novarocks_spi::connector::ConnectorTableObjectBinding, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::ConnectorTableObjectBinding, ConnectorError>
+    {
         self.take_binding_with_snapshot_result()
             .map(|(binding, _)| binding)
     }
@@ -401,7 +409,7 @@ impl IcebergMetadataCpuOriginal {
         &self,
     ) -> Result<
         (
-            novarocks_spi::connector::ConnectorTableObjectBinding,
+            novarocks_connector_api::connector::ConnectorTableObjectBinding,
             Option<i64>,
         ),
         ConnectorError,
@@ -449,8 +457,8 @@ impl IcebergMetadataCpuOriginal {
         )
     }
     pub(crate) fn blob(
-        descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-        incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+        incarnation: novarocks_connector_types::ProviderBindingEpoch,
         drafts: Arc<[StatisticsArtifactDraft]>,
         index: usize,
         snapshot: i64,
@@ -487,9 +495,9 @@ impl IcebergMetadataCpuOriginal {
         )
     }
     pub(crate) async fn decode_event_manifest_list(
-        descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-        incarnation: novarocks_spi::connector::ProviderBindingEpoch,
-        cpu: &Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+        incarnation: novarocks_connector_types::ProviderBindingEpoch,
+        cpu: &Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
         input: bytes::Bytes,
         version: crate::iceberg::spec::FormatVersion,
     ) -> Result<crate::iceberg::spec::ManifestList, ConnectorError> {
@@ -721,11 +729,11 @@ impl IcebergMetadataCpuOriginal {
 }
 macro_rules! original_cpu_source {
     ($trait:ident, $method:ident) => {
-        impl novarocks_spi::connector::$trait for IcebergMetadataCpuOriginal {
-            fn descriptor(&self) -> &novarocks_spi::connector::ConnectorInstanceDescriptor {
+        impl novarocks_connector_api::connector::$trait for IcebergMetadataCpuOriginal {
+            fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
                 &self.descriptor
             }
-            fn incarnation(&self) -> novarocks_spi::connector::ProviderBindingEpoch {
+            fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
                 self.incarnation
             }
             fn $method(&self) {
@@ -734,11 +742,11 @@ macro_rules! original_cpu_source {
         }
     };
 }
-impl novarocks_spi::connector::StatisticsBindingCpuSource for IcebergMetadataCpuOriginal {
-    fn descriptor(&self) -> &novarocks_spi::connector::ConnectorInstanceDescriptor {
+impl novarocks_connector_api::connector::StatisticsBindingCpuSource for IcebergMetadataCpuOriginal {
+    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
         &self.descriptor
     }
-    fn incarnation(&self) -> novarocks_spi::connector::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
         self.incarnation
     }
     fn run_binding(&self) {
@@ -774,12 +782,11 @@ async fn run(
     std::future::poll_fn(|cx| cpu.poll_finished(cx)).await
 }
 pub(crate) async fn run_provider_metadata(
-    cpu: &Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+    cpu: &Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
     source: &Arc<IcebergMetadataCpuOriginal>,
 ) -> Result<(), ConnectorError> {
-    let mut input = Some(novarocks_spi::connector::ProviderMetadataCpuInput(
-        source.clone(),
-    ));
+    let mut input =
+        Some(novarocks_connector_api::connector::ProviderMetadataCpuInput(source.clone()));
     cpu.submit_metadata_in(&mut input)?;
     std::future::poll_fn(|cx| cpu.poll_finished(cx)).await
 }
@@ -826,11 +833,11 @@ pub(super) fn known_source_bytes() -> Result<usize, ConnectorError> {
     Ok(statistics.max(metadata_cpu_source_bytes()?))
 }
 
-impl novarocks_spi::connector::StatisticsReadCpuSource for IcebergMetadataCpuOriginal {
-    fn descriptor(&self) -> &novarocks_spi::connector::ConnectorInstanceDescriptor {
+impl novarocks_connector_api::connector::StatisticsReadCpuSource for IcebergMetadataCpuOriginal {
+    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
         &self.descriptor
     }
-    fn incarnation(&self) -> novarocks_spi::connector::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
         self.incarnation
     }
     fn run_read(&self) {
@@ -858,11 +865,11 @@ impl crate::catalog::listing_admission::ListingOriginalError for IcebergMetadata
     }
 }
 
-impl novarocks_spi::connector::ProviderMetadataCpuSource for IcebergMetadataCpuOriginal {
-    fn descriptor(&self) -> &novarocks_spi::connector::ConnectorInstanceDescriptor {
+impl novarocks_connector_api::connector::ProviderMetadataCpuSource for IcebergMetadataCpuOriginal {
+    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
         &self.descriptor
     }
-    fn incarnation(&self) -> novarocks_spi::connector::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
         self.incarnation
     }
     fn run_metadata(&self) {

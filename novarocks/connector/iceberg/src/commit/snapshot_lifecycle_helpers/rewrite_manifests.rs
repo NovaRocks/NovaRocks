@@ -54,9 +54,10 @@ use crate::iceberg::{
     spec::{DataFileBuilder, FormatVersion, ManifestEntry, ManifestStatus, ManifestWriterBuilder},
 };
 use crate::manifest::source::ManifestSource;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorManifestRewriteMetrics, ConnectorRequestContext,
+use novarocks_connector_api::connector::{
+    ConnectorManifestRewriteMetrics, ConnectorRequestContext,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 fn finalize_snapshot_summary(
     mut properties: HashMap<String, String>,
@@ -126,7 +127,7 @@ fn finalize_snapshot_summary(
     Ok(properties)
 }
 
-fn keyed_record_error(error: novarocks_spi::connector::ConnectorError) -> crate::iceberg::Error {
+fn keyed_record_error(error: novarocks_connector_types::ConnectorError) -> crate::iceberg::Error {
     crate::iceberg::Error::new(
         crate::iceberg::ErrorKind::DataInvalid,
         format!("rewrite Iceberg document manifest: {error}"),
@@ -816,7 +817,7 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
 
         // Preserve the original owner and peak for descriptor, marker and
         // retry-cache backing. The EXECUTE path also counts live lane buffers.
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES,
             MAX_CONNECTOR_METADATA_MAINTENANCE_PROVIDER_PAYLOAD_BYTES,
         };

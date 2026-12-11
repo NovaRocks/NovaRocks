@@ -18,8 +18,8 @@
 //! Private real-I/O fixture: every payload belongs to the existing ManagedProcess owner.
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
+use novarocks_connector_types::StorageAccessDomainId;
 use novarocks_fs::{FileCancellation, FileIdentity, FileReadRange, FsAccessResolver};
-use novarocks_spi::connector::StorageAccessDomainId;
 use novarocks_test_support::{ManagedCommand, ManagedProcess, ReadyMarker};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;

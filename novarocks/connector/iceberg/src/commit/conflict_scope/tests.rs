@@ -18,8 +18,8 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use novarocks_spi::connector::ConnectorPayloadByteBudget;
-use novarocks_spi::connector::read_stack::{ConnectorValueType, Range, ValueSet};
+use novarocks_connector_api::connector::ConnectorPayloadByteBudget;
+use novarocks_connector_types::{ConnectorValueType, Range, ValueSet};
 
 use super::*;
 use crate::iceberg::spec::{
@@ -94,9 +94,9 @@ fn text(value: &str) -> ConnectorValue {
     ConnectorValue::Varchar(value.into())
 }
 
-pub(crate) fn preparation() -> novarocks_spi::connector::ConnectorRowMutationPreparation {
+pub(crate) fn preparation() -> novarocks_connector_api::connector::ConnectorRowMutationPreparation {
     use arrow::datatypes::{DataType, Field, Schema};
-    use novarocks_spi::connector::{ConnectorInstanceId, ConnectorTableHandle};
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
     crate::commit::preparation_for_test_source(
         ConnectorTableHandle::try_new(
             ConnectorInstanceId::parse("test").unwrap(),

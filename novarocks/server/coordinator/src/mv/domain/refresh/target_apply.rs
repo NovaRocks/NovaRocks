@@ -56,7 +56,7 @@ pub(crate) fn ensure_base_source_contract(
             ),
         )
     };
-    use novarocks_spi::connector::MvSourceFormatVersion;
+    use novarocks_connector_api::connector::MvSourceFormatVersion;
 
     if !aggregate {
         return match observation.format_version() {

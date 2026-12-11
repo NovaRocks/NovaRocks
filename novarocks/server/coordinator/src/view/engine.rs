@@ -26,6 +26,14 @@ use std::sync::Arc;
 
 use crate::catalog_application::query_catalog::CatalogServiceSource;
 use crate::query_execution::kernels::ViewExecutionKernel;
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorRequestContext, ConnectorViewRequest,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId};
+use novarocks_connector_types::{
+    ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity, CreateOrReplacePolicy,
+    DropPolicy,
+};
 use novarocks_query::persisted_query_definition::{
     PersistedQueryDefinition, PersistedQueryDialect,
 };
@@ -35,11 +43,6 @@ use novarocks_query::view::{
 };
 #[cfg(test)]
 use novarocks_query::view::{ViewCommand, ViewRequestContext, ViewService, ViewStatementResult};
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationOperation, ConnectorError, ConnectorErrorKind, ConnectorInstanceId,
-    ConnectorRequestContext, ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity,
-    ConnectorViewRequest, CreateOrReplacePolicy, DropPolicy,
-};
 
 #[derive(Clone, Copy, Debug, Default)]
 #[cfg(test)]
@@ -72,7 +75,9 @@ impl ViewService for EmptyViewService {
 /// aggregate, so coordinator composition can pass its typed view kernel directly.
 trait ViewExecutionContext: CatalogServiceSource + Send + Sync {
     fn function_catalog(&self) -> &novarocks_functions::EngineFunctionCatalog;
-    fn connector_control(&self) -> &dyn novarocks_spi::connector::ConnectorControlRegistry;
+    fn connector_control(
+        &self,
+    ) -> &dyn novarocks_connector_api::connector::ConnectorControlRegistry;
     fn catalog_application(&self) -> Option<&dyn novarocks_catalog::CatalogApplicationPort>;
 }
 
@@ -103,7 +108,9 @@ impl ViewExecutionContext for CoordinatorViewEngine {
         self.kernel.function_catalog().as_ref()
     }
 
-    fn connector_control(&self) -> &dyn novarocks_spi::connector::ConnectorControlRegistry {
+    fn connector_control(
+        &self,
+    ) -> &dyn novarocks_connector_api::connector::ConnectorControlRegistry {
         self.kernel.connector_control().as_ref()
     }
 
@@ -118,10 +125,10 @@ impl ViewEngine for CoordinatorViewEngine {
         request: CreateExternalViewRequest,
         context: &ConnectorRequestContext,
     ) -> Result<(), novarocks_query::api::CommandError> {
-        let columns: Arc<[novarocks_spi::connector::ConnectorViewColumn]> = request
+        let columns: Arc<[novarocks_connector_types::ConnectorViewColumn]> = request
             .columns
             .into_iter()
-            .map(|column| novarocks_spi::connector::ConnectorViewColumn {
+            .map(|column| novarocks_connector_types::ConnectorViewColumn {
                 name: column.name,
                 value_type: column.value_type,
             })
@@ -304,7 +311,7 @@ impl ViewEngine for CoordinatorViewEngine {
 
 fn resolved_external_view(
     target: &ViewTarget,
-    view: novarocks_spi::connector::ConnectorViewMetadataValue,
+    view: novarocks_connector_types::ConnectorViewMetadataValue,
 ) -> Result<ResolvedExternalView, String> {
     let default_catalog = view
         .definition

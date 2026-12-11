@@ -28,10 +28,14 @@ use std::time::Instant;
 use bytes::Bytes;
 use serde::Deserialize;
 
-use novarocks_spi::connector::{
-    ConnectorCommittedVersion, ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
-    ConnectorRequestContext, ConnectorTableMetadata, ConnectorTableObjectId, LakePublicationId,
-    MvExactPartitionField, MvExactPartitionTransform, ProviderSourceType,
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata,
+    MvExactPartitionField, MvExactPartitionTransform,
+};
+use novarocks_connector_types::ConnectorCommittedVersion;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorTableObjectId, LakePublicationId,
+    ProviderSourceType,
 };
 
 use crate::commit::MV_PUBLICATION_ID_PROP;
@@ -263,7 +267,7 @@ impl IcebergStorageInspector {
         context: ConnectorRequestContext,
     ) -> Result<IcebergStorageSourceSchemaObservation, ConnectorError> {
         validate_context(&context)?;
-        let owner = novarocks_spi::connector::ConnectorProviderBindingKey {
+        let owner = novarocks_connector_types::ConnectorProviderBindingKey {
             instance_id: exact_lease.binding().descriptor().instance_id.clone(),
             incarnation: exact_lease.binding().incarnation(),
         };
@@ -633,7 +637,7 @@ fn create_source_observation(
 pub(crate) fn source_schema_observation(
     table: &TableMetadata,
     admitted: &ConnectorTableMetadata,
-    owner: &novarocks_spi::connector::ConnectorProviderBindingKey,
+    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
     context: &ConnectorRequestContext,
 ) -> Result<IcebergStorageSourceSchemaObservation, ConnectorError> {
     use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::{
@@ -671,7 +675,7 @@ pub(crate) fn source_schema_observation(
 fn retained_source_projection(
     table: &TableMetadata,
     admitted: &ConnectorTableMetadata,
-    owner: &novarocks_spi::connector::ConnectorProviderBindingKey,
+    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
 ) -> Result<crate::metadata::TableMetadataProjection, ConnectorError> {
     use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
     use crate::metadata::TableMetadataProjection;
@@ -1061,7 +1065,7 @@ fn exhausted(message: impl Into<String>) -> ConnectorError {
 mod tests {
     use std::time::Duration;
 
-    use novarocks_spi::connector::ConnectorErrorKind;
+    use novarocks_connector_types::ConnectorErrorKind;
 
     use crate::iceberg::spec::{
         FormatVersion, NestedField, Operation, PartitionSpec, PrimitiveType, Schema, Snapshot,
@@ -1073,7 +1077,7 @@ mod tests {
     fn context(max_total_payload_bytes: usize) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(10),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             max_total_payload_bytes.min(1024),
             max_total_payload_bytes,
         )
@@ -1116,7 +1120,7 @@ mod tests {
         assert_eq!(observed.fields.len(), 2);
         assert_eq!(observed.fields[0].field_id, 1);
         assert_eq!(observed.fields[0].name, "id");
-        use novarocks_spi::connector::{IcebergSourcePrimitive, IcebergSourceTypeNode};
+        use novarocks_connector_types::{IcebergSourcePrimitive, IcebergSourceTypeNode};
         let ProviderSourceType::Iceberg(source_type) = &observed.fields[0].source_type;
         assert_eq!(
             source_type.nodes(),

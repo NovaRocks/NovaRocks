@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::ConnectorError;
+use novarocks_connector_types::ConnectorError;
 use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -91,7 +91,7 @@ impl std::error::Error for SystemTableRegistryError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::ConnectorErrorKind;
+    use novarocks_connector_types::ConnectorErrorKind;
     #[test]
     fn provider_errors_keep_the_original_typed_fact() {
         let original = ConnectorError::new(

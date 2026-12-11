@@ -358,7 +358,7 @@ pub(crate) async fn load_bound_equality_keys(
     context: &FileReadContext,
     sizing: novarocks_fs::ReaderSizing,
     mut on_decoded: impl FnMut(usize) + Send,
-) -> Result<(Vec<EqualityKey>, usize), novarocks_spi::connector::ConnectorError> {
+) -> Result<(Vec<EqualityKey>, usize), novarocks_connector_types::ConnectorError> {
     equality_specs(std::slice::from_ref(spec))
         .map_err(crate::file_reader::corrupt_delete_content)?;
     let mut keys = HashSet::new();
@@ -430,7 +430,7 @@ mod tests {
         let location = path.to_string_lossy();
         let access = FsAccessResolver::new()
             .resolve_location(
-                novarocks_spi::connector::StorageAccessDomainId::from_bytes([18; 32]),
+                novarocks_connector_types::StorageAccessDomainId::from_bytes([18; 32]),
                 location.as_ref(),
                 None,
             )

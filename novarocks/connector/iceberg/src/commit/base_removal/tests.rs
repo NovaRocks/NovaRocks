@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::error::Error as _;
 use std::sync::Arc;
 
-use novarocks_spi::connector::ConnectorMutationFailure;
+use novarocks_connector_api::connector::ConnectorMutationFailure;
 
 use super::*;
 use crate::commit::model::EntryIdentity;

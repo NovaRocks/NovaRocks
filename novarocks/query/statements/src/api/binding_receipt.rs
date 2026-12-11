@@ -20,9 +20,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorErrorKind, ConnectorReadSelector, ConnectorSemanticFact,
-    ConnectorTableHandle,
+use novarocks_connector_api::connector::ConnectorControlPlanningPin;
+use novarocks_connector_types::{
+    ConnectorErrorKind, ConnectorReadSelector, ConnectorSemanticFact, ConnectorTableHandle,
 };
 use novarocks_sql::binding::{SqlTableBindingAllocator, SqlTableBindingId, SqlTableBindingScopeId};
 

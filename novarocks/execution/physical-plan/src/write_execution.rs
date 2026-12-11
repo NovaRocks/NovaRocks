@@ -36,7 +36,7 @@ pub enum OutputRole {
         target: WriteTargetOrdinal,
     },
     PositionShards {
-        group: novarocks_connector_contract::ConnectorMutationContributionGroupId,
+        group: novarocks_connector_types::ConnectorMutationContributionGroupId,
         target: WriteTargetOrdinal,
     },
     Summary(SummaryKind),
@@ -120,11 +120,11 @@ pub enum ExchangePayloadContract {
     Relational,
     ProviderRoute(ChangeStreamWriterCut),
     PositionContribution {
-        group: novarocks_connector_contract::ConnectorMutationContributionGroupId,
+        group: novarocks_connector_types::ConnectorMutationContributionGroupId,
         route: ChangeStreamWriterCut,
     },
     PositionShards {
-        group: novarocks_connector_contract::ConnectorMutationContributionGroupId,
+        group: novarocks_connector_types::ConnectorMutationContributionGroupId,
         target: WriteTargetOrdinal,
     },
     WriterResults(WriterResultCut),

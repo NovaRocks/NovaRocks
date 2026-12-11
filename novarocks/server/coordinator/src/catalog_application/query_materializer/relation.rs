@@ -54,8 +54,8 @@ impl CatalogServiceMaterializer<'_> {
     pub(crate) async fn resolve_original_relation_fact(
         &self,
         need: &CatalogRelationNeed,
-        controls: &dyn novarocks_spi::connector::ConnectorControlResolver,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
         io: &crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo,
         complete_first: bool,
     ) -> Result<CatalogRelationFact, crate::mv::domain::application::MvApplicationError> {
@@ -201,7 +201,7 @@ impl CatalogServiceMaterializer<'_> {
 
     fn bind_captured_mv_storage(
         &self,
-        storage: &novarocks_spi::connector::ConnectorTableIdentity,
+        storage: &novarocks_connector_types::ConnectorTableIdentity,
     ) -> CatalogResolutionResult<Option<SqlTableBindingId>> {
         let Some(overlay) = self.query_overlay(
             Some(storage.instance_id.as_str()),
@@ -333,7 +333,7 @@ impl CatalogServiceMaterializer<'_> {
 
     pub(crate) async fn retained_indexed_view(
         &self,
-        identity: &novarocks_spi::connector::ConnectorViewIdentity,
+        identity: &novarocks_connector_types::ConnectorViewIdentity,
     ) -> Result<
         Option<super::super::query_catalog::relation::ConnectorQueryViewMaterialization>,
         SqlCompileError,
@@ -846,7 +846,7 @@ mod tests {
         }
         fn admit_catalog(
             &self,
-            _: &novarocks_spi::connector::ConnectorInstanceId,
+            _: &novarocks_connector_types::ConnectorInstanceId,
         ) -> novarocks_catalog::CatalogAdmission {
             let index = self.calls.fetch_add(1, Ordering::Relaxed);
             self.answers
@@ -1028,7 +1028,7 @@ mod tests {
     fn post_observation_absence_or_unavailability_keeps_the_original_admission_failure() {
         use novarocks_catalog::{CatalogAdmission, CatalogRuntimeObservation};
         use novarocks_failure_types::FailureProjection;
-        let id = novarocks_spi::connector::ConnectorInstanceId::parse("ice").unwrap();
+        let id = novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap();
         for answer in [
             CatalogAdmission::Absent,
             CatalogAdmission::Unavailable {
@@ -1039,7 +1039,7 @@ mod tests {
             let observation = CatalogRuntimeObservation {
                 attachment_id: uuid::Uuid::from_u128(1),
                 instance_id: id.clone(),
-                provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                     .unwrap(),
                 generation: 7,
             };
@@ -1174,7 +1174,7 @@ mod tests {
         let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
         let calls = Arc::new(AtomicUsize::new(0));
         let failure = CatalogResolutionError::from_connector(
-            novarocks_spi::connector::ConnectorError::compile_interruption(
+            novarocks_connector_types::ConnectorError::compile_interruption(
                 CompileControlError::from_domain(LayoutResourceError::SourceModel),
             ),
         );

@@ -20,9 +20,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_spi::connector::ConnectorMutationOperationId;
+use novarocks_connector_types::ConnectorMutationOperationId;
 #[cfg(test)]
-use novarocks_spi::connector::ConnectorWriteOperationId;
+use novarocks_connector_types::ConnectorWriteOperationId;
 use uuid::Uuid;
 
 use crate::iceberg::Result;

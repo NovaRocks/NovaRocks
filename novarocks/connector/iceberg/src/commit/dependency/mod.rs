@@ -36,7 +36,7 @@ pub use inputs::LiveSet;
 pub use inputs::ValidationInputs;
 pub(crate) use row_delta::{RemovedDataFiles, RowDeltaWindowCheck};
 
-use novarocks_spi::connector::ConnectorMutationFailure;
+use novarocks_connector_api::connector::ConnectorMutationFailure;
 
 use super::model::Dependency;
 

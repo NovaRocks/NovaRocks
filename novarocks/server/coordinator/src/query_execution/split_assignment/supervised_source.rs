@@ -20,11 +20,11 @@
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoJoinPin, ConnectorBlockingIoResponsibility, ConnectorSourceCloseResult,
 };
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorReadSplitSource,
     ConnectorSplitBatch, SplitSourceProfile,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -38,7 +38,7 @@ pub(crate) struct SupervisedSplitSource {
 
 #[cfg(novarocks_dev_controls)]
 pub(crate) struct ContentTargetEarlyClose {
-    pub(crate) execution: novarocks_proto_codec::lifecycle::QueryExecutionId,
+    pub(crate) execution: novarocks_rpc_codec::lifecycle::QueryExecutionId,
     pub(crate) scan: super::ScanNodeKey,
     pub(crate) fault: crate::mv::test_controls::ContentTargetEnumerationClose,
 }

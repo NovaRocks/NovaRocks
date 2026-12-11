@@ -17,7 +17,7 @@
 
 use std::borrow::Cow;
 
-use novarocks_spi::connector::ConnectorError;
+use novarocks_connector_types::ConnectorError;
 
 use super::corrupt;
 use crate::iceberg::spec::{Datum, PrimitiveLiteral, PrimitiveType, Type};

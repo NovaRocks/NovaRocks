@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
 };
 use std::sync::Arc;
@@ -29,8 +29,8 @@ pub struct KeyedProjectionFixture {
     pub interpretation: crate::persistence::codec::InterpretationDocument,
     pub configuration: crate::persistence::codec::ConfigurationDocument,
     pub publication: Option<crate::persistence::codec::keyed::KeyedPublicationDocument>,
-    pub metadata_version: novarocks_spi::connector::ConnectorCommittedVersion,
-    pub file_totals: novarocks_spi::connector::SnapshotFileTotals,
+    pub metadata_version: novarocks_connector_types::ConnectorCommittedVersion,
+    pub file_totals: novarocks_connector_api::connector::SnapshotFileTotals,
 }
 impl KeyedProjectionFixture {
     pub fn new(target: crate::product::MvTarget, snapshot: Option<i64>) -> Self {
@@ -50,7 +50,7 @@ impl KeyedProjectionFixture {
             configuration: f.configuration,
             file_totals: observed.view.current_snapshot_file_totals,
             publication: observed.publication,
-            metadata_version: novarocks_spi::connector::ConnectorCommittedVersion::try_new(
+            metadata_version: novarocks_connector_types::ConnectorCommittedVersion::try_new(
                 bytes::Bytes::from_static(b"fixture-metadata"),
                 snapshot,
             )
@@ -120,9 +120,9 @@ impl KeyedProjectionFixture {
             )
         }
         .map_err(|error| error.to_string())?;
-        let catalog = novarocks_spi::connector::CatalogHandle::new(
+        let catalog = novarocks_connector_types::CatalogHandle::new(
             view.table.instance_id.clone(),
-            novarocks_spi::connector::CatalogVersion::from_bytes([1; 32]),
+            novarocks_connector_types::CatalogVersion::from_bytes([1; 32]),
         );
         view.owner.instance_id = view.table.instance_id.clone();
         view.object_id = self.object_id;
@@ -171,8 +171,8 @@ impl KeyedProjectionFixture {
 pub fn fixture_public_view(
     storage: &ConnectorTableIdentity,
     definition: &crate::persistence::codec::DefinitionDocument,
-) -> novarocks_spi::connector::ConnectorCurrentView {
-    use novarocks_spi::connector::{ConnectorIcebergViewVersion, ConnectorViewIdentity};
+) -> novarocks_connector_types::ConnectorCurrentView {
+    use novarocks_connector_types::{ConnectorIcebergViewVersion, ConnectorViewIdentity};
     use sha2::{Digest, Sha256};
 
     let identity = ConnectorViewIdentity {
@@ -196,10 +196,10 @@ pub fn fixture_public_view(
 fn fixture_view_with_observation(
     storage: &ConnectorTableIdentity,
     definition: &crate::persistence::codec::DefinitionDocument,
-    identity: novarocks_spi::connector::ConnectorViewIdentity,
-    version: novarocks_spi::connector::ConnectorIcebergViewVersion,
-) -> novarocks_spi::connector::ConnectorCurrentView {
-    use novarocks_spi::connector::{
+    identity: novarocks_connector_types::ConnectorViewIdentity,
+    version: novarocks_connector_types::ConnectorIcebergViewVersion,
+) -> novarocks_connector_types::ConnectorCurrentView {
+    use novarocks_connector_types::{
         ConnectorCurrentView, ConnectorObjectKind, ConnectorStorageTableIdentifier,
         ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewMetadataValue,
     };
@@ -235,7 +235,7 @@ fn fixture_view_with_observation(
 
 pub(crate) fn prepare_fixture_view_binding(
     binding: &mut crate::persistence::codec::BindingDocument,
-    public: &novarocks_spi::connector::ConnectorCurrentView,
+    public: &novarocks_connector_types::ConnectorCurrentView,
 ) -> Result<(), String> {
     use crate::persistence::codec::{
         BoundFieldUse, BoundSourceTreeNode, BoundUseLocation, SourceEndpointVisibility,
@@ -295,7 +295,7 @@ pub fn sample_keyed_projection(
 /// admission helper separately.
 pub fn observed_current_keyed(
     facts: &crate::persistence::keyed_documents::MvKeyedDocumentProjection,
-    catalog: novarocks_spi::connector::CatalogHandle,
+    catalog: novarocks_connector_types::CatalogHandle,
 ) -> crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments {
     use crate::persistence::keyed_documents::*;
     let source = facts.source_revision();

@@ -23,10 +23,10 @@ use crate::catalog_control::catalog_mutation::{
     initial_partition_field, partition_source, validate_partition_transform,
 };
 use crate::iceberg::spec::{PartitionSpec, Schema, SchemaRef, UnboundPartitionSpec};
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::ConnectorPartitionTransform;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureFact, FailureProjection};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorPartitionTransform,
-};
 use std::{collections::HashSet, error::Error, fmt};
 
 pub(crate) fn bind_create_table_partitioning(
@@ -35,7 +35,7 @@ pub(crate) fn bind_create_table_partitioning(
     control: &dyn ConnectorOperationControl,
 ) -> Result<PartitionSpec, ConnectorError> {
     bind_create_table_partitioning_inner(schema, fields, None, control)
-        .map_err(novarocks_spi::connector::InvalidTableProperty::from_property_error)
+        .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)
 }
 
 pub(crate) fn bind_mv_create_table_partitioning(
@@ -45,7 +45,7 @@ pub(crate) fn bind_mv_create_table_partitioning(
     control: &dyn ConnectorOperationControl,
 ) -> Result<PartitionSpec, ConnectorError> {
     bind_create_table_partitioning_inner(schema, fields, Some(visible_sources), control)
-        .map_err(novarocks_spi::connector::InvalidTableProperty::from_property_error)
+        .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)
 }
 
 fn bind_create_table_partitioning_inner(

@@ -675,7 +675,7 @@ impl Body {
         FrozenBytes::freeze(self.frozen.encode_to_vec().into())
     }
     pub(crate) fn input(&self, descriptor: &TaskDescriptor) -> TaskCreationInput {
-        let assignment = novarocks_task_codec::creation::decode_task_assignment(
+        let assignment = novarocks_rpc_codec::creation::decode_task_assignment(
             self.assignment.clone(),
             descriptor,
             FieldPath::root("assignment"),

@@ -18,10 +18,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use novarocks_execution_types::CatalogManagementMode;
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogProperties, DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,
+use novarocks_connector_api::connector::{
+    DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,
 };
+use novarocks_connector_types::{CatalogHandle, CatalogProperties};
+use novarocks_execution_types::CatalogManagementMode;
 
 /// The exact uncredentialed definitions for one admitted development
 /// Participation. Validate the entire set before acquiring any Ready lease or
@@ -98,7 +99,7 @@ mod tests {
 
     #[cfg(novarocks_dev_controls)]
     fn properties(version: u8, poison: bool) -> CatalogProperties {
-        use novarocks_spi::connector::{
+        use novarocks_connector_types::{
             CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
         };
         let mut properties = vec![

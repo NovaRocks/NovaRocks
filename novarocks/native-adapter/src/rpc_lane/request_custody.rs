@@ -17,7 +17,7 @@
 
 //! Original admitted request/response/upload-frame physical tail.
 use super::*;
-use novarocks_resource_contract::ExistingOwnerRetentionPin;
+use novarocks_resource_api::ExistingOwnerRetentionPin;
 
 /// Typed request extension from the already-installed original action claim.
 /// It grants nothing and cannot be made from a WorkId or scalar byte limit.

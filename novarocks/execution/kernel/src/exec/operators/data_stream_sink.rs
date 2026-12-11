@@ -3266,7 +3266,8 @@ impl DataStreamSinkOperator {
                 .downcast_ref::<arrow::array::BinaryArray>()
         {
             let commit_kind =
-                novarocks_spi::connector::write_stack::WriterRowKind::CommitFragment.to_wire();
+                novarocks_connector_api::connector::write_stack::WriterRowKind::CommitFragment
+                    .to_wire();
             for row in 0..row_count {
                 if !kind.is_null(row) && kind.value(row) == commit_kind && !fragment.is_null(row) {
                     scope.observe_fragment_unit(

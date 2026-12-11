@@ -29,14 +29,14 @@ pub(crate) struct AffectedPartitionPlanInput<'a> {
 
 /// A prepared impact cannot be separated from its exact generation/schema inputs.
 pub(crate) struct PreparedPartitionSource<'a> {
-    pub receipt: &'a novarocks_spi::connector::read_stack::ConnectorPreparedSourceRead,
-    pub planning: &'a novarocks_spi::connector::ConnectorControlPlanningPin,
+    pub receipt: &'a novarocks_connector_api::connector::read_stack::ConnectorPreparedSourceRead,
+    pub planning: &'a novarocks_connector_api::connector::ConnectorControlPlanningPin,
     pub schema: &'a crate::mv::domain::storage_observation::MvSourceSchemaObservation,
 }
 
 pub(crate) fn plan_affected_partitions(
     input: &AffectedPartitionPlanInput<'_>,
-) -> Result<AffectedTargetPartitions, novarocks_spi::connector::ConnectorError> {
+) -> Result<AffectedTargetPartitions, novarocks_connector_types::ConnectorError> {
     let Some(prepared) = &input.prepared_source else {
         return Ok(AffectedTargetPartitions::not_derived(
             "full refresh affected partition planning is not implemented",

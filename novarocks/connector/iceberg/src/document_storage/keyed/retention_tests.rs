@@ -21,7 +21,9 @@ use crate::document_storage::keyed::{
     keys::root_key,
 };
 use bytes::Bytes;
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
+use novarocks_connector_types::ConnectorDocumentFormat;
+use novarocks_connector_types::ConnectorErrorKind;
 use std::collections::BTreeSet;
 
 fn ids(versions: &[&ConnectorDocumentVersion]) -> BTreeSet<DocumentIdentity> {

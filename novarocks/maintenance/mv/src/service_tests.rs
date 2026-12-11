@@ -40,11 +40,10 @@ use crate::readiness::MvDropReadiness;
 use crate::repository::InitialMvRefreshConfiguration;
 use crate::state_store_repository::StateStoreMvRepository;
 use bytes::Bytes;
+use novarocks_connector_types::ConnectorCommittedVersion;
+use novarocks_connector_types::{ConnectorTableObjectId, LakePublicationId};
 use novarocks_query::persisted_query_definition::{
     PersistedQueryDefinition, PersistedQueryDialect,
-};
-use novarocks_spi::connector::{
-    ConnectorCommittedVersion, ConnectorTableObjectId, LakePublicationId,
 };
 use novarocks_state_store_testkit::testing::InMemoryStateStore;
 use uuid::Uuid;

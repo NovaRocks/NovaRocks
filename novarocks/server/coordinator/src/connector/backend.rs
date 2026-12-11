@@ -18,7 +18,8 @@
 //! Connector-agnostic metadata and materialized-view backend traits.
 
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_spi::connector::{ConnectorTableHandle, StatisticsDataVersion};
+use novarocks_connector_types::ConnectorTableHandle;
+use novarocks_connector_types::StatisticsDataVersion;
 
 /// Immutable table/version pair from one connector metadata resolution.
 #[derive(Clone)]
