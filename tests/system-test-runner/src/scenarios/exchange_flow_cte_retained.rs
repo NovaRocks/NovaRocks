@@ -34,6 +34,10 @@ const REQUIRED_BACKENDS: usize = 3;
 
 const RETAINED_TABLE: &str = "retained_rows";
 const PARTITIONS_PER_INSERT: i64 = 72;
+// The authenticated fault actor owns 16 MiB and can hold both the old and
+// new request buffers during growth. Each wide seed insert supplies about
+// 6 MiB of rows before partitioning, even if one output takes all of them.
+const WIDE_PROBE_SEED_PARTITIONS_PER_INSERT: i64 = 18;
 const PARTITION_ROWS: i64 = 64;
 const PAYLOAD_PREFIX: i64 = 512;
 const PIPELINE_DOP: i32 = 2;
@@ -444,15 +448,15 @@ fn seed_retained_table(
         "CREATE TABLE {table} (k BIGINT NOT NULL, payload VARCHAR NOT NULL, probe_payload VARCHAR NOT NULL, p BIGINT NOT NULL) \
          WITH (partitioning = ARRAY['p'])"
     ))?;
-    for partition in (0..case.partition_count()).step_by(PARTITIONS_PER_INSERT as usize) {
+    let (partitions_per_insert, probe_width) = if matches!(case, Case::QueryLimit) {
+        (WIDE_PROBE_SEED_PARTITIONS_PER_INSERT, LIMIT_PROBE_PREFIX)
+    } else {
+        (PARTITIONS_PER_INSERT, 1)
+    };
+    for partition in (0..case.partition_count()).step_by(partitions_per_insert as usize) {
         let first = partition * PARTITION_ROWS + 1;
         let last =
-            ((partition + PARTITIONS_PER_INSERT).min(case.partition_count())) * PARTITION_ROWS;
-        let probe_width = if matches!(case, Case::QueryLimit) {
-            LIMIT_PROBE_PREFIX
-        } else {
-            1
-        };
+            ((partition + partitions_per_insert).min(case.partition_count())) * PARTITION_ROWS;
         control.execute(format!(
             "INSERT INTO {table} \
              SELECT sequential_number, rpad('z', {PAYLOAD_PREFIX}, 'z') || CAST(sequential_number AS VARCHAR), \
