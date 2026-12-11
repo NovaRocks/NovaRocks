@@ -230,7 +230,7 @@ use crate::exec::pipeline::{
     shape::{ControlStep, SinkKernel, SinkStep, Transform},
     step::{AdmissionNext, NextStep, WaitFact, WaitReason},
 };
-use crate::runtime::profile::{ProfileUnit, clamp_u128_to_i64};
+use crate::runtime::profile::{CompiledOperatorProfile, ProfileUnit, clamp_u128_to_i64};
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 pub(crate) use output_groups::StreamOutputPolicy;
 use output_groups::{HeldBatch, OutputGroups, RoutedStream, append_batch_rows};
@@ -2014,6 +2014,7 @@ pub struct DataStreamSinkFactory {
     sender_id: Option<i32>,
     transmitter: Arc<dyn ExchangeFrameTransmitter>,
     plan_node_id: i32,
+    profile_identity: Option<Arc<CompiledOperatorProfile>>,
     finish_state: Arc<DataStreamSinkFinishState>,
     send_group: Arc<ExchangeSenderGroup>,
     send_buffer: Arc<ExchangeSendBuffer>,
@@ -2055,6 +2056,7 @@ impl DataStreamSinkFactory {
             sender_id,
             transmitter,
             plan_node_id,
+            profile_identity: None,
             finish_state: Arc::new(DataStreamSinkFinishState::default()),
             send_group: ExchangeSenderGroup::new(),
             send_buffer,
@@ -2075,6 +2077,17 @@ impl DataStreamSinkFactory {
         output: &novarocks_local_program::StaticLayout,
     ) -> Self {
         self.frozen_output = Some(output.clone());
+        self
+    }
+
+    pub(crate) fn with_profile_sources(
+        mut self,
+        sources: &[novarocks_local_program::DiagnosticSourceNodeId],
+    ) -> Self {
+        self.profile_identity = Some(Arc::new(CompiledOperatorProfile {
+            sources: sources.into(),
+            label: format!("ExchangeSink to {}", self.input.dest_node_id),
+        }));
         self
     }
 
@@ -2267,6 +2280,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             multicast_enqueue_observer: None,
             finish_state: Arc::clone(&self.finish_state),
             profile_initialized: false,
+            profile_identity: self.profile_identity.clone(),
             profiles: None,
             pending_chunks_mem_tracker: None,
             pending_payload_mem_tracker: None,
@@ -2363,6 +2377,7 @@ struct DataStreamSinkOperator {
     multicast_enqueue_observer: Option<Arc<dyn crate::runtime::exchange::TestEventObserver>>,
     finish_state: Arc<DataStreamSinkFinishState>,
     profile_initialized: bool,
+    profile_identity: Option<Arc<CompiledOperatorProfile>>,
     profiles: Option<crate::runtime::profile::OperatorProfiles>,
     pending_chunks_mem_tracker: Option<Arc<MemTracker>>,
     pending_payload_mem_tracker: Option<Arc<MemTracker>>,
@@ -2409,12 +2424,28 @@ impl OperatorLifecycle for DataStreamSinkOperator {
     }
 
     fn set_profiles(&mut self, profiles: crate::runtime::profile::OperatorProfiles) {
+        if let Some(identity) = &self.profile_identity {
+            profiles.operator.set_compiled_operator(identity.clone());
+        }
+        profiles
+            .common
+            .add_counter("UnitsPublished", ProfileUnit::Unit);
+        profiles
+            .common
+            .add_counter("RowsPublished", ProfileUnit::Unit);
         self.send_group.install_profiles(profiles.clone());
         self.profiles = Some(profiles);
     }
 
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
-        self.error_state = Some(state.error_state());
+        let error_state = state.error_state();
+        if self.profiles.is_some()
+            && let Some(identity) = &self.profile_identity
+            && let Some(measurements) = error_state.execution_measurements()
+        {
+            measurements.register_profile_operator(identity);
+        }
+        self.error_state = Some(error_state);
         if self.multicast_branch {
             self.multicast_measurement = state
                 .error_state()
@@ -2847,8 +2878,6 @@ impl DataStreamSinkOperator {
                 .common
                 .add_info_string("DestID", format!("{dest_id}"));
             profile.common.add_info_string("PartType", part_type);
-            profile.common.counter_add_unit("UnitsPublished", 0);
-            profile.common.counter_add_unit("RowsPublished", 0);
             profile.common.counter_add(
                 "ChannelNum",
                 ProfileUnit::Unit,
@@ -3881,10 +3910,6 @@ impl DataStreamSinkFinishState {
         }
     }
 }
-
-/// Efficiency granularity for the memory estimate split. It is not a wire
-/// guarantee: the caller caps it by the unit payload bound, and an encoded
-/// payload that still exceeds that bound is split again by row.
 
 /// Slice each chunk that exceeds `target_bytes` in memory into a series of
 /// smaller chunks whose individual in-memory size sits at or below the

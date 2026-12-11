@@ -153,8 +153,9 @@ fn materialize_stream_branch(
     work_pages: WorkPages,
 ) -> Result<DataStreamSinkFactory, LocalTaskLaunchError> {
     let partition_keys = compiled_partition_keys(program, branch)?;
-    let plan_node_id = sink_failure::root_identity(program.graph().root().index())
-        .map_err(materialization_error)?;
+    let graph = program.graph();
+    let root = graph.root().index();
+    let plan_node_id = sink_failure::root_identity(root).map_err(materialization_error)?;
     let input = DataStreamSinkFactoryInput::try_from_static_program(
         branch.dest_node_id(),
         branch.partition_type(),
@@ -170,9 +171,10 @@ fn materialize_stream_branch(
         plan_node_id,
         transmitter,
         send_buffer,
-        StreamOutputPolicy::new(work_pages, branch.contract().order, program.graph()),
+        StreamOutputPolicy::new(work_pages, branch.contract().order, graph),
     )
-    .with_frozen_output(output_layout);
+    .with_frozen_output(output_layout)
+    .with_profile_sources(graph.nodes()[root].physical_sources());
     #[cfg(novarocks_dev_controls)]
     let factory = factory.with_writer_results_observation(
         branch.contract().role == novarocks_local_program::ProgramOutputRole::WriterResults,

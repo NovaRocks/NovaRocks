@@ -229,8 +229,7 @@ mod logical_finish_graph {
                     driver_time_slice: Duration::from_millis(2),
                     exchange_send_buffer_bytes: 64 * 1024 * 1024,
                     // Keep real partial/count/commit outputs in separate data frames.
-                    partitioning_buffer_bytes:
-                        crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
+                    partitioning_buffer_bytes: 1,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 1,
                     local_exchange_max_buffered_rows: 1,

@@ -134,6 +134,7 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         multicast_enqueue_observer: None,
         finish_state: Arc::new(DataStreamSinkFinishState::default()),
         profile_initialized: false,
+        profile_identity: None,
         profiles: None,
         pending_chunks_mem_tracker: None,
         pending_payload_mem_tracker: None,
@@ -1266,6 +1267,59 @@ fn opening_an_edge_allows_new_units_and_replaying_the_open_is_idempotent() {
             decoded_int64_rows(&op, &unit.payload),
             (index as i64 * 4..(index as i64 + 1) * 4).collect::<Vec<_>>()
         );
+    }
+}
+
+#[test]
+fn exchange_output_profiles_keep_distinct_destination_counts_in_task_statistics() {
+    use crate::runtime::operator_statistics::project_operator_statistics;
+    use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
+    use crate::runtime::task_control::test_support::Owner;
+    use novarocks_local_program::DiagnosticSourceNodeId;
+
+    let owner = Owner::new_measured();
+    let control = Arc::new(owner.view(TaskFailurePhase::Execution));
+    let fixture = Fixture::with_error(Arc::new(RuntimeErrorState::for_task(control.clone())));
+    let profile = RuntimeProfile::new("Task");
+    for destination in [7, 8] {
+        let mut op = make_test_operator(&fixture);
+        op.input.dest_node_id = destination;
+        op.profile_identity = Some(Arc::new(CompiledOperatorProfile {
+            sources: vec![DiagnosticSourceNodeId::new(23)].into_boxed_slice(),
+            label: format!("ExchangeSink to {destination}"),
+        }));
+        op.set_profiles(OperatorProfiles::new(
+            profile.child(format!("Branch{destination}")),
+        ));
+        gate_destinations(&mut op, vec![make_test_destination(&fixture)]);
+        prepare_test_operator(&fixture, &mut op);
+        open_edges(&op, &[edge_id(1)]);
+        if destination == 7 {
+            push_batch(&mut op, &fixture, typed_int64_chunk(3));
+            advance(&mut op, &fixture);
+        }
+    }
+    let measurements = control.execution_measurements().unwrap();
+    measurements.attach_profile_diagnostics(
+        project_operator_statistics(&profile.to_tree()).into_statistics(),
+    );
+    let (rows, truncated) = measurements.operator_snapshot();
+    assert!(!truncated);
+    assert_eq!(rows.len(), 2);
+    for (row, destination, units, count) in [(&rows[0], 7, 1, 3), (&rows[1], 8, 0, 0)] {
+        assert_eq!(row.plan_node_id(), 23);
+        assert_eq!(
+            row.operator().as_str(),
+            format!("ExchangeSink to {destination}")
+        );
+        let value = |name| {
+            row.counters()
+                .iter()
+                .find(|counter| counter.name().as_str() == name)
+                .map(|counter| counter.value())
+        };
+        assert_eq!(value("UnitsPublished"), Some(units));
+        assert_eq!(value("RowsPublished"), Some(count));
     }
 }
 
