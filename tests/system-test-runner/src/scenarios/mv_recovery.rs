@@ -3169,14 +3169,26 @@ fn require_local_content_effect_count(
     conn: &mut SqlSession,
     expected: &str,
 ) -> Result<()> {
-    context.action("observe local effects on the original target without changing them");
-    let state = status(context, conn, "system_mv_name_grace", "orders_mv")?;
-    ensure!(
-        property(&state, "UnsettledEffects")? == expected
-            && property(&state, "Phase")? == "MANAGEABLE",
-        "unexpected local unsettled effect count or lake manageability: {state:?}"
-    );
-    Ok(())
+    const ACTION: &str = "observe local effects on the original target without changing them";
+    context.action(ACTION);
+    loop {
+        let state = status(context, conn, "system_mv_name_grace", "orders_mv")?;
+        let count = property(&state, "UnsettledEffects")?;
+        // A CommitUnknown response can precede retirement of its original writer.
+        // A read-only status observation leaves the effect available for reconciliation.
+        let awaiting_unknown = expected == "1" && count == "0";
+        ensure!(
+            property(&state, "Phase")? == "MANAGEABLE" && (count == expected || awaiting_unknown),
+            "unexpected local unsettled effect count or lake manageability: {state:?}"
+        );
+        if !awaiting_unknown {
+            return Ok(());
+        }
+        let remaining = context.remaining(ACTION).with_context(|| {
+            format!("expected {expected} unsettled effect, last state: {state:?}")
+        })?;
+        thread::sleep(POLL_INTERVAL.min(remaining));
+    }
 }
 
 fn observe_unknown_content_effect(

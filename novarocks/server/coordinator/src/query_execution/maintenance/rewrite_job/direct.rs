@@ -61,6 +61,7 @@ struct DirectRewriteAction {
     io: Option<Arc<MetadataIoAdmission>>,
     activity: Option<MaintenanceActivityPermit>,
     local: Option<PreparedMaintenanceReport>,
+    product_ready: bool,
     delivered: bool,
 }
 struct DirectResidual {
@@ -168,6 +169,7 @@ fn prepare_resolved_intent(
         io: None,
         activity: None,
         local: None,
+        product_ready: false,
         delivered: false,
     }))
 }
@@ -363,8 +365,17 @@ impl DirectRewriteAction {
             return Poll::Ready(Err(service("direct Rewrite result was already delivered")));
         }
         std::task::ready!(self.poll_start(owner, cx))?;
+        if !self.product_ready {
+            std::task::ready!(self.state.as_mut().unwrap().poll_product(owner, cx))?;
+            self.product_ready = true;
+        }
+        // A client may immediately start another OPTIMIZE after success.
+        // Release this target's activity only after the original work exits.
+        if let Err(failure) = std::task::ready!(self.poll_exit(cx)) {
+            self.state.as_mut().unwrap().health.get_or_insert(failure);
+            return Poll::Pending;
+        }
         let state = self.state.as_mut().unwrap();
-        std::task::ready!(state.poll_product(owner, cx))?;
         let mut domain = state
             .domain
             .try_lock()
@@ -399,6 +410,9 @@ impl DirectRewriteAction {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+        if self.delivered {
+            return Poll::Ready(Ok(()));
+        }
         if let Some(state) = self.state.as_mut() {
             std::task::ready!(state.poll_close(cx))?;
             drop(self.activity.take());
@@ -461,6 +475,7 @@ impl GovernedStatementAction for DirectRewriteAction {
             io: self.io.clone(),
             activity: self.activity.take(),
             local: None,
+            product_ready: self.product_ready,
             delivered: self.delivered,
         };
         *target = Some(Box::new(DirectResidual { original }));
@@ -621,6 +636,7 @@ mod tests {
                     .unwrap(),
             ),
             local: None,
+            product_ready: false,
             delivered: false,
         };
         let mut retirement = None;
