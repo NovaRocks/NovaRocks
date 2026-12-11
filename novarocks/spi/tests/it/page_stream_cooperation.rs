@@ -16,7 +16,6 @@
 // under the License.
 
 use novarocks_spi::connector::read_stack::testkit::ConnectorTurnTestControl;
-use novarocks_spi::connector::read_stack::testkit::ConnectorTurnTestControl;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
