@@ -1065,7 +1065,7 @@ fn backend_execution_runtime_config(config: &NovaRocksConfig) -> ExecutionRuntim
         driver_time_slice:
             novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
         exchange_send_buffer_bytes: runtime.exchange_send_buffer_bytes,
-        exchange_max_transmit_batched_bytes: runtime.exchange_max_transmit_batched_bytes.max(1),
+        partitioning_buffer_bytes: runtime.partitioning_buffer_bytes,
         operator_buffer_chunks: runtime.operator_buffer_chunks.max(1),
         local_exchange_buffer_mem_limit_per_driver: runtime
             .local_exchange_buffer_mem_limit_per_driver

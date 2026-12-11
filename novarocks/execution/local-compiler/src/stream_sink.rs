@@ -817,6 +817,16 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
             partition_exprs,
             columns,
             StaticStreamContract {
+                order: match novarocks_physical_plan::ExchangeInputOrder::for_output_role(
+                    cut.payload.role(),
+                ) {
+                    novarocks_physical_plan::ExchangeInputOrder::Unordered => {
+                        ExchangeInputOrder::Unordered
+                    }
+                    novarocks_physical_plan::ExchangeInputOrder::OrderedPerStream => {
+                        ExchangeInputOrder::OrderedPerStream
+                    }
+                },
                 role,
                 delivery,
                 routing,
@@ -1087,6 +1097,7 @@ pub(crate) fn lower_summary_outputs_with_creation<H>(
                 Vec::new(),
                 slots.to_vec(),
                 StaticStreamContract {
+                    order: novarocks_local_program::ExchangeInputOrder::Unordered,
                     role,
                     delivery,
                     routing: StaticStreamRouting::Ordinary,

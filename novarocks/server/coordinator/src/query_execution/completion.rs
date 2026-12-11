@@ -351,6 +351,11 @@ fn render_profile_result(
             &fragment_profiles,
         ),
     );
+    lines.extend(
+        crate::query_execution::profile::format_exchange_output_from_profile_trees(
+            &fragment_profiles,
+        ),
+    );
     lines.extend(match formatter.plan {
         ProfilePlan::Completed { plan, annotations } => render_completed_profile(
             &plan,

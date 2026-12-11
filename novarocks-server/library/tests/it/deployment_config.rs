@@ -152,6 +152,7 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
         default.config.runtime.exchange_send_buffer_bytes,
         33_554_432
     );
+    assert_eq!(default.config.runtime.partitioning_buffer_bytes, 33_554_432);
     assert_eq!(
         default
             .config
@@ -164,12 +165,17 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
 
     fixture.config(
         "be",
-        "exchange.max-buffer-size=1.5MB\nsink.max-buffer-size=256kB\n",
+        concat!(
+            "exchange.max-buffer-size=1.5MB\n",
+            "sink.max-buffer-size=256kB\n",
+            "driver.max-page-partitioning-buffer-size=3MB\n",
+        ),
     );
     let ResolvedServerLaunch::Be(explicit) = fixture.prepare("be").unwrap() else {
         panic!("Expected worker role configuration");
     };
     assert_eq!(explicit.config.runtime.exchange_send_buffer_bytes, 262_144);
+    assert_eq!(explicit.config.runtime.partitioning_buffer_bytes, 3_145_728);
     assert_eq!(
         explicit
             .config
@@ -181,7 +187,11 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
     );
 
     let coordinator = Directory::role("fe");
-    for key in ["exchange.max-buffer-size", "sink.max-buffer-size"] {
+    for key in [
+        "exchange.max-buffer-size",
+        "sink.max-buffer-size",
+        "driver.max-page-partitioning-buffer-size",
+    ] {
         coordinator.config("fe", &format!("{key}=1MB\n"));
         coordinator.refuses("fe", DiagnosticKind::WrongBinding, Some(key));
         for invalid in ["0B", "-1B", "1.0XB"] {
@@ -202,6 +212,10 @@ fn worker_retired_exchange_keys_report_their_replacements() {
         ("floating-slots", "exchange.max-buffer-size"),
         ("stream-window", "exchange.max-buffer-size"),
         ("io-max-inflight-bytes", "sink.max-buffer-size"),
+        (
+            "max-transmit-batched-bytes",
+            "driver.max-page-partitioning-buffer-size",
+        ),
     ] {
         let key = format!("novarocks.runtime.exchange-{suffix}");
         fixture.write("novarocks.properties", format!("{original}{key}=1\n"));
@@ -212,6 +226,29 @@ fn worker_retired_exchange_keys_report_their_replacements() {
         );
         assert!(refusal.to_string().contains(replacement), "{refusal}");
     }
+}
+
+#[test]
+fn worker_refuses_the_retired_batch_size_with_an_explicit_partitioning_budget() {
+    let fixture = Directory::role("be");
+    fixture.config("be", "driver.max-page-partitioning-buffer-size=1B\n");
+    let sidecar = fixture.path().join("novarocks.properties");
+    let original = fs::read_to_string(&sidecar).unwrap();
+    let key = "novarocks.runtime.exchange-max-transmit-batched-bytes";
+    fixture.write("novarocks.properties", format!("{original}{key}=1024\n"));
+    let refusal = fixture.refuses(
+        "be",
+        DiagnosticKind::Unsupported(Impact::Performance),
+        Some(key),
+    );
+    assert_eq!(refusal.source.path, sidecar.canonicalize().unwrap());
+    assert_eq!(refusal.source.line, Some(2));
+    let message = refusal.to_string();
+    assert!(message.contains("Task output policy"), "{message}");
+    assert!(
+        message.contains("driver.max-page-partitioning-buffer-size in config.properties"),
+        "{message}"
+    );
 }
 
 #[test]

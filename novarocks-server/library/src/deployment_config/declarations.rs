@@ -527,6 +527,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Outstanding wire payload bytes per exchange receive instance";
     Server, "sink.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),
         "Exchange send buffer soft threshold in bytes per output";
+    Server, "driver.max-page-partitioning-buffer-size", Be, Supported(DataSize), Trino("32MB"),
+        "Partitioned output buffer budget used to derive the byte target per destination";
     Server, "log.enable-console", Both, Supported(Boolean), Fixed("true"),
         "Console log output";
     Server, "log.path", Both, Supported(Text), Fixed("console"),
@@ -661,8 +663,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Retired exchange slot setting" => "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
     Sidecar, "novarocks.runtime.exchange-io-max-inflight-bytes", Be, Policy::Unsupported(Impact::Performance), Unavailable,
         "Retired process-wide exchange in-flight byte limit" => "The process-wide exchange in-flight byte limit is retired. Use sink.max-buffer-size in config.properties for the per-output send buffer threshold.";
-    Sidecar, "novarocks.runtime.exchange-max-transmit-batched-bytes", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
+    Sidecar, "novarocks.runtime.exchange-max-transmit-batched-bytes", Be, Policy::Unsupported(Impact::Performance), Unavailable,
+        "Retired exchange batch size setting" => "The Task output policy sets batch size. Use driver.max-page-partitioning-buffer-size in config.properties to configure the partitioning buffer budget.";
     Sidecar, "novarocks.runtime.exchange-stream-window", Be, Policy::Unsupported(Impact::Performance), Unavailable,
         "Retired exchange slot setting" => "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
     Sidecar, "novarocks.runtime.exchange-transport-timeout-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),

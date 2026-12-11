@@ -177,6 +177,7 @@ pub enum StaticStreamRouting {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StaticStreamContract {
     pub role: ProgramOutputRole,
+    pub order: crate::ExchangeInputOrder,
     pub delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     pub routing: StaticStreamRouting,
 }
@@ -806,6 +807,7 @@ mod tests {
             vec![crate::test_support::root(0, 0)],
             vec![SlotId::new(1)],
             crate::StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
@@ -833,6 +835,7 @@ mod tests {
             vec![],
             vec![SlotId::new(1), SlotId::new(1)],
             crate::StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
@@ -848,6 +851,7 @@ mod tests {
             vec![crate::test_support::root(0, 0)],
             vec![SlotId::new(1)],
             crate::StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
@@ -870,6 +874,7 @@ mod tests {
                     vec![crate::test_support::root(0, 2)],
                     vec![],
                     crate::StaticStreamContract {
+                        order: crate::ExchangeInputOrder::Unordered,
                         role: crate::ProgramOutputRole::Relational,
                         delivery:
                             novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
@@ -919,6 +924,7 @@ mod tests {
             expressions,
             Vec::new(),
             crate::StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
@@ -1057,6 +1063,7 @@ mod tests {
             vec![crate::test_support::root(0, 0)],
             vec![SlotId::new(9), SlotId::new(3)],
             crate::StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
@@ -1196,6 +1203,7 @@ mod router_contract_tests {
             vec![],
             columns,
             StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain,
                 routing: StaticStreamRouting::Ordinary,

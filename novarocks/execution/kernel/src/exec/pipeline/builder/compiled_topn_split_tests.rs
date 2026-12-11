@@ -928,6 +928,7 @@ fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
         Some(Box::new(ResultSinkFactory::new(output.clone()))),
         None,
         &fixture.runtime,
+        crate::exec::pipeline::driver_step::WorkPages::ENGINE,
     )
     .expect("compiled result sink");
     run(&fixture, &last, sink, final_bindings, FINAL_FINST);

@@ -61,6 +61,7 @@ fn stream(key_type: DataType, conditional: bool) -> Result<StaticSinkProgram, St
         vec![crate::test_support::root(0, 0)],
         vec![SlotId::new(1)],
         StaticStreamContract {
+            order: crate::ExchangeInputOrder::Unordered,
             role: ProgramOutputRole::Relational,
             delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
             routing,

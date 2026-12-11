@@ -783,6 +783,7 @@ fn stream_fixture(units: Vec<Arc<novarocks_expression::CompiledExprSet>>, split:
         vec![crate::test_support::root(0, 0)],
         vec![SlotId::new(1)],
         StaticStreamContract {
+            order: crate::ExchangeInputOrder::Unordered,
             role: ProgramOutputRole::Relational,
             delivery: ExchangeDeliveryRequirement::DemandDriven,
             routing: if split {
