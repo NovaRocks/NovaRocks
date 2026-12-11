@@ -238,6 +238,7 @@ fn programs() -> [Arc<LocalProgram>; 2] {
             vec![],
             input.slots().to_vec(),
             StaticStreamContract {
+                order: novarocks_local_program::ExchangeInputOrder::Unordered,
                 role,
                 delivery,
                 routing: StaticStreamRouting::Ordinary,

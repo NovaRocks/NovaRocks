@@ -38,7 +38,8 @@ use crate::state_store_limits::StateStoreLimitOverrides;
 use novarocks_attempt::config::{DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET, DispatchBudget};
 use novarocks_cluster_types::ClusterRole;
 use novarocks_execution::runtime::execution_runtime::{
-    DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES, DEFAULT_EXCHANGE_SEND_BUFFER_BYTES, ExchangeFlowLimits,
+    DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES, DEFAULT_EXCHANGE_SEND_BUFFER_BYTES,
+    DEFAULT_PARTITIONING_BUFFER_BYTES, ExchangeFlowLimits,
 };
 use novarocks_execution_types::{LeaseValidFor, MaxWait};
 use novarocks_memory::protection::WorkerMemoryLayout;
@@ -499,6 +500,9 @@ fn validate_runtime_configuration(runtime: &RuntimeConfig) -> Result<()> {
     if runtime.exchange_send_buffer_bytes == 0 {
         bail!("sink.max-buffer-size must be positive");
     }
+    if runtime.partitioning_buffer_bytes == 0 {
+        bail!("driver.max-page-partitioning-buffer-size must be positive");
+    }
     validate_query_control_config(runtime)?;
     validate_task_execution_config(runtime)?;
     validate_result_retained_config(runtime)?;
@@ -806,10 +810,10 @@ pub struct RuntimeConfig {
     pub exchange_receive_window_bytes: usize,
     #[serde(default = "default_exchange_send_buffer_bytes")]
     pub exchange_send_buffer_bytes: usize,
+    #[serde(default = "default_partitioning_buffer_bytes")]
+    pub partitioning_buffer_bytes: usize,
     #[serde(default = "default_exchange_transport_timeout_ms")]
     pub exchange_transport_timeout_ms: u64,
-    #[serde(default = "default_exchange_max_transmit_batched_bytes")]
-    pub exchange_max_transmit_batched_bytes: usize,
     #[serde(default = "default_catalog_prune_interval_ms")]
     pub catalog_prune_interval_ms: u64,
     #[serde(default = "default_catalog_prune_rpc_timeout_ms")]
@@ -1264,12 +1268,12 @@ fn default_exchange_send_buffer_bytes() -> usize {
     DEFAULT_EXCHANGE_SEND_BUFFER_BYTES
 }
 
-fn default_exchange_transport_timeout_ms() -> u64 {
-    duration_millis(ExchangeFlowLimits::default().transport_timeout())
+fn default_partitioning_buffer_bytes() -> usize {
+    DEFAULT_PARTITIONING_BUFFER_BYTES
 }
 
-fn default_exchange_max_transmit_batched_bytes() -> usize {
-    262_144 // 256KB, aligned with StarRocks `max_transmit_batched_bytes`
+fn default_exchange_transport_timeout_ms() -> u64 {
+    duration_millis(ExchangeFlowLimits::default().transport_timeout())
 }
 
 fn default_catalog_prune_interval_ms() -> u64 {
@@ -1877,8 +1881,8 @@ impl Default for RuntimeConfig {
         Self {
             exchange_receive_window_bytes: default_exchange_receive_window_bytes(),
             exchange_send_buffer_bytes: default_exchange_send_buffer_bytes(),
+            partitioning_buffer_bytes: default_partitioning_buffer_bytes(),
             exchange_transport_timeout_ms: default_exchange_transport_timeout_ms(),
-            exchange_max_transmit_batched_bytes: default_exchange_max_transmit_batched_bytes(),
             catalog_prune_interval_ms: default_catalog_prune_interval_ms(),
             catalog_prune_rpc_timeout_ms: default_catalog_prune_rpc_timeout_ms(),
             catalog_prune_max_inflight: default_catalog_prune_max_inflight(),

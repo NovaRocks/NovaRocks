@@ -462,6 +462,13 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 ### 4.5 Pipeline Execution Framework
 
+- `novarocks/execution/kernel/src/exec/operators/data_stream_sink/output_groups.rs` 与
+  `novarocks/execution/kernel/src/exec/chunk/output_batch.rs`
+  分别拥有准确流的发送组和收发共用的批构建器。LocalCompiler 冻结的顺序要求选择共享组或 driver 私有组。
+  Task 行、字节政策与 BE 的 `driver.max-page-partitioning-buffer-size` 决定目的批。
+  原边允许且发送留存可开始时在组锁外编码，广播沿各流信用共用一份编码。
+  见 [ADR-0319](docs/adr/ADR-0319-share-partitioned-output-batches.md)。
+
 - `novarocks/execution/kernel/src/runtime/node_memory.rs` 和
   `novarocks/execution/kernel/src/exec/pipeline/driver_step/funding.rs` 保管原 Task 的预付等待。
   原申请在步界退出内存作用域，订阅同一节点池的余额下降后再试。算子仍持有自己的输入、续算与授权。

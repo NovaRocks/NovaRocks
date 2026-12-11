@@ -17,6 +17,7 @@
 
 use super::{ExecutionFailure, sink_failure};
 use crate::exec::fragment::sink::DataStreamSinkFactoryInput;
+use crate::exec::operators::StreamOutputPolicy;
 use crate::exec::operators::compiled_multicast::{CompiledMulticastFactory, RetainedMulticast};
 use crate::exec::operators::{CompiledPartitionKeys, DataStreamSinkFactory, NoopSinkFactory};
 use crate::exec::pipeline::{
@@ -49,6 +50,7 @@ pub(crate) fn materialize_compiled_sink(
     result_sink: Option<Box<dyn OperatorFactory>>,
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
     runtime: &ExecutionRuntime,
+    work_pages: WorkPages,
 ) -> Result<Box<dyn OperatorFactory>, LocalTaskLaunchError> {
     let graph = program.graph();
     let sink = graph
@@ -87,6 +89,7 @@ pub(crate) fn materialize_compiled_sink(
             transmitter,
             edge_gates,
             runtime.new_exchange_send_buffer(),
+            work_pages,
         )
         .map(|factory| Box::new(factory) as Box<dyn OperatorFactory>),
         (StaticSinkProgram::ChangeStreamRouter { .. }, _) => Err(materialization_contract(
@@ -108,6 +111,7 @@ pub(crate) fn materialize_compiled_sink(
             edge_gates,
             None,
             runtime,
+            work_pages,
         )
         .map(|sink| sink.root),
         (StaticSinkProgram::SplitDataStream { .. }, _) => Err(materialization_contract(
@@ -146,6 +150,7 @@ fn materialize_stream_branch(
     transmitter: std::sync::Arc<dyn ExchangeFrameTransmitter>,
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
     send_buffer: Arc<ExchangeSendBuffer>,
+    work_pages: WorkPages,
 ) -> Result<DataStreamSinkFactory, LocalTaskLaunchError> {
     let partition_keys = compiled_partition_keys(program, branch)?;
     let plan_node_id = sink_failure::root_identity(program.graph().root().index())
@@ -165,6 +170,7 @@ fn materialize_stream_branch(
         plan_node_id,
         transmitter,
         send_buffer,
+        StreamOutputPolicy::new(work_pages, branch.contract().order, program.graph()),
     )
     .with_frozen_output(output_layout);
     #[cfg(novarocks_dev_controls)]
@@ -247,6 +253,7 @@ fn materialize_multicast(
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     retention: Option<MulticastRetention<'_>>,
     runtime: &ExecutionRuntime,
+    work_pages: WorkPages,
 ) -> Result<MaterializedCompiledSink, LocalTaskLaunchError> {
     let retained_reader_count = branches
         .iter()
@@ -309,6 +316,7 @@ fn materialize_multicast(
             transmitter.clone(),
             edge_gates.clone(),
             send_buffer,
+            work_pages,
         )?
         .for_multicast_branch();
         match multicast.input() {
@@ -388,6 +396,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
             result_sink,
             edge_gates,
             runtime,
+            work_pages,
         )
         .map(MaterializedCompiledSink::single);
     }
@@ -428,6 +437,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
             transmitter.clone(),
             edge_gates.clone(),
             runtime.new_exchange_send_buffer(),
+            work_pages,
         )?),
         StaticSinkProgram::ChangeStreamRouter {
             branches,
@@ -472,6 +482,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                     transmitter.clone(),
                     edge_gates.clone(),
                     send_buffer.clone(),
+                    work_pages,
                 )?));
                 let mut dense_route = route.clone();
                 dense_route.branch = u32::try_from(dense)
@@ -504,6 +515,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                     memory: runtime_state.query_memory(),
                 }),
                 runtime,
+                work_pages,
             )?;
             independent = multicast.independent;
             multicast.root
@@ -535,6 +547,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
             transmitter.clone(),
             edge_gates.clone(),
             runtime.new_exchange_send_buffer(),
+            work_pages,
         )?);
         independent.push(IndependentSinkPipeline {
             dop: NonZeroUsize::MIN,

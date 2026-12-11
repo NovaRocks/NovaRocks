@@ -119,12 +119,10 @@ const SEED_ROWS: i64 = SEED_ROWS_PER_FILE * SEED_FILES;
 const SEED_SUM: i64 = SEED_ROWS * (SEED_ROWS + 1) / 2;
 const WIDE_STATISTICS_CHANNELS: usize = 1_024;
 const WIDE_SEED_FILES: i64 = 12;
-// A file's 40 distinct values give a 336-byte exact Theta body and
-// eight bytes of Arrow offsets per channel. Across 1,024 channels, those
-// buffers alone exceed the 320 KiB grouping target.
+// Each file supplies 40 distinct values to a writer's collect-on-write
+// aggregates. The final statistics oracle uses all seeded rows.
 const WIDE_ROWS_PER_FILE: i64 = 40;
 const WIDE_ROWS: i64 = WIDE_ROWS_PER_FILE * WIDE_SEED_FILES;
-const STATISTICS_PACKET_BYTES: usize = 320 * 1024;
 
 /// One sleeping row per file for the abort case's source, and how long each
 /// row sleeps.
@@ -2191,14 +2189,7 @@ impl Scenario for DistributedStatisticsDataflow {
     }
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
-        let mut config = connector_launch_config();
-        config.config_overlay.set(
-            RoleTarget::AllBe,
-            RoleFile::Sidecar,
-            "novarocks.runtime.exchange-max-transmit-batched-bytes",
-            STATISTICS_PACKET_BYTES.to_string(),
-        );
-        Ok(config)
+        Ok(connector_launch_config())
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -2592,17 +2583,13 @@ fn assert_wide_writer_partials(
                 partial.non_null_channels
             );
         }
-        if partial.batches != partial.rows || partial.rows <= *opens {
+        if partial.batches != partial.rows || partial.rows < *opens {
             bail!(
-                "BE[{index}] writer partial delta is {partial:?}; the {opens} writers must each \
-                 split their 1024 channels into more than one single-row batch"
+                "BE[{index}] expected single-row partial batches from {opens} writers, observed {partial:?}"
             );
         }
-        if partial.sparse_rows <= 0.0 || partial.sparse_rows > partial.rows {
-            bail!(
-                "BE[{index}] writer partial delta is {partial:?}; at least one row must be sparse \
-                 under the {STATISTICS_PACKET_BYTES}-byte packet budget"
-            );
+        if partial.sparse_rows < 0.0 || partial.sparse_rows > partial.rows {
+            bail!("BE[{index}] invalid sparse writer partial delta {partial:?}");
         }
         if partial.bytes <= 0.0 {
             bail!("BE[{index}] emitted writer partial rows without encoded bytes");
