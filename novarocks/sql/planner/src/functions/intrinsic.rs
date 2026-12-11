@@ -76,7 +76,6 @@ mod tests {
             "doy",
             "from_unixtime",
             "hour",
-            "last_day_of_month",
             "minute",
             "month",
             "now",
@@ -101,6 +100,10 @@ mod tests {
                 ),
                 "{name}"
             );
+        }
+        for name in ["atan2", "power", "pow", "reverse", "last_day_of_month"] {
+            let definition = catalog.definition(name, FunctionKind::Scalar).unwrap();
+            assert!(definition.binding_declaration().is_some(), "{name}");
         }
         // The retired registry spellings retain explicit SQL diagnostics.
         for (name, expected) in [

@@ -320,8 +320,6 @@ fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
         ("length", vec![TypeSpec::Binary], TypeSpec::Int64),
         ("title_case", vec![varchar.clone()], varchar.clone()),
         ("title_case", vec![fixed_char.clone()], fixed_char.clone()),
-        ("reverse", vec![varchar.clone()], varchar.clone()),
-        ("reverse", vec![TypeSpec::Binary], TypeSpec::Binary),
         (
             "strpos",
             vec![varchar.clone(), varchar_y.clone()],
@@ -626,7 +624,7 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
         );
     }
 
-    for name in ["pow", "power", "log", "atan2"] {
+    for name in ["log"] {
         add(
             m,
             name,
@@ -835,7 +833,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     }
 
     // Element-preserving transforms of one list.
-    for name in ["array_distinct", "array_sort", "reverse"] {
+    for name in ["array_distinct", "array_sort"] {
         add(
             m,
             name,

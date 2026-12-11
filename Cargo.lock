@@ -3262,7 +3262,13 @@ dependencies = [
 name = "novarocks-builtin-functions"
 version = "0.1.0"
 dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-schema",
  "novarocks-functions",
+ "novarocks-numeric-functions",
+ "novarocks-string-functions",
+ "novarocks-temporal-functions",
 ]
 
 [[package]]

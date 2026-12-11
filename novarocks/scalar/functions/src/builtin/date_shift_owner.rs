@@ -33,7 +33,7 @@ use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use super::{
     date_field::{Field, IntervalExtraction},
     date_pattern,
-    date_shift::{ShiftError, Unit, add, difference, last_day, truncate},
+    date_shift::{ShiftError, Unit, add, difference, truncate},
     temporal_output::TemporalOutputBuilder,
 };
 use crate::binding_control;
@@ -71,7 +71,6 @@ pub(super) enum CalendarFunction {
     Add,
     Difference,
     Truncate,
-    LastDay,
     DateProjection,
     Format,
     Parse,
@@ -99,7 +98,6 @@ pub(super) const FUNCTIONS: &[CalendarFunction] = &[
     CalendarFunction::Add,
     CalendarFunction::Difference,
     CalendarFunction::Truncate,
-    CalendarFunction::LastDay,
     CalendarFunction::DateProjection,
     CalendarFunction::Format,
     CalendarFunction::Parse,
@@ -111,7 +109,6 @@ impl CalendarFunction {
             Self::Add => "date_add",
             Self::Difference => "date_diff",
             Self::Truncate => "date_trunc",
-            Self::LastDay => "last_day_of_month",
             Self::DateProjection => "date",
             Self::Format => "date_format",
             Self::Parse => "date_parse",
@@ -125,7 +122,7 @@ impl CalendarFunction {
             Self::Field(_, Field::TimeZoneHour | Field::TimeZoneMinute) => {
                 &["time_with_time_zone", "timestamp_with_time_zone"]
             }
-            Self::LastDay | Self::Field(_, _) => &["date", "timestamp", "timestamp_with_time_zone"],
+            Self::Field(_, _) => &["date", "timestamp", "timestamp_with_time_zone"],
             Self::DateProjection => &["varchar", "timestamp", "timestamp_with_time_zone"],
             Self::Format => &["timestamp", "timestamp_with_time_zone"],
             Self::Parse => &["varchar"],
@@ -166,11 +163,7 @@ impl CalendarFunction {
         match self {
             Self::Add => 2,
             Self::Difference | Self::Truncate => 1,
-            Self::LastDay
-            | Self::DateProjection
-            | Self::Format
-            | Self::Parse
-            | Self::Field(_, _) => 0,
+            Self::DateProjection | Self::Format | Self::Parse | Self::Field(_, _) => 0,
         }
     }
 
@@ -419,18 +412,6 @@ impl DateShiftResolver {
                     FunctionValueType::new(DataType::Date32, nullable),
                 )
             }
-            (CalendarFunction::LastDay, [stamp]) => {
-                let stamp = if stamp.data_type() == &DataType::Null {
-                    temporal_argument(stamp, &ValueKind::Scalar(DataType::Date32))?
-                } else {
-                    (*stamp).clone()
-                };
-                (
-                    stamp.clone(),
-                    vec![stamp],
-                    FunctionValueType::new(DataType::Date32, nullable),
-                )
-            }
             _ => return Err(FunctionBindingError::NoMatchingOverload),
         };
         let family = self.operation.family(stamp.value_type().kind())?;
@@ -541,9 +522,7 @@ pub(super) fn definition(
             CalendarFunction::Add => (format!("varchar(x),bigint,{temporal}"), temporal),
             CalendarFunction::Difference => (format!("varchar(x),{temporal},{temporal}"), "bigint"),
             CalendarFunction::Truncate => (format!("varchar(x),{temporal}"), temporal),
-            CalendarFunction::LastDay | CalendarFunction::DateProjection => {
-                (temporal.to_owned(), "date")
-            }
+            CalendarFunction::DateProjection => (temporal.to_owned(), "date"),
             CalendarFunction::Field(_, _) => (temporal.to_owned(), "bigint"),
             CalendarFunction::Format => (format!("{temporal},varchar(x)"), "varchar"),
             CalendarFunction::Parse => ("varchar(x),varchar(y)".to_owned(), "timestamp(3)"),
@@ -1076,7 +1055,7 @@ impl ScalarKernelInstance for Instance {
         }
         let output_type = match self.operation {
             CalendarFunction::Difference | CalendarFunction::Field(_, _) => Type::Bigint,
-            CalendarFunction::LastDay | CalendarFunction::DateProjection => Type::Date,
+            CalendarFunction::DateProjection => Type::Date,
             CalendarFunction::Format => Type::Text,
             CalendarFunction::Parse => Type::Temporal(
                 result
@@ -1179,7 +1158,6 @@ impl ScalarKernelInstance for Instance {
                         .parse(unit)
                         .and_then(|unit| truncate(unit, temporal, stamp_value)),
                     (None, None, None) => match self.operation {
-                        CalendarFunction::LastDay => last_day(stamp_value).map(Value::Date),
                         CalendarFunction::Field(_, field) => self
                             .interval
                             .map_or_else(

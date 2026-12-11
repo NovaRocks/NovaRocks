@@ -29,8 +29,8 @@ use novarocks_scalar_types::{
 use crate::datetime_value::date32_to_gregorian;
 use crate::temporal_arithmetic::Value;
 use crate::temporal_value::{
-    gregorian_epoch_day, gregorian_month_start, round_time, round_timestamp,
-    shift_gregorian_month_millis, start_of_gregorian_month_millis,
+    gregorian_epoch_day, round_time, round_timestamp, shift_gregorian_month_millis,
+    start_of_gregorian_month_millis,
 };
 use crate::temporal_zone_rules::{TemporalZoneSource, joda_local_to_utc, utc_to_local};
 
@@ -436,49 +436,6 @@ fn calendar_difference(unit: Unit, first: i64, second: i64) -> Result<i64, Shift
     };
     let shifted = shift_millis(first, field, candidate).ok_or(ShiftError::Arithmetic)?;
     Ok((candidate - i64::from(shifted > second)) / divisor)
-}
-
-pub(super) fn last_day(value: Value) -> Result<i32, ShiftError> {
-    use TemporalValue as V;
-    let millis = match value {
-        Value::Date(days) => return month_end(i64::from(days)),
-        Value::Temporal(V::Timestamp(stamp)) => stamp.floor_millis(),
-        Value::Temporal(V::TimestampWithTimeZone { instant, zone }) => {
-            let at = instant
-                .floor_millis()
-                .checked_add(1)
-                .ok_or(ShiftError::Arithmetic)?;
-            let at = stamp_from_millis(at, ShiftError::Arithmetic)?;
-            let local = utc_to_local(zone, TemporalZoneSource::Joda, at)
-                .map_err(|_| ShiftError::Arithmetic)?;
-            let millis = local.floor_millis();
-            let floor = truncate_millis(millis, Unit::Month).ok_or(ShiftError::Arithmetic)?;
-            let ceiling = if millis == floor {
-                floor
-            } else {
-                shift_millis(floor, Unit::Month, 1).ok_or(ShiftError::Arithmetic)?
-            };
-            let local = stamp_from_millis(ceiling, ShiftError::Arithmetic)?;
-            let utc =
-                joda_local_to_utc(zone, local, Some(at)).map_err(|_| ShiftError::Arithmetic)?;
-            let next = utc_to_local(zone, TemporalZoneSource::Joda, utc)
-                .map_err(|_| ShiftError::Arithmetic)?;
-            let previous = next
-                .floor_millis()
-                .checked_sub(MILLIS_PER_DAY)
-                .ok_or(ShiftError::Arithmetic)?;
-            return checked_date(previous / MILLIS_PER_DAY);
-        }
-        _ => return Err(ShiftError::ForeignValue),
-    };
-    month_end(millis.div_euclid(MILLIS_PER_DAY))
-}
-
-fn month_end(day: i64) -> Result<i32, ShiftError> {
-    let (year, month, _) = date32_to_gregorian(checked_date(day)?);
-    let next = gregorian_month_start(i64::from(year) * 12 + i64::from(month))
-        .ok_or(ShiftError::Arithmetic)?;
-    checked_date(next - 1)
 }
 
 fn stamp_from_millis(millis: i64, reason: ShiftError) -> Result<TemporalMicros, ShiftError> {

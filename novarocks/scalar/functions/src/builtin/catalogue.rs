@@ -1249,11 +1249,8 @@ const TOTAL_SCALAR_FUNCTIONS: &[&str] = &[
     "asin",
     "acos",
     "atan",
-    "atan2",
     "radians",
     "degrees",
-    "pow",
-    "power",
     "pi",
     "e",
     "rand",
@@ -1441,13 +1438,7 @@ impl BuiltinScalarResolver {
         }
         if matches!(
             name,
-            "slice"
-                | "reverse"
-                | "array_distinct"
-                | "array_sort"
-                | "array_min"
-                | "array_max"
-                | "array_join"
+            "slice" | "array_distinct" | "array_sort" | "array_min" | "array_max" | "array_join"
         ) && let Some(FunctionArgument::Value { value_type, .. }) = request.arguments.first()
             && matches!(value_type.data_type(), DataType::List(_))
         {
@@ -1621,7 +1612,7 @@ impl BuiltinScalarResolver {
             Some(value_type)
         } else if matches!(
             self.canonical_name.as_ref(),
-            "slice" | "reverse" | "array_distinct" | "array_sort"
+            "slice" | "array_distinct" | "array_sort"
         ) {
             request
                 .arguments
@@ -3439,7 +3430,6 @@ fn scalar_overload_effects(
         name if super::collection_cardinality_owner::operation(name).is_some() => {
             Some(super::collection_cardinality_owner::effects())
         }
-        "reverse" => Some(super::string_reverse_owner::effects()),
         name if super::bit_shift_owner::operation(name).is_some() => {
             Some(super::bit_shift_owner::effects())
         }
@@ -3450,9 +3440,6 @@ fn scalar_overload_effects(
         "sleep" => Some(super::sleep_owner::effects()),
         name if super::numeric_elementary_owner::is_installed(name) => {
             Some(super::numeric_elementary_owner::effects())
-        }
-        name if super::numeric_binary_owner::operation(name).is_some() => {
-            Some(super::numeric_binary_owner::effects())
         }
         name if super::numeric_unary_owner::operation(name).is_some()
             || matches!(name, "cosh" | "sinh" | "tanh") =>
@@ -3734,6 +3721,7 @@ pub(crate) use contribute_legacy_builtin_functions as contribute_builtin_functio
 pub(crate) fn contribute_legacy_builtin_functions(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
+    super::array_structure_owner::register_reverse(builder)?;
     builder.register(super::value_conversion::value_conversion_definition()?)?;
     super::temporal_context::register(builder)?;
     for &operation in super::date_shift_owner::FUNCTIONS {
@@ -3981,9 +3969,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
             name if super::string_parse_url_owner::operation(name).is_some() => {
                 super::string_parse_url_owner::definition(name, declaration, resolver)?
             }
-            name if super::string_reverse_owner::operation(name).is_some() => {
-                super::string_reverse_owner::definition(name, declaration, resolver)?
-            }
             name if super::bit_shift_owner::operation(name).is_some() => {
                 super::bit_shift_owner::definition(name, declaration, resolver)?
             }
@@ -3994,9 +3979,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
             "sleep" => super::sleep_owner::definition(declaration, resolver)?,
             name if super::numeric_elementary_owner::is_installed(name) => {
                 super::numeric_elementary_owner::definition(name, declaration, resolver)?
-            }
-            name if super::numeric_binary_owner::operation(name).is_some() => {
-                super::numeric_binary_owner::definition(name, declaration, resolver)?
             }
             name if super::numeric_unary_owner::operation(name).is_some() => {
                 super::numeric_unary_owner::definition(name, declaration, resolver)?

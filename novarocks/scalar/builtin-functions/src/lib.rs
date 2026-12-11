@@ -24,12 +24,21 @@ use novarocks_functions::{
     FunctionCatalogError, builtin::catalogue::LegacyBuiltinFunctions,
 };
 
+use novarocks_numeric_functions::NumericFunctions;
+use novarocks_string_functions::StringFunctions;
+use novarocks_temporal_functions::TemporalFunctions;
+
 #[cfg(novarocks_dev_controls)]
 pub mod testkit;
 
 pub fn contribute_builtin_functions(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
+    // The bundle and author order determines the candidate order for shared
+    // names. Review the selected bindings when changing this order.
+    NumericFunctions.contribute(builder)?;
+    StringFunctions.contribute(builder)?;
+    TemporalFunctions.contribute(builder)?;
     LegacyBuiltinFunctions.contribute(builder)?;
     builder.finish_partial_scalars()
 }

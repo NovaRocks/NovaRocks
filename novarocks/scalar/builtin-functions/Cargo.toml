@@ -29,6 +29,14 @@ doctest = false
 
 [dependencies]
 novarocks-functions.workspace = true
+novarocks-numeric-functions.workspace = true
+novarocks-string-functions.workspace = true
+novarocks-temporal-functions.workspace = true
+
+[dev-dependencies]
+arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-schema.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []
