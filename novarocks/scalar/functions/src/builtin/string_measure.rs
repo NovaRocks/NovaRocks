@@ -16,6 +16,7 @@
 // under the License.
 //! ONE original byte/scalar measurement with explicit carrier projections.
 use super::string_case::{observe_view_work, view_write_failure};
+use crate::character_value::fixed_char_width;
 use crate::selected_copy::ByteViewOutputCharge;
 
 use crate::{
@@ -29,7 +30,7 @@ use arrow_array::{
     builder::{Int32Builder, StringBuilder},
 };
 use arrow_schema::DataType;
-use novarocks_scalar_types::{CharacterKind, ValueKind, ValueLogicalType};
+use novarocks_scalar_types::ValueLogicalType;
 use novarocks_value_arrays::{ByteLayout, access::ByteSource, build::ValueBuilder};
 use std::sync::Arc;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,24 +42,6 @@ pub(super) enum StringMeasureOp {
     Codepoint,
 }
 
-/// The selected declaration carries CHAR width independently of its Utf8 storage.
-pub(super) fn fixed_char_width(ty: &crate::FunctionValueType) -> Option<usize> {
-    match ty.value_type().kind() {
-        ValueKind::BoundedCharacter(character) if character.kind() == CharacterKind::Char => {
-            Some(character.length() as usize)
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn fixed_char_padding(
-    width: usize,
-    stored_codepoints: usize,
-) -> Result<usize, KernelFailure> {
-    width
-        .checked_sub(stored_codepoints)
-        .ok_or_else(|| internal("CHAR value exceeds its selected width"))
-}
 #[derive(Debug)]
 enum MeasureFailure {
     Carrier(StringMeasureOp),
@@ -617,37 +600,6 @@ mod tests {
 
     const FUNCTIONS: [&str; 1] = ["length"];
 
-    #[test]
-    fn string_measure_fixed_width_is_selected_by_character_kind() {
-        use novarocks_scalar_types::{
-            CharacterType, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
-        };
-        let make_character = |kind, length| {
-            let storage = ValueTypeStorageLifetime::pure();
-            let kind = ValueKind::BoundedCharacter(CharacterType::new(kind, length).unwrap());
-            FunctionValueType::try_from_value(
-                ValueTypeRef::try_new(kind, true, storage.clone()).unwrap(),
-                ValueLayout::try_new(&DataType::Utf8, storage).unwrap(),
-            )
-            .unwrap()
-        };
-        assert_eq!(
-            fixed_char_width(&make_character(CharacterKind::Char, 0)),
-            Some(0)
-        );
-        assert_eq!(
-            fixed_char_width(&make_character(CharacterKind::Char, 9)),
-            Some(9)
-        );
-        assert_eq!(
-            fixed_char_width(&make_character(CharacterKind::Varchar, 9)),
-            None
-        );
-        assert_eq!(
-            fixed_char_width(&FunctionValueType::new(DataType::Utf8, false)),
-            None
-        );
-    }
     // Independent expected byte codes, UTF-8 byte lengths and scalar counts.
     // Combining marks and joiners count as scalars, not grapheme clusters.
     const EXPECTED: [(&str, [i64; 3]); 9] = [

@@ -19,7 +19,7 @@
 //! Two output passes measure and directly write without row String/char buffers.
 //! Layout gates are representational facts, not formal host memory grants.
 
-use super::string_measure::{fixed_char_padding, fixed_char_width};
+use crate::character_value::{fixed_char_padding, fixed_char_width};
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
     kernel_control::{check_i32_output_extent, internal, invalid, reserve_local_output},

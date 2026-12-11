@@ -78,6 +78,7 @@ mod call_contract;
 mod carrier_map_tests;
 pub mod carrier_text;
 mod cast;
+pub mod character_value;
 mod comparison;
 pub mod constant_diagnostic;
 pub mod control_values;
