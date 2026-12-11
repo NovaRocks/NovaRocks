@@ -1275,6 +1275,7 @@ fn exchange_output_profiles_keep_distinct_destination_counts_in_task_statistics(
     use crate::runtime::operator_statistics::project_operator_statistics;
     use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
     use crate::runtime::task_control::test_support::Owner;
+    use novarocks_execution_types::TaskFailurePhase;
     use novarocks_local_program::DiagnosticSourceNodeId;
 
     let owner = Owner::new_measured();
