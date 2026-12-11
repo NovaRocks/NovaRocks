@@ -31,7 +31,7 @@ serde_bytes.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
-uuid = { workspace = true, features = ["serde"] }
+uuid = { workspace = true, features = ["serde", "v7"] }
 
 [dev-dependencies]
 arrow-schema.workspace = true

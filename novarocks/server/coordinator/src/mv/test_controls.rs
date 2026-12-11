@@ -1801,7 +1801,7 @@ pub(crate) mod tests {
         let trigger =
             novarocks_failpoint::mv_known_committed_before_projector_cas_trigger_path(&directory);
         std::fs::write(&trigger, "hold").unwrap();
-        let publication = novarocks_connector_types::LakePublicationId::new_v7();
+        let publication = novarocks_connector_types::testkit::lake_publication_id();
         let wake = Arc::new(CountWake(AtomicUsize::new(0)));
         let waker = Waker::from(Arc::clone(&wake));
         let mut cx = Context::from_waker(&waker);

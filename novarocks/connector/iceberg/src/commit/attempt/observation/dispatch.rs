@@ -1826,7 +1826,8 @@ mod tests {
                     .unwrap(),
             };
             let epoch = ProviderBindingEpoch::from_bytes([2; 16]);
-            let operation_id = ConnectorMutationOperationId::new();
+            let operation_id =
+                novarocks_connector_types::testkit::connector_mutation_operation_id();
             let journal = PublicationJournal::new(OperationToken::from_mutation(operation_id));
             let capability = Arc::new(CatalogCutCapability {
                 descriptor: descriptor.clone(),
@@ -1839,7 +1840,7 @@ mod tests {
             });
             let lease = ConnectorCatalogMutationSession::new(
                 descriptor.clone(),
-                ConnectorControlRuntimeId::new(),
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 epoch,
                 capability.clone(),
                 || {},

@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn state_creation_keeps_the_original_uuid_in_the_name_and_uses_a_distinct_effect() {
-        let original = ConnectorMutationOperationId::new();
+        let original = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let child = aggregate_state_create_operation(original);
         assert_eq!(
             uuid::Uuid::from_bytes(child.to_bytes()).get_version_num(),

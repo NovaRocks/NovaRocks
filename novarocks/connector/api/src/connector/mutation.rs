@@ -2312,7 +2312,7 @@ mod tests {
         };
         let lease = ConnectorCatalogMutationSession::new(
             descriptor.clone(),
-            ConnectorControlRuntimeId::new(),
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             ProviderBindingEpoch::from_bytes([1; 16]),
             Arc::new(Capability {
                 descriptor: descriptor.clone(),
@@ -2344,7 +2344,7 @@ mod tests {
         .unwrap();
         let error = lease
             .admit_operation(
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ConnectorCatalogMutationOperation::DropNamespace {
                     namespace: ConnectorNamespaceIdentity {
                         instance_id: descriptor.instance_id,
@@ -2420,7 +2420,7 @@ mod tests {
             instance_id: ConnectorInstanceId::parse("analytics").unwrap(),
         };
         let epoch = ProviderBindingEpoch::from_bytes([9; 16]);
-        let runtime = ConnectorControlRuntimeId::new();
+        let runtime = novarocks_connector_types::testkit::connector_control_runtime_id();
         let released = Arc::new(AtomicBool::new(false));
         let release = released.clone();
         let lease = ConnectorCatalogMutationSession::new(
@@ -2506,8 +2506,8 @@ mod tests {
                 provider_id: ConnectorProviderId::parse("iceberg").expect("provider ID"),
                 instance_id: ConnectorInstanceId::parse("analytics").expect("instance ID"),
             },
-            ProviderBindingEpoch::new(),
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::provider_binding_epoch(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "statistics-publish",
             Bytes::from_static(b"operation-specific-evidence"),
         )
@@ -2572,7 +2572,7 @@ mod tests {
         };
         for owner in [
             ConnectorProviderBindingKey {
-                incarnation: ProviderBindingEpoch::new(),
+                incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
                 ..exact.clone()
             },
             ConnectorProviderBindingKey {
@@ -2819,7 +2819,7 @@ mod tests {
                 ConnectorCatalogMutationReceipt::try_new(
                     capability.descriptor.clone(),
                     capability.epoch,
-                    ConnectorMutationOperationId::new(),
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     original.request.operation.kind(),
                     None,
                 )
@@ -2924,7 +2924,7 @@ mod tests {
     ) -> super::ConnectorCatalogMutationSession {
         super::ConnectorCatalogMutationSession::new(
             capability.descriptor.clone(),
-            crate::connector::ConnectorControlRuntimeId::new(),
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             capability.epoch,
             capability.clone(),
             || {},
@@ -2935,7 +2935,7 @@ mod tests {
         lease: &super::ConnectorCatalogMutationSession,
     ) -> super::ConnectorCatalogMutationRequest {
         super::ConnectorCatalogMutationRequest {
-            operation_id: ConnectorMutationOperationId::new(),
+            operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
             target: ConnectorProviderBindingKey {
                 instance_id: lease.descriptor.instance_id.clone(),
                 incarnation: lease.provider_incarnation,
@@ -3014,7 +3014,7 @@ mod tests {
         let foreign_receipt = ConnectorCatalogMutationReceipt::try_new(
             lease.descriptor().clone(),
             lease.provider_incarnation,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             same.operation.kind(),
             None,
         )
@@ -3092,7 +3092,7 @@ mod tests {
         let capability = SyncOnly(async_capability().descriptor);
         let lease = ConnectorCatalogMutationSession::new(
             capability.0.clone(),
-            ConnectorControlRuntimeId::new(),
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             capability.incarnation(),
             Arc::new(capability),
             || {},
@@ -3486,7 +3486,7 @@ mod tests {
             let foreign = ConnectorCatalogMutationReceipt::try_new(
                 lease.descriptor().clone(),
                 lease.provider_incarnation,
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 receipt.operation_kind(),
                 None,
             )
@@ -3623,7 +3623,7 @@ mod tests {
         });
         let lease = super::ConnectorCatalogMutationSession::new(
             original.descriptor.clone(),
-            crate::connector::ConnectorControlRuntimeId::new(),
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             original.epoch,
             capability.clone(),
             || {},
@@ -3659,7 +3659,7 @@ mod tests {
             async_reconciliation_fixture(async_capability());
         for (id, kind) in [
             (
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 request.operation.kind(),
             ),
             (request.operation_id, "create-table"),

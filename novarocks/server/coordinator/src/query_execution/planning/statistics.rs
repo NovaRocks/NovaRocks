@@ -683,6 +683,7 @@ mod unified_tests {
             ConnectorControlBinding::try_new_with_statistics(
                 provider.descriptor.clone(),
                 provider.incarnation,
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 metadata,
                 planning,
                 distribution,

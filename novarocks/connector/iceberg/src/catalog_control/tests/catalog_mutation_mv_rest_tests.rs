@@ -124,7 +124,7 @@ fn materialized_view_mutations_and_purge_on_real_rest() {
         .unwrap();
     let apply = |operation| {
         let request = ConnectorCatalogMutationRequest {
-            operation_id: ConnectorMutationOperationId::new(),
+            operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
             target: ConnectorProviderBindingKey {
                 instance_id: provider.descriptor().instance_id.clone(),
                 incarnation: provider.incarnation(),

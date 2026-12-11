@@ -223,7 +223,7 @@ mod tests {
             serde_json::from_value(json).unwrap(),
             KeyedRetirement {
                 operation_id,
-                retired_publication: LakePublicationId::new_v7(),
+                retired_publication: novarocks_connector_types::testkit::lake_publication_id(),
                 baseline_snapshot_id: current,
                 expected_root: binding.identity(),
                 retired_record,

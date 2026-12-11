@@ -121,7 +121,8 @@ pub struct MvRefreshAttemptIdentity {
 impl MvRefreshAttemptIdentity {
     pub(crate) fn reserve() -> Self {
         Self {
-            publication_id: LakePublicationId::new_v7(),
+            publication_id: LakePublicationId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("a freshly generated UUIDv7 is a valid lake publication ID"),
         }
     }
 

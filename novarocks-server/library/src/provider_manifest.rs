@@ -614,7 +614,8 @@ mod tests {
             let instance_id = ConnectorInstanceId::parse(catalog).unwrap();
             CatalogPropertyIdentity {
                 attachment_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
-                control_runtime_id: ConnectorControlRuntimeId::new(),
+                control_runtime_id:
+                    novarocks_connector_types::testkit::connector_control_runtime_id(),
                 binding_key: ConnectorProviderBindingKey {
                     instance_id: instance_id.clone(),
                     incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
@@ -1335,7 +1336,8 @@ mod iceberg_session_properties_tests {
                 "lake",
                 CatalogPropertyIdentity {
                     attachment_id: Default::default(),
-                    control_runtime_id: ConnectorControlRuntimeId::new(),
+                    control_runtime_id:
+                        novarocks_connector_types::testkit::connector_control_runtime_id(),
                     instance_id: ConnectorInstanceId::parse("lake").unwrap(),
                     binding_key: ConnectorProviderBindingKey {
                         instance_id: ConnectorInstanceId::parse("lake").unwrap(),
@@ -1419,7 +1421,8 @@ mod iceberg_session_properties_tests {
                     "lake",
                     CatalogPropertyIdentity {
                         attachment_id: Default::default(),
-                        control_runtime_id: ConnectorControlRuntimeId::new(),
+                        control_runtime_id:
+                            novarocks_connector_types::testkit::connector_control_runtime_id(),
                         instance_id,
                         binding_key,
                         provider_id: provider,

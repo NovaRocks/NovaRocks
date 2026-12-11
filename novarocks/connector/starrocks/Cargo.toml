@@ -16,6 +16,7 @@ bytes.workspace = true
 futures.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-connector-types.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

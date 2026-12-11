@@ -73,7 +73,7 @@ impl StarRocksControlGeneration {
             provider_id: ConnectorProviderId::parse(STARROCKS_PROVIDER_ID)?,
             instance_id: config.instance_id.clone(),
         };
-        let incarnation = ProviderBindingEpoch::new();
+        let incarnation = ProviderBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes());
         let provider = Arc::new(Provider {
             descriptor: descriptor.clone(),
             incarnation,
@@ -83,6 +83,9 @@ impl StarRocksControlGeneration {
         ConnectorControlBinding::try_new(
             descriptor,
             incarnation,
+            novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            ),
             provider.clone(),
             provider.clone(),
             provider,

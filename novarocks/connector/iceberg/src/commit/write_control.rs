@@ -330,7 +330,7 @@ mod tests {
         )
         .expect("preparation");
         ConnectorPreReadyWritePlanningRequest::new(ConnectorWriteActivationRequest {
-            operation_id: ConnectorWriteOperationId::new(),
+            operation_id: novarocks_connector_types::testkit::connector_write_operation_id(),
             source: ConnectorWriteActivationSource::Prepared(preparation),
             intent: ConnectorWriteActivationIntent::Ordinary,
             context: request_context(),
@@ -358,7 +358,13 @@ mod tests {
 
         let (_executor, _warehouse, control) = control();
         let owner = control.binding_key().clone();
-        let lease = ConnectorWrite::new(owner.clone(), Arc::new(control), || {}).expect("lease");
+        let lease = ConnectorWrite::new_with_control_runtime_id(
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
+            owner.clone(),
+            Arc::new(control),
+            || {},
+        )
+        .expect("lease");
         let table =
             ConnectorTableHandle::try_new(owner.instance_id, Bytes::from_static(b"admitted-table"))
                 .expect("table handle");
@@ -412,7 +418,7 @@ mod tests {
         .build()
         .expect("metadata")
         .metadata;
-        let operation_id = ConnectorWriteOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_write_operation_id();
         let prior = ConnectorManagedPartitionSpecObservation::try_from_fields(
             metadata.default_partition_spec_id(),
             &[],

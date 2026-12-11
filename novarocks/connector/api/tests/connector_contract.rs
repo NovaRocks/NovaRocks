@@ -94,7 +94,9 @@ fn guarded_publication_carries_the_provider_committed_version() {
     let committed_version =
         ConnectorCommittedVersion::try_new(Bytes::from_static(b"provider-private"), Some(42))
             .expect("committed version");
-    let guard = ConnectorRefreshPublicationGuard::new(LakePublicationId::new_v7());
+    let guard = ConnectorRefreshPublicationGuard::new(
+        novarocks_connector_types::testkit::lake_publication_id(),
+    );
     let action = ConnectorRefAction::FastForwardBranch {
         source_branch: Arc::from("mv-refresh-3"),
         target_branch: Arc::from("main"),
@@ -229,10 +231,12 @@ fn external_mutation_evidence_is_bounded_and_redacted() {
 
 #[test]
 fn refresh_publication_guard_is_a_single_publication_identity() {
-    let publication_id = LakePublicationId::new_v7();
+    let publication_id = novarocks_connector_types::testkit::lake_publication_id();
     let guard = ConnectorRefreshPublicationGuard::new(publication_id);
     let same = ConnectorRefreshPublicationGuard::new(publication_id);
-    let different = ConnectorRefreshPublicationGuard::new(LakePublicationId::new_v7());
+    let different = ConnectorRefreshPublicationGuard::new(
+        novarocks_connector_types::testkit::lake_publication_id(),
+    );
     assert_eq!(guard.digest(), same.digest());
     assert_ne!(guard.digest(), different.digest());
     assert_eq!(guard.publication_id(), publication_id);

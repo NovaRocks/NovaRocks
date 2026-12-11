@@ -1406,7 +1406,13 @@ mod provider_admission_before_shaping_tests {
             failure,
             domain,
         });
-        let lease = ConnectorWrite::new(control.key.clone(), control.clone(), || {}).unwrap();
+        let lease = ConnectorWrite::new_with_control_runtime_id(
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
+            control.key.clone(),
+            control.clone(),
+            || {},
+        )
+        .unwrap();
         let stop = novarocks_connector_api::connector::ConnectorStopOwner::default();
         let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),

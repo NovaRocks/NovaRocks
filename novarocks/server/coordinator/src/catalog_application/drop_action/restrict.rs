@@ -34,7 +34,7 @@ pub(super) fn original_request(
     context: ConnectorRequestContext,
 ) -> ConnectorCatalogMutationRequest {
     lease.operation_request(
-        ConnectorMutationOperationId::new(),
+        ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         ConnectorCatalogMutationOperation::DropNamespace {
             namespace,
             policy: if if_exists {

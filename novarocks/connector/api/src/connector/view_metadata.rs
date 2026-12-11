@@ -709,10 +709,10 @@ mod tests {
     #[test]
     fn spi5b_view_metadata_rejects_a_different_generation_owner() {
         let descriptor = descriptor();
-        let expected_incarnation = ProviderBindingEpoch::new();
+        let expected_incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
         let capability = ViewCapability {
             descriptor: descriptor.clone(),
-            incarnation: ProviderBindingEpoch::new(),
+            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
             list_calls: std::sync::atomic::AtomicUsize::new(0),
         };
 
@@ -751,7 +751,7 @@ mod tests {
     async fn asynchronous_view_listing_requires_explicit_provider_support() {
         let capability = ViewCapability {
             descriptor: descriptor(),
-            incarnation: ProviderBindingEpoch::new(),
+            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
             list_calls: std::sync::atomic::AtomicUsize::new(0),
         };
         let request = ConnectorListViewsRequest {
@@ -867,7 +867,7 @@ mod declaration_tests {
     #[test]
     fn prepared_facts_cannot_cross_a_control_generation_or_provider_author() {
         let owner = super::tests::descriptor();
-        let epoch = ProviderBindingEpoch::new();
+        let epoch = novarocks_connector_types::testkit::provider_binding_epoch();
         assert_eq!(
             ConnectorViewPreparation::new(&owner, epoch, 42_u64)
                 .into_facts::<u64>(&owner, epoch)
@@ -876,7 +876,10 @@ mod declaration_tests {
         );
         assert_eq!(
             ConnectorViewPreparation::new(&owner, epoch, 42_u64)
-                .into_facts::<u64>(&owner, ProviderBindingEpoch::new())
+                .into_facts::<u64>(
+                    &owner,
+                    novarocks_connector_types::testkit::provider_binding_epoch()
+                )
                 .unwrap_err()
                 .kind(),
             ConnectorErrorKind::InvalidRequest

@@ -687,7 +687,7 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
                 instance_id,
                 provider_id: provider_id.clone(),
             },
-            ProviderBindingEpoch::new(),
+            novarocks_connector_types::testkit::provider_binding_epoch(),
             handle.clone(),
             crate::typed_read::HiveTransactionHandle::new(true, [2; 16]),
             Arc::new(metadata),

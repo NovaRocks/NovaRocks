@@ -1284,7 +1284,7 @@ mod tests {
             let provider = FakeProvider::new(Mode::UnknownStaysUnknown);
             let resolver = Resolver::new(provider.clone());
 
-            let operation = ConnectorMutationOperationId::new();
+            let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
             let outcome = if planned {
                 let mut session = MetadataMaintenanceSession::plan(
                     &resolver,
@@ -1484,6 +1484,7 @@ mod tests {
             let binding = novarocks_connector_api::connector::ConnectorControlBinding::try_new(
                 descriptor.clone(),
                 provider.binding_key().incarnation,
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 metadata,
                 unused.planning().clone(),
                 unused.execution_distribution().clone(),
@@ -1653,7 +1654,7 @@ mod tests {
         let ResolvedMetadataMaintenance::KnownCommitted(completed) = resolve_metadata_maintenance(
             &resolver,
             &provider.descriptor.instance_id,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             table(&provider.descriptor.instance_id),
             MetadataMaintenanceIntent::expire_table_versions(None, Some(1)),
             context(),
@@ -1689,7 +1690,7 @@ mod tests {
             let mut call = MetadataMaintenanceCall::try_new(
                 &resolver,
                 &provider.descriptor.instance_id,
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 table(&provider.descriptor.instance_id),
                 MetadataMaintenanceIntent::expire_table_versions(None, Some(1)),
                 context(),
@@ -1734,7 +1735,7 @@ mod tests {
         let mut session = MetadataMaintenanceSession::plan(
             &resolver,
             &provider.descriptor.instance_id,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             table(&provider.descriptor.instance_id),
             MetadataMaintenanceIntent::rewrite_metadata_layout(),
             context(),
@@ -1772,7 +1773,7 @@ mod tests {
         let mut call = MetadataMaintenanceCall::try_new(
             &resolver,
             &provider.descriptor.instance_id,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             table(&provider.descriptor.instance_id),
             MetadataMaintenanceIntent::rewrite_metadata_layout(),
             context(),
@@ -1808,7 +1809,7 @@ mod tests {
         let mut call = MetadataMaintenanceCall::try_new(
             &resolver,
             &provider.descriptor.instance_id,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             table(&provider.descriptor.instance_id),
             MetadataMaintenanceIntent::rewrite_metadata_layout(),
             context(),

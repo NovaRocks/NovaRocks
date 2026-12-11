@@ -92,7 +92,7 @@ impl Fixture {
         .await
     }
     async fn catalog(&self, request: CatalogPublicationRequest) -> CatalogOutcome<CommitProof> {
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = request.freeze(operation_id.to_bytes()).unwrap();
         crate::catalog::admission_test_support::publish_catalog(
             Arc::clone(&self.owner),
@@ -106,7 +106,9 @@ impl Fixture {
     }
 }
 fn parts(requirements: Vec<TableRequirement>) -> FrozenRequestParts {
-    let token = OperationToken::from_mutation(ConnectorMutationOperationId::new());
+    let token = OperationToken::from_mutation(
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
+    );
     FrozenRequestParts {
         shape: RequestShape::MetadataOnly,
         target: TableIdent::new(NamespaceIdent::new("db".into()), "t".into()),

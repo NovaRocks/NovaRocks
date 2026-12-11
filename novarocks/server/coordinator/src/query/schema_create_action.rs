@@ -111,7 +111,9 @@ impl SchemaPropertyInput {
             ));
         };
         let request = ConnectorCatalogMutationRequest {
-            operation_id: ConnectorMutationOperationId::new(),
+            operation_id: ConnectorMutationOperationId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            ),
             target: ConnectorProviderBindingKey {
                 instance_id: binding.namespace().instance_id.clone(),
                 incarnation: binding.planning().binding().incarnation(),

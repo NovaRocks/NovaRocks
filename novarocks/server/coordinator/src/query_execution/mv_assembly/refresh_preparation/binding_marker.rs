@@ -52,7 +52,7 @@ pub(crate) async fn write_binding_marker(
     let documents = planning
         .derive_document_storage_lease()
         .map_err(connector)?;
-    let operation = ConnectorMutationOperationId::new();
+    let operation = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
     let action = ConnectorDocumentManagementOperation::SingleTargetUpdate;
     let mut management = entrance
         .acquire_async(

@@ -957,7 +957,7 @@ mod tests {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
             instance_id: ConnectorInstanceId::parse("ice").unwrap(),
         };
-        let incarnation = ProviderBindingEpoch::new();
+        let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
         let catalog = CatalogHandle::new(
             descriptor.instance_id.clone(),
             CatalogVersion::from_bytes([1; 32]),

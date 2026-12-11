@@ -72,7 +72,7 @@ fn fixed_and_uuid_keep_distinct_public_read_types_and_source_identity() {
             instance_id: instance_id.clone(),
             provider_id: ConnectorProviderId::parse(novarocks_iceberg::PROVIDER_ID).unwrap(),
         },
-        ProviderBindingEpoch::new(),
+        novarocks_connector_types::testkit::provider_binding_epoch(),
         CatalogHandle::new(instance_id, CatalogVersion::from_bytes([1; 32])),
         HiveTransactionHandle::new(true, [2; 16]),
         Arc::new(context),

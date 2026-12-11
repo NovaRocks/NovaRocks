@@ -385,7 +385,7 @@ mod tests {
             Some(7),
         )
         .expect("base");
-        let publication_id = LakePublicationId::new_v7();
+        let publication_id = novarocks_connector_types::testkit::lake_publication_id();
         let target_object_id =
             ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"mv-target-object"))
                 .expect("valid target object ID");

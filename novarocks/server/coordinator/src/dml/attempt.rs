@@ -354,7 +354,7 @@ mod tests {
 
     fn attempt() -> DmlPublicationAttempt {
         DmlPublicationAttempt::new(
-            LakePublicationId::new_v7(),
+            novarocks_connector_types::testkit::lake_publication_id(),
             LakePublicationFamily::Write,
             LakePublicationTarget::try_new(
                 "iceberg".to_string(),

@@ -283,7 +283,7 @@ fn a_coordinator_and_an_execution_node_never_share_one_authority() {
         scope.clone(),
         AuthorityCapabilityPath::InProcessProvider(
             novarocks_connector_api::connector::VendedS3InProcessAcquisitionIdentity::try_new(
-                novarocks_connector_types::CredentialAcquisitionOwnerId::new(),
+                novarocks_connector_types::testkit::credential_acquisition_owner_id(),
                 Some(
                     novarocks_connector_api::connector::CredentialRenewalPath::CredentialsEndpoint {
                         routing: routing("https://catalog/credentials", &[]),
@@ -1948,7 +1948,7 @@ fn registry_hit_preserves_material_acquired_after_original_seed() {
 fn seed_grant_copies_reuse_but_new_authorization_does_not_reuse_expired_authority() {
     let now = Instant::now();
     let (registry, executor) = registry();
-    let original_grant = novarocks_connector_types::VendedS3SeedGrantId::new();
+    let original_grant = novarocks_connector_types::testkit::vended_s3_seed_grant_id();
     let key = |grant| {
         StorageAuthorityId::new(
             catalog("lake"),
@@ -1970,7 +1970,7 @@ fn seed_grant_copies_reuse_but_new_authorization_does_not_reuse_expired_authorit
         .block_on(same.material_for_request(later, later + Duration::from_secs(1)))
         .expect_err("the original unrenewable grant is expired");
     assert_eq!(expired.kind(), FileErrorKind::Permission);
-    let new_grant = novarocks_connector_types::VendedS3SeedGrantId::new();
+    let new_grant = novarocks_connector_types::testkit::vended_s3_seed_grant_id();
     assert_ne!(new_grant, original_grant);
     let next = registry.authority(&key(new_grant), later, || {
         let (source, _) = empty_source();
@@ -1994,9 +1994,8 @@ fn seed_grant_copies_reuse_but_new_authorization_does_not_reuse_expired_authorit
 #[test]
 fn original_acquisition_owner_path_and_full_scope_are_all_registry_key_facts() {
     use novarocks_connector_types::CredentialAcquisitionOwnerId;
-    use novarocks_connector_api::connector::{CredentialRenewalPath, VendedS3InProcessAcquisitionIdentity};
-    let owner = CredentialAcquisitionOwnerId::new();
-    let other_owner = CredentialAcquisitionOwnerId::new();
+    let owner = novarocks_connector_types::testkit::credential_acquisition_owner_id();
+    let other_owner = novarocks_connector_types::testkit::credential_acquisition_owner_id();
     let a = prefix("s3://warehouse/a/");
     let b = prefix("s3://warehouse/b/");
     let original_path = CredentialRenewalPath::CredentialsEndpoint {

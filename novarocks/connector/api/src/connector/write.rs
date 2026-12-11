@@ -1764,23 +1764,7 @@ struct ConnectorWriteReleaseGuard {
 }
 
 impl ConnectorWrite {
-    pub fn new(
-        binding_key: ConnectorProviderBindingKey,
-        control: Arc<dyn ConnectorWriteControl>,
-        release: impl FnOnce() + Send + Sync + 'static,
-    ) -> Result<Self, ConnectorError> {
-        Self::new_with_control_runtime_id(
-            ConnectorControlRuntimeId::new(),
-            binding_key,
-            control,
-            release,
-        )
-    }
-
     /// Construct a lease with an already-frozen FE control-runtime owner.
-    /// Production acquisition paths must use this constructor (or the
-    /// execution-distribution variant); `new` is retained for isolated
-    /// provider-conformance fixtures only.
     pub fn new_with_control_runtime_id(
         control_runtime_id: ConnectorControlRuntimeId,
         binding_key: ConnectorProviderBindingKey,
@@ -2221,7 +2205,7 @@ mod tests {
     fn key() -> ConnectorProviderBindingKey {
         ConnectorProviderBindingKey {
             instance_id: ConnectorInstanceId::parse("unit").expect("instance ID"),
-            incarnation: ProviderBindingEpoch::new(),
+            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
         }
     }
 
@@ -2264,7 +2248,7 @@ mod tests {
     #[test]
     fn managed_partition_preview_requires_exact_ordered_fields_and_generation() {
         let owner = key();
-        let operation_id = ConnectorWriteOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_write_operation_id();
         let committed = ConnectorCommittedPartitioning::try_new(4, committed_partition_fields())
             .expect("committed partitioning");
         let exact_fields = vec![
@@ -2295,7 +2279,10 @@ mod tests {
         assert!(preview.validate_for_request(&key(), operation_id).is_err());
         assert!(
             preview
-                .validate_for_request(&owner, ConnectorWriteOperationId::new())
+                .validate_for_request(
+                    &owner,
+                    novarocks_connector_types::testkit::connector_write_operation_id()
+                )
                 .is_err()
         );
         assert!(
@@ -2346,7 +2333,7 @@ mod tests {
 
     #[test]
     fn operation_id_round_trips_through_durable_attempt_text() {
-        let operation_id = ConnectorWriteOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_write_operation_id();
         let parsed: ConnectorWriteOperationId = operation_id
             .to_string()
             .parse()
@@ -2358,7 +2345,7 @@ mod tests {
     fn managed_repartition_borrows_original_storage_entries_around_the_partition_slot() {
         use super::super::{DdlPropertyChange as Change, DdlPropertyValue as Value};
 
-        let operation_id = ConnectorWriteOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_write_operation_id();
         let prior = ConnectorManagedPartitionSpecObservation::try_from_fields(0, &[]).unwrap();
         let base =
             ConnectorManagedPartitionSpecReplacement::try_new(operation_id, prior, vec![]).unwrap();
@@ -2416,7 +2403,7 @@ mod tests {
             .expect("unpartitioned prior spec is observable");
         assert!(
             ConnectorManagedPartitionSpecReplacement::try_new(
-                ConnectorWriteOperationId::new(),
+                novarocks_connector_types::testkit::connector_write_operation_id(),
                 prior,
                 duplicate,
             )
@@ -2430,14 +2417,14 @@ mod tests {
         ];
         assert!(
             ConnectorManagedPartitionSpecReplacement::try_new(
-                ConnectorWriteOperationId::new(),
+                novarocks_connector_types::testkit::connector_write_operation_id(),
                 prior,
                 same_source_different_transforms,
             )
             .is_ok()
         );
         let unpartitioned = ConnectorManagedPartitionSpecReplacement::try_new(
-            ConnectorWriteOperationId::new(),
+            novarocks_connector_types::testkit::connector_write_operation_id(),
             prior,
             Vec::new(),
         )
@@ -2445,7 +2432,7 @@ mod tests {
         assert!(unpartitioned.fields().is_empty());
         assert_eq!(unpartitioned.expected_prior_default(), prior);
 
-        let operation_id = ConnectorWriteOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_write_operation_id();
         let replacement = ConnectorManagedPartitionSpecReplacement::try_new(
             operation_id,
             prior,
@@ -2465,7 +2452,9 @@ mod tests {
             .expect("exact operation");
         assert!(
             replacement
-                .validate_for_operation(ConnectorWriteOperationId::new())
+                .validate_for_operation(
+                    novarocks_connector_types::testkit::connector_write_operation_id()
+                )
                 .is_err()
         );
     }

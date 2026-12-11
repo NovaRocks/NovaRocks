@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::{IcebergSourcePrimitive as Primitive, IcebergSourceType as Iceberg, IcebergSourceTypeNode as Node, ProviderSourceType};
+use novarocks_connector_types::{
+    ConnectorErrorKind, IcebergSourcePrimitive as Primitive, IcebergSourceType as Iceberg,
+    IcebergSourceTypeNode as Node, ProviderSourceType,
+};
 
 fn source(nodes: Vec<Node>) -> ProviderSourceType {
     ProviderSourceType::Iceberg(Iceberg::try_new(nodes).unwrap())
@@ -94,4 +97,26 @@ fn incomplete_preorder_type_is_rejected() {
         ])
         .is_err()
     );
+}
+
+#[test]
+fn unfamiliar_source_type_domain_and_version_are_unsupported() {
+    let source_type = source(vec![Node::Primitive(Primitive::Uuid)]);
+    let known = source_type.canonical_bytes();
+    assert_eq!(
+        ProviderSourceType::from_canonical_bytes(&known).unwrap(),
+        source_type
+    );
+
+    let scope_length = b"novarocks.iceberg.source-type".len();
+    for unsupported_byte in [8, 8 + scope_length + 3] {
+        let mut unknown = known.clone();
+        unknown[unsupported_byte] ^= 0x01;
+        assert_eq!(
+            ProviderSourceType::from_canonical_bytes(&unknown)
+                .unwrap_err()
+                .kind(),
+            ConnectorErrorKind::Unsupported,
+        );
+    }
 }

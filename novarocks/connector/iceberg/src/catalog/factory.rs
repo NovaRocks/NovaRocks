@@ -152,7 +152,7 @@ mod tests {
         name: &str,
     ) -> CatalogOutcome<super::super::transaction::CommitProof> {
         use novarocks_connector_api::connector::*;
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = owner
             .freeze_create_publication(
                 super::super::catalog_request::CatalogCreatePublicationRequest {
@@ -169,7 +169,7 @@ mod tests {
     async fn namespace_fixture(
         owner: Arc<dyn NovaRocksCatalog>,
     ) -> CatalogOutcome<super::super::transaction::CommitProof> {
-        let operation_id = novarocks_connector_types::ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = super::super::catalog_request::CatalogPublicationRequest::CreateNamespace {
             namespace: CatalogNamespaceName::new("db"),
             properties: Default::default(),

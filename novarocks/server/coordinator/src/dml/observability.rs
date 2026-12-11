@@ -76,7 +76,7 @@ mod tests {
     fn target_fingerprint_is_stable_without_exposing_target_text() {
         let terminal = LakePublicationTerminal::new(
             LakePublicationMarkerHeader::new(
-                LakePublicationId::new_v7(),
+                novarocks_connector_types::testkit::lake_publication_id(),
                 LakePublicationFamily::Write,
             ),
             LakePublicationTarget::try_new(

@@ -1042,7 +1042,7 @@ pub(super) mod tests {
                         instance_id: ConnectorInstanceId::parse("ice.main").unwrap(),
                     },
                     ProviderBindingEpoch::from_bytes([7; 16]),
-                    ConnectorMutationOperationId::new(),
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     "statistics-publish",
                     Bytes::from_static(b"original evidence"),
                 )
@@ -1529,7 +1529,7 @@ pub(super) mod tests {
             };
             assert_eq!(cause.downcast_ref::<WorkError>(), Some(&work));
             let error = StatisticsApplicationError::from_statistics_attempt(
-                novarocks_connector_types::LakePublicationId::new_v7(),
+                novarocks_connector_types::testkit::lake_publication_id(),
                 &super::super::application::StatisticsTableTarget {
                     catalog: "ice".into(),
                     namespace: "db".into(),

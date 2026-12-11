@@ -163,11 +163,13 @@ impl ValidatedViewReplace {
         current: &ViewMetadata,
         definition: ViewDefinition,
         properties: HashMap<String, String>,
+        operation_id: ConnectorMutationOperationId,
     ) -> Result<Self, ConnectorMutationFailure> {
         if let Some(storage_table) = current.current_version().storage_table() {
             return Err(materialized_view_already_exists(storage_table));
         }
         Self::prepare(ident, current, definition, properties, None)
+            .map(|replacement| replacement.with_write_marker(operation_id))
     }
 
     pub(crate) fn validate_materialized(
@@ -189,7 +191,7 @@ impl ValidatedViewReplace {
     fn prepare(
         ident: TableIdent,
         current: &ViewMetadata,
-        mut definition: ViewDefinition,
+        definition: ViewDefinition,
         properties: HashMap<String, String>,
         storage_table: Option<StorageTableIdentifier>,
     ) -> Result<Self, ConnectorMutationFailure> {
@@ -252,9 +254,6 @@ impl ValidatedViewReplace {
         } else {
             next_version_id(current, &ident)?
         };
-        if !materialized {
-            set_write_marker(&mut definition.summary, ConnectorMutationOperationId::new());
-        }
         Ok(Self {
             ident,
             uuid: current.uuid(),
@@ -645,6 +644,7 @@ mod tests {
                 .iter()
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
         )
     }
 
@@ -718,8 +718,20 @@ mod tests {
     #[test]
     fn every_replacement_adds_a_version_with_a_fresh_operation_identity() {
         let current = metadata(4, &["trino"], serde_json::json!({}));
-        let first = replace(&current, columns(&["a", "b"]), &[]).unwrap();
-        let second = replace(&current, columns(&["a", "b"]), &[]).unwrap();
+        let prepare = |operation| {
+            ValidatedViewReplace::validate(
+                ident(),
+                &current,
+                definition(columns(&["a", "b"]), "select a, b from t2"),
+                HashMap::new(),
+                operation,
+            )
+            .unwrap()
+        };
+        let original = novarocks_connector_types::testkit::connector_mutation_operation_id();
+        let first = prepare(original);
+        let repeat = prepare(original);
+        let second = prepare(novarocks_connector_types::testkit::connector_mutation_operation_id());
         assert_eq!(first.version().version_id, 5);
         let operation = |replace: &ValidatedViewReplace| {
             replace
@@ -729,6 +741,11 @@ mod tests {
                 .cloned()
                 .expect("operation identity")
         };
+        assert_eq!(
+            operation(&first),
+            Uuid::from_bytes(original.to_bytes()).to_string()
+        );
+        assert_eq!(operation(&first), operation(&repeat));
         assert_ne!(operation(&first), operation(&second));
         assert_eq!(
             first

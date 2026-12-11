@@ -1766,7 +1766,7 @@ mod tests {
         let start = StatisticsCollection::begin_collection(
             &provider,
             StatisticsCollectionStartRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 table: metadata.table,
                 data_version,
                 selection: StatisticsColumnSelection::Default,

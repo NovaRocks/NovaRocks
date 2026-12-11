@@ -509,7 +509,9 @@ impl QueryCredentialLease {
             envelope,
             // One admitted seed envelope authorizes this exact grant instance.
             // Resolver calls copy the identity; they never mint another grant.
-            seed_grant: novarocks_connector_types::VendedS3SeedGrantId::new(),
+            seed_grant: novarocks_connector_types::VendedS3SeedGrantId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            ),
             provider: None,
         })
     }
@@ -1359,7 +1361,7 @@ mod tests {
             )
             .unwrap()
             .with_refresher(
-                novarocks_connector_types::CredentialAcquisitionOwnerId::new(),
+                novarocks_connector_types::testkit::credential_acquisition_owner_id(),
                 Arc::clone(&provider),
             )
             .unwrap();
@@ -1758,7 +1760,7 @@ mod tests {
         let refresher_dropped = Arc::new(AtomicBool::new(false));
         let contribution = vended_contribution("accepted-before-cancel")
             .with_refresher(
-                novarocks_connector_types::CredentialAcquisitionOwnerId::new(),
+                novarocks_connector_types::testkit::credential_acquisition_owner_id(),
                 Arc::new(DropTrackedRefresher {
                     dropped: Arc::clone(&refresher_dropped),
                 }),
@@ -1791,7 +1793,7 @@ mod tests {
         let properties = vended_catalog_properties();
         let contribution = vended_contribution("load-table")
             .with_refresher(
-                novarocks_connector_types::CredentialAcquisitionOwnerId::new(),
+                novarocks_connector_types::testkit::credential_acquisition_owner_id(),
                 Arc::new(ProviderLocalRefresher),
             )
             .expect("provider-local refresher");
@@ -1922,7 +1924,7 @@ mod tests {
                 &properties,
                 vended_contribution("same-original")
                     .with_refresher(
-                        novarocks_connector_types::CredentialAcquisitionOwnerId::new(),
+                        novarocks_connector_types::testkit::credential_acquisition_owner_id(),
                         Arc::new(DropTrackedRefresher {
                             dropped: Arc::clone(&dropped),
                         }),

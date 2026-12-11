@@ -319,7 +319,7 @@ fn local_planning_request(
     }
     .expect("operation");
     ConnectorMetadataMaintenancePlanningRequest::try_new(
-        ConnectorMutationOperationId::new(),
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
         key.clone(),
         operation,
         context(),
@@ -564,7 +564,7 @@ fn real_maintenance_lease(
     ));
     novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession::new(
         descriptor,
-        novarocks_connector_types::ConnectorControlRuntimeId::new(),
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         epoch,
         metadata,
         Arc::new(adapter),
@@ -648,7 +648,9 @@ fn foreign_properties(
                 &ident,
             )
             .await;
-            let operation = OperationToken::from_mutation(ConnectorMutationOperationId::new());
+            let operation = OperationToken::from_mutation(
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            );
             let preparation = context();
             let frozen = crate::commit::staging::freeze_existing_change(
                 ident,
@@ -750,7 +752,11 @@ fn bounded_confirmed_conflicts_stop_without_metadata_effect_or_operation_artifac
 #[test]
 fn terminal_replay_preserves_failed_finalization() {
     let (executor, _warehouse, adapter, key) = adapter();
-    let plan = plan(key, ConnectorMutationOperationId::new(), b"table-a");
+    let plan = plan(
+        key,
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
+        b"table-a",
+    );
     let expected_receipt = receipt(&adapter, &plan);
     let expected_failure = ConnectorMutationFailure::new(
         ConnectorMutationFailureKind::Unavailable,
@@ -796,7 +802,7 @@ fn response_loss_terminal_replay_is_idempotent_and_plan_bound() {
     let table = create_local_table(&executor, &adapter);
     let location = novarocks_fs::FsLocation::parse(table.metadata().location()).unwrap();
     let before = inventory_without_private_artifacts(std::path::Path::new(location.path()));
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let original_request = local_planning_request(&key, false);
     let request = ConnectorMetadataMaintenancePlanningRequest::try_new(
         operation_id,
@@ -884,7 +890,7 @@ fn response_loss_terminal_replay_is_idempotent_and_plan_bound() {
     // provider-payload validation failure and never claims this operation.
     let malformed = plan(
         key,
-        ConnectorMutationOperationId::new(),
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
         b"invalid-table-handle",
     );
     let malformed_error = executor
@@ -922,7 +928,7 @@ fn foreign_generation_is_rejected_before_catalog_access() {
     };
     let foreign = plan(
         foreign_key,
-        ConnectorMutationOperationId::new(),
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
         b"foreign-table",
     );
     let error = executor
@@ -1054,7 +1060,7 @@ fn planning_refuses_hms_before_maintenance_artifacts() {
         .expect("expire snapshots"),
     ] {
         let request = ConnectorMetadataMaintenancePlanningRequest::try_new(
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             key.clone(),
             operation,
             admission_context("hive"),

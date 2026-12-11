@@ -2651,12 +2651,12 @@ mod governed_adjudication_observation_tests {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
             instance_id: ConnectorInstanceId::parse("ctas-observation").unwrap(),
         };
-        let incarnation = ProviderBindingEpoch::new();
+        let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
         let owner = ConnectorProviderBindingKey {
             instance_id: descriptor.instance_id.clone(),
             incarnation,
         };
-        let operation = novarocks_connector_types::ConnectorMutationOperationId::new();
+        let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let handle = ConnectorStagedTableHandle::try_new(
             owner,
             operation,
@@ -2737,7 +2737,7 @@ mod governed_adjudication_observation_tests {
         let foreign_operation = raw(
             &request,
             request.handle.owner().clone(),
-            novarocks_connector_types::ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             Phase::Published,
         );
         assert_eq!(
@@ -2751,7 +2751,7 @@ mod governed_adjudication_observation_tests {
         );
         let foreign_owner = ConnectorProviderBindingKey {
             instance_id: request.handle.owner().instance_id.clone(),
-            incarnation: ProviderBindingEpoch::new(),
+            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
         };
         let foreign = raw(
             &request,
@@ -2864,7 +2864,7 @@ mod governed_original_projection_tests {
                 instance_id: ConnectorInstanceId::parse("ctas-original").unwrap(),
             },
             ProviderBindingEpoch::from_bytes([3; 16]),
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "staged-create-publish",
             bytes::Bytes::from_static(b"opaque"),
         )

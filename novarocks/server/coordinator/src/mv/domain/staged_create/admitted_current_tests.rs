@@ -465,6 +465,7 @@ impl Fixture {
         let binding = ConnectorControlBinding::try_new(
             descriptor,
             epoch,
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             caps.clone(),
             Arc::clone(template.planning()),
             Arc::clone(template.execution_distribution()),
@@ -834,6 +835,7 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
     let binding = ConnectorControlBinding::try_new(
         caps.descriptor.clone(),
         epoch,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         caps.clone(),
         Arc::clone(template.planning()),
         Arc::clone(template.execution_distribution()),
@@ -940,6 +942,7 @@ impl CurrentCaptureFixture {
         let binding = ConnectorControlBinding::try_new(
             descriptor,
             epoch,
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             caps.clone(),
             Arc::clone(template.planning()),
             Arc::clone(template.execution_distribution()),

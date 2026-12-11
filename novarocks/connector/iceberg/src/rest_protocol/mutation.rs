@@ -774,6 +774,7 @@ mod tests {
             &view_metadata(),
             view_definition(),
             HashMap::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
         )
         .unwrap()
     }
@@ -1165,6 +1166,7 @@ mod tests {
                     .iter()
                     .map(|(key, value)| (key.to_string(), value.to_string()))
                     .collect(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
             )
             .unwrap()
         }
@@ -1286,7 +1288,7 @@ mod tests {
                 let loaded =
                     crate::rest_protocol::view_metadata::decode_test_metadata(metadata.clone());
                 let ident = TableIdent::new(NamespaceIdent::new("db".into()), "v".into());
-                let first = ConnectorMutationOperationId::new();
+                let first = novarocks_connector_types::testkit::connector_mutation_operation_id();
                 let updated = crate::catalog::view_request::column_comment(
                     ident.clone(),
                     &loaded,
@@ -1327,7 +1329,7 @@ mod tests {
                 metadata["versions"].as_array_mut().unwrap().push(changed);
                 metadata["current-version-id"] = 2.into();
                 let loaded = crate::rest_protocol::view_metadata::decode_test_metadata(metadata);
-                let second = ConnectorMutationOperationId::new();
+                let second = novarocks_connector_types::testkit::connector_mutation_operation_id();
                 let restore = crate::catalog::view_request::column_comment(
                     ident,
                     &loaded,
@@ -1378,7 +1380,8 @@ mod tests {
                 let current =
                     crate::rest_protocol::view_metadata::decode_test_metadata(metadata.clone());
                 let pointer = current.current_version().storage_table().unwrap().clone();
-                let operation = ConnectorMutationOperationId::new();
+                let operation =
+                    novarocks_connector_types::testkit::connector_mutation_operation_id();
                 let replacement = ValidatedViewReplace::validate_materialized(
                     ident.clone(),
                     &current,

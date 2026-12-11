@@ -241,7 +241,9 @@ impl RestEndpoints {
         vending_declared: bool,
     ) -> Self {
         Self {
-            acquisition_owner: novarocks_connector_types::CredentialAcquisitionOwnerId::new(),
+            acquisition_owner: novarocks_connector_types::CredentialAcquisitionOwnerId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            ),
             publication_generation: Default::default(),
             properties,
             owner,

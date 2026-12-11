@@ -109,6 +109,7 @@ fn binding(incarnation: u8) -> ConnectorControlBinding {
             instance_id: provider.instance_id.clone(),
         },
         provider.incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         provider.clone(),
         provider.clone(),
         provider,
@@ -168,6 +169,7 @@ fn binding_with_mutation(incarnation: u8) -> ConnectorControlBinding {
     ConnectorControlBinding::try_new(
         descriptor.clone(),
         incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         provider.clone(),
         provider.clone(),
         provider,
@@ -230,6 +232,7 @@ fn binding_with_data_mutation(incarnation_byte: u8) -> ConnectorControlBinding {
     ConnectorControlBinding::try_new_with_data_mutation(
         descriptor.clone(),
         incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         provider.clone(),
         provider.clone(),
         provider,
@@ -269,6 +272,7 @@ fn binding_with_cleanup_maintenance(incarnation_byte: u8) -> ConnectorControlBin
     ConnectorControlBinding::try_new_with_all_maintenance_capabilities_cleanup_and_staged_create(
         descriptor.clone(),
         incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         provider.clone(),
         provider.clone(),
         provider,
@@ -332,6 +336,7 @@ fn binding_with_metadata_maintenance(incarnation_byte: u8) -> ConnectorControlBi
     ConnectorControlBinding::try_new_with_all_capabilities_and_metadata_maintenance(
         descriptor.clone(),
         incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         provider.clone(),
         provider.clone(),
         provider,
@@ -412,6 +417,7 @@ fn binding_with_distributed_rewrite(
     ConnectorControlBinding::try_new_with_all_maintenance_capabilities(
         descriptor,
         incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         provider.clone(),
         provider.clone(),
         provider,
@@ -467,6 +473,7 @@ fn binding_with_statistics(incarnation: u8) -> ConnectorControlBinding {
     ConnectorControlBinding::try_new_with_statistics(
         descriptor.clone(),
         incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         provider.clone(),
         provider.clone(),
         provider,

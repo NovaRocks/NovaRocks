@@ -123,6 +123,7 @@ fn binding_at_epoch(epoch: u8, counts: Arc<Counts>) -> ConnectorControlBinding {
     ConnectorControlBinding::try_new(
         base.descriptor().clone(),
         epoch,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         metadata,
         base.planning().clone(),
         Arc::new(ObservedIcebergDistribution { instance, epoch }),

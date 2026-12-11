@@ -105,6 +105,7 @@ fn held_statistics_binding(provider: Arc<HeldStatisticsReader>) -> QueryTableBin
         ConnectorControlBinding::try_new_with_statistics(
             identity.descriptor.clone(),
             identity.incarnation,
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             identity.clone(),
             identity.clone(),
             identity.clone(),

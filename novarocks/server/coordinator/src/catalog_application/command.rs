@@ -602,7 +602,9 @@ fn execute_admitted_table_mutation_on_pin(
     let mutation = planning
         .derive_mutation_lease()
         .map_err(crate::connector::mutation::command_error_from_connector)?;
-    let operation_id = novarocks_connector_types::ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+        uuid::Uuid::now_v7().into_bytes(),
+    );
     mutation
         .admit_operation(operation_id, operation.clone(), context.clone())
         .map_err(crate::connector::mutation::command_error_from_connector)?;
@@ -938,6 +940,7 @@ mod tests {
                 spi::ConnectorControlBinding::try_new(
                     capability.descriptor.clone(),
                     novarocks_connector_types::ProviderBindingEpoch::from_bytes([marker; 16]),
+                    novarocks_connector_types::testkit::connector_control_runtime_id(),
                     capability.clone(),
                     capability.clone(),
                     capability.clone(),
@@ -1014,6 +1017,7 @@ mod tests {
             spi::ConnectorControlBinding::try_new(
                 original_binding.descriptor().clone(),
                 original_binding.incarnation(),
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 original_binding.metadata().clone(),
                 original_binding.planning().clone(),
                 original_binding.execution_distribution().clone(),
@@ -1104,7 +1108,7 @@ mod tests {
             binding.mutation().control_runtime_id(),
             binding.planning().control_runtime_id()
         );
-        let operation_id = novarocks_connector_types::ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         binding
             .mutation()
             .admit_operation(operation_id, operation.clone(), context.clone())

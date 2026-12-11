@@ -406,7 +406,7 @@ pub fn resolve_catalog_mutation(
     };
     resolve_catalog_mutation_with_lease(
         &lease,
-        ConnectorMutationOperationId::new(),
+        ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         operation,
         context,
     )
@@ -984,7 +984,7 @@ mod tests {
             )
             .unwrap();
             let original = lease.operation_request(
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ConnectorCatalogMutationOperation::DropNamespace {
                     namespace: ConnectorNamespaceIdentity {
                         instance_id,
@@ -1053,7 +1053,7 @@ mod tests {
             instance_id: ConnectorInstanceId::parse("catalog").unwrap(),
         };
         let incarnation = ProviderBindingEpoch::from_bytes([1; 16]);
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let operation = create_namespace_operation(descriptor.instance_id.clone());
         let failure = ConnectorMutationFailure::new(
             ConnectorMutationFailureKind::Unavailable,
@@ -1279,7 +1279,7 @@ mod tests {
             1,
             descriptor,
             ProviderBindingEpoch::from_bytes([1; 16]),
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             operation.kind(),
             Bytes::from_static(b"original evidence"),
         )
@@ -1572,7 +1572,7 @@ mod tests {
             1,
             descriptor,
             incarnation,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             operation.kind(),
             Bytes::from_static(b"original unknown proof"),
         )

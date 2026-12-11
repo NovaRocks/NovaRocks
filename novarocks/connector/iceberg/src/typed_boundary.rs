@@ -5648,7 +5648,7 @@ mod public_read_schema_tests {
                 provider_id: ConnectorProviderId::parse(crate::PROVIDER_ID).expect("provider ID"),
                 instance_id: catalog_id.clone(),
             },
-            ProviderBindingEpoch::new(),
+            novarocks_connector_types::testkit::provider_binding_epoch(),
             CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
             HiveTransactionHandle::new(true, [2; 16]),
             metadata_context,
@@ -5874,7 +5874,7 @@ mod attempt_access_tests {
             crate::resources::IcebergMetadataResources::new(binding, executor.handle().clone()),
         )
         .unwrap();
-        let incarnation = ProviderBindingEpoch::new();
+        let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
         let table = executor.block_on(
             crate::catalog::admission_test_support::create_static_fixture_table(
                 &original,
@@ -6149,7 +6149,7 @@ mod attempt_access_tests {
                 provider_id: ConnectorProviderId::parse("iceberg").expect("provider ID"),
                 instance_id: catalog_id.clone(),
             },
-            ProviderBindingEpoch::new(),
+            novarocks_connector_types::testkit::provider_binding_epoch(),
             CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
             HiveTransactionHandle::new(true, [2; 16]),
             Arc::clone(&metadata_context),
@@ -7567,7 +7567,7 @@ mod prepared_source_relation_tests {
             .metadata;
         let ordinary_name = SchemaTableName::try_new("db", "ordinary").unwrap();
         let reserved_name = novarocks_connector_api::connector::aggregate_state_table_name(
-            novarocks_connector_types::ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
         );
         let reserved_name = SchemaTableName::try_new("db", &reserved_name).unwrap();
         let public_table = table_handle_for_version(

@@ -87,7 +87,9 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
     );
     let result = table(
         &provider,
-        &mv_storage_table_name(ConnectorMutationOperationId::new()),
+        &mv_storage_table_name(
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
+        ),
         properties,
     );
     let old_p = ConnectorSnapshotRecord {
@@ -106,7 +108,7 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
     let lease = document_storage_lease(&provider);
     let observed = observation_request(&lease, &result);
     let table = load(&provider, &observed.target);
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let resolve = |snapshot, parent, binding| {
         let record = ConnectorSnapshotRecord {
             owner: OWNER.into(),
@@ -285,7 +287,9 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
     create_namespace(&provider, NS);
     let result = table(&provider, "result_storage", HashMap::new());
     let s_object = observation::table_object_id(result.metadata()).unwrap();
-    let private_name = aggregate_state_table_name(ConnectorMutationOperationId::new());
+    let private_name = aggregate_state_table_name(
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
+    );
     let state = table(
         &provider,
         &private_name,
@@ -739,7 +743,9 @@ fn publish_fixture_change(
         requirements,
         updates,
         artifacts: AttemptArtifacts::empty(AttemptToken::new(
-            OperationToken::from_mutation(ConnectorMutationOperationId::new()),
+            OperationToken::from_mutation(
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            ),
             0,
         )),
     })

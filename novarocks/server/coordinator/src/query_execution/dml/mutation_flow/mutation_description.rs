@@ -91,7 +91,7 @@ pub(super) async fn admit_described_mutation_target(
     };
     let (_, signed) = binding.prepare_row_mutation(
         &reference,
-        ConnectorWriteOperationId::new(),
+        ConnectorWriteOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         intent,
         input.connector.clone(),
     )?;

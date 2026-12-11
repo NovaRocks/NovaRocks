@@ -229,7 +229,7 @@ fn commit_reasons_keep_their_publication_and_effect_diagnostic_paths() {
                 StatementExternalEffectDisposition::KnownCommitted,
             )
         };
-        let publication_id = LakePublicationId::new_v7();
+        let publication_id = novarocks_connector_types::testkit::lake_publication_id();
         let service = QueryServiceError::from_execution_failure(commit_input(reason, detail))
             .attach_external_effect_disposition(effect)
             .attach_publication_terminal(LakePublicationTerminal::new(
@@ -311,7 +311,7 @@ fn retained_provider_detail_preserves_the_full_original_utf8_body_and_suffixes()
         BoundedDetail::truncating(cause.detail()),
     );
     for origin in [cause, connector_wrapper] {
-        let publication_id = LakePublicationId::new_v7();
+        let publication_id = novarocks_connector_types::testkit::lake_publication_id();
         let service = QueryServiceError::from_failure_cause(origin)
             .attach_external_effect_disposition(StatementExternalEffectDisposition::CommitUnknown)
             .attach_publication_terminal(LakePublicationTerminal::new(

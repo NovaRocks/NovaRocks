@@ -508,7 +508,11 @@ mod tests {
     }
 
     fn prepared<T>(handle: CatalogHandle, runtime: T) -> PreparedCatalogGeneration<T> {
-        PreparedCatalogGeneration::new(ConnectorControlRuntimeId::new(), handle, runtime)
+        PreparedCatalogGeneration::new(
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
+            handle,
+            runtime,
+        )
     }
 
     #[test]
@@ -518,7 +522,7 @@ mod tests {
         let warehouse = name("warehouse");
         let lake_handle = handle(&lake, 1);
         let warehouse_handle = handle(&warehouse, 1);
-        let lake_runtime = ConnectorControlRuntimeId::new();
+        let lake_runtime = novarocks_connector_types::testkit::connector_control_runtime_id();
 
         let mut duplicate_runtime = vec![
             PreparedCatalogGeneration::new(lake_runtime, lake_handle.clone(), "lake"),
@@ -691,7 +695,7 @@ mod tests {
     #[test]
     fn a_retired_runtime_identity_cannot_be_published_again() {
         let catalog = name("warehouse");
-        let runtime_id = ConnectorControlRuntimeId::new();
+        let runtime_id = novarocks_connector_types::testkit::connector_control_runtime_id();
         let first = handle(&catalog, 8);
         let replacement = handle(&catalog, 9);
         let owner = CatalogGenerationOwner::new();

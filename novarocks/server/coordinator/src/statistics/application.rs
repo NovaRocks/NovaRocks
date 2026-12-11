@@ -519,7 +519,7 @@ mod tests {
         ] {
             assert!(
                 StatisticsApplicationError::from_statistics_attempt(
-                    LakePublicationId::new_v7(),
+                    novarocks_connector_types::testkit::lake_publication_id(),
                     &target(),
                     &Ok(outcome)
                 )
@@ -557,7 +557,7 @@ mod tests {
                 Some(D::CommitUnknown),
             ),
         ] {
-            let id = LakePublicationId::new_v7();
+            let id = novarocks_connector_types::testkit::lake_publication_id();
             let error =
                 StatisticsApplicationError::from_statistics_attempt(id, &target(), &Ok(outcome))
                     .unwrap()

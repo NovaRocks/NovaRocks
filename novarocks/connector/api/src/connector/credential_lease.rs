@@ -1160,7 +1160,7 @@ mod tests {
         )
         .expect("contribution")
         .with_refresher(
-            CredentialAcquisitionOwnerId::new(),
+            novarocks_connector_types::testkit::credential_acquisition_owner_id(),
             Arc::new(ProviderLocalRefresher),
         )
         .expect("provider-local refresh needs no fabricated endpoint");

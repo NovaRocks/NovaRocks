@@ -36,10 +36,6 @@ use super::{ConnectorError, ConnectorErrorKind};
 pub struct LakePublicationId(Uuid);
 
 impl LakePublicationId {
-    pub fn new_v7() -> Self {
-        Self(Uuid::now_v7())
-    }
-
     pub fn try_from_uuid(value: Uuid) -> Result<Self, ConnectorError> {
         if value.get_version_num() != 7 {
             return Err(ConnectorError::new(
@@ -60,12 +56,6 @@ impl LakePublicationId {
 
     pub const fn as_uuid(&self) -> &Uuid {
         &self.0
-    }
-}
-
-impl Default for LakePublicationId {
-    fn default() -> Self {
-        Self::new_v7()
     }
 }
 
@@ -329,11 +319,16 @@ mod tests {
 
     #[test]
     fn publication_id_has_one_canonical_round_trip() {
-        let id = LakePublicationId::new_v7();
-        assert_eq!(LakePublicationId::from_str(&id.to_string()).unwrap(), id);
+        let legacy = "0197a6e8-82ae-7042-8aa1-ef513d288a20";
+        let id = LakePublicationId::from_str(legacy).unwrap();
+        assert_eq!(id.to_string(), legacy);
         assert_eq!(
             LakePublicationId::try_from_bytes(id.to_bytes()).unwrap(),
             id
+        );
+        assert_eq!(
+            crate::ConnectorWriteOperationId::from(id).to_bytes(),
+            id.to_bytes()
         );
     }
 
@@ -345,7 +340,7 @@ mod tests {
 
     #[test]
     fn marker_header_keeps_the_statement_identity() {
-        let id = LakePublicationId::new_v7();
+        let id = crate::testkit::lake_publication_id();
         let header = LakePublicationMarkerHeader::new(id, LakePublicationFamily::Ctas);
         assert_eq!(header.publication_id(), id);
         assert_eq!(header.family(), LakePublicationFamily::Ctas);
@@ -361,7 +356,7 @@ mod tests {
 
     #[test]
     fn terminal_projects_one_diagnostic_identity_without_affecting_retry_policy() {
-        let id = LakePublicationId::new_v7();
+        let id = crate::testkit::lake_publication_id();
         let terminal = LakePublicationTerminal::new(
             LakePublicationMarkerHeader::new(id, LakePublicationFamily::CatalogMutation),
             LakePublicationTarget::try_new(

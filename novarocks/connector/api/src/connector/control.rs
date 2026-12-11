@@ -312,6 +312,7 @@ impl ConnectorControlBinding {
     pub fn try_new(
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
+        control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
         distribution: Arc<dyn ConnectorExecutionDistribution>,
@@ -320,6 +321,7 @@ impl ConnectorControlBinding {
         Self::try_new_with_capabilities(
             descriptor,
             incarnation,
+            control_runtime_id,
             metadata,
             planning,
             distribution,
@@ -332,6 +334,7 @@ impl ConnectorControlBinding {
     pub fn try_new_with_write(
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
+        control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
         distribution: Arc<dyn ConnectorExecutionDistribution>,
@@ -341,6 +344,7 @@ impl ConnectorControlBinding {
         Self::try_new_with_capabilities(
             descriptor,
             incarnation,
+            control_runtime_id,
             metadata,
             planning,
             distribution,
@@ -353,6 +357,7 @@ impl ConnectorControlBinding {
     pub fn try_new_with_statistics(
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
+        control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
         distribution: Arc<dyn ConnectorExecutionDistribution>,
@@ -362,6 +367,7 @@ impl ConnectorControlBinding {
         Self::try_new_with_capabilities(
             descriptor,
             incarnation,
+            control_runtime_id,
             metadata,
             planning,
             distribution,
@@ -374,6 +380,7 @@ impl ConnectorControlBinding {
     pub fn try_new_with_data_mutation(
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
+        control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
         distribution: Arc<dyn ConnectorExecutionDistribution>,
@@ -383,6 +390,7 @@ impl ConnectorControlBinding {
         Self::try_new_with_all_capabilities(
             descriptor,
             incarnation,
+            control_runtime_id,
             metadata,
             planning,
             distribution,
@@ -396,6 +404,7 @@ impl ConnectorControlBinding {
     pub fn try_new_with_capabilities(
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
+        control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
         distribution: Arc<dyn ConnectorExecutionDistribution>,
@@ -406,6 +415,7 @@ impl ConnectorControlBinding {
         Self::try_new_with_all_capabilities(
             descriptor,
             incarnation,
+            control_runtime_id,
             metadata,
             planning,
             distribution,
@@ -419,6 +429,7 @@ impl ConnectorControlBinding {
     pub fn try_new_with_all_capabilities(
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
+        control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
         distribution: Arc<dyn ConnectorExecutionDistribution>,
@@ -473,7 +484,7 @@ impl ConnectorControlBinding {
         Ok(Self {
             descriptor,
             incarnation,
-            control_runtime_id: ConnectorControlRuntimeId::new(),
+            control_runtime_id,
             catalog_properties: None,
             catalog_handle_installer: None,
             session_defaults: Arc::default(),
@@ -496,6 +507,7 @@ impl ConnectorControlBinding {
     pub fn try_new_with_all_capabilities_and_metadata_maintenance(
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
+        control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
         distribution: Arc<dyn ConnectorExecutionDistribution>,
@@ -508,6 +520,7 @@ impl ConnectorControlBinding {
         Self::try_new_with_all_capabilities_and_staged_create(
             descriptor,
             incarnation,
+            control_runtime_id,
             metadata,
             planning,
             distribution,
@@ -527,6 +540,7 @@ impl ConnectorControlBinding {
     pub fn try_new_with_all_capabilities_and_staged_create(
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
+        control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
         distribution: Arc<dyn ConnectorExecutionDistribution>,
@@ -555,6 +569,7 @@ impl ConnectorControlBinding {
         let mut binding = Self::try_new_with_all_capabilities(
             descriptor,
             incarnation,
+            control_runtime_id,
             metadata,
             planning,
             distribution,
@@ -575,6 +590,7 @@ impl ConnectorControlBinding {
     pub fn try_new_with_all_maintenance_capabilities(
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
+        control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
         distribution: Arc<dyn ConnectorExecutionDistribution>,
@@ -588,6 +604,7 @@ impl ConnectorControlBinding {
         Self::try_new_with_all_maintenance_capabilities_and_staged_create(
             descriptor,
             incarnation,
+            control_runtime_id,
             metadata,
             planning,
             distribution,
@@ -608,6 +625,7 @@ impl ConnectorControlBinding {
     pub fn try_new_with_all_maintenance_capabilities_and_staged_create(
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
+        control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
         distribution: Arc<dyn ConnectorExecutionDistribution>,
@@ -622,6 +640,7 @@ impl ConnectorControlBinding {
         Self::try_new_with_all_maintenance_capabilities_cleanup_and_staged_create(
             descriptor,
             incarnation,
+            control_runtime_id,
             metadata,
             planning,
             distribution,
@@ -645,6 +664,7 @@ impl ConnectorControlBinding {
     pub fn try_new_with_all_maintenance_capabilities_cleanup_and_staged_create(
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
+        control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
         distribution: Arc<dyn ConnectorExecutionDistribution>,
@@ -678,6 +698,7 @@ impl ConnectorControlBinding {
         let mut binding = Self::try_new_with_all_capabilities_and_staged_create(
             descriptor,
             incarnation,
+            control_runtime_id,
             metadata,
             planning,
             distribution,

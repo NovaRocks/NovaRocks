@@ -4014,7 +4014,7 @@ mod tests {
             evidence.schema_version(),
             evidence.descriptor().clone(),
             evidence.incarnation(),
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             evidence.operation_kind(),
             evidence.provider_payload().clone(),
         )

@@ -123,6 +123,7 @@ pub fn test_control_binding_for(
             instance_id: provider.instance_id.clone(),
         },
         provider.incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         provider.clone(),
         provider.clone(),
         provider,

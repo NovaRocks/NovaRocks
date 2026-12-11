@@ -1572,7 +1572,7 @@ fn only_a_managed_publication_projects_the_committed_row_count() {
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
         descriptor("unit"),
-        ProviderBindingEpoch::new(),
+        novarocks_connector_types::testkit::provider_binding_epoch(),
         CatalogHandle::new(
             ConnectorInstanceId::parse("unit").expect("instance id"),
             CatalogVersion::from_bytes([1; 32]),
@@ -1975,7 +1975,7 @@ fn staged_target_handle_at(
     provider
         .staged_write_table_handle(
             &table,
-            novarocks_connector_types::ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             &request_context(),
         )
         .expect("staged write table handle")
@@ -2016,7 +2016,7 @@ fn staged_begin_request(
 fn a_staged_begin_admits_without_reaching_the_catalog() {
     use novarocks_connector_api::connector::write_stack::session::ConnectorWriteControl;
 
-    let incarnation = ProviderBindingEpoch::new();
+    let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
         descriptor("unit"),
@@ -2056,7 +2056,7 @@ fn a_staged_finish_seals_its_artifacts_without_committing() {
         ConnectorWriteControl, ConnectorWriteFinishRequest,
     };
 
-    let incarnation = ProviderBindingEpoch::new();
+    let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
     let (executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
         descriptor("unit"),
@@ -2145,7 +2145,7 @@ fn a_staged_finish_seals_its_artifacts_without_committing() {
 #[test]
 fn a_staged_finish_seals_a_thousand_files_with_bounded_receipt_facts() {
     use novarocks_connector_api::connector::write_stack::ConnectorWriteFinishRequest;
-    let incarnation = ProviderBindingEpoch::new();
+    let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
         descriptor("unit"),
@@ -2288,7 +2288,7 @@ fn staged_abort_before_sealing_deletes_only_confirmed_output() {
         ConnectorWriteAbortProduction, ConnectorWriteSessionAbortRequest,
     };
 
-    let incarnation = ProviderBindingEpoch::new();
+    let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
     let (executor, runtime) = unreachable_rest_runtime();
     let descriptor = descriptor("unit");
     let catalog = CatalogHandle::new(
@@ -2352,7 +2352,7 @@ fn an_empty_staged_write_seals_rather_than_settling_as_unchanged() {
         ConnectorWriteControl, ConnectorWriteFinishRequest,
     };
 
-    let incarnation = ProviderBindingEpoch::new();
+    let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
         descriptor("unit"),
@@ -2497,7 +2497,7 @@ fn scalar_integer_staged_target_handle(
     provider
         .staged_write_table_handle(
             &table,
-            novarocks_connector_types::ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             &request_context(),
         )
         .expect("staged write table handle")
@@ -2539,9 +2539,8 @@ fn scalar_integer_fields() -> Vec<novarocks_connector_types::ConnectorWriteField
 fn real_prepare_and_begin_preserve_the_same_scalar_integer_fields() {
     use novarocks_connector_api::connector::write_stack::session::ConnectorWriteControl;
     use novarocks_connector_types::ConnectorProviderBindingKey;
-    use novarocks_connector_api::connector::{ConnectorWriteInputRequest, ConnectorWritePreparationOutcome, ConnectorWritePreparationRequest};
     for collect_statistics in [true, false] {
-        let incarnation = ProviderBindingEpoch::new();
+        let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
         let (_executor, runtime) = unreachable_rest_runtime();
         let target = scalar_integer_staged_target_handle(&runtime, incarnation, collect_statistics);
         let mut request = staged_begin_request(target.clone());
@@ -2613,7 +2612,7 @@ fn real_begin_rejects_storage_i32_forgery_even_when_statistics_are_disabled() {
     use novarocks_connector_api::connector::{ConnectorWriteInputRequest, ConnectorWritePreparationOutcome, ConnectorWritePreparationRequest};
     for collect_statistics in [true, false] {
         for forged_ordinal in [0, 1] {
-            let incarnation = ProviderBindingEpoch::new();
+            let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
             let (_executor, runtime) = unreachable_rest_runtime();
             let target =
                 scalar_integer_staged_target_handle(&runtime, incarnation, collect_statistics);
@@ -2868,7 +2867,7 @@ fn all_write_admission_requests(
 fn hms_write_admission_refuses_every_flavor_without_catalog_or_filesystem_io() {
     use novarocks_connector_api::connector::write_stack::session::ConnectorWriteControl;
     let (_executor, runtime, catalog, file_io, _warehouse) = hms_write_runtime();
-    let incarnation = ProviderBindingEpoch::new();
+    let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
     let catalog_handle = CatalogHandle::new(
         descriptor("unit").instance_id,
         CatalogVersion::from_bytes([1; 32]),
@@ -3058,7 +3057,7 @@ impl FrozenRewriteLake {
         self.rewrite
             .plan_rewrite(
                 ConnectorDistributedRewritePlanningRequest::try_new(
-                    ConnectorWriteOperationId::new(),
+                    novarocks_connector_types::testkit::connector_write_operation_id(),
                     self.control.binding_key().clone(),
                     ConnectorDistributedRewriteOperation::OptimizeDataFiles {
                         table,
@@ -3332,7 +3331,7 @@ impl FrozenRewriteLake {
         .unwrap();
         crate::commit::row_mutation_preparation::prepare_row_mutation(
             ConnectorRowMutationPreparationRequest {
-                operation_id: ConnectorWriteOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_write_operation_id(),
                 table: loaded.table,
                 target_ref: ConnectorWriteTargetRef::main(),
                 intent: ConnectorRowMutationIntent::Delete,
@@ -3548,7 +3547,7 @@ fn distributed_rewrite_inputs_are_attempt_owned_and_never_written() {
     assert!(
         content
             .validate_identity(
-                novarocks_connector_types::ConnectorWriteOperationId::new(),
+                novarocks_connector_types::testkit::connector_write_operation_id(),
                 &content
                     .manifest_digest
                     .iter()
@@ -3710,7 +3709,7 @@ pub(super) fn project_prepared_managed_rows(
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
         descriptor("unit"),
-        ProviderBindingEpoch::new(),
+        novarocks_connector_types::testkit::provider_binding_epoch(),
         CatalogHandle::new(
             ConnectorInstanceId::parse("unit").unwrap(),
             CatalogVersion::from_bytes([1; 32]),
@@ -3918,7 +3917,7 @@ fn prepared_logical_rows_require_exact_adapter_and_live_context_and_exclude_ordi
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
         descriptor("unit"),
-        ProviderBindingEpoch::new(),
+        novarocks_connector_types::testkit::provider_binding_epoch(),
         CatalogHandle::new(
             ConnectorInstanceId::parse("unit").unwrap(),
             CatalogVersion::from_bytes([1; 32]),
@@ -4614,7 +4613,7 @@ fn empty_artifact_row_deltas_settle_noop_before_any_catalog_io() {
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
         descriptor("unit"),
-        ProviderBindingEpoch::new(),
+        novarocks_connector_types::testkit::provider_binding_epoch(),
         CatalogHandle::new(
             ConnectorInstanceId::parse("unit").unwrap(),
             CatalogVersion::from_bytes([1; 32]),
@@ -4815,7 +4814,7 @@ fn empty_insert_settles_without_contacting_the_catalog() {
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
         descriptor("unit"),
-        ProviderBindingEpoch::new(),
+        novarocks_connector_types::testkit::provider_binding_epoch(),
         CatalogHandle::new(
             ConnectorInstanceId::parse("unit").unwrap(),
             CatalogVersion::from_bytes([1; 32]),
@@ -5097,7 +5096,7 @@ fn borrowed_provider_finish_and_abort_preserve_the_winning_terminal_fact() {
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
         descriptor("unit"),
-        ProviderBindingEpoch::new(),
+        novarocks_connector_types::testkit::provider_binding_epoch(),
         CatalogHandle::new(
             ConnectorInstanceId::parse("unit").unwrap(),
             CatalogVersion::from_bytes([1; 32]),

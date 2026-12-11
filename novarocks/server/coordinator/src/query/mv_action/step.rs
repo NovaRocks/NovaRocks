@@ -1609,7 +1609,7 @@ mod publication_migration_tests {
     }
 
     pub(super) fn publication_intent() -> MvRefreshPublicationIntent {
-        let publication_id = LakePublicationId::new_v7();
+        let publication_id = novarocks_connector_types::testkit::lake_publication_id();
         let target_object_id =
             ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"mv-target-object"))
                 .expect("target object id");
@@ -1693,7 +1693,7 @@ mod publication_migration_tests {
         futures::executor::block_on(std::future::poll_fn(|cx| call.poll_completed(cx)));
         let target = MvTarget::from_parts(Some("ice"), "db", "mv");
         let attempt = MvRefreshAttemptIdentity {
-            publication_id: LakePublicationId::new_v7(),
+            publication_id: novarocks_connector_types::testkit::lake_publication_id(),
         };
         let mut publication = new_publication(&target, &attempt).unwrap();
         let initial_unknown = matches!(call.outcome(), Some(Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. })));

@@ -404,6 +404,7 @@ pub(crate) fn admitted_document_publication_declaration(
     let binding = ConnectorControlBinding::try_new(
         descriptor.clone(),
         incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         provider.clone(),
         provider.clone(),
         Arc::new(crate::provider_binding::IcebergInstanceDistribution::new(

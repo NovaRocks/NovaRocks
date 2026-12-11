@@ -1686,7 +1686,7 @@ mod tests {
                 provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
                 instance_id: instance_id.clone(),
             },
-            ProviderBindingEpoch::new(),
+            novarocks_connector_types::testkit::provider_binding_epoch(),
             CatalogHandle::new(instance_id, CatalogVersion::from_bytes([1; 32])),
             runtime,
         );
@@ -1923,7 +1923,8 @@ mod tests {
             let outcome = ConnectorCatalogMutation::execute(
                 &provider,
                 ConnectorCatalogMutationRequest {
-                    operation_id: ConnectorMutationOperationId::new(),
+                    operation_id:
+                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     target: ConnectorProviderBindingKey {
                         instance_id: provider.descriptor().instance_id.clone(),
                         incarnation: provider.incarnation(),
@@ -2021,7 +2022,7 @@ mod evidence_tests {
         Option<Vec<u8>>,
     ) {
         use novarocks_connector_api::connector::*;
-        let operation = ConnectorMutationOperationId::new();
+        let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = request.freeze(operation.to_bytes()).unwrap();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),

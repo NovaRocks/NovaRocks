@@ -866,7 +866,7 @@ mod tests {
 #[cfg(test)]
 pub(super) fn original_attempt() -> DmlPublicationAttempt {
     DmlPublicationAttempt::new(
-        novarocks_connector_types::LakePublicationId::new_v7(),
+        novarocks_connector_types::testkit::lake_publication_id(),
         novarocks_connector_types::LakePublicationFamily::DataMutation,
         novarocks_connector_types::LakePublicationTarget::try_new(
             "catalog".to_owned(),

@@ -530,7 +530,7 @@ mod tests {
             rest_url: Option<String>,
         ) -> Self {
             let directory = crate::testkit::rest_catalog::RestTestCatalog::start();
-            let publication_id = LakePublicationId::new_v7();
+            let publication_id = novarocks_connector_types::testkit::lake_publication_id();
             let table_directory = directory.path().join("table");
             let location = format!("file://{}", table_directory.display());
             std::fs::create_dir(&table_directory).unwrap();
@@ -564,7 +564,7 @@ mod tests {
                     provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
                     instance_id: ConnectorInstanceId::parse("ice").unwrap(),
                 },
-                ProviderBindingEpoch::new(),
+                novarocks_connector_types::testkit::provider_binding_epoch(),
                 runtime.clone(),
             )))
             .unwrap();
@@ -1011,7 +1011,7 @@ mod tests {
         let lease =
             novarocks_connector_api::connector::ConnectorStagedCreateSession::new_with_control_runtime(
                 capability.adapter.descriptor.clone(),
-                novarocks_connector_types::ConnectorControlRuntimeId::new(),
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 capability.adapter.incarnation,
                 capability.clone(),
                 || {},
@@ -1110,7 +1110,7 @@ mod tests {
         let (_directory, data, capability, lease, request) = original_publication_fixture();
         let operation = request.operation_id;
         let mut wrong = request.clone();
-        wrong.operation_id = ConnectorMutationOperationId::new();
+        wrong.operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         assert!(
             lease
                 .begin_publish_original(wrong, &Default::default())

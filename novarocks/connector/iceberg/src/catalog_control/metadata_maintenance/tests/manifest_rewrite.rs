@@ -24,7 +24,7 @@ fn execute_rewrite_plan(
         return legacy;
     }
     ConnectorMetadataMaintenancePlanningRequest::try_new(
-        ConnectorMutationOperationId::new(),
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
         key.clone(),
         ConnectorMetadataMaintenanceOperation::optimize_manifests(
             legacy.operation().table().clone(),

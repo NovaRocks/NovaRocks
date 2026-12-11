@@ -1229,6 +1229,7 @@ pub(crate) mod tests {
                 instance_id: provider.instance_id.clone(),
             },
             provider.incarnation,
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             provider.clone(),
             provider.clone(),
             provider,

@@ -105,7 +105,9 @@ pub(crate) async fn purge_exact_aggregate_storage(
     let mutation = planning.derive_mutation_lease()?;
     mutation
         .execute_operation_async_in(
-            novarocks_connector_types::ConnectorMutationOperationId::new(),
+            novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            ),
             operation,
             context,
             receiving,

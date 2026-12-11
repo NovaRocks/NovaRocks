@@ -2384,7 +2384,7 @@ impl ConnectorStagedCreateSession {
         let descriptor = capability.descriptor().clone();
         Self::new_with_control_runtime(
             descriptor,
-            ConnectorControlRuntimeId::new(),
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             owner.incarnation,
             capability,
             release,
@@ -3145,7 +3145,7 @@ mod tests {
             || {},
         )
         .unwrap();
-        let operation = ConnectorMutationOperationId::new();
+        let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let observation = ConnectorStagedCreatePublicationObservation::default();
         assert!(
             observation
@@ -3359,7 +3359,7 @@ mod tests {
     #[test]
     fn pure_original_factory_refusal_preserves_unpublished_bound_write() {
         let (_, lease, _) = original_publication_observation();
-        let operation = ConnectorMutationOperationId::new();
+        let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let ConnectorStagedCreatePrepareOutcome::Prepared { handle, .. } = lease
             .prepare(prepare_request(lease.owner().clone(), operation))
             .unwrap()
@@ -3371,7 +3371,7 @@ mod tests {
         let receiving = ConnectorStagedCreatePublicationReceiving::default();
         let error = match lease.begin_publish_original(
             ConnectorStagedCreatePublishRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 handle: handle.clone(),
                 write: write.clone(),
                 payload: ConnectorStagedCreatePublicationPayload::Ordinary,
@@ -3391,7 +3391,7 @@ mod tests {
         // This is an actual lease check, not a rule inferred from no receipt.
         lease
             .abort(ConnectorStagedCreateAbortRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 handle,
                 write: Some(write),
                 context: context(),
@@ -3492,12 +3492,12 @@ mod tests {
         let instance_id = ConnectorInstanceId::parse("ice").unwrap();
         let owner = ConnectorProviderBindingKey {
             instance_id: instance_id.clone(),
-            incarnation: ProviderBindingEpoch::new(),
+            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
         };
         let error = ConnectorPreparedCreateDocumentTarget::try_new(
             owner,
             CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([7; 32])),
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorTableIdentity {
                 instance_id,
                 namespace: Arc::from("db"),
@@ -3529,12 +3529,12 @@ mod tests {
         let instance_id = ConnectorInstanceId::parse("ice").unwrap();
         let owner = ConnectorProviderBindingKey {
             instance_id: instance_id.clone(),
-            incarnation: ProviderBindingEpoch::new(),
+            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
         };
         let error = ConnectorPreparedCreateDocumentTarget::try_new(
             owner,
             CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([7; 32])),
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorTableIdentity {
                 instance_id,
                 namespace: Arc::from("db"),
@@ -3566,12 +3566,12 @@ mod tests {
         let instance_id = ConnectorInstanceId::parse("ice").unwrap();
         let owner = ConnectorProviderBindingKey {
             instance_id: instance_id.clone(),
-            incarnation: ProviderBindingEpoch::new(),
+            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
         };
         let error = ConnectorPreparedCreateDocumentTarget::try_new(
             owner,
             CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([7; 32])),
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorTableIdentity {
                 instance_id,
                 namespace: Arc::from("db"),
@@ -3603,9 +3603,9 @@ mod tests {
         let instance_id = ConnectorInstanceId::parse("ice").unwrap();
         let owner = ConnectorProviderBindingKey {
             instance_id: instance_id.clone(),
-            incarnation: ProviderBindingEpoch::new(),
+            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
         };
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let make_target =
             |schema: &'static [u8], spec: &'static [u8], transform: MvExactPartitionTransform| {
                 ConnectorPreparedCreateDocumentTarget::try_new(
@@ -3813,7 +3813,7 @@ mod tests {
             let handle = ConnectorStagedTableHandle::try_new(
                 request.owner,
                 if self.malformed_prepare {
-                    ConnectorMutationOperationId::new()
+                    novarocks_connector_types::testkit::connector_mutation_operation_id()
                 } else {
                     request.operation_id
                 },
@@ -4005,7 +4005,7 @@ mod tests {
                 provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
                 instance_id: ConnectorInstanceId::parse("rest").unwrap(),
             },
-            ProviderBindingEpoch::new(),
+            novarocks_connector_types::testkit::provider_binding_epoch(),
         )
     }
 
@@ -4084,7 +4084,7 @@ mod tests {
             || {},
         )
         .unwrap();
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = prepare_request(lease.owner().clone(), operation_id);
         let outcome = lease.prepare(request.clone()).unwrap();
         let ConnectorStagedCreatePrepareOutcome::AppliedButUnusable {
@@ -4123,7 +4123,8 @@ mod tests {
         assert!(
             lease
                 .publish(ConnectorStagedCreatePublishRequest {
-                    operation_id: ConnectorMutationOperationId::new(),
+                    operation_id:
+                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     handle: handle.clone(),
                     write: write_proof(1),
                     payload: ConnectorStagedCreatePublicationPayload::Ordinary,
@@ -4134,7 +4135,8 @@ mod tests {
         assert!(
             lease
                 .abort(ConnectorStagedCreateAbortRequest {
-                    operation_id: ConnectorMutationOperationId::new(),
+                    operation_id:
+                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     handle,
                     write: None,
                     context: context(),
@@ -4167,7 +4169,8 @@ mod tests {
             );
         }
         let mut foreign = request.clone();
-        foreign.operation_id = ConnectorMutationOperationId::new();
+        foreign.operation_id =
+            novarocks_connector_types::testkit::connector_mutation_operation_id();
         assert!(lease.validate_prepare_outcome(&foreign, &outcome).is_err());
     }
 
@@ -4201,7 +4204,7 @@ mod tests {
         let ConnectorStagedCreatePrepareOutcome::Prepared { handle, .. } = lease
             .prepare(prepare_request(
                 lease.owner().clone(),
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ))
             .unwrap()
         else {
@@ -4221,7 +4224,7 @@ mod tests {
             .unwrap();
         lease
             .abort(ConnectorStagedCreateAbortRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 handle,
                 write: Some(write),
                 context: context(),
@@ -4259,7 +4262,7 @@ mod tests {
             || {},
         )
         .unwrap();
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let ConnectorStagedCreatePrepareOutcome::Prepared { handle, .. } = lease
             .prepare(prepare_request(lease.owner().clone(), operation_id))
             .unwrap()
@@ -4267,7 +4270,7 @@ mod tests {
             panic!("expected prepared")
         };
         let mut foreign_owner = lease.owner().clone();
-        foreign_owner.incarnation = ProviderBindingEpoch::new();
+        foreign_owner.incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
         let foreign = ConnectorStagedTableHandle::try_new(
             foreign_owner,
             operation_id,
@@ -4277,7 +4280,8 @@ mod tests {
         assert!(
             lease
                 .abort(ConnectorStagedCreateAbortRequest {
-                    operation_id: ConnectorMutationOperationId::new(),
+                    operation_id:
+                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     handle: foreign,
                     write: None,
                     context: context(),
@@ -4286,7 +4290,7 @@ mod tests {
         );
         lease
             .abort(ConnectorStagedCreateAbortRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 handle: handle.clone(),
                 write: None,
                 context: context(),
@@ -4296,7 +4300,8 @@ mod tests {
         assert!(
             lease
                 .abort(ConnectorStagedCreateAbortRequest {
-                    operation_id: ConnectorMutationOperationId::new(),
+                    operation_id:
+                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     handle,
                     write: None,
                     context: context(),
@@ -4332,7 +4337,7 @@ mod tests {
             || {},
         )
         .unwrap();
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let outcome = lease
             .prepare(prepare_request(lease.owner().clone(), operation_id))
             .unwrap();
@@ -4349,7 +4354,8 @@ mod tests {
         assert!(
             lease
                 .abort(ConnectorStagedCreateAbortRequest {
-                    operation_id: ConnectorMutationOperationId::new(),
+                    operation_id:
+                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     handle: forged,
                     write: None,
                     context: context(),
@@ -4386,7 +4392,7 @@ mod tests {
             || {},
         )
         .unwrap();
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         lease
             .prepare(prepare_request(lease.owner().clone(), operation_id))
             .unwrap();
@@ -4425,9 +4431,9 @@ mod tests {
             || {},
         )
         .unwrap();
-        let operation_id = ConnectorStagedCreateOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let mut request = prepare_request(lease.owner().clone(), operation_id);
-        request.publication_id = LakePublicationId::new_v7();
+        request.publication_id = novarocks_connector_types::testkit::lake_publication_id();
 
         let error = lease.prepare(request).unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
@@ -4465,7 +4471,7 @@ mod tests {
             || {},
         )
         .unwrap();
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         assert!(
             lease
                 .prepare(prepare_request(lease.owner().clone(), operation_id))
@@ -4506,7 +4512,7 @@ mod tests {
             || {},
         )
         .unwrap();
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         assert!(
             lease
                 .prepare(prepare_request(lease.owner().clone(), operation_id))
@@ -4550,7 +4556,7 @@ mod tests {
         let ConnectorStagedCreatePrepareOutcome::Prepared { handle: first, .. } = lease
             .prepare(prepare_request(
                 lease.owner().clone(),
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ))
             .unwrap()
         else {
@@ -4559,7 +4565,7 @@ mod tests {
         let ConnectorStagedCreatePrepareOutcome::Prepared { handle: second, .. } = lease
             .prepare(prepare_request(
                 lease.owner().clone(),
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ))
             .unwrap()
         else {
@@ -4570,7 +4576,8 @@ mod tests {
         assert!(
             lease
                 .publish(ConnectorStagedCreatePublishRequest {
-                    operation_id: ConnectorMutationOperationId::new(),
+                    operation_id:
+                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     handle: second,
                     write,
                     payload: ConnectorStagedCreatePublicationPayload::Ordinary,
@@ -4612,7 +4619,7 @@ mod tests {
         let ConnectorStagedCreatePrepareOutcome::Prepared { handle, .. } = lease
             .prepare(prepare_request(
                 lease.owner().clone(),
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ))
             .unwrap()
         else {
@@ -4622,7 +4629,7 @@ mod tests {
         lease.bind_write(handle.clone(), write.clone()).unwrap();
         let outcome = lease
             .publish(ConnectorStagedCreatePublishRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 handle: handle.clone(),
                 write: write.clone(),
                 payload: ConnectorStagedCreatePublicationPayload::Ordinary,
@@ -4635,7 +4642,7 @@ mod tests {
         ));
         lease
             .abort(ConnectorStagedCreateAbortRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 handle,
                 write: Some(write),
                 context: context(),
@@ -4677,7 +4684,7 @@ mod tests {
             let _guard = operations.lock().unwrap();
             panic!("poison staged-create lease state");
         }));
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         lease.record_after_dispatch(operation_id, Some(StagedCreateOperationState::Published));
         let operations = lease
             .operations
@@ -4721,7 +4728,7 @@ mod tests {
             || {},
         )
         .unwrap();
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let ConnectorStagedCreatePrepareOutcome::Prepared { handle, .. } = lease
             .prepare(prepare_request(lease.owner().clone(), operation_id))
             .unwrap()
@@ -4731,7 +4738,7 @@ mod tests {
         *capability.poison_on_abort.lock().unwrap() = Some(Arc::clone(&lease.operations));
         let outcome = lease
             .abort(ConnectorStagedCreateAbortRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 handle,
                 write: None,
                 context: context(),
@@ -4784,7 +4791,7 @@ mod tests {
             || {},
         )
         .unwrap();
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let ConnectorStagedCreatePrepareOutcome::Prepared { handle, .. } = lease
             .prepare(prepare_request(lease.owner().clone(), operation_id))
             .unwrap()
@@ -4820,8 +4827,10 @@ mod tests {
             binds: AtomicUsize::new(0),
             publishes: AtomicUsize::new(0),
         };
-        let target_operation_id = ConnectorMutationOperationId::new();
-        let dispatch_operation_id = ConnectorMutationOperationId::new();
+        let target_operation_id =
+            novarocks_connector_types::testkit::connector_mutation_operation_id();
+        let dispatch_operation_id =
+            novarocks_connector_types::testkit::connector_mutation_operation_id();
         let evidence = inner.evidence_for(dispatch_operation_id, "staged-create-publish");
         let (entered_send, entered_receive) = std::sync::mpsc::channel();
         let (exit_send, exit_receive) = std::sync::mpsc::channel();
@@ -4948,8 +4957,10 @@ mod tests {
             || {},
         )
         .unwrap();
-        let target_operation_id = ConnectorMutationOperationId::new();
-        let dispatch_operation_id = ConnectorMutationOperationId::new();
+        let target_operation_id =
+            novarocks_connector_types::testkit::connector_mutation_operation_id();
+        let dispatch_operation_id =
+            novarocks_connector_types::testkit::connector_mutation_operation_id();
         let evidence = capability.evidence_for(dispatch_operation_id, "staged-create-publish");
         lease.operations.lock().unwrap().insert(
             target_operation_id,
@@ -5035,7 +5046,7 @@ mod tests {
         let ConnectorStagedCreatePrepareOutcome::Prepared { handle, .. } = lease
             .prepare(prepare_request(
                 lease.owner().clone(),
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ))
             .unwrap()
         else {
@@ -5046,7 +5057,7 @@ mod tests {
 
         let outcome = lease
             .publish(ConnectorStagedCreatePublishRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 handle: handle.clone(),
                 write: write.clone(),
                 payload: ConnectorStagedCreatePublicationPayload::Ordinary,
@@ -5061,7 +5072,7 @@ mod tests {
         // Still unpublished, so the exact bound write can still be aborted.
         lease
             .abort(ConnectorStagedCreateAbortRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 handle,
                 write: Some(write),
                 context: context(),
@@ -5317,7 +5328,7 @@ mod tests {
         #[test]
         fn prepared_target_cancel_before_any_writer_closes_by_exact_async_abort_and_ack() {
             let (capability, lease) = fixture(false, false);
-            let operation = ConnectorMutationOperationId::new();
+            let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
             let request = prepare_request(lease.owner().clone(), operation);
             let receiving = Mutex::new(None);
             let prepared = actual_return(lease.prepare_async(request, &receiving)).unwrap();
@@ -5370,7 +5381,7 @@ mod tests {
         #[test]
         fn unknown_stage_never_grants_the_unlaunched_target_abort() {
             let (capability, lease) = fixture(true, false);
-            let operation = ConnectorMutationOperationId::new();
+            let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
             let result = actual_return(lease.prepare_async(
                 prepare_request(lease.owner().clone(), operation),
                 &Mutex::new(None),
@@ -5403,7 +5414,7 @@ mod tests {
         #[test]
         fn exact_published_adjudication_is_stored_before_its_original_future_drop() {
             let (capability, lease) = fixture(false, true);
-            let operation = ConnectorMutationOperationId::new();
+            let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
             let prepared = actual_return(lease.prepare_async(
                 prepare_request(lease.owner().clone(), operation),
                 &Mutex::new(None),

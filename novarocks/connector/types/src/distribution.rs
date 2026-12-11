@@ -24,22 +24,12 @@ use uuid::Uuid;
 pub struct ProviderBindingEpoch(Uuid);
 
 impl ProviderBindingEpoch {
-    pub fn new() -> Self {
-        Self(Uuid::now_v7())
-    }
-
     pub fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(Uuid::from_bytes(bytes))
     }
 
     pub fn to_bytes(self) -> [u8; 16] {
         *self.0.as_bytes()
-    }
-}
-
-impl Default for ProviderBindingEpoch {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

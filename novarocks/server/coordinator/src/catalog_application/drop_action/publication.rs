@@ -161,7 +161,7 @@ async fn drop_private(
     let operation = documents
         .prepare_mv_table_purge(observed.table, observed.object_id, condition)
         .map_err(command_error_from_connector)?;
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
     let committed =
         dispatch_identified(input, operation_id, operation, context.clone(), effects).await?;
     if retire_projection
@@ -424,7 +424,7 @@ async fn dispatch(
 ) -> Result<Committed, CommandError> {
     dispatch_identified(
         input,
-        ConnectorMutationOperationId::new(),
+        ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         operation,
         context,
         effects,

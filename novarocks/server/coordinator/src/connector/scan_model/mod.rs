@@ -847,6 +847,7 @@ pub fn planned_files_fixture_binding_for_provider(
     ConnectorControlBinding::try_new(
         descriptor.clone(),
         incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         read.clone(),
         read,
         Arc::new(FixtureDistribution {

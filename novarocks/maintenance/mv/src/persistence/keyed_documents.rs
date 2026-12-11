@@ -2015,7 +2015,7 @@ pub(crate) mod tests {
             .publication
             .unwrap()
             .publication_id;
-        let attempt = LakePublicationId::new_v7();
+        let attempt = novarocks_connector_types::testkit::lake_publication_id();
         let admission = crate::test_admission::publication_admission(
             view.table.instance_id.as_str(),
             &view.table.namespace,
@@ -2115,7 +2115,7 @@ pub(crate) mod tests {
                 &intent,
                 &previous,
                 &terminal(
-                    LakePublicationId::new_v7(),
+                    novarocks_connector_types::testkit::lake_publication_id(),
                     LakePublicationDisposition::KnownUncommitted
                 ),
             )
@@ -2186,7 +2186,7 @@ pub(crate) mod tests {
             ConnectorCommittedVersion::try_new(Bytes::from_static(b"metadata-18"), Some(18))
                 .unwrap();
         let evidence = PendingEvidence {
-            attempt: LakePublicationId::new_v7().to_bytes(),
+            attempt: novarocks_connector_types::testkit::lake_publication_id().to_bytes(),
             refresh_identity: uuid::Uuid::now_v7(),
             source_windows: publication
                 .inputs

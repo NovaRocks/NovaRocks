@@ -697,7 +697,7 @@ mod tests {
             instance_id: instance.clone(),
             incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
         };
-        let operation_id = ConnectorWriteOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_write_operation_id();
         let table =
             ConnectorTableHandle::try_new(instance.clone(), Bytes::from_static(b"table")).unwrap();
         let request = ConnectorDistributedRewritePlanningRequest::try_new(
@@ -792,6 +792,7 @@ mod tests {
                     ConnectorControlBinding::try_new(
                         descriptor.clone(),
                         key.incarnation,
+                        novarocks_connector_types::testkit::connector_control_runtime_id(),
                         Arc::new(TestMetadata {
                             instance: key.instance_id.clone(),
                         }),

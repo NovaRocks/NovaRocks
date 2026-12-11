@@ -51,7 +51,9 @@ fn set_properties(lake: &FrozenRewriteLake, values: &[(&str, &str)]) {
         table.metadata_location().unwrap(),
         RequestShape::MetadataOnly,
         AttemptToken::new(
-            OperationToken::from_mutation(ConnectorMutationOperationId::new()),
+            OperationToken::from_mutation(
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            ),
             0,
         ),
         PreparedChange {

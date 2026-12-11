@@ -1441,7 +1441,7 @@ fn drop_table(
     context: &ConnectorRequestContext,
 ) -> Result<ExternalMutationEffect, ConnectorError> {
     let request = ConnectorCatalogMutationRequest {
-        operation_id: ConnectorMutationOperationId::new(),
+        operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
         target: novarocks_connector_types::ConnectorProviderBindingKey {
             instance_id: provider.descriptor().instance_id.clone(),
             incarnation: provider.incarnation(),
@@ -2942,7 +2942,11 @@ fn execute_view_publication(
                                 name.clone(),
                             );
                             let replacement = ValidatedViewReplace::validate(
-                                ident, &current, definition, properties,
+                                ident,
+                                &current,
+                                definition,
+                                properties,
+                                request.operation_id,
                             )
                             .map_err(PreparationFailure)?;
                             CatalogPublicationRequest::ReplaceView(replacement)
@@ -4241,7 +4245,7 @@ mod tests {
             (
                 create_request(
                     &provider,
-                    ConnectorMutationOperationId::new(),
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     CreatePolicy::FailIfExists,
                 )
                 .operation,
@@ -4304,7 +4308,9 @@ mod tests {
                         .unwrap(),
                         expected_target_snapshot_id: None,
                         expected_table_uuid: "table-uuid".into(),
-                        guard: ConnectorRefreshPublicationGuard::new(LakePublicationId::new_v7()),
+                        guard: ConnectorRefreshPublicationGuard::new(
+                            novarocks_connector_types::testkit::lake_publication_id(),
+                        ),
                     },
                 },
                 CatalogOperation::FastForwardBranch,
@@ -4421,7 +4427,7 @@ mod tests {
         }
         let mut invalid = create_request(
             &provider,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
         invalid.target.incarnation = ProviderBindingEpoch::from_bytes([7; 16]);
@@ -4441,7 +4447,7 @@ mod tests {
             namespace: "db".into(),
         };
         ConnectorCatalogMutationRequest {
-            operation_id: ConnectorMutationOperationId::new(),
+            operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
             target: ConnectorProviderBindingKey {
                 instance_id: provider.descriptor().instance_id.clone(),
                 incarnation: provider.incarnation(),
@@ -4779,7 +4785,8 @@ mod tests {
             };
             namespace.namespace = "other".into();
             let mut wrong_operation_id = request.clone();
-            wrong_operation_id.operation_id = ConnectorMutationOperationId::new();
+            wrong_operation_id.operation_id =
+                novarocks_connector_types::testkit::connector_mutation_operation_id();
             let mut wrong_generation = request.clone();
             wrong_generation.target.incarnation = ProviderBindingEpoch::from_bytes([9; 16]);
             for wrong in [wrong_namespace, wrong_operation_id, wrong_generation] {
@@ -5039,7 +5046,7 @@ mod tests {
             view: "v".into(),
         };
         ConnectorCatalogMutationRequest {
-            operation_id: ConnectorMutationOperationId::new(),
+            operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
             target: ConnectorProviderBindingKey {
                 instance_id: provider.descriptor().instance_id.clone(),
                 incarnation: provider.incarnation(),
@@ -6010,6 +6017,7 @@ mod tests {
         let binding = ConnectorControlBinding::try_new(
             descriptor.clone(),
             incarnation,
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             capability.clone(),
             capability.clone(),
             distribution,
@@ -6163,7 +6171,7 @@ mod tests {
         ));
         let properties = evaluated_create_property_inputs(&overrides);
         let request = ConnectorCatalogMutationRequest {
-            operation_id: ConnectorMutationOperationId::new(),
+            operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
             target: ConnectorProviderBindingKey {
                 instance_id: provider.descriptor().instance_id.clone(),
                 incarnation: provider.incarnation(),
@@ -6632,7 +6640,7 @@ mod tests {
     ) -> ConnectorCatalogMutationRequest {
         let mut request = create_request(
             provider,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
         let ConnectorCatalogMutationOperation::CreateTable { table, .. } = &request.operation
@@ -6876,7 +6884,7 @@ mod tests {
                 _ => unreachable!(),
             };
             ConnectorCatalogMutationRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 target: ConnectorProviderBindingKey {
                     instance_id: provider.descriptor().instance_id.clone(),
                     incarnation: provider.incarnation(),
@@ -7293,7 +7301,7 @@ mod tests {
         let (_executor, provider) = variant_definition_provider(&server.url());
         let request = create_request(
             &provider,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
         let evidence = match provider.execute(request).unwrap() {
@@ -7361,7 +7369,7 @@ mod tests {
                 let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
                 let mut request = create_request(
                     &provider,
-                    ConnectorMutationOperationId::new(),
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     CreatePolicy::FailIfExists,
                 );
                 request.context = ConnectorRequestContext::try_new(
@@ -7470,7 +7478,7 @@ mod tests {
             );
             let (_executor, provider) = variant_definition_provider(&server.url());
             let request = ConnectorCatalogMutationRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 target: ConnectorProviderBindingKey {
                     instance_id: provider.descriptor().instance_id.clone(),
                     incarnation: provider.incarnation(),
@@ -7524,7 +7532,7 @@ mod tests {
         let pin = document_control_planning_pin(&provider);
         let lease = pin.derive_mutation_lease().unwrap();
         let request = |value| ConnectorCatalogMutationRequest {
-            operation_id: ConnectorMutationOperationId::new(),
+            operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
             target: ConnectorProviderBindingKey {
                 instance_id: provider.descriptor().instance_id.clone(),
                 incarnation: provider.incarnation(),
@@ -7673,7 +7681,7 @@ mod tests {
         assert_eq!(original.format_version(), FormatVersion::V1);
         assert_eq!(original.default_partition_spec().fields()[0].name, "id");
         let request = ConnectorCatalogMutationRequest {
-            operation_id: ConnectorMutationOperationId::new(),
+            operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
             target: ConnectorProviderBindingKey {
                 instance_id: provider.descriptor().instance_id.clone(),
                 incarnation: provider.incarnation(),
@@ -7789,7 +7797,8 @@ mod tests {
         for operation in operations {
             let outcome = provider
                 .execute(ConnectorCatalogMutationRequest {
-                    operation_id: ConnectorMutationOperationId::new(),
+                    operation_id:
+                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     target: ConnectorProviderBindingKey {
                         instance_id: provider.descriptor().instance_id.clone(),
                         incarnation: provider.incarnation(),
@@ -7835,7 +7844,7 @@ mod tests {
         let location = current.table.metadata_location().map(str::to_owned);
         let outcome = provider
             .execute(ConnectorCatalogMutationRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 target: ConnectorProviderBindingKey {
                     instance_id: provider.descriptor().instance_id.clone(),
                     incarnation: provider.incarnation(),
@@ -7886,7 +7895,7 @@ mod tests {
         .expect("canonical partitioning");
         let success = provider
             .execute(ConnectorCatalogMutationRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 target: ConnectorProviderBindingKey {
                     instance_id: provider.descriptor().instance_id.clone(),
                     incarnation: provider.incarnation(),
@@ -7910,7 +7919,7 @@ mod tests {
 
         let empty = provider
             .execute(ConnectorCatalogMutationRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 target: ConnectorProviderBindingKey {
                     instance_id: provider.descriptor().instance_id.clone(),
                     incarnation: provider.incarnation(),
@@ -7946,7 +7955,7 @@ mod tests {
                 .expect("different canonical partitioning");
         let mismatch = provider
             .execute(ConnectorCatalogMutationRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 target: ConnectorProviderBindingKey {
                     instance_id: provider.descriptor().instance_id.clone(),
                     incarnation: provider.incarnation(),
@@ -8074,7 +8083,7 @@ mod tests {
 
         let receipt = guarded_publication_receipt(
             &provider,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "alter-ref",
             Some("file:///warehouse/guarded/orders/metadata/v1.metadata.json"),
             42,
@@ -8154,7 +8163,7 @@ mod tests {
 
         let outcome = provider
             .execute(ConnectorCatalogMutationRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 target: ConnectorProviderBindingKey {
                     instance_id: provider.descriptor().instance_id.clone(),
                     incarnation: provider.incarnation(),
@@ -8314,7 +8323,7 @@ mod tests {
             ICEBERG_MUTATION_EVIDENCE_VERSION,
             provider.descriptor().clone(),
             ProviderBindingEpoch::from_bytes([7; 16]),
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "create-table",
             Bytes::from_static(b"intentionally-not-json"),
         )
@@ -8336,7 +8345,7 @@ mod tests {
             ICEBERG_MUTATION_EVIDENCE_VERSION,
             provider.descriptor().clone(),
             provider.incarnation(),
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "create-table",
             Bytes::from_static(b"intentionally-not-json"),
         )
@@ -8382,7 +8391,8 @@ mod tests {
             },
         ];
         for target in targets {
-            let operation_id = ConnectorMutationOperationId::new();
+            let operation_id =
+                novarocks_connector_types::testkit::connector_mutation_operation_id();
             let evidence =
                 evidence(&provider, operation_id, "mv-publication", target).expect("MV evidence");
             let outcome = provider
@@ -8443,7 +8453,7 @@ mod tests {
                 let mut request = match kind {
                     "create" => create_request(
                         &provider,
-                        ConnectorMutationOperationId::new(),
+                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
                         CreatePolicy::FailIfExists,
                     ),
                     "drop" => drop_request(&provider, DropPolicy::FailIfMissing, false),
@@ -8772,7 +8782,7 @@ mod tests {
         .expect("committed version");
         let (receipt, finalization) = committed_metadata_receipt(
             &provider,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "keyed-documents",
             Some(Bytes::from(vec![
                 0;
@@ -9100,7 +9110,7 @@ mod tests {
             .unwrap();
         let count = metadata_file_count(before.table.metadata().location());
         let request = |data_type| ConnectorCatalogMutationRequest {
-            operation_id: ConnectorMutationOperationId::new(),
+            operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
             target: ConnectorProviderBindingKey {
                 instance_id: provider.descriptor().instance_id.clone(),
                 incarnation: provider.incarnation(),
@@ -9243,7 +9253,8 @@ mod tests {
         for operation in operations {
             let outcome = provider
                 .execute(ConnectorCatalogMutationRequest {
-                    operation_id: ConnectorMutationOperationId::new(),
+                    operation_id:
+                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     target: ConnectorProviderBindingKey {
                         instance_id: provider.descriptor().instance_id.clone(),
                         incarnation: provider.incarnation(),
@@ -9265,7 +9276,7 @@ mod tests {
         .expect("canonical partitioning");
         let guarded = provider
             .execute(ConnectorCatalogMutationRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 target: ConnectorProviderBindingKey {
                     instance_id: provider.descriptor().instance_id.clone(),
                     incarnation: provider.incarnation(),
@@ -9392,8 +9403,13 @@ mod tests {
 
         let (_runtime, _warehouse, provider) = provider();
         create_namespace(&provider, "atomic");
-        let create =
-            |policy| create_request(&provider, ConnectorMutationOperationId::new(), policy);
+        let create = |policy| {
+            create_request(
+                &provider,
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
+                policy,
+            )
+        };
         assert!(matches!(
             provider
                 .execute(create(CreatePolicy::FailIfExists))
@@ -9722,8 +9738,11 @@ mod tests {
         for (data_type, path) in variant_definitions() {
             for format in [None, Some(2), Some(3)] {
                 for policy in [CreatePolicy::FailIfExists, CreatePolicy::NoOpIfExists] {
-                    let mut request =
-                        create_request(&provider, ConnectorMutationOperationId::new(), policy);
+                    let mut request = create_request(
+                        &provider,
+                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
+                        policy,
+                    );
                     let ConnectorCatalogMutationOperation::CreateTable {
                         columns,
                         properties,
@@ -9761,7 +9780,7 @@ mod tests {
                 };
                 let mut request = create_request(
                     &provider,
-                    ConnectorMutationOperationId::new(),
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     CreatePolicy::FailIfExists,
                 );
                 request.operation = ConnectorCatalogMutationOperation::AlterSchema {
@@ -9799,7 +9818,7 @@ mod tests {
         let (_executor, provider) = variant_definition_provider(&server.url());
         let mut request = create_request(
             &provider,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
         let ConnectorCatalogMutationOperation::CreateTable { columns, .. } = &mut request.operation
@@ -9891,7 +9910,7 @@ mod tests {
         ] {
             let mut request = create_request(
                 &provider,
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 CreatePolicy::FailIfExists,
             );
             let ConnectorCatalogMutationOperation::CreateTable { columns, .. } =
@@ -9960,7 +9979,7 @@ mod tests {
         ] {
             let mut request = create_request(
                 &provider,
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 CreatePolicy::FailIfExists,
             );
             request.operation = ConnectorCatalogMutationOperation::AlterSchema {
@@ -10074,7 +10093,7 @@ mod tests {
                 context: context(),
             })
             .unwrap();
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let admission = lease
             .admit_management(
                 ConnectorDocumentManagementAdmissionRequest::try_new(
@@ -10452,7 +10471,7 @@ mod tests {
             crate::commit::model::RequestShape::MetadataOnly,
             crate::commit::model::AttemptToken::new(
                 crate::commit::model::OperationToken::from_mutation(
-                    ConnectorMutationOperationId::new(),
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ),
                 0,
             ),
@@ -10553,7 +10572,7 @@ mod tests {
             .unwrap(),
             context: context(),
         };
-        let operation = ConnectorMutationOperationId::new();
+        let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let make = |uuid: String, op: [u8; 16], slots: Vec<(String, String)>| {
             evidence(
                 &provider,
@@ -11199,7 +11218,8 @@ mod tests {
                 ExternalMutationEffect::NoOp,
             ),
         ] {
-            let operation_id = ConnectorMutationOperationId::new();
+            let operation_id =
+                novarocks_connector_types::testkit::connector_mutation_operation_id();
             let receiving = ConnectorCatalogMutationReceiving::new();
             executor
                 .block_on(lease.execute_async_in(
@@ -11325,7 +11345,8 @@ mod tests {
         executor
             .block_on(lease.execute_async_in(
                 ConnectorCatalogMutationRequest {
-                    operation_id: ConnectorMutationOperationId::new(),
+                    operation_id:
+                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     target: target.clone(),
                     context: context(),
                     operation: ConnectorCatalogMutationOperation::AlterProperties {
@@ -11387,7 +11408,8 @@ mod tests {
             (DropPolicy::NoOpIfMissing, ExternalMutationEffect::NoOp),
         ] {
             let receiving = ConnectorCatalogMutationReceiving::new();
-            let operation_id = ConnectorMutationOperationId::new();
+            let operation_id =
+                novarocks_connector_types::testkit::connector_mutation_operation_id();
             executor
                 .block_on(lease.execute_async_in(
                     ConnectorCatalogMutationRequest {
@@ -13199,7 +13221,7 @@ mod tests {
         let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let mut request = create_request(
             &provider,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
         request.context = ConnectorRequestContext::try_new(
@@ -13281,7 +13303,7 @@ mod tests {
         let lease = document_control_planning_pin(&provider)
             .derive_mutation_lease()
             .unwrap();
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = create_request(&provider, operation_id, CreatePolicy::FailIfExists);
         let (request, cpu) = with_actual_create_cpu(&provider, request);
         let kind = request.operation.kind();
@@ -13341,7 +13363,7 @@ mod tests {
             .unwrap();
         let request = create_request(
             &provider,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
         let (request, cpu) = with_actual_create_cpu(&provider, request);
@@ -13456,7 +13478,7 @@ mod tests {
         create_namespace(&provider, "atomic");
         let request = create_request(
             &provider,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             CreatePolicy::FailIfExists,
         );
         assert!(request.context.metadata_cpu().is_none());

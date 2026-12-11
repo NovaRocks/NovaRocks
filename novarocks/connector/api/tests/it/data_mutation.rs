@@ -305,7 +305,11 @@ fn lease_validates_all_execute_and_reconcile_outcomes() {
 
     for mode in [ExecuteMode::Committed, ExecuteMode::Uncommitted] {
         *fake.mode.lock().expect("mode") = mode;
-        let request = planning_request(&fake, ConnectorMutationOperationId::new(), "s3://x");
+        let request = planning_request(
+            &fake,
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            "s3://x",
+        );
         let plan = lease.plan_mutation(request).expect("plan");
         lease
             .execute(
@@ -315,7 +319,11 @@ fn lease_validates_all_execute_and_reconcile_outcomes() {
     }
 
     *fake.mode.lock().expect("mode") = ExecuteMode::Unknown;
-    let request = planning_request(&fake, ConnectorMutationOperationId::new(), "s3://unknown");
+    let request = planning_request(
+        &fake,
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
+        "s3://unknown",
+    );
     let plan = lease.plan_mutation(request).expect("plan");
     let outcome = lease
         .execute(
@@ -337,7 +345,11 @@ fn lease_validates_all_execute_and_reconcile_outcomes() {
     ));
 
     *fake.mode.lock().expect("mode") = ExecuteMode::ForeignReceipt;
-    let request = planning_request(&fake, ConnectorMutationOperationId::new(), "s3://foreign");
+    let request = planning_request(
+        &fake,
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
+        "s3://foreign",
+    );
     let plan = lease.plan_mutation(request).expect("plan");
     assert_eq!(
         lease
@@ -358,7 +370,11 @@ fn bounds_and_exact_generation_fail_closed() {
     );
 
     let fake = FakeDataMutation::new("fake-beta", "beta", [8; 16]);
-    let request = planning_request(&fake, ConnectorMutationOperationId::new(), "s3://bounded");
+    let request = planning_request(
+        &fake,
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
+        "s3://bounded",
+    );
     assert_eq!(
         ConnectorDataMutationPlan::try_new(
             &request,

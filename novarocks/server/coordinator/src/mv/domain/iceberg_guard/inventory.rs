@@ -569,7 +569,7 @@ pub(crate) async fn prepare_namespace_cascade(
             "Iceberg CASCADE must use its original catalog binding",
         ));
     }
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
     pin.derive_mutation_lease()?.admit_operation(
         operation_id,
         ConnectorCatalogMutationOperation::DropNamespace {

@@ -178,7 +178,7 @@ impl Fixture {
                 .unwrap();
             let outcome = setup
                 .execute_operation(
-                    ConnectorMutationOperationId::new(),
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     ConnectorCatalogMutationOperation::CreateNamespace {
                         properties: Vec::new(),
                         namespace: ConnectorNamespaceIdentity {
@@ -842,7 +842,7 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
     let mut fixture = Fixture::new_with_control_role(true, |setup, instance| {
         let outcome = setup
             .execute_operation(
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ConnectorCatalogMutationOperation::CreateTable {
                     table: ConnectorTableIdentity {
                         instance_id: instance.clone(),

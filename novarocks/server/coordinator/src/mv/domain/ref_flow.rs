@@ -210,7 +210,9 @@ impl PreparedRefMutation {
     ) -> Result<StatementResult, CommandError> {
         let outcome = crate::connector::mutation::dispatch_catalog_mutation_once_with_lease(
             &self.binding.mutation,
-            novarocks_connector_types::ConnectorMutationOperationId::new(),
+            novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            ),
             ConnectorCatalogMutationOperation::AlterRef {
                 table: self.binding.table,
                 action: self.action,

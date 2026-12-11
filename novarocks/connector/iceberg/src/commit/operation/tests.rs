@@ -482,7 +482,9 @@ async fn cleanup_deletes_concurrently_inside_its_original_io_window() {
     let runtime = tokio::runtime::Handle::current();
     let stop = ConnectorStopOwner::new();
     let operation = IcebergCommitOperation::new(
-        OperationToken::from_write(ConnectorWriteOperationId::new()),
+        OperationToken::from_write(
+            novarocks_connector_types::testkit::connector_write_operation_id(),
+        ),
         "s3://bucket/table",
         delete_test_binding(address, 15000),
         ConnectorRequestContext::try_new(

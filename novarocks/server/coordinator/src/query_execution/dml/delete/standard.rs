@@ -135,7 +135,7 @@ pub(super) async fn describe_predicate_delete(
     let predicate = delete_where_expr(statement, &target_binding, Some(parameters))?;
     let (_, mutation) = target_binding.prepare_row_mutation(
         target_ref,
-        ConnectorWriteOperationId::new(),
+        ConnectorWriteOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         ConnectorRowMutationIntent::Delete,
         connector_context.clone(),
     )?;

@@ -64,7 +64,7 @@ fn seed_source(setup: &ConnectorCatalogMutationSession, instance: &ConnectorInst
     ];
     let outcome = setup
         .execute_operation(
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorCatalogMutationOperation::CreateTable {
                 table: source_table(instance),
                 columns,

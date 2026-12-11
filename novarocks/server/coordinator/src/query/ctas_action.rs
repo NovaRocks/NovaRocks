@@ -328,7 +328,8 @@ fn prepare_from_preflight(
         sessions.clone(),
         Arc::clone(input.context.execution().session_property_inputs()),
     );
-    let publication_id = LakePublicationId::new_v7();
+    let publication_id = LakePublicationId::try_from_uuid(uuid::Uuid::now_v7())
+        .expect("a freshly generated UUIDv7 is a valid lake publication ID");
     let attempt = DmlPublicationAttempt::new(
         publication_id,
         LakePublicationFamily::Ctas,
@@ -1721,7 +1722,7 @@ mod tests {
         );
         for committed in [false, true] {
             let mut attempt = DmlPublicationAttempt::new(
-                LakePublicationId::new_v7(),
+                novarocks_connector_types::testkit::lake_publication_id(),
                 LakePublicationFamily::Ctas,
                 LakePublicationTarget::try_new(
                     "actual-ctas".into(),

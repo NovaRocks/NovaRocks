@@ -1024,7 +1024,7 @@ mod tests {
         };
         let table = ConnectorTableHandle::try_new(instance, Bytes::from_static(b"table")).unwrap();
         ConnectorDistributedRewritePlanningRequest::try_new(
-            ConnectorWriteOperationId::new(),
+            novarocks_connector_types::testkit::connector_write_operation_id(),
             owner,
             ConnectorDistributedRewriteOperation::OptimizeDataFiles {
                 table,

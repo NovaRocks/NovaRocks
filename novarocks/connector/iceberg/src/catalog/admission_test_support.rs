@@ -494,7 +494,7 @@ pub(crate) async fn publish_ref_change(
     use crate::commit::model::{AttemptToken, OperationToken, RequestShape};
     use bytes::Bytes;
     use novarocks_connector_api::connector::*;
-    let id = ConnectorMutationOperationId::from_bytes(*uuid::Uuid::now_v7().as_bytes());
+    let id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let token = OperationToken::from_mutation(id);
     let generation = ProviderBindingEpoch::from_bytes([0x66; 16]);
     owner.bind_publication_generation(generation).unwrap();
@@ -715,8 +715,7 @@ pub(crate) async fn publish_catalog_fixture_with_owner(
     request: super::catalog_request::CatalogPublicationRequest,
 ) -> super::error::CatalogOutcome<super::transaction::CommitProof> {
     use novarocks_connector_types::ConnectorMutationOperationId;
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let frozen = match request {
         super::catalog_request::CatalogPublicationRequest::CreateTable {
             namespace,

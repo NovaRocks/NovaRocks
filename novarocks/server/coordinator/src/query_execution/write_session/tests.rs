@@ -1117,7 +1117,7 @@ fn unopened_fixture_with_encoder(
     let adapter = adapter();
     let binding_key = ConnectorProviderBindingKey {
         instance_id: catalog_handle().catalog_name().clone(),
-        incarnation: novarocks_connector_types::ProviderBindingEpoch::new(),
+        incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
     };
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let session_control = Arc::new(FakeSession {
@@ -1139,7 +1139,7 @@ fn unopened_fixture_with_encoder(
     );
     let source_retirement = Arc::clone(&recorded);
     let write_stack_pin = novarocks_catalog::test_support::write_stack_lease(
-        novarocks_connector_types::ConnectorControlRuntimeId::new(),
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         group,
         move || {
             source_retirement.lock().unwrap().source_drops += 1;
@@ -1152,7 +1152,7 @@ fn fixture_with_statistics(targets: usize) -> Fixture {
     let adapter = adapter();
     let binding_key = ConnectorProviderBindingKey {
         instance_id: catalog_handle().catalog_name().clone(),
-        incarnation: novarocks_connector_types::ProviderBindingEpoch::new(),
+        incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
     };
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let session_control = Arc::new(FakeSession {
@@ -1179,7 +1179,7 @@ fn fixture_with_statistics(targets: usize) -> Fixture {
         }),
     );
     let write_stack_pin = novarocks_catalog::test_support::write_stack_lease(
-        novarocks_connector_types::ConnectorControlRuntimeId::new(),
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         group,
         || {},
     );
@@ -1289,12 +1289,14 @@ fn application_document_publication_for(
         .with_catalog_properties(catalog_properties())
         .and_then(|binding| binding.try_with_document_storage(Some(documents)))
         .expect("control binding");
-    let documents =
-        novarocks_connector_api::connector::ConnectorControlPlanningPin::new(Arc::new(binding), || {})
-            .derive_document_storage_lease()
-            .expect("document storage lease");
+    let documents = novarocks_connector_api::connector::ConnectorControlPlanningPin::new(
+        Arc::new(binding),
+        || {},
+    )
+    .derive_document_storage_lease()
+    .expect("document storage lease");
 
-    let publication_id = novarocks_connector_types::LakePublicationId::new_v7();
+    let publication_id = novarocks_connector_types::testkit::lake_publication_id();
     let table = mv_storage_table_name(ConnectorMutationOperationId::from_bytes([17; 16]));
     let fixture = KeyedProjectionFixture::new(
         MvTarget::from_parts(Some(instance_id.as_str()), "db", &table),
@@ -1481,13 +1483,15 @@ impl ConnectorStorageResolver for TerminalCredentialCapability {
             1,
             prefix,
             None,
-            Some(novarocks_connector_types::VendedS3SeedGrantId::new()),
-            Some(novarocks_connector_api::connector::VendedS3SeedMaterial::new(
-                u64::MAX,
-                novarocks_secret::SecretValue::new("access"),
-                novarocks_secret::SecretValue::new("secret"),
-                novarocks_secret::SecretValue::new("token"),
-            )),
+            Some(novarocks_connector_types::testkit::vended_s3_seed_grant_id()),
+            Some(
+                novarocks_connector_api::connector::VendedS3SeedMaterial::new(
+                    u64::MAX,
+                    novarocks_secret::SecretValue::new("access"),
+                    novarocks_secret::SecretValue::new("secret"),
+                    novarocks_secret::SecretValue::new("token"),
+                ),
+            ),
         ))
     }
 }
@@ -1548,8 +1552,8 @@ fn evidence() -> ExternalMutationEvidence {
             provider_id: ConnectorProviderId::parse("fake").expect("provider id"),
             instance_id: catalog_handle().catalog_name().clone(),
         },
-        novarocks_connector_types::ProviderBindingEpoch::new(),
-        novarocks_connector_types::ConnectorMutationOperationId::new(),
+        novarocks_connector_types::testkit::provider_binding_epoch(),
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
         "write",
         bytes::Bytes::new(),
     )
@@ -1999,14 +2003,16 @@ async fn pending_document_async_begin_retains_exact_declaration_and_one_late_bin
     let expected = ConnectorWriteFinishPublication::KeyedDocuments(publication.clone());
     let (write_stack_pin, recorded) = unopened_fixture(1, 16, known_committed());
     let key = write_stack_pin.session().binding_key().clone();
-    let write_lease = novarocks_connector_api::connector::ConnectorWrite::new(
-        key.clone(),
-        Arc::new(BindingOnlyControl(key)),
-        || {},
-    )
-    .unwrap()
-    .with_catalog_properties(catalog_properties())
-    .unwrap();
+    let write_lease =
+        novarocks_connector_api::connector::ConnectorWrite::new_with_control_runtime_id(
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
+            key.clone(),
+            Arc::new(BindingOnlyControl(key)),
+            || {},
+        )
+        .unwrap()
+        .with_catalog_properties(catalog_properties())
+        .unwrap();
     let original = Arc::new(Mutex::new(None));
     let receiving = WriteBeginReceiving::new(Arc::clone(&original));
     let session = begin_connector_application_document_write_session_pending_async_in(

@@ -118,7 +118,7 @@ fn exercise_truncate(behavior: Behavior) {
     let plan = adapter
         .plan_mutation(
             ConnectorDataMutationPlanningRequest::try_new(
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 adapter.binding_key().clone(),
                 ConnectorDataMutationOperation::truncate_main(metadata.table),
                 table_context(),

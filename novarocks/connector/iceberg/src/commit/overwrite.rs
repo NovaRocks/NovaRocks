@@ -1237,7 +1237,9 @@ pub(crate) mod preparer_tests {
             // Each seed is a separate logical publication, rather than a retry
             // of this fixture's operation. Its fresh token also keeps output paths unique.
             let operation = IcebergCommitOperation::new(
-                OperationToken::from_write(ConnectorWriteOperationId::new()),
+                OperationToken::from_write(
+                    novarocks_connector_types::testkit::connector_write_operation_id(),
+                ),
                 format!("file://{}", self.directory.path().display()),
                 self.binding.clone(),
                 self.operation.request_context().clone(),

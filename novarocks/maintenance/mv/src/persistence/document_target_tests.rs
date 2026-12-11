@@ -64,7 +64,7 @@ fn fixture() -> (MvDocumentFixture, ConnectorPreparedCreateDocumentTarget) {
     let target = ConnectorPreparedCreateDocumentTarget::try_new(
         owner,
         CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([2; 32])),
-        ConnectorStagedCreateOperationId::new(),
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
         ConnectorTableIdentity {
             instance_id: instance,
             namespace: "sales".into(),

@@ -128,7 +128,7 @@ fn request(
     let plan = adapter
         .plan_mutation(
             ConnectorDataMutationPlanningRequest::try_new(
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 adapter.binding_key().clone(),
                 ConnectorDataMutationOperation::register_existing_files(
                     table.table,

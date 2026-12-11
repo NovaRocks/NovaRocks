@@ -1956,7 +1956,7 @@ mod tests {
             LakePublicationTarget::try_new("ice".into(), "db".into(), Some("orders".into()), None)
                 .unwrap();
         let mut attempt = crate::dml::attempt::DmlPublicationAttempt::new(
-            LakePublicationId::new_v7(),
+            novarocks_connector_types::testkit::lake_publication_id(),
             LakePublicationFamily::DataMutation,
             target,
             None,
@@ -2287,7 +2287,7 @@ mod tests {
             ] {
                 let terminal = LakePublicationTerminal::new(
                     LakePublicationMarkerHeader::new(
-                        LakePublicationId::new_v7(),
+                        novarocks_connector_types::testkit::lake_publication_id(),
                         LakePublicationFamily::Write,
                     ),
                     LakePublicationTarget::try_new(
@@ -2369,7 +2369,7 @@ mod tests {
         )
         .unwrap();
         let mut attempt = crate::dml::attempt::DmlPublicationAttempt::new(
-            LakePublicationId::new_v7(),
+            novarocks_connector_types::testkit::lake_publication_id(),
             LakePublicationFamily::Write,
             target,
             None,
@@ -2445,7 +2445,7 @@ mod tests {
         )
         .unwrap();
         let mut attempt = crate::dml::attempt::DmlPublicationAttempt::new(
-            LakePublicationId::new_v7(),
+            novarocks_connector_types::testkit::lake_publication_id(),
             LakePublicationFamily::DataMutation,
             target,
             None,

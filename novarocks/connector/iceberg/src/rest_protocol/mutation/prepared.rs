@@ -400,7 +400,7 @@ mod tests {
         let stop = ConnectorStopOwner::new();
         let preparation = context(&stop);
         let descriptor = descriptor();
-        let generation = ProviderBindingEpoch::new();
+        let generation = novarocks_connector_types::testkit::provider_binding_epoch();
         endpoints.publication_generation.bind(generation).unwrap();
         let prepared = PreparedRestMutation::prepare(
             endpoints,
@@ -464,7 +464,7 @@ mod tests {
             let stop = ConnectorStopOwner::new();
             let preparation = context(&stop);
             let endpoints = endpoints(&server).await;
-            let generation = ProviderBindingEpoch::new();
+            let generation = novarocks_connector_types::testkit::provider_binding_epoch();
             endpoints.publication_generation.bind(generation).unwrap();
             let prepared = PreparedRestMutation::prepare(
                 endpoints,
@@ -504,7 +504,7 @@ mod tests {
             Reply::json(200, &serde_json::json!({"defaults":{},"overrides":{}})),
         ));
         let endpoints = endpoints(&server).await;
-        let original = ProviderBindingEpoch::new();
+        let original = novarocks_connector_types::testkit::provider_binding_epoch();
         endpoints.publication_generation.bind(original).unwrap();
         let before = server.requests().len();
         let stop = ConnectorStopOwner::new();
@@ -512,7 +512,7 @@ mod tests {
             endpoints.clone(),
             route(),
             &descriptor(),
-            ProviderBindingEpoch::new(),
+            novarocks_connector_types::testkit::provider_binding_epoch(),
             &context(&stop),
             expectation(),
             false,
@@ -527,7 +527,7 @@ mod tests {
         assert!(
             endpoints
                 .publication_generation
-                .bind(ProviderBindingEpoch::new())
+                .bind(novarocks_connector_types::testkit::provider_binding_epoch())
                 .is_err()
         );
         assert_eq!(
@@ -553,10 +553,10 @@ mod tests {
             endpoints,
             "s3://warehouse",
         );
-        let generation = ProviderBindingEpoch::new();
+        let generation = novarocks_connector_types::testkit::provider_binding_epoch();
         owner.bind_publication_generation(generation).unwrap();
         let operation = OperationToken::from_mutation(
-            novarocks_connector_types::ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
         );
         let target = TableIdent::new(NamespaceIdent::new("db".into()), "t".into());
         let request = || {
@@ -601,7 +601,7 @@ mod tests {
                 CatalogOperation::AlterProperties,
                 None,
                 descriptor.clone(),
-                ProviderBindingEpoch::new(),
+                novarocks_connector_types::testkit::provider_binding_epoch(),
                 context(&stop),
             )
             .await

@@ -682,7 +682,7 @@ mod tests {
         ConnectorPreparedCreateDocumentTarget::try_new(
             owner,
             CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([2; 32])),
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorTableIdentity {
                 instance_id,
                 namespace: Arc::from("sales"),

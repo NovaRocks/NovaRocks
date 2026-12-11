@@ -33,7 +33,7 @@ fn operation_for_test(
     })?;
     super::operation::IcebergCommitOperation::new(
         super::model::OperationToken::from_write(
-            novarocks_connector_types::ConnectorWriteOperationId::new(),
+            novarocks_connector_types::testkit::connector_write_operation_id(),
         ),
         table.metadata().location(),
         runtime.resources().planning_binding().clone(),
@@ -570,6 +570,7 @@ mod keyed_publication_trace_tests {
         let binding = ConnectorControlBinding::try_new(
             descriptor.clone(),
             incarnation,
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             capability.clone(),
             capability.clone(),
             distribution,

@@ -456,7 +456,7 @@ mod tests {
         fields: Vec<ConnectorManagedPartitionField>,
     ) -> ConnectorManagedPartitionSpecReplacement {
         ConnectorManagedPartitionSpecReplacement::try_new(
-            ConnectorWriteOperationId::new(),
+            novarocks_connector_types::testkit::connector_write_operation_id(),
             expected_prior_default,
             fields,
         )

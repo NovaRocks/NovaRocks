@@ -36,6 +36,7 @@ bytes.workspace = true
 futures.workspace = true
 prost.workspace = true
 novarocks-connector-types.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 novarocks-connector-api.workspace = true
 novarocks-scalar-types.workspace = true
 

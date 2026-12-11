@@ -1526,7 +1526,7 @@ mod tests {
             .await
             .unwrap();
         let receiving = MvPublicationAdmissionReceiving::new();
-        let publication_id = LakePublicationId::try_from_uuid(uuid::Uuid::now_v7()).unwrap();
+        let publication_id = novarocks_connector_types::testkit::lake_publication_id();
         let management_dependencies = projection
             .facts
             .management_dependencies(planning.control_runtime_id());

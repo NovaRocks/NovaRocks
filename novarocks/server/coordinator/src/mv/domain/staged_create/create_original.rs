@@ -1609,7 +1609,7 @@ impl Body {
         let lease = planning.derive_mutation_lease().map_err(provider)?;
         lease
             .execute_operation_async_in(
-                ConnectorMutationOperationId::new(),
+                ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
                 operation,
                 context,
                 receiving,
@@ -2490,7 +2490,7 @@ mod original_stage_tests {
                 },
                 binding: ConnectorProviderBindingKey {
                     instance_id: ConnectorInstanceId::parse("iceberg").unwrap(),
-                    incarnation: ProviderBindingEpoch::new(),
+                    incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
                 },
                 properties: Arc::clone(&properties),
             },
@@ -2554,7 +2554,7 @@ mod original_stage_tests {
                 incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
             },
             CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([2; 32])),
-            ConnectorStagedCreateOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorTableIdentity {
                 instance_id,
                 namespace: plan.target.namespace.clone().into(),
@@ -2732,7 +2732,7 @@ mod original_stage_tests {
                 target,
                 binding: ConnectorProviderBindingKey {
                     instance_id: ConnectorInstanceId::parse("iceberg").unwrap(),
-                    incarnation: ProviderBindingEpoch::new(),
+                    incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
                 },
                 properties: Arc::from([]),
             },
@@ -2931,6 +2931,7 @@ mod original_stage_tests {
             let binding = ConnectorControlBinding::try_new_with_all_capabilities_and_staged_create(
                 descriptor,
                 incarnation,
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 base.metadata().clone(),
                 base.planning().clone(),
                 base.execution_distribution().clone(),

@@ -486,7 +486,7 @@ mod tests {
         );
         let facts = CatalogConfigurationObservation {
             runtime: current.clone(),
-            control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId::new(),
+            control_runtime_id: novarocks_connector_types::testkit::connector_control_runtime_id(),
             configuration: Arc::clone(&configuration),
             session_defaults: Arc::default(),
             binding_key: novarocks_connector_types::ConnectorProviderBindingKey {

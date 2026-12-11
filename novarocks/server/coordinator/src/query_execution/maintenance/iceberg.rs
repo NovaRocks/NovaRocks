@@ -442,7 +442,11 @@ async fn run_expire_snapshots_action_with_ports(
     let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
         .map_err(|error| error.to_string())?;
     let operation_id = pending.as_ref().map_or_else(
-        novarocks_connector_types::ConnectorMutationOperationId::new,
+        || {
+            novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            )
+        },
         MetadataMaintenanceCall::operation_id,
     );
     let call = original_call(

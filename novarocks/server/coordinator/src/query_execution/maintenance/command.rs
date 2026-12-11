@@ -227,7 +227,9 @@ impl MetadataProductPreparation {
         let call =
             crate::connector::metadata_maintenance::MetadataMaintenanceCall::try_new_on_session(
                 self.lease,
-                novarocks_connector_types::ConnectorMutationOperationId::new(),
+                novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+                    uuid::Uuid::now_v7().into_bytes(),
+                ),
                 table,
                 retained.intent,
                 connector,

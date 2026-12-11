@@ -83,7 +83,7 @@ fn adapter_for(runtime: Arc<IcebergMetadataContext>) -> IcebergStagedCreateAdapt
     };
     let provider = Arc::new(IcebergMetadata::new(
         descriptor.clone(),
-        ProviderBindingEpoch::new(),
+        novarocks_connector_types::testkit::provider_binding_epoch(),
         Arc::clone(&runtime),
     ));
     IcebergStagedCreateAdapter::try_new(provider).expect("staged-create adapter")
@@ -105,7 +105,7 @@ pub(super) fn stage_publication_for_test(
         provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
         instance_id: ConnectorInstanceId::parse("ice").unwrap(),
     };
-    let incarnation = ProviderBindingEpoch::new();
+    let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
     let owner = ConnectorProviderBindingKey {
         instance_id: descriptor.instance_id.clone(),
         incarnation,
@@ -177,7 +177,7 @@ fn prepared_operation_at(runtime: &IcebergMetadataContext, location: &str) -> Pr
         .metadata(metadata)
         .build()
         .expect("table");
-    let publication_id = novarocks_connector_types::LakePublicationId::new_v7();
+    let publication_id = novarocks_connector_types::testkit::lake_publication_id();
     PreparedOperation {
         stage_publication: stage_publication_for_test(ConnectorMutationOperationId::from_bytes(
             publication_id.to_bytes(),
@@ -326,9 +326,9 @@ fn document_managed_target_cannot_publish_without_application_documents() {
     let prepared = prepared_operation(&runtime);
     let owner = ConnectorProviderBindingKey {
         instance_id: ConnectorInstanceId::parse("ice").unwrap(),
-        incarnation: ProviderBindingEpoch::new(),
+        incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
     };
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let target = ConnectorPreparedCreateDocumentTarget::try_new(
         owner.clone(),
         CatalogHandle::new(
@@ -720,7 +720,7 @@ pub(super) fn stage_http_request(
     adapter: &IcebergStagedCreateAdapter,
     request_context: ConnectorRequestContext,
 ) -> ConnectorStagedCreatePrepareRequest {
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let lease = ordinary_ctas_lease(adapter);
     let storage = lease
         .prepare_ctas_properties(ctas_defaults(&lease).into(), None, &context())
@@ -1097,6 +1097,7 @@ fn ordinary_ctas_lease(
     let control = ConnectorControlBinding::try_new_with_all_capabilities_and_staged_create(
         descriptor,
         incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         provider.clone(),
         provider,
         distribution,
@@ -1218,7 +1219,7 @@ fn ordinary_typed_ctas_retains_evaluated_values_and_real_output_partition_ids() 
     assert_eq!(field.transform, crate::iceberg::spec::Transform::Bucket(16));
 
     let mut foreign = request.clone();
-    foreign.owner.incarnation = ProviderBindingEpoch::new();
+    foreign.owner.incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
     let error = foreign.ordinary_typed_properties().err().unwrap();
     assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
     assert!(error.message().contains("foreign generation"));
@@ -1342,6 +1343,7 @@ fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partitio
     let control_binding = ConnectorControlBinding::try_new_with_all_capabilities_and_staged_create(
         descriptor.clone(),
         owner.incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         provider.clone(),
         provider,
         distribution,
@@ -1555,7 +1557,7 @@ fn staged_adapter_attaches_on_every_generation() {
 
 #[test]
 fn operation_marker_is_a_canonical_operation_uuid() {
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     assert_eq!(
         operation_marker(operation_id),
         uuid::Uuid::from_bytes(operation_id.to_bytes()).to_string()
@@ -1564,7 +1566,7 @@ fn operation_marker_is_a_canonical_operation_uuid() {
 
 #[test]
 fn staged_write_prefix_is_operation_bound_and_canonical() {
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     assert_eq!(
         staged_write_data_prefix("s3://warehouse/db/table/", operation_id),
         format!(
@@ -1585,7 +1587,7 @@ fn staged_write_prefix_is_operation_bound_and_canonical() {
 #[test]
 fn an_unknown_publication_can_never_be_aborted_or_driven_again() {
     let runtime = rest_runtime();
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let closed = [
         OperationState::PublicationUnknown(PublicationUnknownOperation {
             evidence: ExternalMutationEvidence::try_new(
@@ -1594,7 +1596,7 @@ fn an_unknown_publication_can_never_be_aborted_or_driven_again() {
                     provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
                     instance_id: ConnectorInstanceId::parse("ice").unwrap(),
                 },
-                ProviderBindingEpoch::new(),
+                novarocks_connector_types::testkit::provider_binding_epoch(),
                 operation_id,
                 "staged-create-publish",
                 Bytes::new(),
@@ -1668,7 +1670,7 @@ fn cleanup_failure_is_not_overwritten_as_complete() {
 #[test]
 fn cleanup_pending_can_retry_cleanup_without_reopening_publication() {
     let runtime = rest_runtime();
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let mut prepared = prepared_operation(&runtime);
     prepared.publication_closed = true;
     let operations = Mutex::new(HashMap::from([(
@@ -1931,7 +1933,7 @@ fn binding_rejects_missing_changed_or_foreign_seal_before_catalog_and_preserves_
             "foreign_generation" => {
                 let foreign = ConnectorProviderBindingKey {
                     instance_id: owner.instance_id.clone(),
-                    incarnation: ProviderBindingEpoch::new(),
+                    incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
                 };
                 crate::write_codec::seal_staged_files(
                     files.to_vec(),

@@ -75,7 +75,7 @@ pub(super) async fn reset_to_current_view(
     use novarocks_connector_api::connector::ConnectorOperationControl;
     let public = binding.require_public_view()?.clone();
     let planning = binding.planning_pin();
-    let operation = ConnectorMutationOperationId::new();
+    let operation = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
     let resolution = &current.definition.query.resolution;
     let sql = &current.definition.query.effective_sql;
     let identity = novarocks_catalog_types::naming::TableIdentity::new(

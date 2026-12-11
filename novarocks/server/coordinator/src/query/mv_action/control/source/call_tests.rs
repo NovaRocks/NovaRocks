@@ -43,7 +43,7 @@ impl Fixture {
                 provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
                 instance_id: ConnectorInstanceId::parse("c").unwrap(),
             },
-            epoch: ProviderBindingEpoch::new(),
+            epoch: novarocks_connector_types::testkit::provider_binding_epoch(),
             applied,
             release: AtomicBool::new(false),
             drops: AtomicUsize::new(0),
@@ -59,7 +59,7 @@ impl Fixture {
         let call = CatalogCall::new();
         let lease = ConnectorCatalogMutationSession::new(
             self.descriptor.clone(),
-            ConnectorControlRuntimeId::new(),
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             self.epoch,
             self.clone(),
             || {},
@@ -67,7 +67,7 @@ impl Fixture {
         .unwrap();
         call.start(
             lease,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorCatalogMutationOperation::DropTable {
                 table: ConnectorTableIdentity {
                     instance_id: self.descriptor.instance_id.clone(),

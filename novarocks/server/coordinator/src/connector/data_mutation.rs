@@ -1079,7 +1079,7 @@ mod tests {
             let mut session = DataMutationSession::plan(
                 &Resolver::new(provider.clone()),
                 &provider.descriptor.instance_id,
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 table(&provider.descriptor.instance_id),
                 intent,
                 context,
@@ -1113,7 +1113,7 @@ mod tests {
             let mut session = DataMutationSession::plan(
                 &Resolver::new(provider.clone()),
                 &provider.descriptor.instance_id,
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 table(&provider.descriptor.instance_id),
                 truncate_intent(),
                 context(),

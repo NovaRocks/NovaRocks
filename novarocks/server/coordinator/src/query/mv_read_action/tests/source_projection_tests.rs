@@ -630,6 +630,7 @@ impl SourceFixture {
         let control = ConnectorControlBinding::try_new_with_statistics(
             self.descriptor.clone(),
             self.epoch,
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             self.clone(),
             template.planning().clone(),
             template.execution_distribution().clone(),

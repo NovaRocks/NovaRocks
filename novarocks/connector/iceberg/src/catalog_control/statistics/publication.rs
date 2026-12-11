@@ -490,7 +490,8 @@ mod tests {
                 )),
             );
             let stop = ConnectorStopOwner::new();
-            let operation_id = ConnectorMutationOperationId::new();
+            let operation_id =
+                novarocks_connector_types::testkit::connector_mutation_operation_id();
             let operation = IcebergCommitOperation::new(
                 OperationToken::from_mutation(operation_id),
                 &location,

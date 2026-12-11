@@ -181,7 +181,7 @@ fn original_writer_index_is_available_before_first_record_and_without_coordinato
     let fact = ConnectorRewrittenTargetFact::new(
         novarocks_connector_types::ConnectorProviderBindingKey {
             instance_id: instance_id.clone(),
-            incarnation: novarocks_connector_types::ProviderBindingEpoch::new(),
+            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
         },
         Arc::clone(&supplied),
     );

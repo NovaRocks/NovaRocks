@@ -1575,7 +1575,7 @@ fn publication_unknown_handoff_keeps_exact_passive_evidence_and_the_original_bar
         let (entrance, target, request) =
             publication_terminal_fixture(ConnectorDocumentManagementOperation::Publication);
         let mut lease = entrance.acquire(request.clone(), || false).unwrap();
-        let publication_id = LakePublicationId::new_v7();
+        let publication_id = novarocks_connector_types::testkit::lake_publication_id();
         let identity = EffectIdentity::from_bytes(publication_id.to_bytes());
         lease
             .mark_dispatched(EffectResponsibility::new(

@@ -552,6 +552,7 @@ fn prepared_recipe(probe: &Arc<Probe>, plan_node_id: i32) -> RoundSplitSourceRec
         spi::ConnectorControlBinding::try_new(
             descriptor,
             provider.epoch,
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             provider.clone(),
             template.planning().clone(),
             template.execution_distribution().clone(),

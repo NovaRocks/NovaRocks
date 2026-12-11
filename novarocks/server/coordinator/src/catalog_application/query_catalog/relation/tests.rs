@@ -485,6 +485,7 @@ fn fixture(
     let binding = ConnectorControlBinding::try_new(
         base.descriptor().clone(),
         base.incarnation(),
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         metadata,
         base.planning().clone(),
         base.execution_distribution().clone(),

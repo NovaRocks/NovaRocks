@@ -949,7 +949,7 @@ mod tests {
                     provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
                     instance_id: ConnectorInstanceId::parse("c").unwrap(),
                 },
-                epoch: ProviderBindingEpoch::new(),
+                epoch: novarocks_connector_types::testkit::provider_binding_epoch(),
                 released: AtomicBool::new(false),
                 calls: AtomicUsize::new(0),
                 drops: AtomicUsize::new(0),
@@ -968,14 +968,14 @@ mod tests {
         ) -> Call {
             let session = ConnectorCatalogMutationSession::new(
                 self.descriptor.clone(),
-                ConnectorControlRuntimeId::new(),
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 self.epoch,
                 self.clone(),
                 || {},
             )
             .unwrap();
             let request = ConnectorCatalogMutationRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 target: ConnectorProviderBindingKey {
                     instance_id: self.descriptor.instance_id.clone(),
                     incarnation: self.epoch,
@@ -1289,7 +1289,7 @@ mod tests {
             1,
             provider.descriptor.clone(),
             provider.epoch,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "create-table",
             bytes::Bytes::from_static(b"original"),
         )

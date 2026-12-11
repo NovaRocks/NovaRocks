@@ -20,10 +20,6 @@ use uuid::Uuid;
 pub struct ConnectorWriteOperationId(Uuid);
 
 impl ConnectorWriteOperationId {
-    pub fn new() -> Self {
-        Self(Uuid::now_v7())
-    }
-
     pub fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(Uuid::from_bytes(bytes))
     }
@@ -53,20 +49,10 @@ impl std::str::FromStr for ConnectorWriteOperationId {
     }
 }
 
-impl Default for ConnectorWriteOperationId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorMutationOperationId(Uuid);
 
 impl ConnectorMutationOperationId {
-    pub fn new() -> Self {
-        Self(Uuid::now_v7())
-    }
-
     pub fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(Uuid::from_bytes(bytes))
     }
@@ -76,24 +62,14 @@ impl ConnectorMutationOperationId {
     }
 }
 
-impl Default for ConnectorMutationOperationId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub struct CredentialAcquisitionOwnerId(uuid::Uuid);
 impl CredentialAcquisitionOwnerId {
-    pub fn new() -> Self {
-        Self(uuid::Uuid::now_v7())
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(Uuid::from_bytes(bytes))
     }
 }
-impl Default for CredentialAcquisitionOwnerId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+
 impl std::fmt::Debug for CredentialAcquisitionOwnerId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("CredentialAcquisitionOwnerId { .. }")
@@ -105,15 +81,11 @@ impl std::fmt::Debug for CredentialAcquisitionOwnerId {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub struct VendedS3SeedGrantId(uuid::Uuid);
 impl VendedS3SeedGrantId {
-    pub fn new() -> Self {
-        Self(uuid::Uuid::now_v7())
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(Uuid::from_bytes(bytes))
     }
 }
-impl Default for VendedS3SeedGrantId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+
 impl std::fmt::Debug for VendedS3SeedGrantId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("VendedS3SeedGrantId { .. }")
@@ -126,10 +98,6 @@ impl std::fmt::Debug for VendedS3SeedGrantId {
 pub struct ConnectorCleanupOperationId(Uuid);
 
 impl ConnectorCleanupOperationId {
-    pub fn new() -> Self {
-        Self(Uuid::now_v7())
-    }
-
     pub fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(Uuid::from_bytes(bytes))
     }
@@ -138,10 +106,3 @@ impl ConnectorCleanupOperationId {
         *self.0.as_bytes()
     }
 }
-
-impl Default for ConnectorCleanupOperationId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-

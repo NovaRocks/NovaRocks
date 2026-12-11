@@ -1319,7 +1319,7 @@ mod keyed_tests {
         let hold = service
             .begin_publication(
                 target,
-                LakePublicationId::try_from_uuid(Uuid::now_v7()).unwrap(),
+                novarocks_connector_types::testkit::lake_publication_id(),
             )
             .unwrap();
         assert!(service.ensure_no_active_publications().is_err());

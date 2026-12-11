@@ -18,6 +18,8 @@
 use crate::*;
 use arrow_schema::{DataType, Field, Schema};
 use novarocks_scalar_types::ValueLogicalType;
+use uuid::Uuid;
+
 pub fn source() -> ConnectorReadStaticFacts<ScanColumnId> {
     ConnectorReadStaticFacts::try_new(
         ConnectorReadInputVersion::try_new([9]).unwrap(),
@@ -37,4 +39,45 @@ pub fn public() -> ConnectorReadPublicFacts {
         vec![ValueLogicalType::Physical],
     )
     .unwrap()
+}
+
+/// Generates a fresh identity for one test control runtime.
+pub fn connector_control_runtime_id() -> ConnectorControlRuntimeId {
+    ConnectorControlRuntimeId::from_bytes(Uuid::now_v7().into_bytes())
+}
+
+/// Generates a fresh identity for one test provider binding.
+pub fn provider_binding_epoch() -> ProviderBindingEpoch {
+    ProviderBindingEpoch::from_bytes(Uuid::now_v7().into_bytes())
+}
+
+/// Generates a fresh identity for one test credential acquisition owner.
+pub fn credential_acquisition_owner_id() -> CredentialAcquisitionOwnerId {
+    CredentialAcquisitionOwnerId::from_bytes(Uuid::now_v7().into_bytes())
+}
+
+/// Generates a fresh identity for one test seed grant.
+pub fn vended_s3_seed_grant_id() -> VendedS3SeedGrantId {
+    VendedS3SeedGrantId::from_bytes(Uuid::now_v7().into_bytes())
+}
+
+/// Generates a fresh identity for one test write operation.
+pub fn connector_write_operation_id() -> ConnectorWriteOperationId {
+    ConnectorWriteOperationId::from_bytes(Uuid::now_v7().into_bytes())
+}
+
+/// Generates a fresh identity for one test mutation operation.
+pub fn connector_mutation_operation_id() -> ConnectorMutationOperationId {
+    ConnectorMutationOperationId::from_bytes(Uuid::now_v7().into_bytes())
+}
+
+/// Generates a fresh identity for one test cleanup operation.
+pub fn connector_cleanup_operation_id() -> ConnectorCleanupOperationId {
+    ConnectorCleanupOperationId::from_bytes(Uuid::now_v7().into_bytes())
+}
+
+/// Generates a fresh UUIDv7 through the publication identity validator.
+pub fn lake_publication_id() -> LakePublicationId {
+    LakePublicationId::try_from_uuid(Uuid::now_v7())
+        .expect("a freshly generated UUIDv7 is a valid lake publication ID")
 }

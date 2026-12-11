@@ -2675,7 +2675,13 @@ mod tests {
                     expected_table_uuid: None,
                 },
             };
-            move || lease.execute_operation(ConnectorMutationOperationId::new(), operation, context)
+            move || {
+                lease.execute_operation(
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
+                    operation,
+                    context,
+                )
+            }
         }
         fn assert_stopped(
             outcome: Result<
@@ -2828,7 +2834,7 @@ mod tests {
             let planning = context(&stop, Duration::from_secs(20));
             let plan = first
                 .plan_operation(
-                    ConnectorMutationOperationId::new(),
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     ConnectorMetadataMaintenanceOperation::expire_table_versions(
                         handle,
                         Some(i64::MAX),

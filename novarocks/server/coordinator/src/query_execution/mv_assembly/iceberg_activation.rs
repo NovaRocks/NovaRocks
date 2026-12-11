@@ -861,7 +861,13 @@ mod tests {
                 request: Mutex::new(None),
                 failure: Mutex::new(Some(error)),
             });
-            let lease = ConnectorWrite::new(key.clone(), control.clone(), || {}).unwrap();
+            let lease = ConnectorWrite::new_with_control_runtime_id(
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
+                key.clone(),
+                control.clone(),
+                || {},
+            )
+            .unwrap();
             let table = ConnectorTableHandle::try_new(
                 key.instance_id.clone(),
                 bytes::Bytes::from_static(b"admitted-mv-table"),

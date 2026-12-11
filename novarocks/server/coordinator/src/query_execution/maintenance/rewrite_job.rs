@@ -717,7 +717,8 @@ fn form_original_domain(
         Arc::clone(execution.session_property_inputs()),
     );
     let publication = StatementPublication::new(crate::dml::attempt::DmlPublicationAttempt::new(
-        novarocks_connector_types::LakePublicationId::new_v7(),
+        novarocks_connector_types::LakePublicationId::try_from_uuid(uuid::Uuid::now_v7())
+            .expect("a freshly generated UUIDv7 is a valid lake publication ID"),
         novarocks_connector_types::LakePublicationFamily::MetadataMaintenance,
         novarocks_connector_types::LakePublicationTarget::try_new(
             target.catalog.clone(),
@@ -1402,7 +1403,9 @@ async fn product_port_begin_rewrite<'a>(
         &this.original,
         target,
         intent,
-        novarocks_connector_types::ConnectorWriteOperationId::new(),
+        novarocks_connector_types::ConnectorWriteOperationId::from_bytes(
+            uuid::Uuid::now_v7().into_bytes(),
+        ),
     )
     .await;
     match result {

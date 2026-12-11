@@ -31,7 +31,7 @@ fn row() -> (Arc<Active>, Arc<Terminal>, Arc<MaintenanceExecution>) {
     let active = Arc::new(Mutex::new(HashMap::new()));
     let terminal = Arc::new(Mutex::new(HashMap::new()));
     let row = Arc::new(MaintenanceExecution::new(
-        ConnectorMutationOperationId::new(),
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
         [7; 32],
         Arc::downgrade(&active),
         Arc::clone(&terminal),

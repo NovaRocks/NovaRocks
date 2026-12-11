@@ -2044,7 +2044,7 @@ mod tests {
             )
             .unwrap()
             .with_storage_resolver(Arc::new(ExpiredSeedResolver {
-                grant: novarocks_connector_types::VendedS3SeedGrantId::new(),
+                grant: novarocks_connector_types::testkit::vended_s3_seed_grant_id(),
             })),
         );
         binding

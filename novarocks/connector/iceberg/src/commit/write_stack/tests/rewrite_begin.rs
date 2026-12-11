@@ -180,7 +180,7 @@ fn truncate_table(lake: &FrozenRewriteLake) {
     let plan = mutation
         .plan_mutation(
             ConnectorDataMutationPlanningRequest::try_new(
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 key.clone(),
                 ConnectorDataMutationOperation::truncate_main(table.table),
                 context.clone(),

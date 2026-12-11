@@ -93,7 +93,7 @@ fn empty_delete_session(version: crate::iceberg::spec::FormatVersion, variant: b
     .unwrap();
     let preparation = match crate::commit::row_mutation_preparation::prepare_row_mutation(
         ConnectorRowMutationPreparationRequest {
-            operation_id: ConnectorWriteOperationId::new(),
+            operation_id: novarocks_connector_types::testkit::connector_write_operation_id(),
             table: loaded.table,
             target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::main(),
             intent: ConnectorRowMutationIntent::Delete,

@@ -201,7 +201,7 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
     let planning = document_control_planning_pin(fixture);
     let lease = planning.derive_document_storage_lease().unwrap();
     let name = aggregate_state_table_name(ConnectorMutationOperationId::from_bytes(
-        LakePublicationId::new_v7().to_bytes(),
+        novarocks_connector_types::testkit::lake_publication_id().to_bytes(),
     ));
     let schema = Schema::builder()
         .with_fields([
@@ -256,7 +256,7 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
     .await;
     let object = crate::document_storage::observation::table_object_id(table.metadata()).unwrap();
     let declaration = |parent, root| {
-        let publication_id = LakePublicationId::new_v7();
+        let publication_id = novarocks_connector_types::testkit::lake_publication_id();
         let admission = lease
             .admit_management(
                 ConnectorDocumentManagementAdmissionRequest::try_new(
@@ -972,7 +972,9 @@ async fn verify_compacted_layout_retention(
             snapshot_ids: vec![t5, t6],
         }],
         artifacts: AttemptArtifacts::empty(AttemptToken::new(
-            OperationToken::from_mutation(ConnectorMutationOperationId::new()),
+            OperationToken::from_mutation(
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            ),
             0,
         )),
     })
@@ -1010,7 +1012,7 @@ async fn verify_compacted_layout_retention(
     );
     assert_eq!(expired.snapshots[0].parent, Some(t6));
     assert!(expired.current.versions.contains_key(&l1.identity()));
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let context = context();
     let admission = lease
         .admit_management(
@@ -1164,7 +1166,7 @@ async fn prepare_keyed(fixture: &Fixture, payload: &'static [u8]) -> PreparedKey
     let uuid = metadata.uuid().to_string();
     let base_snapshot_id = metadata.current_snapshot_id();
     let object = ConnectorTableObjectId::try_new(Bytes::copy_from_slice(uuid.as_bytes())).unwrap();
-    let publication_id = LakePublicationId::new_v7();
+    let publication_id = novarocks_connector_types::testkit::lake_publication_id();
     let admission = document_storage_lease(fixture)
         .admit_management(
             ConnectorDocumentManagementAdmissionRequest::try_new(

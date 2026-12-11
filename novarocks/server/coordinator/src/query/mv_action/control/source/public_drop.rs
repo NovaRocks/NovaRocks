@@ -410,7 +410,7 @@ async fn exact_purge(
         .map_err(connector)?;
     call.start(
         planning.derive_mutation_lease().map_err(connector)?,
-        ConnectorMutationOperationId::new(),
+        ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         mutation,
         context,
     );

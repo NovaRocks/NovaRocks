@@ -461,7 +461,7 @@ fn rewrite_preparation_retains_complete_input_declarations() {
             file_size_threshold_bytes: 1024,
         };
         let request = ConnectorDistributedRewritePlanningRequest::try_new(
-            novarocks_connector_types::ConnectorWriteOperationId::new(),
+            novarocks_connector_types::testkit::connector_write_operation_id(),
             owner.clone(),
             operation,
             admission_context("hive"),
@@ -683,7 +683,7 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
             .expect("externally registered table must load before rewrite admission");
         assert_eq!(observed.table.metadata().uuid(), metadata.uuid());
         let request = ConnectorDistributedRewritePlanningRequest::try_new(
-            ConnectorWriteOperationId::new(),
+            novarocks_connector_types::testkit::connector_write_operation_id(),
             adapter.key.clone(),
             ConnectorDistributedRewriteOperation::OptimizeDataFiles {
                 table,
@@ -745,7 +745,7 @@ fn planning_refuses_hms_before_rewrite_artifacts() {
             file_size_threshold_bytes: 1024,
         };
         let request = ConnectorDistributedRewritePlanningRequest::try_new(
-            ConnectorWriteOperationId::new(),
+            novarocks_connector_types::testkit::connector_write_operation_id(),
             adapter.key.clone(),
             operation,
             admission_context("hive"),

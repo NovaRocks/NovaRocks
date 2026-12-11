@@ -127,6 +127,7 @@ fn control_binding_rejects_metadata_owned_by_another_instance() {
         ConnectorControlBinding::try_new(
             descriptor.clone(),
             ProviderBindingEpoch::from_bytes([1; 16]),
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             Arc::new(OwnerMetadata::new("foreign")),
             Arc::new(OwnerPlanning {
                 instance_id: descriptor.instance_id.clone(),
@@ -228,6 +229,7 @@ fn control_binding_rejects_statistics_owned_by_another_generation() {
         ConnectorControlBinding::try_new_with_statistics(
             descriptor.clone(),
             incarnation,
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             Arc::new(OwnerMetadata::new("file")),
             Arc::new(OwnerPlanning {
                 instance_id: descriptor.instance_id.clone(),
@@ -404,6 +406,7 @@ fn spi5b_control_binding_rejects_view_capability_owned_by_another_generation() {
     let binding = ConnectorControlBinding::try_new(
         descriptor.clone(),
         incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         Arc::new(OwnerMetadata::new("file")),
         Arc::new(OwnerPlanning {
             instance_id: descriptor.instance_id.clone(),
@@ -478,6 +481,7 @@ fn control_binding_rejects_data_mutation_owned_by_another_generation() {
         ConnectorControlBinding::try_new_with_data_mutation(
             descriptor.clone(),
             incarnation,
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             Arc::new(OwnerMetadata::new("file")),
             Arc::new(OwnerPlanning {
                 instance_id: descriptor.instance_id.clone(),

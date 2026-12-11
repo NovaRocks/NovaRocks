@@ -140,6 +140,7 @@ fn refusal_fixture(
     let mut binding = ConnectorControlBinding::try_new(
         original.descriptor().clone(),
         original.incarnation(),
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         metadata.clone(),
         original.planning().clone(),
         original.execution_distribution().clone(),
@@ -619,6 +620,7 @@ fn observed_guard_fixture() -> (ConnectorControlBinding, KeyedDocumentView) {
     let binding = ConnectorControlBinding::try_new(
         original.descriptor().clone(),
         original.incarnation(),
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         metadata,
         original.planning().clone(),
         original.execution_distribution().clone(),

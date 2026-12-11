@@ -260,7 +260,7 @@ mod tests {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
             instance_id: ConnectorInstanceId::parse("ice").unwrap(),
         };
-        let epoch = ProviderBindingEpoch::new();
+        let epoch = novarocks_connector_types::testkit::provider_binding_epoch();
         let storage = IcebergDocumentStorage::new(descriptor.clone(), epoch, runtime);
         let owner = ConnectorProviderBindingKey {
             instance_id: descriptor.instance_id.clone(),
@@ -302,7 +302,7 @@ mod tests {
             let request = ConnectorDocumentManagementAdmissionRequest::try_new(
                 owner.clone(),
                 catalog_handle.clone(),
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 target.clone(),
                 object_id,
                 operation,

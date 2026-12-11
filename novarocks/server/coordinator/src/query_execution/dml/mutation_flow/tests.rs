@@ -1223,7 +1223,7 @@ fn row_mutation_session_fixture(
         adapter: adapter.clone(),
         binding_key: novarocks_connector_types::ConnectorProviderBindingKey {
             instance_id: row_mutation_catalog_handle().catalog_name().clone(),
-            incarnation: novarocks_connector_types::ProviderBindingEpoch::new(),
+            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
         },
         routed,
         calls: Arc::clone(&calls),
@@ -1234,7 +1234,7 @@ fn row_mutation_session_fixture(
         Arc::new(()),
     );
     let lease = novarocks_catalog::test_support::write_stack_lease(
-        novarocks_connector_types::ConnectorControlRuntimeId::new(),
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         novarocks_connector_api::connector::ConnectorControlWriteBinding::new(
             Arc::new(UnusedLegacyWriteControl),
             control,

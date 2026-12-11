@@ -840,7 +840,7 @@ mod publication_message_tests {
     fn publication(disposition: LakePublicationDisposition) -> LakePublicationTerminal {
         LakePublicationTerminal::new(
             LakePublicationMarkerHeader::new(
-                LakePublicationId::new_v7(),
+                novarocks_connector_types::testkit::lake_publication_id(),
                 LakePublicationFamily::Write,
             ),
             LakePublicationTarget::try_new(
@@ -984,7 +984,7 @@ mod publication_message_tests {
             );
             let terminal = LakePublicationTerminal::new(
                 LakePublicationMarkerHeader::new(
-                    LakePublicationId::new_v7(),
+                    novarocks_connector_types::testkit::lake_publication_id(),
                     LakePublicationFamily::Ctas,
                 ),
                 LakePublicationTarget::try_new(

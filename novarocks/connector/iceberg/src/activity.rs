@@ -267,7 +267,7 @@ mod tests {
         }
         assert!(root.snapshot().generations.is_empty());
         let child = root.generation();
-        let epoch = ProviderBindingEpoch::new();
+        let epoch = novarocks_connector_types::testkit::provider_binding_epoch();
         child.bind_epoch(epoch);
         child.bind_epoch(epoch);
         let guard = child.enter(Phase::Evidence);

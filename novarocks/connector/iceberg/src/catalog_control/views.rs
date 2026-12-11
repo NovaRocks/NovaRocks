@@ -185,8 +185,13 @@ pub(crate) fn create_view(
             })?;
         // Semantic validation precedes dispatch: a refusal here is certain,
         // while the same refusal from the server would be an unknown outcome.
-        let replace = match ValidatedViewReplace::validate(ident, &current, definition, properties)
-        {
+        let replace = match ValidatedViewReplace::validate(
+            ident,
+            &current,
+            definition,
+            properties,
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
+        ) {
             Ok(replace) => replace,
             Err(failure) => return Ok(CatalogOutcome::KnownUncommitted { failure }),
         };
@@ -1363,7 +1368,7 @@ mod tests {
             let mut listing = listing_request(&provider, test_context());
             listing.page_size = ConnectorListingPageSize::new(2).unwrap();
             let original = lease.operation_request(
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ConnectorCatalogMutationOperation::DropNamespace {
                     namespace: listing.namespace.clone(),
                     policy: DropPolicy::FailIfMissing,
@@ -1992,7 +1997,7 @@ mod tests {
                     .unwrap(),
                 instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
             },
-            ProviderBindingEpoch::new(),
+            novarocks_connector_types::testkit::provider_binding_epoch(),
             Arc::new(runtime),
         )
     }

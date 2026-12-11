@@ -607,7 +607,7 @@ async fn execute_cleanup(
         expected_object: guarded_object.take().ok_or_else(|| {
             TerminalError::pre_dispatch_failed("cleanup requires the original guarded table object")
         })?,
-        operation_id: ConnectorCleanupOperationId::new(),
+        operation_id: ConnectorCleanupOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         older_than_ms: *older_than,
         retention: *retention,
         context: context.clone(),

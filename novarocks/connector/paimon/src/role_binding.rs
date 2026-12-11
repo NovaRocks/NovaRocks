@@ -277,7 +277,10 @@ impl ProviderCatalogControlFactory for PaimonControlRoleBindingFactory {
             });
             let control = ConnectorControlBinding::try_new(
                 descriptor,
-                ProviderBindingEpoch::new(),
+                ProviderBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes()),
+                novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
+                    uuid::Uuid::now_v7().into_bytes(),
+                ),
                 generic.clone(),
                 generic.clone(),
                 generic,

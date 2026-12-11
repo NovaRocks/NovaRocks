@@ -284,7 +284,7 @@ impl IcebergConnectorFactory {
             provider_id: self.provider_id.clone(),
             instance_id: request.instance_id().clone(),
         };
-        let incarnation = ProviderBindingEpoch::new();
+        let incarnation = ProviderBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes());
         let provider = Arc::new(IcebergMetadata::new(
             descriptor.clone(),
             incarnation,
@@ -326,9 +326,13 @@ impl IcebergConnectorFactory {
         let staged_create = Some(Arc::new(IcebergStagedCreateAdapter::try_new(Arc::clone(
             &provider,
         ))?));
+        let control_runtime_id = novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
+            uuid::Uuid::now_v7().into_bytes(),
+        );
         let mut binding = ConnectorControlBinding::try_new_with_all_maintenance_capabilities_cleanup_and_staged_create(
                 descriptor.clone(),
                 incarnation,
+                control_runtime_id,
                 provider.clone(),
                 provider.clone(),
                 Arc::new(IcebergInstanceDistribution::new(descriptor.clone(), incarnation)),

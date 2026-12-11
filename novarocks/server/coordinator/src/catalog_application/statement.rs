@@ -406,7 +406,9 @@ fn enumerate_admitted_force_drop_children(
         .derive_mutation_lease()
         .and_then(|mutation| {
             mutation.admit_operation(
-                novarocks_connector_types::ConnectorMutationOperationId::new(),
+                novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+                    uuid::Uuid::now_v7().into_bytes(),
+                ),
                 ConnectorCatalogMutationOperation::DropNamespace {
                     namespace: namespace_identity.clone(),
                     policy: if if_exists {
@@ -567,7 +569,9 @@ pub(crate) fn execute_drop_table_statement(
     let instance_id = exact_lease.binding().descriptor().instance_id.clone();
     match crate::connector::mutation::resolve_catalog_mutation_with_lease(
         &lease,
-        novarocks_connector_types::ConnectorMutationOperationId::new(),
+        novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+            uuid::Uuid::now_v7().into_bytes(),
+        ),
         ConnectorCatalogMutationOperation::DropTable {
             table: ConnectorTableIdentity {
                 instance_id: instance_id.clone(),
@@ -1388,6 +1392,7 @@ mod force_drop_admission_tests {
             let binding = ConnectorControlBinding::try_new(
                 descriptor.clone(),
                 ProviderBindingEpoch::from_bytes([1; 16]),
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 capability.clone(),
                 capability.clone(),
                 capability.clone(),
@@ -1974,7 +1979,7 @@ pub(crate) mod external_listing_tests {
                     provider_id: ConnectorProviderId::parse("paimon").unwrap(),
                     instance_id: ConnectorInstanceId::parse("catalog").unwrap(),
                 },
-                incarnation: ProviderBindingEpoch::new(),
+                incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
                 failure,
                 kind,
                 calls: Arc::new(Mutex::new(Vec::new())),
@@ -1986,6 +1991,7 @@ pub(crate) mod external_listing_tests {
             let binding = ConnectorControlBinding::try_new(
                 provider.descriptor.clone(),
                 provider.incarnation,
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 provider.clone(),
                 provider.clone(),
                 provider.clone(),

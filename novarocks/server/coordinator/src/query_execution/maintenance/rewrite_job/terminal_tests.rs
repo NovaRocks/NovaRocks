@@ -384,7 +384,7 @@ async fn originating_mutation_failure_keeps_one_cause_through_product_and_statem
     let expected = mutation.failure_fact();
     for case in 0..6 {
         let attempt = crate::dml::attempt::DmlPublicationAttempt::new(
-            LakePublicationId::new_v7(),
+            novarocks_connector_types::testkit::lake_publication_id(),
             LakePublicationFamily::DataMutation,
             LakePublicationTarget::try_new(
                 "catalog".into(),

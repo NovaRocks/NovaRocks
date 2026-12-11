@@ -333,7 +333,7 @@ mod tests {
         let old_handle = old.properties().handle();
         generations
             .publish(PreparedCatalogGeneration::new(
-                ConnectorControlRuntimeId::new(),
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 old_handle.clone(),
                 "old runtime",
             ))
@@ -345,7 +345,7 @@ mod tests {
         let new_handle = new.properties().handle();
         generations
             .publish(PreparedCatalogGeneration::new(
-                ConnectorControlRuntimeId::new(),
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 new_handle.clone(),
                 "new runtime",
             ))

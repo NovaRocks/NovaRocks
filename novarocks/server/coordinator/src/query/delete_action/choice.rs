@@ -151,7 +151,8 @@ impl DeleteChoice {
         condition: novarocks_connector_api::connector::ConnectorDeleteCondition,
         payload: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
     ) -> Result<(), QueryServiceError> {
-        let publication = LakePublicationId::new_v7();
+        let publication = LakePublicationId::try_from_uuid(uuid::Uuid::now_v7())
+            .expect("a freshly generated UUIDv7 is a valid lake publication ID");
         let attempt = Arc::new(Mutex::new(DmlPublicationAttempt::new(
             publication,
             LakePublicationFamily::DataMutation,

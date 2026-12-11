@@ -186,7 +186,7 @@ fn lease_with(
     .unwrap();
     ConnectorDocumentStorage::new(
         descriptor,
-        ConnectorControlRuntimeId::new(),
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         request().owner.incarnation,
         catalog(7),
         binding,
@@ -273,7 +273,7 @@ fn foreign_catalog_generation_is_rejected_before_observation_or_management_io() 
     let wrong = ConnectorDocumentManagementAdmissionRequest::try_new(
         r.owner,
         catalog(9),
-        ConnectorMutationOperationId::new(),
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
         r.target,
         Some(r.object_id),
         ConnectorDocumentManagementOperation::SingleTargetUpdate,
@@ -501,7 +501,7 @@ fn document_publication_preserves_the_exact_atomic_partition_replacement() {
         ConnectorManagedPublicationEmptyInputDisposition::CommitEmptyWrite,
         ConnectorManagedPublicationTechnique::Full,
     };
-    let publication_id = LakePublicationId::new_v7();
+    let publication_id = novarocks_connector_types::testkit::lake_publication_id();
     let replacement = publication_partition_replacement(publication_id);
     let preview = publication_partition_preview();
     let declaration = publication_declaration(
@@ -543,7 +543,7 @@ fn document_partition_replacement_requires_full_publication_and_committed_empty_
             if technique == Full && empty_input == CommitEmptyWrite {
                 continue;
             }
-            let publication_id = LakePublicationId::new_v7();
+            let publication_id = novarocks_connector_types::testkit::lake_publication_id();
             let error = publication_declaration(
                 publication_id,
                 technique,
@@ -564,7 +564,7 @@ fn document_partition_replacement_and_exact_preview_must_be_paired() {
         ConnectorManagedPublicationEmptyInputDisposition::CommitEmptyWrite,
         ConnectorManagedPublicationTechnique::Full,
     };
-    let publication_id = LakePublicationId::new_v7();
+    let publication_id = novarocks_connector_types::testkit::lake_publication_id();
     for (replacement, preview) in [
         (
             Some(publication_partition_replacement(publication_id)),
@@ -591,11 +591,11 @@ fn document_partition_replacement_is_bound_to_its_publication_operation() {
         ConnectorManagedPublicationTechnique::Full,
     };
     let error = publication_declaration(
-        LakePublicationId::new_v7(),
+        novarocks_connector_types::testkit::lake_publication_id(),
         Full,
         CommitEmptyWrite,
         Some(publication_partition_replacement(
-            LakePublicationId::new_v7(),
+            novarocks_connector_types::testkit::lake_publication_id(),
         )),
         Some(publication_partition_preview()),
     )

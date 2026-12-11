@@ -826,7 +826,9 @@ pub(crate) fn prepare(
         Arc::clone(&session_receiving),
         Arc::clone(input.context.execution().session_property_inputs()),
     );
-    let publication_id = novarocks_connector_types::LakePublicationId::new_v7();
+    let publication_id =
+        novarocks_connector_types::LakePublicationId::try_from_uuid(uuid::Uuid::now_v7())
+            .expect("a freshly generated UUIDv7 is a valid lake publication ID");
     let attempt = DmlPublicationAttempt::new(
         publication_id,
         novarocks_connector_types::LakePublicationFamily::DataMutation,

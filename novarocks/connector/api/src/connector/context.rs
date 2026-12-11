@@ -1205,7 +1205,7 @@ mod tests {
             1,
             StorageCredentialScopePrefix::try_from_normalized("s3://bucket/table").expect("prefix"),
             None,
-            Some(crate::connector::VendedS3SeedGrantId::new()),
+            Some(novarocks_connector_types::testkit::vended_s3_seed_grant_id()),
             Some(VendedS3SeedMaterial::new(
                 42,
                 SecretValue::new("access-canary"),

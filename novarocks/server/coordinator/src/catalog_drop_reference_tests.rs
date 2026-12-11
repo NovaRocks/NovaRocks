@@ -208,6 +208,7 @@ impl novarocks_connector_api::connector::ProviderCatalogControlFactory for Ready
                     instance_id: provider.instance_id.clone(),
                 },
                 provider.incarnation,
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
                 provider.clone(),
                 provider.clone(),
                 provider,

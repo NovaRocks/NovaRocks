@@ -50,7 +50,7 @@ fn delete_plan(
     adapter
         .plan_mutation(
             ConnectorDataMutationPlanningRequest::try_new(
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 adapter.binding_key().clone(),
                 ConnectorDataMutationOperation::DeleteByCondition {
                     table: table.table,
@@ -507,7 +507,7 @@ fn metadata_delete_retains_the_predicate_only_for_its_original_request() {
     let plan = adapter
         .plan_mutation(
             ConnectorDataMutationPlanningRequest::try_new_with_process_local(
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 adapter.key.clone(),
                 ConnectorDataMutationOperation::DeleteByCondition {
                     table: target.table,

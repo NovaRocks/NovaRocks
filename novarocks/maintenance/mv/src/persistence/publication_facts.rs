@@ -487,7 +487,7 @@ mod tests {
         let inputs = MvPublicationInputs::freeze(facts.binding(), &pinned_at_binding()).unwrap();
         let frozen = freeze_keyed_publication_document(
             facts.source_revision(),
-            LakePublicationId::try_from_uuid(uuid::Uuid::now_v7()).unwrap(),
+            novarocks_connector_types::testkit::lake_publication_id(),
             &inputs,
             rows,
             1_700_000_020_000,

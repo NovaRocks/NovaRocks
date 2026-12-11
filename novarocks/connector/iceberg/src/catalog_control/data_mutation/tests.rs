@@ -434,7 +434,7 @@ fn exact_runtime_truncate_commits_and_replays_without_a_catalog_registry() {
             ),
         )
         .expect("load table");
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let planning = ConnectorDataMutationPlanningRequest::try_new(
         operation_id,
         adapter.binding_key().clone(),
@@ -491,7 +491,7 @@ fn missing_planned_truncate_target_preserves_operation_specific_failure() {
         let plan = adapter
             .plan_mutation(
                 ConnectorDataMutationPlanningRequest::try_new(
-                    ConnectorMutationOperationId::new(),
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     adapter.binding_key().clone(),
                     operation,
                     context,
@@ -579,7 +579,7 @@ fn mutation_recovery_rejects_changed_source_sequence_and_nested_unknown_fields()
         .plan_mutation(truncate_request(
             key,
             instance,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "main",
         ))
         .unwrap();
@@ -1106,7 +1106,7 @@ fn planning_refuses_hms_before_backend_io() {
         ),
     ] {
         let request = ConnectorDataMutationPlanningRequest::try_new(
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             adapter.key.clone(),
             operation,
             admission_context("hive"),
@@ -1182,7 +1182,7 @@ fn registration_switch_and_required_arguments_are_admitted_in_order_without_io()
         ));
         let adapter = IcebergDataMutationAdapter::try_new(provider).unwrap();
         let request = ConnectorDataMutationPlanningRequest::try_new(
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             adapter.key.clone(),
             ConnectorDataMutationOperation::register_existing_files(
                 admission_table(adapter.key.instance_id.clone()),
@@ -1204,7 +1204,7 @@ fn registration_switch_and_required_arguments_are_admitted_in_order_without_io()
 #[test]
 fn main_truncate_and_full_branch_delete_have_distinct_replay_keys() {
     let (adapter, key, instance_id) = test_adapter(Arc::new(FakeBackend::new()));
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let legacy = truncate_request(key.clone(), instance_id.clone(), operation_id, "main");
     let handle =
         ConnectorTableHandle::try_new(instance_id, Bytes::from_static(b"table")).expect("handle");

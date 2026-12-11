@@ -2043,8 +2043,8 @@ mod tests {
     fn test_session(expectations: Vec<StatisticsArtifactIdentity>) -> Box<TestSession> {
         Box::new(TestSession {
             descriptor: test_descriptor(),
-            incarnation: ProviderBindingEpoch::new(),
-            operation_id: ConnectorMutationOperationId::new(),
+            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+            operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
             expectations,
         })
     }
@@ -2092,7 +2092,8 @@ mod tests {
                 Box::new(TestSession {
                     descriptor: self.descriptor.clone(),
                     incarnation: self.incarnation,
-                    operation_id: ConnectorMutationOperationId::new(),
+                    operation_id:
+                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     expectations: Vec::new(),
                 }),
             )
@@ -2220,7 +2221,7 @@ mod tests {
     #[test]
     fn lease_rejects_a_session_for_a_different_operation_before_execution() {
         let descriptor = test_descriptor();
-        let incarnation = ProviderBindingEpoch::new();
+        let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
         let table = ConnectorTableHandle::try_new(
             descriptor.instance_id.clone(),
             Bytes::from_static(b"table"),
@@ -2244,7 +2245,7 @@ mod tests {
         )
         .expect("context");
         let result = lease.begin_collection(StatisticsCollectionStartRequest {
-            operation_id: ConnectorMutationOperationId::new(),
+            operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
             table,
             data_version: data_version(b"data-v1"),
             selection: StatisticsColumnSelection::Default,

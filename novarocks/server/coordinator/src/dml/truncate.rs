@@ -58,7 +58,8 @@ impl DmlService {
         context: &RequestContext,
         query_options: Option<&QueryOptions>,
     ) -> Result<PreparedTruncateAttempt, DmlError> {
-        let publication_id = LakePublicationId::new_v7();
+        let publication_id = LakePublicationId::try_from_uuid(uuid::Uuid::now_v7())
+            .expect("a freshly generated UUIDv7 is a valid lake publication ID");
         let main_truncate = matches!(&command.target, TruncateTarget::Main);
         let session = context.session();
         let prepared = engine

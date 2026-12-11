@@ -504,7 +504,7 @@ impl ControlSource {
             return Ok(());
         }
 
-        let operation = ConnectorMutationOperationId::new();
+        let operation = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
         let admission = documents
             .admit_management(
                 ConnectorDocumentManagementAdmissionRequest::try_new(

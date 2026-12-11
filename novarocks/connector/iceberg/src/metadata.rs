@@ -5424,7 +5424,7 @@ mod plan_splits_pruning_tests {
         // the async driver. The scan below never calls this legacy sync route.
         let outcome = provider
             .execute(ConnectorCatalogMutationRequest {
-                operation_id: ConnectorMutationOperationId::new(),
+                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 target: ConnectorProviderBindingKey {
                     instance_id: provider.descriptor.instance_id.clone(),
                     incarnation: provider.incarnation,

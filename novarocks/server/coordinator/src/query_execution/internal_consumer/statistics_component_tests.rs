@@ -254,7 +254,7 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
         provider_id: ConnectorProviderId::parse("test").unwrap(),
         instance_id: ConnectorInstanceId::parse("statistics_cpu_component").unwrap(),
     };
-    let epoch = ProviderBindingEpoch::new();
+    let epoch = novarocks_connector_types::testkit::provider_binding_epoch();
     let cause_drops = Arc::new(AtomicUsize::new(0));
     let source_drops = Arc::new(AtomicUsize::new(0));
     let phase = Arc::new(OriginalStatisticsCpuPhase {
@@ -291,7 +291,7 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
     // A real generation refusal leaves the exact input at its original caller.
     let foreign = Arc::new(OriginalStatisticsCpuPhase {
         descriptor: phase.descriptor.clone(),
-        epoch: ProviderBindingEpoch::new(),
+        epoch: novarocks_connector_types::testkit::provider_binding_epoch(),
         calls: AtomicUsize::new(0),
         panic: false,
         cause_drops: cause_drops.clone(),
