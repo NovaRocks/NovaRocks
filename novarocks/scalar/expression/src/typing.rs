@@ -844,7 +844,10 @@ pub fn type_node(
             if operator == OperatorFunction::Negation
                 && children[0].value_type.data_type() == &DataType::Null
             {
-                return Err(FunctionBindingError::AmbiguousOverload.into());
+                return Err(novarocks_functions::signature::ambiguous_overload([
+                    &children[0].value_type
+                ])
+                .into());
             }
             let arguments = if operator == OperatorFunction::BooleanNot {
                 boolean_operand(context, &children[0], "NOT", work)?;

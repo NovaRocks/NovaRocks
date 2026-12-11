@@ -594,13 +594,13 @@ mod failure_tests {
         .unwrap();
         let binary = FunctionValueType::new(DataType::LargeBinary, true);
         assert!(!matches_nullable_source(&json, &binary, &mut work).unwrap());
-        let json_child = super::super::signature::declared_struct(
+        let json_child = crate::signature::declared_struct(
             vec![("value".into(), json.with_nullable(true).unwrap())],
             false,
         )
         .unwrap();
         let binary_child =
-            super::super::signature::declared_struct(vec![("value".into(), binary)], true).unwrap();
+            crate::signature::declared_struct(vec![("value".into(), binary)], true).unwrap();
         assert_eq!(json_child.data_type(), binary_child.data_type());
         assert!(!matches_nullable_source(&json_child, &binary_child, &mut work).unwrap());
         assert!(

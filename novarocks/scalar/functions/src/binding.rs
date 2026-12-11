@@ -1110,7 +1110,7 @@ impl FunctionBindingResolver for ParametricAggregateBindingResolver {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
         let result = (|| {
             let expected = self.select_exact_observed(&selected.overload, request, &mut work)?;
-            if crate::builtin::binding_control::same_selection(&expected, selected, &mut work)? {
+            if crate::binding_control::same_selection(&expected, selected, &mut work)? {
                 Ok(())
             } else {
                 Err(invalid_binding(

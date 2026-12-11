@@ -798,7 +798,7 @@ fn scalar_selection_error(
                     | FunctionBindingError::OperatorNotFound
                     | FunctionBindingError::HiddenFunction
                     | FunctionBindingError::NoMatchingOverload
-                    | FunctionBindingError::AmbiguousOverload
+                    | FunctionBindingError::AmbiguousOverload { .. }
             ) =>
         {
             let arg_types: Vec<_> = args.iter().map(|arg| arg.value_type.data_type()).collect();
@@ -868,7 +868,7 @@ pub(super) fn analyze_typing_error(error: TypingError, span: Span) -> AnalyzeErr
             AnalyzeError::unsupported_type_depth().at_type_mismatch(span)
         }
         TypingError::Control(error) => AnalyzeError::control(error),
-        TypingError::Binding(error @ FunctionBindingError::AmbiguousOverload) => {
+        TypingError::Binding(error @ FunctionBindingError::AmbiguousOverload { .. }) => {
             AnalyzeError::ambiguous_function_call(error, span)
         }
         TypingError::Binding(error) => AnalyzeError::function_binding(error).at_type_mismatch(span),

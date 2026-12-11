@@ -73,8 +73,8 @@ fn sealed_map_key_profile_retains_the_original_comparable_domain() {
     let key = physical(DataType::Utf8);
     let item = physical(DataType::Int64);
     let arguments = [
-        value(super::super::signature::declared_list(&key, true).unwrap()),
-        value(super::super::signature::declared_list(&item, true).unwrap()),
+        value(crate::signature::declared_list(&key, true).unwrap()),
+        value(crate::signature::declared_list(&item, true).unwrap()),
     ];
     let binding = resolve("map", FunctionKind::Scalar, &arguments);
     let control = crate::binding_test_control();
@@ -99,9 +99,8 @@ fn sealed_map_key_profile_retains_the_original_comparable_domain() {
     };
     admit(&binding.selected).unwrap();
     let mut unsupported = binding.selected.clone();
-    unsupported.result_type = FunctionResultType::Scalar(
-        super::super::signature::declared_map(&json(), &item, true).unwrap(),
-    );
+    unsupported.result_type =
+        FunctionResultType::Scalar(crate::signature::declared_map(&json(), &item, true).unwrap());
     assert!(matches!(
         admit(&unsupported),
         Err(FunctionBindingError::UnavailableImplementation(overload))
@@ -1106,9 +1105,7 @@ fn higher_order_binding_retains_map_children_and_unknown_transformed_key() {
         .finish_higher_order_binding(&candidate, request(&arguments), control)
         .unwrap();
     let output = output(&bound);
-    assert!(crate::builtin::map_lookup_core::has_uninhabited_map_key(
-        output
-    ));
+    assert!(crate::signature::has_uninhabited_map_key(output));
     assert_eq!(output.child_at(1), input.child_at(1));
     let (DataType::Map(input_entries, _), DataType::Map(entries, sorted)) =
         (input.data_type(), output.data_type())

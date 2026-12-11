@@ -51,10 +51,10 @@ use crate::{
 };
 
 use super::{
-    binding_control,
     date_shift_owner::{temporal_argument, varchar_argument},
     temporal_output::TemporalOutputBuilder,
 };
+use crate::binding_control;
 
 pub const FUNCTION_NAME: &str = "__temporal_statement_syntax";
 pub const FUNCTION_ID: &str = "builtin.scalar/temporal_statement_syntax/v1";
@@ -524,7 +524,15 @@ impl FunctionBindingResolver for TemporalContextResolver {
             for &syntax in self.operations {
                 match syntax.public_selection(request) {
                     Ok(_) if selected.is_some() => {
-                        return Err(FunctionBindingError::AmbiguousOverload);
+                        return Err(crate::signature::ambiguous_overload(
+                            request
+                                .arguments
+                                .iter()
+                                .filter_map(|argument| match argument {
+                                    FunctionArgument::Value { value_type, .. } => Some(value_type),
+                                    _ => None,
+                                }),
+                        ));
                     }
                     Ok(candidate) => selected = Some(candidate),
                     Err(FunctionBindingError::NoMatchingOverload) => {}

@@ -21,7 +21,6 @@
 pub mod intrinsic;
 pub mod registry;
 pub mod resolver;
-pub mod signature;
 
 #[cfg(novarocks_dev_controls)]
 mod array_invocation_diagnostic_probe_owner;
@@ -40,8 +39,6 @@ mod value_conversion_kernel;
 mod value_conversion_owner;
 mod value_conversion_temporal;
 pub(crate) use value_conversion_temporal::{LosslessTemporalWiden, TemporalTextCast};
-
-pub(crate) mod binding_control;
 
 #[cfg(test)]
 mod binding_control_tests;
@@ -291,8 +288,6 @@ pub mod string_concat_core;
 
 pub mod array_repeat_core;
 mod parametric_aggregate_construction;
-mod scalar_construction;
-mod scalar_type_recipe;
 
 #[cfg(test)]
 mod array_struct_subfield_owner_tests;

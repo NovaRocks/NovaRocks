@@ -246,7 +246,6 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
                             .definition(name, FunctionKind::Scalar)
                             .map(|definition| definition.canonical_signatures().len())
                             .unwrap_or_default(),
-                        binding_enforced: true,
                     },
                     other => ResolveError::BadSignature(other.to_string()),
                 })?;
@@ -277,7 +276,6 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
             Ok(ResolvedScalarFunction {
                 return_type: result.data_type().clone(),
                 argument_types,
-                enforce_argument_binding: true,
             })
         })();
         if matches!(result, Err(ResolveError::Control(_))) {

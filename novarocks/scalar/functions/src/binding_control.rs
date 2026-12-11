@@ -24,7 +24,7 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 
-pub(super) fn type_error(error: KernelFailure) -> FunctionBindingError {
+pub(crate) fn type_error(error: KernelFailure) -> FunctionBindingError {
     match error {
         KernelFailure::CompileControl(cause) => cause.into(),
         KernelFailure::Cancelled => CompileControlError::Cancelled.into(),
@@ -34,7 +34,7 @@ pub(super) fn type_error(error: KernelFailure) -> FunctionBindingError {
     }
 }
 
-pub(super) fn scope<T>(
+pub(crate) fn scope<T>(
     control: &dyn PureCompileControl,
     body: impl FnOnce(&mut CompileCheckpoints<'_>) -> Result<T, FunctionBindingError>,
 ) -> Result<T, FunctionBindingError> {
@@ -53,7 +53,7 @@ pub(super) fn scope<T>(
     result
 }
 
-pub(super) fn created_scope<T, H>(
+pub(crate) fn created_scope<T, H>(
     control: &dyn PureCompileControl,
     body: impl FnOnce(
         &mut CompileCheckpoints<'_>,
@@ -72,14 +72,14 @@ pub(super) fn created_scope<T, H>(
     work.finish()?;
     result
 }
-pub(super) fn value_type(
+pub(crate) fn value_type(
     value: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FunctionBindingError> {
     crate::kernel_input::validate_type_observed(value, work).map_err(type_error)
 }
 
-pub(super) fn request_types(
+pub(crate) fn request_types(
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FunctionBindingError> {
@@ -121,7 +121,7 @@ pub(super) fn request_types(
 /// A closed, constant-size view of complete scalar argument declarations.
 /// The request arm is published only after the original ordered Lambda gate.
 #[derive(Clone, Copy)]
-pub(super) struct ScalarTypes<'a> {
+pub(crate) struct ScalarTypes<'a> {
     source: ScalarTypeSource<'a>,
     expected: Option<&'a FunctionValueType>,
 }
@@ -131,22 +131,22 @@ enum ScalarTypeSource<'a> {
     Arguments(&'a [FunctionArgument]),
 }
 impl<'a> ScalarTypes<'a> {
-    pub(super) fn from_values(values: &'a [FunctionValueType]) -> Self {
+    pub(crate) fn from_values(values: &'a [FunctionValueType]) -> Self {
         Self {
             source: ScalarTypeSource::Values(values),
             expected: None,
         }
     }
-    pub(super) fn expected(self) -> Option<&'a FunctionValueType> {
+    pub(crate) fn expected(self) -> Option<&'a FunctionValueType> {
         self.expected
     }
-    pub(super) fn len(self) -> usize {
+    pub(crate) fn len(self) -> usize {
         match self.source {
             ScalarTypeSource::Values(values) => values.len(),
             ScalarTypeSource::Arguments(arguments) => arguments.len(),
         }
     }
-    pub(super) fn get(self, index: usize) -> Option<&'a FunctionValueType> {
+    pub(crate) fn get(self, index: usize) -> Option<&'a FunctionValueType> {
         match self.source {
             ScalarTypeSource::Values(values) => values.get(index),
             ScalarTypeSource::Arguments(arguments) => arguments.get(index).map(|argument| {
@@ -157,7 +157,7 @@ impl<'a> ScalarTypes<'a> {
             }),
         }
     }
-    pub(super) fn iter(self) -> impl Clone + ExactSizeIterator<Item = &'a FunctionValueType> {
+    pub(crate) fn iter(self) -> impl Clone + ExactSizeIterator<Item = &'a FunctionValueType> {
         (0..self.len()).map(move |index| self.get(index).expect("scalar argument ordinal"))
     }
 }
@@ -165,26 +165,26 @@ impl<'a> ScalarTypes<'a> {
 /// Carrier projections borrow the same source; they do not clone DataType
 /// trees, allocate an index, or change the consumer's domain rules.
 #[derive(Clone, Copy)]
-pub(super) struct ScalarCarriers<'a>(ScalarCarrierSource<'a>);
+pub(crate) struct ScalarCarriers<'a>(ScalarCarrierSource<'a>);
 #[derive(Clone, Copy)]
 enum ScalarCarrierSource<'a> {
     Values(ScalarTypes<'a>),
     DataTypes(&'a [arrow_schema::DataType]),
 }
 impl<'a> ScalarCarriers<'a> {
-    pub(super) fn from_values(values: ScalarTypes<'a>) -> Self {
+    pub(crate) fn from_values(values: ScalarTypes<'a>) -> Self {
         Self(ScalarCarrierSource::Values(values))
     }
-    pub(super) fn from_data_types(types: &'a [arrow_schema::DataType]) -> Self {
+    pub(crate) fn from_data_types(types: &'a [arrow_schema::DataType]) -> Self {
         Self(ScalarCarrierSource::DataTypes(types))
     }
-    pub(super) fn len(self) -> usize {
+    pub(crate) fn len(self) -> usize {
         match self.0 {
             ScalarCarrierSource::Values(values) => values.len(),
             ScalarCarrierSource::DataTypes(types) => types.len(),
         }
     }
-    pub(super) fn get(self, index: usize) -> Option<&'a arrow_schema::DataType> {
+    pub(crate) fn get(self, index: usize) -> Option<&'a arrow_schema::DataType> {
         match self.0 {
             ScalarCarrierSource::Values(values) => {
                 values.get(index).map(FunctionValueType::data_type)
@@ -192,7 +192,7 @@ impl<'a> ScalarCarriers<'a> {
             ScalarCarrierSource::DataTypes(types) => types.get(index),
         }
     }
-    pub(super) fn iter(self) -> impl Clone + ExactSizeIterator<Item = &'a arrow_schema::DataType> {
+    pub(crate) fn iter(self) -> impl Clone + ExactSizeIterator<Item = &'a arrow_schema::DataType> {
         (0..self.len()).map(move |index| self.get(index).expect("scalar carrier ordinal"))
     }
 }
@@ -203,7 +203,7 @@ impl std::ops::Index<usize> for ScalarCarriers<'_> {
     }
 }
 
-pub(super) fn scalar_types<'a>(
+pub(crate) fn scalar_types<'a>(
     request: FunctionBindingRequest<'a>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ScalarTypes<'a>, FunctionBindingError> {
@@ -222,21 +222,21 @@ pub(super) fn scalar_types<'a>(
     })
 }
 
-pub(super) fn argument_types(
+pub(crate) fn argument_types(
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<novarocks_scalar_types::FunctionArgumentTypes, FunctionBindingError> {
     argument_types_with_creation::<std::convert::Infallible>(request, work, None)
         .map_err(crate::FunctionBindingCreationFailure::into_pure)
 }
-pub(super) fn argument_types_with_creation<H>(
+pub(crate) fn argument_types_with_creation<H>(
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
     mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<novarocks_scalar_types::FunctionArgumentTypes, crate::FunctionBindingCreationFailure<H>>
 {
-    super::scalar_construction::with_binding_creation(
-        super::scalar_construction::borrow_creator(&mut creation),
+    crate::scalar_construction::with_binding_creation(
+        crate::scalar_construction::borrow_creator(&mut creation),
         work,
         |cx| cx.array::<FunctionArgumentType>(request.arguments.len()),
     )?;
@@ -245,14 +245,14 @@ pub(super) fn argument_types_with_creation<H>(
         work.step()?;
         result.push(argument.argument_type());
     }
-    super::scalar_construction::with_binding_creation(
-        super::scalar_construction::borrow_creator(&mut creation),
+    crate::scalar_construction::with_binding_creation(
+        crate::scalar_construction::borrow_creator(&mut creation),
         work,
         |cx| cx.publish_arguments(result),
     )
 }
 
-pub(super) fn exact_type(
+pub(crate) fn exact_type(
     left: &FunctionValueType,
     right: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,

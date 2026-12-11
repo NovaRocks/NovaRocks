@@ -735,7 +735,7 @@ fn collection_lambda_array_sort_keeps_the_comparator_due_without_a_callback() {
     let signatures = super::super::registry::scalar_signatures(name)
         .unwrap()
         .iter()
-        .map(|signature| signature.canonical())
+        .map(|signature| signature.canonical().to_owned())
         .collect::<Vec<_>>();
     let (declaration, resolver) =
         super::super::catalogue::scalar_definition_parts(name, &signatures, FunctionKind::Scalar)

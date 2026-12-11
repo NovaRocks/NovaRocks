@@ -681,8 +681,8 @@ fn common_nested_timestamp_precision_widening_keeps_values_and_nulls() {
             ValueLayout::try_new(&declaration.carrier(), storage).unwrap(),
         )
         .unwrap();
-        let inner = crate::builtin::signature::declared_list(&item, true).unwrap();
-        crate::builtin::signature::declared_list(&inner, false).unwrap()
+        let inner = crate::signature::declared_list(&item, true).unwrap();
+        crate::signature::declared_list(&inner, false).unwrap()
     };
     for (source_precision, target_precision, micros) in [
         (

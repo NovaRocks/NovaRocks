@@ -18,6 +18,7 @@
 //! Builtin declarations and exact binding owned by the function implementation.
 
 use crate::FunctionBundleContributor;
+use crate::overload_selection::binding_resolution_error;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::LazyLock;
@@ -34,16 +35,17 @@ use crate::{
 };
 use arrow_schema::DataType;
 
-use super::binding_control::{self, ScalarCarriers, ScalarTypes};
 use super::intrinsic::{BuiltinDisposition, builtin_disposition};
+#[cfg(test)]
 use super::resolver::ResolveError;
-use super::scalar_construction::{borrow_creator, with_binding_creation};
-#[cfg(test)]
-use super::signature::declared_list;
-#[cfg(test)]
-use super::signature::declared_map;
 use super::string_binary::ByteOperation;
 use super::{registry, resolver};
+use crate::binding_control::{self, ScalarCarriers, ScalarTypes};
+use crate::scalar_construction::{borrow_creator, with_binding_creation};
+#[cfg(test)]
+use crate::signature::declared_list;
+#[cfg(test)]
+use crate::signature::declared_map;
 use crate::{FunctionBindingCreationFailure, FunctionVolatility};
 use novarocks_scalar_types::{CompileCheckpoints, PureCompileControl, ValueLogicalType};
 pub fn resolved_aggregate_signature_from_binding(
@@ -124,10 +126,7 @@ pub fn resolve_bound_aggregate(
             FunctionBindingError::UnknownFunction => FunctionResolutionError::UnknownFunction,
             FunctionBindingError::HiddenFunction => FunctionResolutionError::HiddenFunction,
             FunctionBindingError::NoMatchingOverload => {
-                FunctionResolutionError::NoMatchingSignature {
-                    candidates: 1,
-                    binding_enforced: true,
-                }
+                FunctionResolutionError::NoMatchingSignature { candidates: 1 }
             }
             other => FunctionResolutionError::BadSignature(other.to_string()),
         })?;
@@ -258,10 +257,7 @@ impl AggregateSignatureResolver for BuiltinAggregateResolver {
     ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
         let declaration = self.declaration.for_logical_arity(argument_types.len());
         if !(declaration.min_args..=declaration.max_args).contains(&argument_types.len()) {
-            return Err(FunctionResolutionError::NoMatchingSignature {
-                candidates: 1,
-                binding_enforced: true,
-            });
+            return Err(FunctionResolutionError::NoMatchingSignature { candidates: 1 });
         }
         self.resolve_update_signature(&builtin_overload_identity(declaration)?, argument_types)
     }
@@ -1277,18 +1273,6 @@ const TOTAL_SCALAR_FUNCTIONS: &[&str] = &[
     "isnull",
 ];
 
-pub(super) fn binding_resolution_error(error: ResolveError) -> FunctionBindingError {
-    match error {
-        ResolveError::UnknownFunction => FunctionBindingError::UnknownFunction,
-        ResolveError::HiddenFunction => FunctionBindingError::HiddenFunction,
-        ResolveError::NoMatchingSignature { .. } => FunctionBindingError::NoMatchingOverload,
-        ResolveError::AmbiguousSignature { .. } => FunctionBindingError::AmbiguousOverload,
-        ResolveError::Control(error) => FunctionBindingError::Control(error),
-        ResolveError::BadSignature(message) => FunctionBindingError::InvalidBinding(message.into()),
-        ResolveError::ResultType(error) => FunctionBindingError::ValueType(error),
-    }
-}
-
 fn builtin_fixed_result_domain(function_id: &FunctionId) -> Option<ValueLogicalType> {
     if let Some(name) = function_id
         .as_str()
@@ -1333,22 +1317,22 @@ impl FixedScalarResultDecision<'_> {
     ) -> Result<FunctionValueType, FunctionBindingError> {
         self.materialize_with_construction(
             result,
-            &mut super::scalar_construction::ScalarConstruction::<std::convert::Infallible>::new(
+            &mut crate::scalar_construction::ScalarConstruction::<std::convert::Infallible>::new(
                 novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 None,
             ),
         )
         .map_err(|error| {
             FunctionBindingError::InvalidBinding(
-                super::scalar_construction::pure_string(error).into(),
+                crate::scalar_construction::pure_string(error).into(),
             )
         })
     }
     fn materialize_with_construction<E>(
         &self,
         mut result: FunctionValueType,
-        creation: &mut super::scalar_construction::ScalarConstruction<'_, E>,
-    ) -> Result<FunctionValueType, super::scalar_construction::Failure<E>> {
+        creation: &mut crate::scalar_construction::ScalarConstruction<'_, E>,
+    ) -> Result<FunctionValueType, crate::scalar_construction::Failure<E>> {
         if let Some(carrier) = &self.exact_physical {
             return creation.value(carrier.clone(), self.nullable, ValueLogicalType::Physical);
         }
@@ -1362,7 +1346,7 @@ impl FixedScalarResultDecision<'_> {
     }
     fn matches(
         &self,
-        original: super::scalar_type_recipe::ScalarTypeRecipe<'_>,
+        original: crate::scalar_type_recipe::ScalarTypeRecipe<'_>,
         actual: &FunctionValueType,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<bool, FunctionBindingError> {
@@ -1664,7 +1648,7 @@ impl BuiltinScalarResolver {
     fn selection(
         &self,
         index: usize,
-        mut resolved: resolver::ResolvedScalarValueSignature,
+        mut resolved: crate::overload_selection::ResolvedScalarValueSignature,
         request: FunctionBindingRequest<'_>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
@@ -1764,7 +1748,7 @@ impl BuiltinScalarResolver {
             let index = self.overload_index_observed(&selected.overload, work)?;
             let argument_types = binding_control::scalar_types(request, work)?;
             work.flush()?;
-            let mut decision = match super::scalar_construction::borrow_creator(&mut creation) {
+            let mut decision = match crate::scalar_construction::borrow_creator(&mut creation) {
                 Some(creation) => resolver::scalar_value_decision_at_overload_with_creator_in(
                     &self.canonical_name,
                     index,
@@ -1772,7 +1756,7 @@ impl BuiltinScalarResolver {
                     creation,
                     work.control(),
                 )
-                .map_err(super::scalar_construction::into_binding_creation)?,
+                .map_err(crate::scalar_construction::into_binding_creation)?,
                 None => resolver::scalar_value_decision_at_overload(
                     &self.canonical_name,
                     index,
@@ -1843,12 +1827,12 @@ impl BuiltinScalarResolver {
             } else if !result_matches {
                 let expected = decision.diagnostic_return_type();
                 let expected = FunctionResultType::Scalar(
-                    super::scalar_construction::with_resolution_creation(
-                        super::scalar_construction::borrow_creator(&mut creation),
+                    crate::scalar_construction::with_resolution_creation(
+                        crate::scalar_construction::borrow_creator(&mut creation),
                         work,
                         |creation| result.materialize_with_construction(expected, creation),
                     )
-                    .map_err(super::scalar_construction::into_binding_creation)?,
+                    .map_err(crate::scalar_construction::into_binding_creation)?,
                 );
                 format!(
                     "result type: registry {:?}, plan {:?}",
@@ -1883,7 +1867,7 @@ fn bind_builtin_unnest_with_creation<H>(
     mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<FunctionBindingSelection, crate::FunctionBindingCreationFailure<H>> {
-    use super::scalar_construction::{borrow_creator, with_binding_creation};
+    use crate::scalar_construction::{borrow_creator, with_binding_creation};
     if request.logical_argument_count != request.arguments.len() || request.arguments.is_empty() {
         return Err(FunctionBindingError::NoMatchingOverload.into());
     }
@@ -2212,8 +2196,8 @@ fn map_key_value_types(data_type: &DataType) -> Option<(DataType, DataType)> {
 
 fn widen_dynamic_carriers<E>(
     types: impl Iterator<Item = DataType>,
-    creation: &mut super::scalar_construction::ScalarConstruction<'_, E>,
-) -> Result<DataType, super::scalar_construction::Failure<E>> {
+    creation: &mut crate::scalar_construction::ScalarConstruction<'_, E>,
+) -> Result<DataType, crate::scalar_construction::Failure<E>> {
     let mut types = types;
     let Some(mut result) = types.next() else {
         return Ok(DataType::Null);
@@ -2225,15 +2209,15 @@ fn widen_dynamic_carriers<E>(
 }
 fn list_type_with_construction<E>(
     item: DataType,
-    creation: &mut super::scalar_construction::ScalarConstruction<'_, E>,
-) -> Result<DataType, super::scalar_construction::Failure<E>> {
+    creation: &mut crate::scalar_construction::ScalarConstruction<'_, E>,
+) -> Result<DataType, crate::scalar_construction::Failure<E>> {
     Ok(DataType::List(creation.field("item", item, true)?))
 }
 fn map_type_with_construction<E>(
     key: DataType,
     value: DataType,
-    creation: &mut super::scalar_construction::ScalarConstruction<'_, E>,
-) -> Result<DataType, super::scalar_construction::Failure<E>> {
+    creation: &mut crate::scalar_construction::ScalarConstruction<'_, E>,
+) -> Result<DataType, crate::scalar_construction::Failure<E>> {
     creation.array::<Arc<arrow_schema::Field>>(2)?;
     let fields = vec![
         creation.field("key", key, false)?,
@@ -2250,7 +2234,7 @@ pub fn dynamic_scalar_data_type(name: &str, argument_types: &[DataType]) -> Opti
     dynamic_scalar_data_type_with_construction(
         name,
         argument_types,
-        &mut super::scalar_construction::ScalarConstruction::<std::convert::Infallible>::new(
+        &mut crate::scalar_construction::ScalarConstruction::<std::convert::Infallible>::new(
             novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
         ),
@@ -2260,8 +2244,8 @@ pub fn dynamic_scalar_data_type(name: &str, argument_types: &[DataType]) -> Opti
 fn dynamic_scalar_data_type_with_construction<E>(
     name: &str,
     argument_types: &[DataType],
-    creation: &mut super::scalar_construction::ScalarConstruction<'_, E>,
-) -> Result<Option<DataType>, super::scalar_construction::Failure<E>> {
+    creation: &mut crate::scalar_construction::ScalarConstruction<'_, E>,
+) -> Result<Option<DataType>, crate::scalar_construction::Failure<E>> {
     Ok(Some(match name {
         "__array_struct_subfield" => DataType::Null,
         "__struct_subfield" => DataType::Null,
@@ -2413,7 +2397,7 @@ fn dynamic_list<H>(
     creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
     with_binding_creation(creation, work, |cx| {
-        super::signature::declared_list_with_construction(item, nullable, cx)
+        crate::signature::declared_list_with_construction(item, nullable, cx)
     })
 }
 fn dynamic_map<H>(
@@ -2424,7 +2408,7 @@ fn dynamic_map<H>(
     creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
     with_binding_creation(creation, work, |cx| {
-        super::signature::declared_map_with_construction(key, value, nullable, cx)
+        crate::signature::declared_map_with_construction(key, value, nullable, cx)
     })
 }
 fn dynamic_struct<H>(
@@ -2434,7 +2418,7 @@ fn dynamic_struct<H>(
     creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
     with_binding_creation(creation, work, |cx| {
-        super::signature::declared_struct_with_construction(fields, nullable, cx)
+        crate::signature::declared_struct_with_construction(fields, nullable, cx)
     })
 }
 pub(super) fn row_field_ordinal(
@@ -2553,7 +2537,7 @@ fn bind_dynamic_scalar_result_with_creation<H>(
             [] => {
                 return with_binding_creation(borrow_creator(&mut creation), work, |cx| {
                     let unknown = cx.value(DataType::Null, true, ValueLogicalType::Physical)?;
-                    super::signature::declared_map_with_construction(&unknown, &unknown, false, cx)
+                    crate::signature::declared_map_with_construction(&unknown, &unknown, false, cx)
                 });
             }
             [
@@ -2751,7 +2735,7 @@ fn bind_dynamic_scalar_result_with_creation<H>(
                 full_list_item_with_creation(value(0)?, work, borrow_creator(&mut creation))?;
             let inner = full_list_item_with_creation(&outer, work, borrow_creator(&mut creation))?;
             full_result = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                super::signature::declared_list_exact_with_construction(&inner, nullable, cx)
+                crate::signature::declared_list_exact_with_construction(&inner, nullable, cx)
             })?;
         }
         "zip" => {
@@ -2771,10 +2755,10 @@ fn bind_dynamic_scalar_result_with_creation<H>(
                 })
                 .collect::<Result<Vec<_>, FunctionBindingCreationFailure<H>>>()?;
             full_result = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                let row = super::signature::declared_struct_fields_with_construction(
+                let row = crate::signature::declared_struct_fields_with_construction(
                     fields, false, true, cx,
                 )?;
-                super::signature::declared_list_exact_with_construction(&row, nullable, cx)
+                crate::signature::declared_list_exact_with_construction(&row, nullable, cx)
             })?;
         }
         "map_entries" => {
@@ -2782,13 +2766,13 @@ fn bind_dynamic_scalar_result_with_creation<H>(
                 full_map_items_with_creation(value(0)?, work, borrow_creator(&mut creation))?;
             full_result = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
                 cx.array::<(String, FunctionValueType)>(2)?;
-                let entries = super::signature::declared_struct_fields_with_construction(
+                let entries = crate::signature::declared_struct_fields_with_construction(
                     vec![(String::new(), key), (String::new(), value)],
                     false,
                     true,
                     cx,
                 )?;
-                super::signature::declared_list_exact_with_construction(
+                crate::signature::declared_list_exact_with_construction(
                     &entries,
                     full_result.nullable(),
                     cx,
@@ -2954,7 +2938,7 @@ impl BuiltinDynamicScalarResolver {
             // The output merge does not retain any input's physical sorted
             // flag or field labels. Its member declarations are the common K/V.
             result = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                super::signature::declared_map_exact_values_with_construction(
+                crate::signature::declared_map_exact_values_with_construction(
                     &key,
                     &value,
                     result.nullable(),
@@ -3208,7 +3192,7 @@ impl BuiltinDynamicScalarResolver {
                             super::value_conversion::conversion_intermediate_type_with_construction(
                                 source, &target, cx,
                             )
-                            .map_err(super::scalar_construction::binding_owner_failure)
+                            .map_err(crate::scalar_construction::binding_owner_failure)
                         })?;
                     }
                     work.step()?;
@@ -3342,13 +3326,12 @@ pub(super) fn returns_null_on_unknown(
     let Some(effects) = scalar_overload_effects(name, signature) else {
         return Ok(false);
     };
-    for (ordinal, actual) in actuals.iter().enumerate() {
-        work.step()?;
-        if actual.data_type() == &DataType::Null && effects.null_behavior.rejects_null_at(ordinal) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    crate::overload_selection::returns_null_on_unknown(
+        FunctionKind::Scalar,
+        &effects.null_behavior,
+        actuals,
+        work,
+    )
 }
 
 fn scalar_overload_effects(
@@ -5117,7 +5100,11 @@ mod tests {
     #[test]
     fn negative_is_lowered_only_with_no_legacy_signature() {
         assert_eq!(
-            resolver::resolve_scalar_function_signature("negative", &[DataType::Int32]),
+            resolver::resolve_scalar_value_signature_with_overload(
+                "negative",
+                &[FunctionValueType::new(DataType::Int32, true)],
+                crate::binding_test_control()
+            ),
             Err(ResolveError::UnknownFunction)
         );
         assert!(matches!(

@@ -611,7 +611,7 @@ fn parser_column_migration_and_type_errors_keep_their_identity() {
                 type_text(source),
                 Err(TextError::Typing {
                     cause: TypingError::Binding(
-                        novarocks_functions::FunctionBindingError::AmbiguousOverload
+                        novarocks_functions::FunctionBindingError::AmbiguousOverload { .. }
                     ),
                     ..
                 })

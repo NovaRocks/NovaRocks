@@ -490,7 +490,7 @@ fn negation_rejects_hidden_names_unsupported_types_and_exact_overload_changes() 
             request(&unknown),
             &Control
         ),
-        Err(FunctionBindingError::AmbiguousOverload)
+        Err(FunctionBindingError::AmbiguousOverload { .. })
     ));
 
     for carrier in [

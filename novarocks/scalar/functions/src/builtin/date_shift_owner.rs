@@ -31,12 +31,13 @@ use novarocks_value_arrays::decode::PreparedTemporalArray;
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 
 use super::{
-    binding_control,
     date_field::{Field, IntervalExtraction},
     date_pattern,
     date_shift::{ShiftError, Unit, add, difference, last_day, truncate},
     temporal_output::TemporalOutputBuilder,
 };
+use crate::binding_control;
+
 use crate::{
     CallEffectInput, CheckedCallEffectInput, CheckedOwnerFailure, ConstantError, FunctionArgument,
     FunctionArgumentType, FunctionBindingDeclaration, FunctionBindingError, FunctionBindingRequest,
@@ -286,7 +287,9 @@ impl DateShiftResolver {
                     return Err(FunctionBindingError::NoMatchingOverload);
                 }
                 if stamp.data_type() == &DataType::Null {
-                    return Err(FunctionBindingError::AmbiguousOverload);
+                    return Err(crate::signature::ambiguous_overload(
+                        original.iter().copied(),
+                    ));
                 }
                 let result = stamp.with_nullable(nullable).map_err(binding_error)?;
                 (
@@ -301,7 +304,9 @@ impl DateShiftResolver {
             }
             (CalendarFunction::Truncate, [unit, stamp]) => {
                 if stamp.data_type() == &DataType::Null {
-                    return Err(FunctionBindingError::AmbiguousOverload);
+                    return Err(crate::signature::ambiguous_overload(
+                        original.iter().copied(),
+                    ));
                 }
                 (
                     (*stamp).clone(),

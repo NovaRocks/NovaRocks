@@ -323,7 +323,7 @@ fn evaluate_width_preserving(
         let expected = if op == NumericUnaryOp::Sign {
             1
         } else {
-            super::signature::integral_decimal_precision(precision, scale)
+            crate::signature::integral_decimal_precision(precision, scale)
                 .expect("validated decimal declaration")
         };
         if p != expected {

@@ -60,10 +60,15 @@ pub mod approx_percentile_core;
 mod arithmetic;
 pub mod array_projection;
 mod binding;
+mod binding_control;
 pub mod bit_array;
 pub mod bit_numeric;
 pub mod bitmap_value;
 pub mod builtin;
+mod overload_selection;
+mod scalar_construction;
+mod scalar_type_recipe;
+pub mod signature;
 pub use builtin::regexp_count::f10::{PreparedRegexp, RegexpArgument, RegexpBatch, RegexpRow};
 pub mod calendar_julian;
 pub mod calendar_numeric;
@@ -233,7 +238,6 @@ const fn function_volatility_tag(volatility: FunctionVolatility) -> u8 {
 pub struct ResolvedFunctionSignature {
     pub return_type: DataType,
     pub argument_types: Vec<DataType>,
-    pub enforce_argument_binding: bool,
 }
 
 /// Stable identity of one exact aggregate overload.
@@ -483,10 +487,10 @@ pub enum FunctionResolutionError {
     HiddenFunction,
     NoMatchingSignature {
         candidates: usize,
-        binding_enforced: bool,
     },
     AmbiguousSignature {
-        candidates: usize,
+        arguments: Box<[String]>,
+        candidates: Box<[String]>,
     },
     BadSignature(String),
     ResultType(novarocks_scalar_types::ValueTypeError),
@@ -502,9 +506,14 @@ impl fmt::Display for FunctionResolutionError {
                 formatter,
                 "no matching signature among {candidates} registered candidates"
             ),
-            Self::AmbiguousSignature { candidates } => write!(
+            Self::AmbiguousSignature {
+                arguments,
+                candidates,
+            } => write!(
                 formatter,
-                "could not choose among {candidates} applicable overloads"
+                "could not choose among applicable overloads for arguments ({}): {}",
+                arguments.join(", "),
+                candidates.join(", "),
             ),
             Self::BadSignature(message) => write!(formatter, "bad signature: {message}"),
             Self::ResultType(cause) => cause.fmt(formatter),
@@ -1250,7 +1259,6 @@ impl FunctionSignatureResolver for ExactAggregateResolver {
         Ok(ResolvedFunctionSignature {
             return_type: selected.output_type.clone(),
             argument_types: selected.argument_types.to_vec(),
-            enforce_argument_binding: true,
         })
     }
 }
@@ -1285,10 +1293,7 @@ impl AggregateSignatureResolver for ExactAggregateResolver {
                     novarocks_scalar_types::arrow_data_types_exact(expected, actual)
                 })
         {
-            return Err(FunctionResolutionError::NoMatchingSignature {
-                candidates: 1,
-                binding_enforced: true,
-            });
+            return Err(FunctionResolutionError::NoMatchingSignature { candidates: 1 });
         }
         Ok(selected.into())
     }
@@ -1307,7 +1312,6 @@ impl FunctionSignatureResolver for LegacyAggregateSignatureResolver {
         Ok(ResolvedFunctionSignature {
             return_type: resolved.output_type,
             argument_types: resolved.argument_types,
-            enforce_argument_binding: true,
         })
     }
 }
@@ -1563,7 +1567,6 @@ fn select_exact_aggregate_overload<'a>(
         .find(|overload| overload.argument_types.as_ref() == argument_types)
         .ok_or(FunctionResolutionError::NoMatchingSignature {
             candidates: overloads.len(),
-            binding_enforced: true,
         })
 }
 
@@ -2145,15 +2148,11 @@ mod tests {
             argument_types: &[DataType],
         ) -> Result<ResolvedFunctionSignature, FunctionResolutionError> {
             if argument_types != [DataType::Int64] {
-                return Err(FunctionResolutionError::NoMatchingSignature {
-                    candidates: 1,
-                    binding_enforced: true,
-                });
+                return Err(FunctionResolutionError::NoMatchingSignature { candidates: 1 });
             }
             Ok(ResolvedFunctionSignature {
                 return_type: DataType::Int64,
                 argument_types: argument_types.to_vec(),
-                enforce_argument_binding: true,
             })
         }
     }
@@ -2356,10 +2355,7 @@ mod tests {
         );
         assert!(matches!(
             catalog.resolve_aggregate_user("typed_sum", &[DataType::UInt64]),
-            Err(FunctionResolutionError::NoMatchingSignature {
-                candidates: 2,
-                binding_enforced: true
-            })
+            Err(FunctionResolutionError::NoMatchingSignature { candidates: 2 })
         ));
     }
 
@@ -2371,10 +2367,7 @@ mod tests {
             argument_types: &[DataType],
         ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
             let [element_type] = argument_types else {
-                return Err(FunctionResolutionError::NoMatchingSignature {
-                    candidates: 1,
-                    binding_enforced: true,
-                });
+                return Err(FunctionResolutionError::NoMatchingSignature { candidates: 1 });
             };
             let list_type =
                 DataType::List(Arc::new(Field::new("item", element_type.clone(), true)));
@@ -2655,10 +2648,7 @@ mod tests {
             argument_types: &[DataType],
         ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
             if argument_types != [DataType::Int64] {
-                return Err(FunctionResolutionError::NoMatchingSignature {
-                    candidates: 1,
-                    binding_enforced: true,
-                });
+                return Err(FunctionResolutionError::NoMatchingSignature { candidates: 1 });
             }
             Ok(ResolvedAggregateSignature {
                 overload: AggregateOverloadIdentity::try_new("sum/T/v1").unwrap(),

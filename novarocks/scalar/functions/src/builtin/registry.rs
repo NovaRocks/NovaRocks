@@ -17,7 +17,7 @@
 
 //! Static registry of scalar function signatures.
 //!
-//! Each entry maps a function name to one or more [`Signature`]
+//! Each entry maps a function name to one or more [`LegacySignature`]
 //! candidates. Resolution iterates candidates in registration order
 //! (strict-match first, then polymorphic — see [`super::resolver`]).
 //!
@@ -42,12 +42,63 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use super::signature::{Signature, TypeSpec};
+use crate::signature::{Signature, TypeSpec};
+
+/// Identity suffixes from the original registry. Selection uses the signature
+/// and never consults these flags.
+#[derive(Clone)]
+pub(crate) struct LegacySignature {
+    pub(super) signature: Signature,
+    widening: bool,
+    coercion: bool,
+    canonical: String,
+}
+
+impl LegacySignature {
+    fn new(args: Vec<TypeSpec>, ret: TypeSpec) -> Self {
+        Self::from_signature(Signature::new(args, ret))
+    }
+
+    fn variadic(args: Vec<TypeSpec>, ret: TypeSpec) -> Self {
+        Self::from_signature(Signature::variadic(args, ret))
+    }
+
+    fn from_signature(signature: Signature) -> Self {
+        Self {
+            signature,
+            widening: false,
+            coercion: false,
+            canonical: String::new(),
+        }
+    }
+
+    fn with_widening(mut self) -> Self {
+        self.widening = true;
+        self
+    }
+
+    fn with_argument_coercion(mut self) -> Self {
+        self.coercion = true;
+        self
+    }
+
+    pub(super) fn canonical(&self) -> &str {
+        &self.canonical
+    }
+}
+
+impl std::ops::Deref for LegacySignature {
+    type Target = Signature;
+
+    fn deref(&self) -> &Signature {
+        &self.signature
+    }
+}
 
 /// Lookup all registered signatures for a function name. Returns `None`
 /// when the name is unknown to the registry (caller should fall back to
 /// the legacy path).
-pub fn scalar_signatures(name: &str) -> Option<&'static [Signature]> {
+pub(super) fn scalar_signatures(name: &str) -> Option<&'static [LegacySignature]> {
     SCALAR_FN_SIGNATURES
         .get(&name.to_ascii_lowercase())
         .map(|v| v.as_slice())
@@ -59,7 +110,10 @@ pub fn builtin_scalar_declarations() -> Vec<(String, Vec<String>)> {
         .map(|(name, signatures)| {
             (
                 name.clone(),
-                signatures.iter().map(Signature::canonical).collect(),
+                signatures
+                    .iter()
+                    .map(|entry| entry.canonical().to_owned())
+                    .collect(),
             )
         })
         .collect::<Vec<_>>();
@@ -67,36 +121,49 @@ pub fn builtin_scalar_declarations() -> Vec<(String, Vec<String>)> {
     declarations
 }
 
-static SCALAR_FN_SIGNATURES: LazyLock<HashMap<String, Vec<Signature>>> = LazyLock::new(|| {
-    let mut m: HashMap<String, Vec<Signature>> = HashMap::new();
-    register_string_fns(&mut m);
-    register_numeric_fns(&mut m);
-    register_condition_fns(&mut m);
-    register_array_fns(&mut m);
-    register_map_fns(&mut m);
-    register_bitwise_fns(&mut m);
-    register_window_fns(&mut m);
-    register_hll_fns(&mut m);
-    register_json_fns(&mut m);
-    register_mv_state_fns(&mut m);
-    register_misc_fns(&mut m);
-    register_aggregate_in_expr_fns(&mut m);
-    m
-});
+static SCALAR_FN_SIGNATURES: LazyLock<HashMap<String, Vec<LegacySignature>>> =
+    LazyLock::new(|| {
+        let mut m: HashMap<String, Vec<LegacySignature>> = HashMap::new();
+        register_string_fns(&mut m);
+        register_numeric_fns(&mut m);
+        register_condition_fns(&mut m);
+        register_array_fns(&mut m);
+        register_map_fns(&mut m);
+        register_bitwise_fns(&mut m);
+        register_window_fns(&mut m);
+        register_hll_fns(&mut m);
+        register_json_fns(&mut m);
+        register_mv_state_fns(&mut m);
+        register_misc_fns(&mut m);
+        register_aggregate_in_expr_fns(&mut m);
+        m
+    });
 
 // ---------------------------------------------------------------------------
 // Registration helpers
 // ---------------------------------------------------------------------------
 
-fn add(map: &mut HashMap<String, Vec<Signature>>, name: &str, sig: Signature) {
+pub(super) fn legacy_signature_identity(
+    signature: &Signature,
+    widening: bool,
+    coercion: bool,
+) -> String {
+    let mut canonical = signature.canonical();
+    canonical.push_str(if widening { ";widen" } else { ";strict" });
+    canonical.push_str(if coercion { ";coerce" } else { ";legacy" });
+    canonical
+}
+
+fn add(map: &mut HashMap<String, Vec<LegacySignature>>, name: &str, mut sig: LegacySignature) {
+    sig.canonical = legacy_signature_identity(&sig.signature, sig.widening, sig.coercion);
     map.entry(name.to_ascii_lowercase()).or_default().push(sig);
 }
 
 fn add_for_every<T>(
-    map: &mut HashMap<String, Vec<Signature>>,
+    map: &mut HashMap<String, Vec<LegacySignature>>,
     name: &str,
     types: &[T],
-    mut build_sig: impl FnMut(&T) -> Signature,
+    mut build_sig: impl FnMut(&T) -> LegacySignature,
 ) {
     for t in types {
         add(map, name, build_sig(t));
@@ -126,20 +193,21 @@ const INTEGER_TYPES: &[TypeSpec] = &[
 // String functions
 // ---------------------------------------------------------------------------
 
-fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
+fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     add(
         m,
         super::like_escape_owner::BOOLEAN_NOT,
-        Signature::new(vec![TypeSpec::Boolean], TypeSpec::Boolean).with_argument_coercion(),
+        LegacySignature::new(vec![TypeSpec::Boolean], TypeSpec::Boolean).with_argument_coercion(),
     );
     for count in [2, 3] {
         add(
             m,
             super::like_escape_owner::LIKE,
-            Signature::new(vec![TypeSpec::Utf8; count], TypeSpec::Boolean).with_argument_coercion(),
+            LegacySignature::new(vec![TypeSpec::Utf8; count], TypeSpec::Boolean)
+                .with_argument_coercion(),
         );
     }
-    use super::signature::CharacterWidth;
+    use crate::signature::CharacterWidth;
     use novarocks_scalar_types::CharacterKind;
     let varchar_width = |width| TypeSpec::Character(CharacterKind::Varchar, width);
     let varchar = varchar_width(CharacterWidth::Argument("x"));
@@ -214,7 +282,7 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(arguments, result).with_argument_coercion(),
+            LegacySignature::new(arguments, result).with_argument_coercion(),
         );
     }
 
@@ -234,13 +302,13 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(vec![varchar.clone()], result).with_argument_coercion(),
+            LegacySignature::new(vec![varchar.clone()], result).with_argument_coercion(),
         );
     }
     add(
         m,
         "url_extract_parameter",
-        Signature::new(vec![varchar.clone(), varchar_y.clone()], varchar.clone())
+        LegacySignature::new(vec![varchar.clone(), varchar_y.clone()], varchar.clone())
             .with_argument_coercion(),
     );
 
@@ -326,7 +394,7 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(arguments, result).with_argument_coercion(),
+            LegacySignature::new(arguments, result).with_argument_coercion(),
         );
     }
 
@@ -343,7 +411,7 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
             add(
                 m,
                 name,
-                Signature::new(vec![argument], result).with_argument_coercion(),
+                LegacySignature::new(vec![argument], result).with_argument_coercion(),
             );
         }
     }
@@ -355,7 +423,7 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
             add(
                 m,
                 name,
-                Signature::new(vec![argument, TypeSpec::Int64, fill], result)
+                LegacySignature::new(vec![argument, TypeSpec::Int64, fill], result)
                     .with_argument_coercion(),
             );
         }
@@ -374,7 +442,7 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
                 add(
                     m,
                     name,
-                    Signature::new(arguments, result.clone()).with_argument_coercion(),
+                    LegacySignature::new(arguments, result.clone()).with_argument_coercion(),
                 );
             }
         }
@@ -389,13 +457,13 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::variadic(vec![ty.clone(); 3], ty).with_argument_coercion(),
+            LegacySignature::variadic(vec![ty.clone(); 3], ty).with_argument_coercion(),
         );
     }
     add(
         m,
         "concat",
-        Signature::new(
+        LegacySignature::new(
             vec![
                 fixed_char,
                 TypeSpec::Character(CharacterKind::Char, CharacterWidth::Argument("y")),
@@ -407,7 +475,7 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "concat_ws",
-        Signature::new(
+        LegacySignature::new(
             vec![TypeSpec::Utf8, TypeSpec::List(Box::new(TypeSpec::Utf8))],
             TypeSpec::Utf8,
         )
@@ -416,7 +484,7 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "format",
-        Signature::variadic(vec![TypeSpec::Utf8, TypeSpec::AnyType], TypeSpec::Utf8)
+        LegacySignature::variadic(vec![TypeSpec::Utf8, TypeSpec::AnyType], TypeSpec::Utf8)
             .with_argument_coercion(),
     );
 
@@ -460,7 +528,7 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(arguments, result).with_argument_coercion(),
+            LegacySignature::new(arguments, result).with_argument_coercion(),
         );
     }
 
@@ -471,7 +539,7 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::variadic(vec![TypeSpec::Utf8], TypeSpec::Utf8),
+            LegacySignature::variadic(vec![TypeSpec::Utf8], TypeSpec::Utf8),
         );
     }
 }
@@ -480,15 +548,15 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // Numeric functions
 // ---------------------------------------------------------------------------
 
-fn register_numeric_fns(m: &mut HashMap<String, Vec<Signature>>) {
-    use super::signature::CharacterWidth;
+fn register_numeric_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
+    use crate::signature::CharacterWidth;
     use novarocks_scalar_types::CharacterKind;
 
     let varchar = |width| TypeSpec::Character(CharacterKind::Varchar, width);
     add(
         m,
         "to_base",
-        Signature::new(
+        LegacySignature::new(
             vec![TypeSpec::Int64, TypeSpec::Int64],
             varchar(CharacterWidth::Fixed(64)),
         )
@@ -497,7 +565,7 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "from_base",
-        Signature::new(
+        LegacySignature::new(
             vec![varchar(CharacterWidth::Argument("x")), TypeSpec::Int64],
             TypeSpec::Int64,
         )
@@ -507,7 +575,7 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(
+            LegacySignature::new(
                 vec![varchar(CharacterWidth::Argument("x"))],
                 TypeSpec::Decimal128(38, 0),
             )
@@ -518,12 +586,12 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             "format_number",
-            Signature::new(vec![argument], TypeSpec::Utf8).with_argument_coercion(),
+            LegacySignature::new(vec![argument], TypeSpec::Utf8).with_argument_coercion(),
         );
     }
     for name in ["abs", "ceil", "ceiling", "floor", "sign"] {
         add_for_every(m, name, NUMERIC_PRESERVING_TYPES, |ty| {
-            Signature::new(vec![ty.clone()], ty.clone()).with_argument_coercion()
+            LegacySignature::new(vec![ty.clone()], ty.clone()).with_argument_coercion()
         });
         let result = match name {
             "abs" => TypeSpec::Decimal128Of("D"),
@@ -533,12 +601,17 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(vec![TypeSpec::Decimal128Of("D")], result).with_argument_coercion(),
+            LegacySignature::new(vec![TypeSpec::Decimal128Of("D")], result)
+                .with_argument_coercion(),
         );
     }
 
     for (signature, _) in super::negation_owner::signatures() {
-        add(m, super::negation_owner::NAME, signature);
+        add(
+            m,
+            super::negation_owner::NAME,
+            LegacySignature::from_signature(signature),
+        );
     }
 
     for name in [
@@ -548,7 +621,8 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(vec![TypeSpec::Float64], TypeSpec::Float64).with_argument_coercion(),
+            LegacySignature::new(vec![TypeSpec::Float64], TypeSpec::Float64)
+                .with_argument_coercion(),
         );
     }
 
@@ -556,7 +630,7 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(
+            LegacySignature::new(
                 vec![TypeSpec::Float64, TypeSpec::Float64],
                 TypeSpec::Float64,
             )
@@ -564,11 +638,11 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<Signature>>) {
         );
     }
     for name in ["pi", "e", "rand", "random"] {
-        add(m, name, Signature::new(vec![], TypeSpec::Float64));
+        add(m, name, LegacySignature::new(vec![], TypeSpec::Float64));
     }
     for name in ["rand", "random"] {
         add_for_every(m, name, INTEGER_TYPES, |ty| {
-            Signature::new(vec![ty.clone()], ty.clone()).with_argument_coercion()
+            LegacySignature::new(vec![ty.clone()], ty.clone()).with_argument_coercion()
         });
     }
 
@@ -577,7 +651,7 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(vec![vector.clone(), vector.clone()], TypeSpec::Float64)
+            LegacySignature::new(vec![vector.clone(), vector.clone()], TypeSpec::Float64)
                 .with_argument_coercion(),
         );
     }
@@ -598,39 +672,39 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // Condition functions
 // ---------------------------------------------------------------------------
 
-fn register_condition_fns(m: &mut HashMap<String, Vec<Signature>>) {
+fn register_condition_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     // isnull / isnotnull take anything, return Boolean. Polymorphic so
     // they accept any type.
     for name in ["isnull", "isnotnull", "is_null", "is_not_null"] {
         add(
             m,
             name,
-            Signature::new(vec![TypeSpec::Any("T")], TypeSpec::Boolean),
+            LegacySignature::new(vec![TypeSpec::Any("T")], TypeSpec::Boolean),
         );
     }
     // `assert_true(bool) -> bool`.
     add(
         m,
         "assert_true",
-        Signature::new(vec![TypeSpec::Boolean], TypeSpec::Boolean),
+        LegacySignature::new(vec![TypeSpec::Boolean], TypeSpec::Boolean),
     );
     // `assert_true(bool, varchar) -> bool` supplies a custom failure message.
     add(
         m,
         "assert_true",
-        Signature::new(vec![TypeSpec::Boolean, TypeSpec::Utf8], TypeSpec::Boolean),
+        LegacySignature::new(vec![TypeSpec::Boolean, TypeSpec::Utf8], TypeSpec::Boolean),
     );
     // `sleep(int) -> bool`.
     add(
         m,
         "sleep",
-        Signature::new(vec![TypeSpec::Int64], TypeSpec::Boolean),
+        LegacySignature::new(vec![TypeSpec::Int64], TypeSpec::Boolean),
     );
 
     add(
         m,
         "try",
-        Signature::new(vec![TypeSpec::Any("T")], TypeSpec::Any("T")),
+        LegacySignature::new(vec![TypeSpec::Any("T")], TypeSpec::Any("T")),
     );
 
     // Conditional / null-handling functions whose return type is the
@@ -648,7 +722,7 @@ fn register_condition_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(
+            LegacySignature::new(
                 vec![TypeSpec::Any("T"), TypeSpec::Any("T")],
                 TypeSpec::Any("T"),
             )
@@ -659,7 +733,7 @@ fn register_condition_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Any("T")).with_widening(),
+            LegacySignature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Any("T")).with_widening(),
         );
     }
     // `if(cond, t, e)`: cond is Boolean, t/e widen. The first position
@@ -668,7 +742,7 @@ fn register_condition_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "if",
-        Signature::new(
+        LegacySignature::new(
             vec![TypeSpec::Boolean, TypeSpec::Any("T"), TypeSpec::Any("T")],
             TypeSpec::Any("T"),
         )
@@ -680,12 +754,12 @@ fn register_condition_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // Array functions
 // ---------------------------------------------------------------------------
 
-fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
+fn register_array_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     // Trino CARDINALITY counts either collection's offsets as BIGINT.
     add(
         m,
         "cardinality",
-        Signature::new(
+        LegacySignature::new(
             vec![TypeSpec::List(Box::new(TypeSpec::Any("T")))],
             TypeSpec::Int64,
         ),
@@ -693,7 +767,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "cardinality",
-        Signature::new(
+        LegacySignature::new(
             vec![TypeSpec::Map(
                 Box::new(TypeSpec::Any("K")),
                 Box::new(TypeSpec::Any("V")),
@@ -706,7 +780,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "array_position",
-        Signature::new(
+        LegacySignature::new(
             vec![
                 TypeSpec::List(Box::new(TypeSpec::Any("T"))),
                 TypeSpec::Any("T"),
@@ -721,17 +795,18 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "concat",
-        Signature::variadic(vec![array.clone(), array.clone()], array.clone()).with_widening(),
+        LegacySignature::variadic(vec![array.clone(), array.clone()], array.clone())
+            .with_widening(),
     );
     add(
         m,
         "concat",
-        Signature::new(vec![array.clone(), item.clone()], array.clone()).with_widening(),
+        LegacySignature::new(vec![array.clone(), item.clone()], array.clone()).with_widening(),
     );
     add(
         m,
         "concat",
-        Signature::new(vec![item, array.clone()], array).with_widening(),
+        LegacySignature::new(vec![item, array.clone()], array).with_widening(),
     );
 
     // array_contains(List<T>, T) -> bool. Widening for the same reason as
@@ -739,7 +814,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "contains",
-        Signature::new(
+        LegacySignature::new(
             vec![
                 TypeSpec::List(Box::new(TypeSpec::Any("T"))),
                 TypeSpec::Any("T"),
@@ -755,7 +830,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(vec![array.clone(), array], TypeSpec::Boolean).with_widening(),
+            LegacySignature::new(vec![array.clone(), array], TypeSpec::Boolean).with_widening(),
         );
     }
 
@@ -764,7 +839,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(
+            LegacySignature::new(
                 vec![TypeSpec::List(Box::new(TypeSpec::Any("T")))],
                 TypeSpec::List(Box::new(TypeSpec::Any("T"))),
             ),
@@ -775,7 +850,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "array_remove",
-        Signature::new(
+        LegacySignature::new(
             vec![
                 TypeSpec::List(Box::new(TypeSpec::Any("T"))),
                 TypeSpec::Any("T"),
@@ -788,7 +863,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "slice",
-        Signature::new(
+        LegacySignature::new(
             vec![
                 TypeSpec::List(Box::new(TypeSpec::Any("T"))),
                 TypeSpec::Int64,
@@ -803,7 +878,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(
+            LegacySignature::new(
                 vec![TypeSpec::List(Box::new(TypeSpec::Any("T")))],
                 TypeSpec::Any("T"),
             ),
@@ -813,7 +888,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "element_at",
-        Signature::new(
+        LegacySignature::new(
             vec![
                 TypeSpec::List(Box::new(TypeSpec::Any("T"))),
                 TypeSpec::Int64,
@@ -832,7 +907,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             "__array_element_at",
-            Signature::new(
+            LegacySignature::new(
                 vec![TypeSpec::List(Box::new(TypeSpec::Any("T"))), index],
                 TypeSpec::Any("T"),
             ),
@@ -842,7 +917,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         super::array_element_at_owner::SUBSCRIPT_NAME,
-        Signature::new(
+        LegacySignature::new(
             vec![
                 TypeSpec::List(Box::new(TypeSpec::Any("T"))),
                 TypeSpec::Int64,
@@ -855,19 +930,19 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "array_join",
-        Signature::new(vec![array.clone(), TypeSpec::Utf8], TypeSpec::Utf8),
+        LegacySignature::new(vec![array.clone(), TypeSpec::Utf8], TypeSpec::Utf8),
     );
     add(
         m,
         "array_join",
-        Signature::new(vec![array, TypeSpec::Utf8, TypeSpec::Utf8], TypeSpec::Utf8),
+        LegacySignature::new(vec![array, TypeSpec::Utf8, TypeSpec::Utf8], TypeSpec::Utf8),
     );
 
     let item = TypeSpec::Any("T");
     add(
         m,
         "repeat",
-        Signature::new(
+        LegacySignature::new(
             vec![item.clone(), TypeSpec::Int64],
             TypeSpec::List(Box::new(item)),
         ),
@@ -877,7 +952,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             "sequence",
-            Signature::new(
+            LegacySignature::new(
                 vec![TypeSpec::Int64; count],
                 TypeSpec::List(Box::new(TypeSpec::Int64)),
             ),
@@ -886,7 +961,7 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "sequence",
-        Signature::new(
+        LegacySignature::new(
             vec![TypeSpec::Date, TypeSpec::Date],
             TypeSpec::List(Box::new(TypeSpec::Date)),
         ),
@@ -897,11 +972,11 @@ fn register_array_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // Map functions
 // ---------------------------------------------------------------------------
 
-fn register_map_fns(m: &mut HashMap<String, Vec<Signature>>) {
+fn register_map_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     add(
         m,
         "split_to_map",
-        Signature::new(
+        LegacySignature::new(
             vec![TypeSpec::Utf8, TypeSpec::Utf8, TypeSpec::Utf8],
             TypeSpec::Map(Box::new(TypeSpec::Utf8), Box::new(TypeSpec::Utf8)),
         ),
@@ -910,7 +985,7 @@ fn register_map_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "map_keys",
-        Signature::new(
+        LegacySignature::new(
             vec![TypeSpec::Map(
                 Box::new(TypeSpec::Any("K")),
                 Box::new(TypeSpec::Any("V")),
@@ -923,7 +998,7 @@ fn register_map_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "map_values",
-        Signature::new(
+        LegacySignature::new(
             vec![TypeSpec::Map(
                 Box::new(TypeSpec::Any("K")),
                 Box::new(TypeSpec::Any("V")),
@@ -940,7 +1015,7 @@ fn register_map_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "map_filter",
-        Signature::variadic(
+        LegacySignature::variadic(
             vec![TypeSpec::Map(
                 Box::new(TypeSpec::Any("K")),
                 Box::new(TypeSpec::Any("V")),
@@ -955,7 +1030,7 @@ fn register_map_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(
+            LegacySignature::new(
                 vec![
                     TypeSpec::MapWithUninhabitedKey {
                         map: "M",
@@ -969,7 +1044,7 @@ fn register_map_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(
+            LegacySignature::new(
                 vec![
                     TypeSpec::Map(Box::new(TypeSpec::Any("K")), Box::new(TypeSpec::Any("V"))),
                     TypeSpec::Any("K"),
@@ -984,25 +1059,25 @@ fn register_map_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // Bitwise functions — preserve first-arg integer width.
 // ---------------------------------------------------------------------------
 
-fn register_bitwise_fns(m: &mut HashMap<String, Vec<Signature>>) {
+fn register_bitwise_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     add(
         m,
         "bit_count",
-        Signature::new(vec![TypeSpec::Int64, TypeSpec::Int64], TypeSpec::Int64)
+        LegacySignature::new(vec![TypeSpec::Int64, TypeSpec::Int64], TypeSpec::Int64)
             .with_argument_coercion(),
     );
     for name in ["bitwise_and", "bitwise_or", "bitwise_xor"] {
         add(
             m,
             name,
-            Signature::new(vec![TypeSpec::Int64, TypeSpec::Int64], TypeSpec::Int64)
+            LegacySignature::new(vec![TypeSpec::Int64, TypeSpec::Int64], TypeSpec::Int64)
                 .with_argument_coercion(),
         );
     }
     add(
         m,
         "bitwise_not",
-        Signature::new(vec![TypeSpec::Int64], TypeSpec::Int64).with_argument_coercion(),
+        LegacySignature::new(vec![TypeSpec::Int64], TypeSpec::Int64).with_argument_coercion(),
     );
     for name in [
         "bitwise_left_shift",
@@ -1010,7 +1085,8 @@ fn register_bitwise_fns(m: &mut HashMap<String, Vec<Signature>>) {
         "bitwise_right_shift_arithmetic",
     ] {
         add_for_every(m, name, INTEGER_TYPES, |t| {
-            Signature::new(vec![t.clone(), TypeSpec::Int32], t.clone()).with_argument_coercion()
+            LegacySignature::new(vec![t.clone(), TypeSpec::Int32], t.clone())
+                .with_argument_coercion()
         });
     }
 }
@@ -1019,26 +1095,26 @@ fn register_bitwise_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // Window / analytic functions.
 // ---------------------------------------------------------------------------
 
-fn register_window_fns(m: &mut HashMap<String, Vec<Signature>>) {
+fn register_window_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     // rank / dense_rank / row_number / ntile -> Int64
     for name in ["rank", "dense_rank", "row_number"] {
-        add(m, name, Signature::new(vec![], TypeSpec::Int64));
+        add(m, name, LegacySignature::new(vec![], TypeSpec::Int64));
     }
     add(
         m,
         "ntile",
-        Signature::new(vec![TypeSpec::Int64], TypeSpec::Int64),
+        LegacySignature::new(vec![TypeSpec::Int64], TypeSpec::Int64),
     );
     // cume_dist / percent_rank answer a position as a fraction of the
     // partition, so they are the two ranking functions that are not counts.
     for name in ["cume_dist", "percent_rank"] {
-        add(m, name, Signature::new(vec![], TypeSpec::Float64));
+        add(m, name, LegacySignature::new(vec![], TypeSpec::Float64));
     }
     // GROUPING appears in expression context as a virtual column.
     add(
         m,
         "grouping",
-        Signature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Int64),
+        LegacySignature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Int64),
     );
     // lag/lead: the value's type is what comes back. The offset is a count,
     // not another value of that type, and the default is checked against the
@@ -1050,12 +1126,12 @@ fn register_window_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(vec![TypeSpec::Any("T")], TypeSpec::Any("T")),
+            LegacySignature::new(vec![TypeSpec::Any("T")], TypeSpec::Any("T")),
         );
         add(
             m,
             name,
-            Signature::new(
+            LegacySignature::new(
                 vec![TypeSpec::Any("T"), TypeSpec::Int64],
                 TypeSpec::Any("T"),
             ),
@@ -1063,7 +1139,7 @@ fn register_window_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(
+            LegacySignature::new(
                 vec![TypeSpec::Any("T"), TypeSpec::Int64, TypeSpec::Any("D")],
                 TypeSpec::Any("T"),
             ),
@@ -1075,7 +1151,7 @@ fn register_window_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(vec![TypeSpec::Any("T")], TypeSpec::Any("T")),
+            LegacySignature::new(vec![TypeSpec::Any("T")], TypeSpec::Any("T")),
         );
     }
 }
@@ -1084,13 +1160,13 @@ fn register_window_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // HLL / approximate distinct functions.
 // ---------------------------------------------------------------------------
 
-fn register_hll_fns(m: &mut HashMap<String, Vec<Signature>>) {
+fn register_hll_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     // -> Int64
     for name in ["ndv", "approx_count_distinct"] {
         add(
             m,
             name,
-            Signature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Int64),
+            LegacySignature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Int64),
         );
     }
 }
@@ -1099,29 +1175,29 @@ fn register_hll_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // IVM materialized view state functions.
 // ---------------------------------------------------------------------------
 
-fn register_mv_state_fns(m: &mut HashMap<String, Vec<Signature>>) {
+fn register_mv_state_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     // Direct SQL calls see only opaque VARBINARY input, so visible functions
     // use a default return type here. MV query rewrite must stamp the
     // original aggregate return type onto the FunctionCall before execution.
     add(
         m,
         "count_state_union",
-        Signature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
+        LegacySignature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
     );
     add(
         m,
         "count_state_visible",
-        Signature::new(vec![TypeSpec::Binary], TypeSpec::Int64),
+        LegacySignature::new(vec![TypeSpec::Binary], TypeSpec::Int64),
     );
     add(
         m,
         "state_all_zero",
-        Signature::new(vec![TypeSpec::Binary], TypeSpec::Boolean),
+        LegacySignature::new(vec![TypeSpec::Binary], TypeSpec::Boolean),
     );
     add(
         m,
         "state_all_zero",
-        Signature::new(vec![TypeSpec::Int64], TypeSpec::Boolean),
+        LegacySignature::new(vec![TypeSpec::Int64], TypeSpec::Boolean),
     );
     // A group row id is built from the group key's columns, which are
     // whatever the view groups by -- an Int32 beside a Utf8 is the ordinary
@@ -1133,42 +1209,42 @@ fn register_mv_state_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "mv_group_row_id",
-        Signature::variadic(vec![TypeSpec::AnyType], TypeSpec::Utf8),
+        LegacySignature::variadic(vec![TypeSpec::AnyType], TypeSpec::Utf8),
     );
     add(
         m,
         "count_distinct_state_union",
-        Signature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
+        LegacySignature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
     );
     add(
         m,
         "count_distinct_state_visible",
-        Signature::new(vec![TypeSpec::Binary], TypeSpec::Int64),
+        LegacySignature::new(vec![TypeSpec::Binary], TypeSpec::Int64),
     );
     add(
         m,
         "approx_count_distinct_state_union",
-        Signature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
+        LegacySignature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
     );
     add(
         m,
         "approx_count_distinct_state_visible",
-        Signature::new(vec![TypeSpec::Binary], TypeSpec::Int64),
+        LegacySignature::new(vec![TypeSpec::Binary], TypeSpec::Int64),
     );
     add(
         m,
         "avg_state_union",
-        Signature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
+        LegacySignature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
     );
     add(
         m,
         "avg_state_visible",
-        Signature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Float64),
+        LegacySignature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Float64),
     );
     add(
         m,
         "avg_state_visible",
-        Signature::new(
+        LegacySignature::new(
             vec![TypeSpec::Binary, TypeSpec::Binary, TypeSpec::Int64],
             TypeSpec::Float64,
         ),
@@ -1176,7 +1252,7 @@ fn register_mv_state_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "avg_state_visible",
-        Signature::new(
+        LegacySignature::new(
             vec![
                 TypeSpec::Binary,
                 TypeSpec::Binary,
@@ -1189,17 +1265,17 @@ fn register_mv_state_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "sum_state_union",
-        Signature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
+        LegacySignature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
     );
     add(
         m,
         "sum_state_visible",
-        Signature::new(vec![TypeSpec::Binary], TypeSpec::Int64),
+        LegacySignature::new(vec![TypeSpec::Binary], TypeSpec::Int64),
     );
     add(
         m,
         "sum_state_visible",
-        Signature::new(
+        LegacySignature::new(
             vec![TypeSpec::Binary, TypeSpec::Any("T")],
             TypeSpec::Any("T"),
         ),
@@ -1208,19 +1284,19 @@ fn register_mv_state_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
+            LegacySignature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
         );
     }
     for name in ["min_state_visible", "max_state_visible"] {
         add(
             m,
             name,
-            Signature::new(vec![TypeSpec::Binary], TypeSpec::Int64),
+            LegacySignature::new(vec![TypeSpec::Binary], TypeSpec::Int64),
         );
         add(
             m,
             name,
-            Signature::new(
+            LegacySignature::new(
                 vec![TypeSpec::Binary, TypeSpec::Any("T")],
                 TypeSpec::Any("T"),
             ),
@@ -1230,14 +1306,14 @@ fn register_mv_state_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
+            LegacySignature::new(vec![TypeSpec::Binary, TypeSpec::Binary], TypeSpec::Binary),
         );
     }
     for name in ["bool_or_state_visible", "bool_and_state_visible"] {
         add(
             m,
             name,
-            Signature::new(vec![TypeSpec::Binary], TypeSpec::Boolean),
+            LegacySignature::new(vec![TypeSpec::Binary], TypeSpec::Boolean),
         );
     }
 }
@@ -1246,7 +1322,7 @@ fn register_mv_state_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // JSON functions.
 // ---------------------------------------------------------------------------
 
-fn register_json_fns(m: &mut HashMap<String, Vec<Signature>>) {
+fn register_json_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     // Accessors preserve the original JSON or textual document declaration.
     // Its carrier can differ from the path's text carrier.
     let accessors: &[(&[&str], TypeSpec)] = &[
@@ -1264,7 +1340,7 @@ fn register_json_fns(m: &mut HashMap<String, Vec<Signature>>) {
             add(
                 m,
                 name,
-                Signature::new(vec![TypeSpec::AnyType, TypeSpec::Utf8], ret.clone()),
+                LegacySignature::new(vec![TypeSpec::AnyType, TypeSpec::Utf8], ret.clone()),
             );
         }
     }
@@ -1272,11 +1348,15 @@ fn register_json_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "json_query",
-        Signature::new(vec![TypeSpec::AnyType, TypeSpec::Utf8], TypeSpec::Json),
+        LegacySignature::new(vec![TypeSpec::AnyType, TypeSpec::Utf8], TypeSpec::Json),
     );
 
     for &(function, name) in super::json_sql::FUNCTIONS {
-        add(m, name, function.signature());
+        add(
+            m,
+            name,
+            LegacySignature::from_signature(function.signature()),
+        );
     }
 
     // One document in, one answer out.
@@ -1284,7 +1364,7 @@ fn register_json_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(vec![TypeSpec::AnyType], TypeSpec::Utf8),
+            LegacySignature::new(vec![TypeSpec::AnyType], TypeSpec::Utf8),
         );
     }
     for name in [
@@ -1294,7 +1374,7 @@ fn register_json_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(vec![TypeSpec::Json], TypeSpec::Binary),
+            LegacySignature::new(vec![TypeSpec::Json], TypeSpec::Binary),
         );
     }
 }
@@ -1307,27 +1387,27 @@ fn register_json_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // Misc functions.
 // ---------------------------------------------------------------------------
 
-fn register_misc_fns(m: &mut HashMap<String, Vec<Signature>>) {
+fn register_misc_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     use crate::variant_value::access::{IS_NULL, SUBSCRIPT};
     add(
         m,
         IS_NULL,
-        Signature::new(vec![TypeSpec::Variant], TypeSpec::Boolean),
+        LegacySignature::new(vec![TypeSpec::Variant], TypeSpec::Boolean),
     );
     for key in [TypeSpec::Utf8, TypeSpec::Int64] {
         add(
             m,
             SUBSCRIPT,
-            Signature::new(vec![TypeSpec::Variant, key], TypeSpec::Variant)
+            LegacySignature::new(vec![TypeSpec::Variant, key], TypeSpec::Variant)
                 .with_argument_coercion(),
         );
     }
-    add(m, "version", Signature::new(vec![], TypeSpec::Utf8));
-    add(m, "uuid", Signature::new(vec![], TypeSpec::Uuid));
+    add(m, "version", LegacySignature::new(vec![], TypeSpec::Utf8));
+    add(m, "uuid", LegacySignature::new(vec![], TypeSpec::Uuid));
     add(
         m,
         "typeof",
-        Signature::new(vec![TypeSpec::AnyType], TypeSpec::Utf8),
+        LegacySignature::new(vec![TypeSpec::AnyType], TypeSpec::Utf8),
     );
     // cast: preserves first-arg type. (Special — analyzer's type_hint is
     // usually authoritative for cast, so the registry answer is rarely
@@ -1335,7 +1415,7 @@ fn register_misc_fns(m: &mut HashMap<String, Vec<Signature>>) {
     add(
         m,
         "cast",
-        Signature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Any("T")),
+        LegacySignature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Any("T")),
     );
 }
 
@@ -1343,13 +1423,13 @@ fn register_misc_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // Aggregates that may appear in scalar expression context.
 // ---------------------------------------------------------------------------
 
-fn register_aggregate_in_expr_fns(m: &mut HashMap<String, Vec<Signature>>) {
+fn register_aggregate_in_expr_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     // max_by / min_by / any_value preserve first-arg type.
     for name in ["max_by", "min_by", "any_value"] {
         add(
             m,
             name,
-            Signature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Any("T")),
+            LegacySignature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Any("T")),
         );
     }
     // min_n / max_n preserve first-arg type.
@@ -1357,7 +1437,7 @@ fn register_aggregate_in_expr_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Any("T")),
+            LegacySignature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Any("T")),
         );
     }
     // Boolean aggregates.
@@ -1365,7 +1445,7 @@ fn register_aggregate_in_expr_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::new(vec![TypeSpec::Boolean], TypeSpec::Boolean),
+            LegacySignature::new(vec![TypeSpec::Boolean], TypeSpec::Boolean),
         );
     }
     // Variance / stddev / correlation always Float64.
@@ -1386,7 +1466,7 @@ fn register_aggregate_in_expr_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Float64),
+            LegacySignature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Float64),
         );
     }
     // Percentile family always Float64.
@@ -1394,7 +1474,7 @@ fn register_aggregate_in_expr_fns(m: &mut HashMap<String, Vec<Signature>>) {
         add(
             m,
             name,
-            Signature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Float64),
+            LegacySignature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Float64),
         );
     }
     // percentile_approx_raw(percentile, quantile) reads a serialized

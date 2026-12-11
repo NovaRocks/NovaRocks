@@ -110,7 +110,7 @@ fn negation_requires_an_exact_numeric_operand_and_keeps_the_original_overload() 
             &mut work
         ),
         Err(TypingError::Binding(
-            FunctionBindingError::AmbiguousOverload
+            FunctionBindingError::AmbiguousOverload { .. }
         ))
     ));
     for ty in [DataType::Utf8, DataType::UInt32] {

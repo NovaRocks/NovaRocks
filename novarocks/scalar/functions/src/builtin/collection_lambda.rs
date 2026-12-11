@@ -35,7 +35,7 @@ use novarocks_scalar_types::{
     ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
 };
 
-use super::binding_control;
+use crate::binding_control;
 use crate::kernel_control::{compile_failure, invalid};
 use crate::{
     CallEffectInput, CheckedCallEffectInput, CheckedOwnerFailure, EngineFunctionCatalogBuilder,
@@ -1037,7 +1037,7 @@ fn make_map_type(
     fields: MapFields<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<FunctionValueType, FunctionBindingError> {
-    use super::scalar_construction::ScalarConstruction;
+    use crate::scalar_construction::ScalarConstruction;
     let storage = ValueTypeStorageLifetime::pure();
     let mut observe = |request| observe_construction(request, work);
     let mut creation = ScalarConstruction::new(storage.clone(), Some(&mut observe));
