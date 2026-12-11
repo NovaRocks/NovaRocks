@@ -41,7 +41,8 @@ use novarocks_connector_types::StatisticsScanColumn;
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken,
+    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorRowMutationEffect,
+    ConnectorWriteFieldToken, ConnectorWriteRouteId,
 };
 use novarocks_physical_plan::{NodeKind, PhysicalCallSite, PipelineDopDomain, PlanVersionId};
 use novarocks_scalar_types::{
