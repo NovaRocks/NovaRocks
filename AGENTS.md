@@ -298,7 +298,7 @@ SQL client
   已验证范围、既有失败、能力限制与正式准入资格分别核对。
 
 - `novarocks/scalar/types/src/canonical_fact.rs` 提供版本化事实的规范编码；
-  `novarocks/connector/api/src/connector/source_type.rs` 保留 Provider 的结构化源类型。
+  `novarocks/connector/types/src/source_type.rs` 保留 Provider 的结构化源类型。
   `novarocks/server/coordinator/src/mv/domain/persistence/source_bindings.rs` 汇合原语句的
   SQL occurrence、视图依赖和 Provider 观察；Iceberg 在 `storage_inspector/storage_mapping.rs`
   沿实际读写作者签发目标映射。 `novarocks/maintenance/mv/src/persistence/keyed_documents.rs`

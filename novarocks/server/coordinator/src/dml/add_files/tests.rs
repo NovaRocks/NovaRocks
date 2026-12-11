@@ -25,7 +25,7 @@ use crate::query_execution::dml::add_files::{
     AddFilesArguments, AddFilesEvidence, AddFilesPrepared,
 };
 use novarocks_cluster_types::ClusterRole;
-use novarocks_connector_api::connector::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion};
+use novarocks_connector_types::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion};
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
 use novarocks_query::api::WorkerTopologySnapshot;
 use novarocks_query::cancellation::QueryCancellationSource;

@@ -150,7 +150,7 @@ impl DeleteChoice {
         &mut self,
         owner: &mut GovernedActionContext<'_>,
         target: ConnectorWriteTargetBinding,
-        condition: novarocks_connector_api::connector::ConnectorDeleteCondition,
+        condition: novarocks_connector_types::ConnectorDeleteCondition,
         payload: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
     ) -> Result<(), QueryServiceError> {
         let publication = LakePublicationId::try_from_uuid(uuid::Uuid::now_v7())

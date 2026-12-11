@@ -21,9 +21,10 @@ use std::sync::Arc;
 
 use novarocks_connector_api::connector::read_stack::ConnectorDeleteConditionOutcome;
 use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorDeleteCondition, ConnectorProcessLocalPayload,
-    ConnectorRequestContext, ConnectorRowMutationStrategy,
+    ConnectorControlPlanningPin, ConnectorProcessLocalPayload, ConnectorRequestContext,
+    ConnectorRowMutationStrategy,
 };
+use novarocks_connector_types::ConnectorDeleteCondition;
 use novarocks_query::admitted_query_context::RequestContext;
 use novarocks_sql::compiler::{
     DeleteAbsorption, RootDistributionRequirement, SqlCompileIntent, SqlDmlCatalogPreparation,

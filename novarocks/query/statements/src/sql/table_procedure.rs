@@ -22,7 +22,7 @@ mod retention;
 
 pub use retention::ProcedureRetentionDuration;
 
-use novarocks_connector_api::connector::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion};
+use novarocks_connector_types::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion};
 use novarocks_connector_types::{
     ConnectorDataSize, ConnectorProviderId, DdlPropertyType, DdlPropertyValue,
 };

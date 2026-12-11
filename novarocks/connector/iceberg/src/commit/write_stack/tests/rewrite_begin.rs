@@ -150,10 +150,11 @@ fn distributed_rewrite_begin_uses_the_exact_frozen_source_with_catalog_offline()
 fn truncate_table(lake: &FrozenRewriteLake) {
     use crate::catalog_control::data_mutation::IcebergDataMutationAdapter;
     use novarocks_connector_api::connector::{
-        ConnectorDataMutation, ConnectorDataMutationExecuteRequest, ConnectorDataMutationOperation,
+        ConnectorDataMutation, ConnectorDataMutationExecuteRequest,
         ConnectorDataMutationPlanningRequest, ConnectorMetadata, ConnectorTableRequest,
         ConnectorTableResolution,
     };
+    use novarocks_connector_types::ConnectorDataMutationOperation;
     use novarocks_connector_types::ConnectorTableIdentity;
 
     let context = request_context();

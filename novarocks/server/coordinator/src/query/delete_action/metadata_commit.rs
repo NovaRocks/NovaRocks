@@ -20,9 +20,10 @@
 use std::sync::{Arc, Mutex};
 
 use novarocks_connector_api::connector::{
-    ConnectorDeleteCondition, ConnectorOperationControl, ConnectorProcessLocalPayload,
-    ConnectorRequestContext, ExternalMutationFinalization,
+    ConnectorOperationControl, ConnectorProcessLocalPayload, ConnectorRequestContext,
+    ExternalMutationFinalization,
 };
+use novarocks_connector_types::ConnectorDeleteCondition;
 use novarocks_connector_types::{
     ConnectorError, ConnectorMutationOperationId, LakePublicationDisposition,
 };

@@ -22,17 +22,19 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_connector_api::connector::{
-    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutation,
-    ConnectorDataMutationExecuteRequest, ConnectorDataMutationOperation, ConnectorDataMutationPlan,
-    ConnectorDataMutationPlanSummary, ConnectorDataMutationPlanningRequest,
-    ConnectorDataMutationReceipt, ConnectorDataMutationReconcileRequest,
+    ConnectorDataMutation, ConnectorDataMutationExecuteRequest,
+    ConnectorDataMutationPlanningRequest, ConnectorDataMutationReconcileRequest,
     ConnectorDataMutationSession, ConnectorListTablesRequest, ConnectorMetadata,
     ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorNamespaceRequest,
     ConnectorRequestContext, ConnectorTableMetadata, ConnectorTableRequest, ExternalMutationEffect,
     ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
-    MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES,
 };
 use novarocks_connector_types::PureProviderCompileError;
+use novarocks_connector_types::{
+    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutationOperation,
+    ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt,
+    MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES,
+};
 use novarocks_connector_types::{
     ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
     ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderBindingKey,
@@ -185,8 +187,7 @@ impl ConnectorDataMutation for FakeDataMutation {
                 "operation request digest conflict",
             ));
         }
-        let plan = ConnectorDataMutationPlan::try_new(
-            &request,
+        let plan = request.freeze_plan(
             [7; 32],
             ConnectorDataMutationPlanSummary::new(2, 11, 101),
             Bytes::from_static(b"secret-plan"),
@@ -390,17 +391,17 @@ fn bounds_and_exact_generation_fail_closed() {
         "s3://bounded",
     );
     assert_eq!(
-        ConnectorDataMutationPlan::try_new(
-            &request,
-            [0; 32],
-            ConnectorDataMutationPlanSummary::default(),
-            Bytes::from(vec![
-                0;
-                MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES + 1
-            ]),
-        )
-        .expect_err("payload bound")
-        .kind(),
+        request
+            .freeze_plan(
+                [0; 32],
+                ConnectorDataMutationPlanSummary::default(),
+                Bytes::from(vec![
+                    0;
+                    MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES + 1
+                ]),
+            )
+            .expect_err("payload bound")
+            .kind(),
         ConnectorErrorKind::ResourceExhausted
     );
 
@@ -449,13 +450,13 @@ fn plan(
         .expect("context"),
     )
     .expect("request");
-    ConnectorDataMutationPlan::try_new(
-        &request,
-        [5; 32],
-        ConnectorDataMutationPlanSummary::new(1, 2, 3),
-        Bytes::from_static(b"opaque-plan"),
-    )
-    .expect("plan")
+    request
+        .freeze_plan(
+            [5; 32],
+            ConnectorDataMutationPlanSummary::new(1, 2, 3),
+            Bytes::from_static(b"opaque-plan"),
+        )
+        .expect("plan")
 }
 
 #[test]
@@ -518,9 +519,8 @@ fn data_mutation_receipt_wire_rejects_trailing_data() {
 
 #[test]
 fn delete_request_binds_the_original_predicate_digest_and_generation() {
-    use novarocks_connector_api::connector::{
-        ConnectorDeleteCondition, ConnectorProcessLocalPayload,
-    };
+    use novarocks_connector_api::connector::ConnectorProcessLocalPayload;
+    use novarocks_connector_types::ConnectorDeleteCondition;
     let instance_id = ConnectorInstanceId::parse("analytics").unwrap();
     let owner = ConnectorProviderBindingKey {
         instance_id: instance_id.clone(),
@@ -561,7 +561,7 @@ fn delete_request_binds_the_original_predicate_digest_and_generation() {
 
 #[test]
 fn delete_receipt_preserves_an_optional_bigint_count() {
-    use novarocks_connector_api::connector::DELETE_KIND;
+    use novarocks_connector_types::DELETE_KIND;
     let plan = plan(
         ConnectorAddFilesFormat::Parquet,
         ConnectorAddFilesRecursion::Fail,

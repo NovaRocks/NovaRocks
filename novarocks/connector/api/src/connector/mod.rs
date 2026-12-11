@@ -107,14 +107,9 @@ pub use credential_lease::{
     VendedS3InProcessAcquisitionIdentity,
 };
 pub use data_mutation::{
-    CONNECTOR_DATA_MUTATION_CONTRACT_VERSION, CONNECTOR_DATA_MUTATION_DURABLE_WIRE_VERSION,
-    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutation,
-    ConnectorDataMutationExecuteRequest, ConnectorDataMutationOperation, ConnectorDataMutationPlan,
-    ConnectorDataMutationPlanSummary, ConnectorDataMutationPlanningRequest,
-    ConnectorDataMutationReceipt, ConnectorDataMutationReconcileRequest,
-    ConnectorDataMutationResolver, ConnectorDataMutationSession, ConnectorDeleteCondition,
-    DELETE_KIND, MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES,
-    MAX_CONNECTOR_DATA_MUTATION_TARGET_REF_BYTES, REGISTER_EXISTING_FILES_KIND, TRUNCATE_KIND,
+    ConnectorDataMutation, ConnectorDataMutationExecuteRequest,
+    ConnectorDataMutationPlanningRequest, ConnectorDataMutationReconcileRequest,
+    ConnectorDataMutationResolver, ConnectorDataMutationSession,
 };
 pub use dev_memory_catalog::{
     DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,

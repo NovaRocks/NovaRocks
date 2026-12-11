@@ -22,14 +22,15 @@ use std::fmt;
 use std::sync::Arc;
 
 use novarocks_connector_api::connector::{
-    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutationExecuteRequest,
-    ConnectorDataMutationOperation, ConnectorDataMutationReceipt,
-    ConnectorDataMutationReconcileRequest, ConnectorDataMutationResolver,
-    ConnectorDataMutationSession, ConnectorDeleteCondition, ConnectorMutationFailure,
+    ConnectorDataMutationExecuteRequest, ConnectorDataMutationReconcileRequest,
+    ConnectorDataMutationResolver, ConnectorDataMutationSession, ConnectorMutationFailure,
     ConnectorPayloadRetentionGuard, ConnectorProcessLocalPayload, ConnectorRequestContext,
     ConnectorTableRequest, ConnectorTableResolution, ExternalMutationEffect,
     ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
-    REGISTER_EXISTING_FILES_KIND,
+};
+use novarocks_connector_types::{
+    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutationOperation,
+    ConnectorDataMutationReceipt, ConnectorDeleteCondition, REGISTER_EXISTING_FILES_KIND,
 };
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMutationOperationId,
@@ -192,7 +193,7 @@ pub fn resolve_data_mutation(
 
 pub struct DataMutationSession {
     session: ConnectorDataMutationSession,
-    plan: novarocks_connector_api::connector::ConnectorDataMutationPlan,
+    plan: novarocks_connector_types::ConnectorDataMutationPlan,
     context: ConnectorRequestContext,
     main_truncate: bool,
     delete_condition: Option<ConnectorProcessLocalPayload>,
@@ -318,7 +319,7 @@ impl DataMutationSession {
         })
     }
 
-    pub fn plan_ref(&self) -> &novarocks_connector_api::connector::ConnectorDataMutationPlan {
+    pub fn plan_ref(&self) -> &novarocks_connector_types::ConnectorDataMutationPlan {
         &self.plan
     }
 
@@ -517,14 +518,15 @@ mod tests {
     use arrow::datatypes::Schema;
     use bytes::Bytes;
     use novarocks_connector_api::connector::{
-        ConnectorDataMutation, ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary,
-        ConnectorDataMutationPlanningRequest, ConnectorListTablesRequest, ConnectorMetadata,
-        ConnectorMutationFailureKind, ConnectorNamespaceRequest, ConnectorTableMetadata,
+        ConnectorDataMutation, ConnectorDataMutationPlanningRequest, ConnectorListTablesRequest,
+        ConnectorMetadata, ConnectorMutationFailureKind, ConnectorNamespaceRequest,
+        ConnectorTableMetadata,
     };
     use novarocks_connector_types::{
         ConnectorControlRuntimeId, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
         ConnectorProviderId, ConnectorTablePlanningFacts, ProviderBindingEpoch,
     };
+    use novarocks_connector_types::{ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary};
 
     use super::*;
 
@@ -723,8 +725,7 @@ mod tests {
                     "planning rejected the source",
                 ));
             }
-            ConnectorDataMutationPlan::try_new(
-                &request,
+            request.freeze_plan(
                 [3; 32],
                 ConnectorDataMutationPlanSummary::new(1, 2, 3),
                 Bytes::from_static(b"plan"),

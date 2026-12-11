@@ -24,11 +24,11 @@ use novarocks_connector_api::connector::{
     ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
     ConnectorCatalogMutationResolver, ConnectorCleanupMaintenance, ConnectorControlBinding,
     ConnectorControlResolver, ConnectorDataMutation, ConnectorDataMutationExecuteRequest,
-    ConnectorDataMutationPlan, ConnectorDataMutationPlanningRequest, ConnectorDataMutationReceipt,
-    ConnectorDataMutationReconcileRequest, ConnectorDistributedRewrite,
-    ConnectorDistributedRewritePlan, ConnectorDistributedRewritePlanningRequest,
-    ConnectorDistributedRewriteReceipt, ConnectorExecutionDistribution, ConnectorListTablesRequest,
-    ConnectorMetadata, ConnectorMetadataMaintenance, ConnectorMetadataMaintenanceExecuteRequest,
+    ConnectorDataMutationPlanningRequest, ConnectorDataMutationReconcileRequest,
+    ConnectorDistributedRewrite, ConnectorDistributedRewritePlan,
+    ConnectorDistributedRewritePlanningRequest, ConnectorDistributedRewriteReceipt,
+    ConnectorExecutionDistribution, ConnectorListTablesRequest, ConnectorMetadata,
+    ConnectorMetadataMaintenance, ConnectorMetadataMaintenanceExecuteRequest,
     ConnectorMetadataMaintenancePlan, ConnectorMetadataMaintenancePlanningRequest,
     ConnectorNamespaceRequest, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningRequest,
     ConnectorStatistics, ConnectorStatisticsResolver, ConnectorTableMetadata,
@@ -41,6 +41,7 @@ use novarocks_connector_types::{
     ConnectorProviderBinding, ConnectorProviderBindingKey, ConnectorProviderId,
     ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch,
 };
+use novarocks_connector_types::{ConnectorDataMutationPlan, ConnectorDataMutationReceipt};
 use novarocks_connector_types::{
     StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsRowCoverage,
 };

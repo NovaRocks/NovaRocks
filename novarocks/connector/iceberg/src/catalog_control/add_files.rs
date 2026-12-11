@@ -21,9 +21,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use novarocks_connector_api::connector::{
-    ConnectorAddFilesRecursion, ConnectorOperationControl, ConnectorPayloadRetentionGuard,
-    ConnectorRequestContext,
+    ConnectorOperationControl, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
 };
+use novarocks_connector_types::ConnectorAddFilesRecursion;
 use novarocks_fs::{FileCancellation, FileIdentity, ParquetInterpretationPolicy};
 
 use crate::access_binding::IcebergReadBinding;

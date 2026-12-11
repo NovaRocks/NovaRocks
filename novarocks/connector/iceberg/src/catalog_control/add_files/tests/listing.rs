@@ -23,9 +23,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use novarocks_connector_api::connector::{
-    ConnectorAddFilesRecursion, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard,
-    ConnectorRequestContext, ConnectorStopOwner,
+    ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
+    ConnectorStopOwner,
 };
+use novarocks_connector_types::ConnectorAddFilesRecursion;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureProjection, connector_reason};
 use novarocks_fs::{

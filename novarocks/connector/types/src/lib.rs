@@ -186,3 +186,6 @@ pub use view_metadata_facts::*;
 
 mod statistics_facts;
 pub use statistics_facts::*;
+
+mod data_mutation;
+pub use data_mutation::*;

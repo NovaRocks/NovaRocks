@@ -27,10 +27,10 @@ use std::any::Any;
 use std::sync::{Arc, Mutex};
 
 use novarocks_connector_api::connector::{
-    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorMutationFailure,
-    ConnectorMutationFailureKind, ConnectorPayloadRetentionGuard, ExternalMutationEffect,
-    ExternalMutationEvidence, ExternalMutationFinalization,
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorPayloadRetentionGuard,
+    ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
 };
+use novarocks_connector_types::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId};
 use novarocks_failure_types::{
     BoundedDetail, FailureProjection, SharedFailureCause, connector_reason,
@@ -605,7 +605,7 @@ fn contract_outcome(
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use novarocks_connector_api::connector::{
+    use novarocks_connector_types::{
         ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt,
     };
     use novarocks_connector_types::{
@@ -647,7 +647,7 @@ mod tests {
             },
             ProviderBindingEpoch::from_bytes([1; 16]),
             ConnectorMutationOperationId::from_bytes([2; 16]),
-            novarocks_connector_api::connector::REGISTER_EXISTING_FILES_KIND,
+            novarocks_connector_types::REGISTER_EXISTING_FILES_KIND,
             [3; 32],
             [4; 32],
             [5; 32],

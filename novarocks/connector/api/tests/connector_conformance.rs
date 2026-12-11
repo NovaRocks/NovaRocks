@@ -20,8 +20,7 @@ use std::time::{Duration, Instant};
 
 use novarocks_connector_api::connector::{
     ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorDataMutation,
-    ConnectorDataMutationExecuteRequest, ConnectorDataMutationPlan,
-    ConnectorDataMutationPlanningRequest, ConnectorDataMutationReceipt,
+    ConnectorDataMutationExecuteRequest, ConnectorDataMutationPlanningRequest,
     ConnectorDataMutationReconcileRequest, ConnectorExecutionDistribution,
     ConnectorListTablesRequest, ConnectorListViewsRequest, ConnectorMetadata,
     ConnectorNamespaceRequest, ConnectorReadNamedReference, ConnectorReadReferenceFacts,
@@ -31,6 +30,7 @@ use novarocks_connector_api::connector::{
     ConnectorTableRequest, ConnectorViewMetadata, ConnectorViewRequest, ExternalMutationOutcome,
     StatisticsReadRequest,
 };
+use novarocks_connector_types::{ConnectorDataMutationPlan, ConnectorDataMutationReceipt};
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
     ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorProviderBinding,

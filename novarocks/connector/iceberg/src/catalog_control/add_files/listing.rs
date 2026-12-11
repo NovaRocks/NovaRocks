@@ -23,9 +23,10 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use novarocks_connector_api::connector::{
-    ConnectorAddFilesRecursion, ConnectorListingPageSize, ConnectorOperationControl,
-    ConnectorPayloadRetentionGuard, ConnectorRequestContext,
+    ConnectorListingPageSize, ConnectorOperationControl, ConnectorPayloadRetentionGuard,
+    ConnectorRequestContext,
 };
+use novarocks_connector_types::ConnectorAddFilesRecursion;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureClass, connector_reason};
 use novarocks_fs::{FsAccessHandle, FsLocation, FsScheme};
